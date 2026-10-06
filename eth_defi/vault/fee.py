@@ -336,9 +336,8 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # mark-to-market share prices include the actual settlement when it occurs.
     # https://docs.derive.xyz/vaults/fees
     "Derive": VaultFeeMode.internalised_minting,
-    # ApeX exposes raw fee-like fields, but their units and application are
-    # not documented authoritatively by the public vault API.
-    "ApeX": None,
+    # ApeX user vaults charge the listed creator profit share on redemption.
+    "ApeX": VaultFeeMode.externalised,
     # Liquid Royalty has no management/performance fees, but 20% early withdrawal penalty within 7-day cooldown
     "Liquid Royalty": VaultFeeMode.feeless,
     # Inverse Finance sDOLA - no explicit fees, yield via DBR auction mechanism
