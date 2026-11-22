@@ -95,6 +95,8 @@ Tutorials and examples
    multithread-reader
    mev-blocker
 
+For a comparison of RPC providers, block explorers, indexers and other Web3 infrastructure services, see `Chain.Love <https://chain.love/>`__.
+
 `For more examples, browse tests folder on Github <https://github.com/tradingstrategy-ai/web3-ethereum-defi/tree/master/tests>`__.
 You can also search function names in `the repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi/>`__
 using Github search.
