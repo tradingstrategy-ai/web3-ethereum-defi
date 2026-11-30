@@ -144,10 +144,10 @@ HYPERCORE_MULTICALL_CHUNK_SIZE = 40
 #: configuration runs. The generic ``multicall_chunk_size`` of 40 cannot apply.
 HYPEREVM_ERC_4626_MULTICALL_CHUNK_SIZE = 2
 
-#: Dense Ethereum and Base allow-lists can exceed the transaction limit once
-#: the gas estimate is doubled. Ten-vault batches passed ERC-4626 setup on
-#: both chain forks during the ECO deployment rehearsal.
-ETHEREUM_BASE_ERC_4626_MULTICALL_CHUNK_SIZE = 10
+#: Dense allow-lists can exceed mainnet transaction limits once the gas
+#: estimate is doubled. The ECO rehearsal measured signed limits above
+#: 60M on Arbitrum and 41M on Monad with the default batch size.
+GAS_LIMITED_ERC_4626_MULTICALL_CHUNK_SIZE = 10
 
 #: Maximum wait for a load-balanced read RPC to observe activation funding.
 LIGHTER_ACTIVATION_BALANCE_TIMEOUT = 120
@@ -2181,8 +2181,8 @@ def setup_guard(
         erc_4626_chunk_size = multicall_chunk_size
         if web3.eth.chain_id in (998, 999):
             erc_4626_chunk_size = min(erc_4626_chunk_size, HYPEREVM_ERC_4626_MULTICALL_CHUNK_SIZE)
-        elif web3.eth.chain_id in (1, 8453):
-            erc_4626_chunk_size = min(erc_4626_chunk_size, ETHEREUM_BASE_ERC_4626_MULTICALL_CHUNK_SIZE)
+        elif web3.eth.chain_id in (1, 143, 8453, 42161):
+            erc_4626_chunk_size = min(erc_4626_chunk_size, GAS_LIMITED_ERC_4626_MULTICALL_CHUNK_SIZE)
         for chunk_id, chunk in enumerate(chunked(erc_4626_vaults, erc_4626_chunk_size), start=1):
             multicalls = []
             logger.info("Processing ERC-4626 vaults chunk #%d, size %d", chunk_id, len(chunk))
