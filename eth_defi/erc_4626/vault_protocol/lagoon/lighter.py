@@ -111,7 +111,10 @@ def preflight_lighter_multichain(
         assert config.cctp_deployment.message_transmitter.lower() == canonical.message_transmitter.lower()
         for address in (USDC_NATIVE_TOKEN[chain_id], config.safe_proxy_factory_address or SAFE_PROXY_FACTORY_ADDRESS, canonical.token_messenger, canonical.message_transmitter):
             assert chain_web3[name].eth.get_code(Web3.to_checksum_address(address)), f"Missing required contract on {name}: {address}"
-        assert all(CHAIN_ID_TO_CCTP_DOMAIN[other_id] in config.cctp_deployment.allowed_destination_domains for other_name, other_id in ids.items() if other_name != name)
+        # Satellite funds return through the hub. Direct satellite routes are optional.
+        required_destinations = ids.keys() - {name} if name == activation.hub_chain else {activation.hub_chain}
+        missing_destinations = sorted(destination for destination in required_destinations if CHAIN_ID_TO_CCTP_DOMAIN[ids[destination]] not in config.cctp_deployment.allowed_destination_domains)
+        assert not missing_destinations, f"Missing CCTP routes from {name} to {', '.join(missing_destinations)}"
         assert config.safe_owners and 1 <= config.safe_threshold <= len({a.lower() for a in config.safe_owners} | {deployer.address.lower()})
         assert chain_web3[name].eth.get_balance(deployer.address) > 0, f"Fund deployer native gas on {name}"
     hub_config = chain_configs[activation.hub_chain]

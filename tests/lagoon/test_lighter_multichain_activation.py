@@ -3,6 +3,7 @@
 # ruff: noqa: PLR2004
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +52,34 @@ def test_preflight_rejects_hub_shortfall_before_any_workers(monkeypatch: pytest.
         dep.deploy_multichain_lagoon_vault(chain_web3=topology.connections, deployer=topology.owner, chain_configs=topology.configs, lighter_activation=topology.activation)
     worker.assert_not_called()
     assert not topology.activation.report_path.exists()
+
+
+@pytest.mark.parametrize("missing_source", [None, "hyperliquid", "base"])
+def test_preflight_hub_and_spoke_routes(monkeypatch: pytest.MonkeyPatch, topology: SimpleNamespace, usdc: SimpleNamespace, missing_source: str | None) -> None:
+    """Accept a third chain with hub-only routes and reject missing directions before deployment."""
+    topology.connections["base"] = SimpleNamespace(eth=SimpleNamespace(**(vars(topology.connections["ethereum"].eth) | {"chain_id": 8453})))
+    topology.configs["base"] = replace(
+        topology.configs["ethereum"],
+        parameters=replace(topology.configs["ethereum"].parameters, underlying=USDC_NATIVE_TOKEN[8453]),
+        assets=[USDC_NATIVE_TOKEN[8453]],
+        cctp_deployment=CCTPDeployment.create_for_chain(8453, [] if missing_source == "base" else [999]),
+        lighter_deployment=None,
+    )
+    hub = topology.configs["hyperliquid"]
+    hub.cctp_deployment = CCTPDeployment.create_for_chain(999, [1] if missing_source == "hyperliquid" else [1, 8453])
+    quote = Mock(spec=CCTPFeeQuote)
+    monkeypatch.setattr(mc, "fetch_erc20_details", lambda *_: usdc)
+    monkeypatch.setattr(mc, "fetch_cctp_fee_quote", lambda *_: quote)
+
+    if missing_source is None:
+        assert mc.preflight_lighter_multichain(topology.connections, topology.configs, topology.owner, topology.activation) == (usdc, quote)
+    else:
+        worker = Mock()
+        monkeypatch.setattr(dep, "deploy_automated_lagoon_vault", worker)
+        with pytest.raises(AssertionError, match=f"Missing CCTP routes from {missing_source}"):
+            dep.deploy_multichain_lagoon_vault(chain_web3=topology.connections, deployer=topology.owner, chain_configs=topology.configs, lighter_activation=topology.activation)
+        worker.assert_not_called()
+        assert not topology.activation.report_path.exists()
 
 
 def test_preflight_preserves_settlement_cap(monkeypatch: pytest.MonkeyPatch, topology: SimpleNamespace, usdc: SimpleNamespace) -> None:
