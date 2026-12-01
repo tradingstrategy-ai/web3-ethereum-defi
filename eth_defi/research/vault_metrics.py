@@ -531,9 +531,10 @@ class VaultMetricsRecord(TypedDict, total=False):
 
     #: Minimum deposit in decimal denomination-token units.
     #:
+    #: Also available as ``deposit_manager.min_deposit`` when the manager is published.
+    #:
     #: ``0`` means the scanner verified that this vault has no minimum.
-    #: ``None`` means the value is unavailable; it must not be interpreted as
-    #: a zero minimum.
+    #: ``None`` means the value is unavailable.
     minimum_deposit: float | None
 
     #: Minimum redemption in decimal vault-share units.
@@ -543,10 +544,13 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: a zero minimum.
     minimum_redemption: float | None
 
-    #: Static support for this library's deposit/redemption manager, or ``None``.
+    #: Deposit/redemption manager support and deposit metadata, or ``None``.
     #:
-    #: This does not mean the vault is currently open or that an account has
-    #: permission, funds, acceptable slippage, spare cap, or liquidity.
+    #: ``min_deposit`` comes from the scanner's ``_minimum_deposit`` observation.
+    #: It is a JSON number in denomination-token units, zero for a confirmed
+    #: absence of a minimum, or ``null`` when unknown.
+    #:
+    #: Current availability and account eligibility require separate checks.
     deposit_manager: dict | None
 
     #: Vault-wide account-admission policy.
@@ -3458,6 +3462,11 @@ def _calculate_vault_record_from_arrays(
     protocol_slug = vault_metadata["protocol_slug"]
     risk_numeric = risk.value if isinstance(risk, VaultTechnicalRisk) else None
 
+    # Scanner observations use denomination-token units for deposits and
+    # vault-share units for redemptions. Legacy rows may lack either field.
+    minimum_deposit = vault_metadata.get("_minimum_deposit")
+    minimum_redemption = vault_metadata.get("_minimum_redemption")
+
     stored_deposit_manager = vault_metadata.get("_deposit_manager")
     deposit_permission = vault_metadata.get("_deposit_permission", VaultDepositPermission.unknown.value)
     try:
@@ -3479,6 +3488,7 @@ def _calculate_vault_record_from_arrays(
         # other report rows during this export.
         deposit_manager = dict(stored_deposit_manager)
         deposit_manager["deposit_permission"] = deposit_permission
+        deposit_manager["min_deposit"] = minimum_deposit
 
     # Compact per-vault Core3 risk summary for the vault's protocol.
     # Core3 data is per-protocol, so all vaults of the same protocol share
@@ -3540,12 +3550,6 @@ def _calculate_vault_record_from_arrays(
         # an epoch. Report the unlock distance and preserve any independent
         # settlement estimate used by historical consumers.
         lockup = min_withdrawal_period = max_withdrawal_period = withdrawal_delay_type = None
-
-    # These values are captured by the vault scanner through VaultBase's
-    # source-proven decimal accessors. Keep an absent legacy field as None:
-    # unknown minimums must never be presented as a zero limit.
-    minimum_deposit = vault_metadata.get("_minimum_deposit")
-    minimum_redemption = vault_metadata.get("_minimum_redemption")
 
     # Deposit/redemption status from vault scan.
     # Note: deposit_closed_reason uses empty string "" instead of None
@@ -4138,9 +4142,8 @@ def _calculate_vault_record_from_arrays(
             "redemption_request_observation": redemption_request_observation,
             "deposit_next_open": deposit_next_open,
             "redemption_next_open": redemption_next_open,
-            # Static adapter support, distinct from the live closed-reason
-            # fields immediately above.  Old metadata pickles safely export
-            # null until they have been rescanned.
+            # Adapter support and deposit metadata. Old metadata pickles
+            # without a capability mapping export null.
             "deposit_manager": deposit_manager,
             # Vault-wide KYC policy, independently of whether eth-defi
             # implements a public transaction manager.

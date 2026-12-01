@@ -1763,6 +1763,21 @@ class VaultDepositManager(ABC):
         """
         return iter(())
 
+    def get_min_deposit(self) -> Decimal | None:
+        """Return the minimum deposit amount this vault accepts in its denomination token.
+
+        Callers can use this vault-wide floor to size deposits. The base
+        method returns ``None`` without an RPC call. Protocol managers can
+        delegate to :meth:`eth_defi.vault.base.VaultBase.fetch_minimum_deposit`
+        for the latest configured amount. Errors from onchain reads may
+        propagate to the caller.
+
+        :return:
+            Minimum in human-readable token units, or ``None`` if unknown.
+            Zero indicates a confirmed absence of a minimum.
+        """
+        return None
+
     def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
         """How much we can deposit"""
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement can_create_redemption_request()")

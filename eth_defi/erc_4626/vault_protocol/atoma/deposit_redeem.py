@@ -192,6 +192,9 @@ class AtomaDepositManager(ERC4626DepositManager):
 
     vault: "AtomaVault"
 
+    def get_min_deposit(self) -> Decimal:
+        return self.vault.fetch_minimum_deposit()
+
     def _unavailable(self, reason: str, owner: HexAddress | None = None, phase: str = "preflight") -> VaultFlowUnavailable:
         """Build a contextual error without treating RPC failures as availability.
 
