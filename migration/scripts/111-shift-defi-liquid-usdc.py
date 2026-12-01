@@ -5,7 +5,7 @@ Purpose: Add a separate Shift DeFi scanner identity and backfill its onchain set
 Scope: Ethereum Liquid USDC and any prerelease Institutional Private catalogue row.
 Branch: add-shiftdefi-protocol-scanner
 PR title: feat: add onchain settlement pricing for Shift DeFi Liquid USDC
-PR: Pending.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1836
 Preserves: Existing raw price observations, unrelated metadata, reader state and timestamp caches.
 Expected: One successful catalogue row and the priced deposit settlements through the indexed head.
 
