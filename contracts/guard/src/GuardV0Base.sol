@@ -799,9 +799,10 @@ abstract contract GuardV0Base is IGuard, Multicall {
         ) {
             require(LighterLib.isDeployed(), "LighterLib not linked");
             LighterLib.validateCall(selector, target, callData, anyAsset);
+
+            // --- External vaults (ERC-4626, ERC-7540 and supported extensions) ---
         } else {
-            // The vault validator rejects selectors outside its supported protocols.
-            require(address(ERC4626Lib).code.length != 0, "Unknown function selector");
+            require(ERC4626Lib.isDeployed(), "ERC4626Lib not linked");
             ERC4626Lib.validateCall(selector, callData);
         }
     }

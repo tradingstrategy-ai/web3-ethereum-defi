@@ -40,8 +40,8 @@ for their whitelist state.
 └─────────────────────┘
 ```
 
-The guard checks for code at its linked [ERC4626Lib](./src/lib/ERC4626Lib.sol)
-address before asking the library to validate a vault call. The library checks the
+The guard calls `ERC4626Lib.isDeployed()` before forwarding vault calldata to
+[ERC4626Lib](./src/lib/ERC4626Lib.sol). The library checks the
 arguments against the guard’s permissions and rejects unknown selectors.
 
 ### Compiler pipeline

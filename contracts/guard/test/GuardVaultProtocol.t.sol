@@ -193,6 +193,10 @@ contract GuardVaultProtocolTest is Test {
         _assertMissingValidator(address(GmxLib), SEL_GMX_MULTICALL);
         _assertMissingValidator(address(HypercoreVaultLib), SEL_SEND_RAW_ACTION);
         _assertMissingValidator(address(LighterLib), SEL_LIGHTER_DEPOSIT);
+        vm.mockCall(address(ERC4626Lib), abi.encodeWithSelector(ERC4626Lib.isDeployed.selector), abi.encode(false));
+        vm.expectRevert(bytes("ERC4626Lib not linked"));
+        guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(unknown));
+        vm.clearMockedCalls();
         _assertMissingValidator(address(ERC4626Lib), SEL_DEPOSIT);
         assertFalse(guard.supportsGenericVaultGroup());
         assertFalse(guard.supportsMorphoV2Recovery());

@@ -130,22 +130,22 @@ confirms an explicit recovery grant survives group removal and can be revoked
 separately.
 
 A paired local Anvil run used the exact module artefact from `1b077c1be`
-and the linked build with the public getter for individual grants, the same mock Safe and a shared denomination token.
+and the linked build with the public getter and direct ERC4626Lib deployment check, the same mock Safe and a shared denomination token.
 The first registration starts with no token permissions. The ten-vault
 batch follows it on the same module. The module and library deployed with
 the EIP-170 limit enabled.
 
 | Receipt gas | Legacy | Grouped and linked |
 | --- | ---: | ---: |
-| Deploy module | 5,463,504 | 5,170,723 |
-| Deploy validator library | 0 | 792,959 |
+| Deploy module | 5,463,504 | 5,178,678 |
+| Deploy validator library | 0 | 799,664 |
 | Enable module and grant manager and receiver permissions | 144,782 | 144,914 |
 | Register first vault | 885,529 | 211,226 |
 | Register ten more vaults in one batch | 7,582,156 | 1,033,812 |
 | Approve | 73,875 | 76,344 |
-| Deposit | 179,779 | 186,680 |
-| Redeem | 92,869 | 102,621 |
-| Approve, deposit and redeem in one multicall | 148,907 | 159,057 |
+| Deposit | 179,779 | 187,099 |
+| Redeem | 92,869 | 103,040 |
+| Approve, deposit and redeem in one multicall | 148,907 | 159,728 |
 
 These mock receipts measure the guard change on identical inputs. Use the
 six-chain rehearsal to price ECO's full deployment.
