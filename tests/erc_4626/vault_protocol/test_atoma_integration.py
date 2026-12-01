@@ -35,6 +35,19 @@ def test_atoma_legacy_readers(anvil_fork_pool: AnvilForkPool, address: HexAddres
         vault.get_deposit_manager().create_deposit_request(w.eth.accounts[1], amount=Decimal(100))
 
 
+@pytest.mark.xdist_group("fork:arbitrum:midnight")
+@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
+def test_atoma_manager_min_deposit(anvil_fork_pool: AnvilForkPool, address: HexAddress) -> None:
+    """Read the minimum in USDC through the public deposit manager."""
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ARBITRUM_MIDNIGHT_BLOCK)
+    vault = AtomaVault(web3, VaultSpec(42161, address))
+
+    minimum = vault.get_deposit_manager().get_min_deposit()
+
+    assert isinstance(minimum, Decimal)
+    assert minimum == Decimal("100")
+
+
 @pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
 @pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION)])
 def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) -> None:

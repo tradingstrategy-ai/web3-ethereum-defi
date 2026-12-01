@@ -33,6 +33,28 @@ inputs match. See the `scanner settings and recovery procedure
 <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/scripts/erc-4626/README-vault-scripts.md#incremental-vault-price-publication>`__
 for the rollout modes and checkpoint behaviour.
 
+Minimum deposits
+~~~~~~~~~~~~~~~~
+
+:meth:`~eth_defi.vault.base.VaultBase.fetch_minimum_deposit` is the
+block-aware source for scanner metadata. Adapters should override it when
+they can establish a vault-wide minimum from protocol configuration.
+Read the supplied block and convert the raw amount using the denomination
+token's decimals. Return a ``Decimal`` in token units, ``None`` if unknown,
+or zero when the protocol confirms there is no minimum.
+
+Vault JSON exposes the scanned amount as ``minimum_deposit`` and, when a
+manager is published, as ``deposit_manager.min_deposit``. Both fields use
+numbers in denomination-token units. A nested ``null`` means the amount
+is unknown. A ``null`` manager means the row has no published manager
+capability. The minimum applies across accounts. Account admission and
+available deposit capacity are separate checks.
+
+:meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
+lets callers read the current minimum from a manager. See
+:ref:`atoma-minimum-deposit` for an implementation that shares the
+block-aware vault accessor.
+
 .. autosummary::
    :toctree: _autosummary_vault
    :recursive:

@@ -1672,10 +1672,19 @@ class VaultBase(ABC):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch a source-proven minimum deposit in decimal token units.
 
-        A ``None`` result means this adapter does not expose a known minimum;
-        it does not prove the protocol accepts arbitrarily small deposits.
-        A zero result means the adapter positively established that the vault
-        has no minimum deposit.
+        Override this method when the protocol exposes a vault-wide deposit
+        minimum. Read the protocol configuration at ``block_identifier``
+        and use the denomination token's decimals to convert raw amounts.
+        Return ``None`` when the minimum is unknown and ``Decimal(0)`` only
+        when the protocol confirms that the vault has no minimum.
+
+        The scanner stores the result as ``_minimum_deposit``. The JSON export
+        uses that observation for ``minimum_deposit`` and
+        ``deposit_manager.min_deposit``. See
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.vault.AtomaVault.fetch_minimum_deposit`
+        for an example and
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem.AtomaDepositManager.get_min_deposit`
+        for the corresponding latest-state manager read.
 
         :param block_identifier:
             Block at which to read the protocol configuration.

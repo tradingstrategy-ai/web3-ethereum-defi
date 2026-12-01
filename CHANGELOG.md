@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
+
 - feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).
 
 - feat: Add grouped ERC-4626 registration on Lagoon guards and link vault calldata validation through ERC4626Lib (2026-12-01).
