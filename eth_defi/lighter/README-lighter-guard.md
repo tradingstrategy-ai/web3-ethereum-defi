@@ -53,7 +53,7 @@ Asset Manager ──▶ TradingStrategyModuleV0 (GuardV0) ──▶ Gnosis Safe 
                   LighterLib.validateCall()  (external lib, DELEGATECALL)
                           │
                           ▼
-                  ZkLighter L1 contract (deposit / withdraw / withdrawPendingBalance)
+                  ZkLighter (deposit and claim), L1CoreMessaging (withdrawal requests)
 ```
 
 - **`GuardV0Base.sol`** holds the generic call-site / token / receiver allow
@@ -63,7 +63,7 @@ Asset Manager ──▶ TradingStrategyModuleV0 (GuardV0) ──▶ Gnosis Safe 
   `HypercoreVaultLib`): diamond storage at `keccak256("eth_defi.lighter.v1")`,
   invoked via `DELEGATECALL` so its bytecode does not count against the guard's
   EIP-170 24 KB limit. It keeps protocol-specific allow-sets — allowed
-  `ZkLighter` contract(s) and allowed asset indices (USDC) — in its own storage
+  Lighter contracts and allowed asset indices (USDC) — in its own storage
   (analogous to `GmxLib`'s `allowedRouters` / `allowedMarkets`), and uses
   `IGuardChecks(address(this)).isAllowedReceiver(...)` callbacks for receiver
   checks, exactly like `GmxLib`.
@@ -71,12 +71,13 @@ Asset Manager ──▶ TradingStrategyModuleV0 (GuardV0) ──▶ Gnosis Safe 
   and withdrawals — enforced by the guard's `isAllowedReceiver` (set via
   `allowReceiver(safe)`).
 
-## Lighter L1 contract (Ethereum mainnet)
+## Lighter L1 contracts on Ethereum mainnet
 
 | Item | Value |
 |------|-------|
-| Proxy (`Proxy`) | `0x3b4d794a66304f130a4db8f2551b0070dfcf5ca7` |
+| Custody proxy (`ZkLighter`) | `0x3b4d794a66304f130a4db8f2551b0070dfcf5ca7` |
 | Implementation (`ZkLighter`) | `0xe16c893252616dd49913969f145e733b96a3e5a7` (`getTarget()` on 2026-10-26; earlier `0x831ef69bab8af8b1037a4961b8d0674b124e7008`) |
+| Priority request proxy (`L1CoreMessaging`) | `0x183ef7195d443a3dA7EC1d7003BaCa1ff490757D` |
 | Chain | Ethereum mainnet (chain id 1) |
 | Deposit asset | USDC (keyed by `uint16` asset index, see `USDC_ASSET_INDEX()`) |
 
@@ -86,18 +87,18 @@ contract: `USDC_ASSET_INDEX()`, `tokenToAssetIndex(address)`,
 
 ## Whitelisted activities
 
-`whitelistLighter(zkLighter, usdc, assetIndex, notes)` registers the call sites
-below, plus `allowApprovalDestination(zkLighter)` (for the USDC `approve`) and
-the USDC token, and seeds the library's allowed-contract and allowed-asset-index
-(USDC) sets. The operator must additionally call `allowReceiver(safe)` so the
-Safe is a valid recipient (same requirement as `whitelistGMX`).
+`setup_lighter_whitelisting()` configures both Lighter contracts through a
+single guard multicall on current Ethereum. It registers both contracts in
+the library, then removes the call sites and approval destination that are
+unused after the upgrade. Before block 26,370,475 all three custody calls
+used ZkLighter. The Safe must also be an allowed receiver.
 
 | Selector | Function | Guard validation |
 |----------|----------|------------------|
 | `0x095ea7b3` | `approve(ZkLighter, amount)` on USDC | Approval destination whitelisted |
-| `0x8a857083` | `deposit(address _to, uint16 _assetIndex, uint8, uint256)` | `isAllowedReceiver(_to)` (Safe) **and** `_assetIndex` ∈ allowed assets (USDC) |
-| `0xd20191bd` | `withdraw(uint48 _accountIndex, uint16 _assetIndex, uint8, uint64)` | `_assetIndex` ∈ allowed assets; moves balance to *pending* (no external recipient) |
-| `0x2f25807e` | `withdrawPendingBalance(address _owner, uint16 _assetIndex, uint128)` | `isAllowedReceiver(_owner)` (Safe) **and** `_assetIndex` ∈ allowed assets |
+| `0x8a857083` | ZkLighter `deposit(address _to, uint16 _assetIndex, uint8, uint256)` | `isAllowedReceiver(_to)` (Safe) **and** `_assetIndex` ∈ allowed assets (USDC) |
+| `0xd20191bd` | L1CoreMessaging `withdraw(uint48 _accountIndex, uint16 _assetIndex, uint8, uint64)` | `_assetIndex` ∈ allowed assets; moves balance to *pending* (no external recipient) |
+| `0x2f25807e` | ZkLighter `withdrawPendingBalance(address _owner, uint16 _assetIndex, uint128)` | `isAllowedReceiver(_owner)` (Safe) **and** `_assetIndex` ∈ allowed assets |
 
 `changePubKey(uint48,uint8,bytes)` (`0x17010c68`) is **not** whitelisted — it is
 trading-key rotation and must be executed as an explicit Safe-owner setup
@@ -122,7 +123,7 @@ and their checks:
    egress is `withdrawPendingBalance` (item 2), receiver-checked to the Safe, so
    funds can only ever be claimed out to a whitelisted Safe. →
    `require(allowedAssetIndices[_assetIndex])` only. `_accountIndex` is not bound
-   to the Safe (validateCall has no Safe address). The `ZkLighter` contract
+   to the Safe (validateCall has no Safe address). The `L1CoreMessaging` contract
    binds the withdrawal to `msg.sender`, not the supplied `_accountIndex` —
    `withdraw()` sets `masterAccountIndex = validateAndGetAccountIndexFromAddress(msg.sender)`
    (reverting `AdditionalZkLighter_AccountIsNotRegistered()` for an unregistered
@@ -152,7 +153,7 @@ USDC and credits the Safe's Lighter account.
 ## Withdraw flow (request + claim)
 
 ```
-1. request:  performCall(ZkLighter, withdraw(accountIndex, USDC_ASSET_INDEX, routeType, amount), 0)
+1. request:  performCall(L1CoreMessaging, withdraw(accountIndex, USDC_ASSET_INDEX, routeType, amount), 0)
    ... wait for the zk-proof to settle on L1 ...
 2. claim:    performCall(ZkLighter, withdrawPendingBalance(safe, USDC_ASSET_INDEX, amount), 0)
 ```
@@ -301,7 +302,7 @@ Day-to-day trading uses an off-chain L2 API key. Creating one is two steps:
    that dedicated page instead of the conflicting 2–254 range currently shown
    on Lighter's introductory page.
 2. **Register** its public key on L1 via
-   `ZkLighter.changePubKey(accountIndex, apiKeyIndex, pubKey)` — for a Safe this
+   `L1CoreMessaging.changePubKey(accountIndex, apiKeyIndex, pubKey)` — for a Safe this
    is a **Safe transaction** (Lighter recommends the onchain ChangePubKey for
    multisigs). `changePubKey` binds to `msg.sender`'s registered account
    (`masterAccountIndex = validateAndGetAccountIndexFromAddress(msg.sender)`), so
@@ -374,7 +375,7 @@ The number of sub-accounts depends on the master account's
 | Fund it | L1 `deposit` to the Safe's master, then L2 `Transfer` master to sub-account | Asset manager, then master API key |
 | Drain it to the Safe | L1 `withdraw(subAccountIndex, ...)` through the guard, then `withdrawPendingBalance` | Asset manager only |
 
-The verified `ZkLighter` source forwards `changePubKey` and `withdraw` with
+The verified `L1CoreMessaging` source sends `changePubKey` and `withdraw` requests with
 `masterAccountIndex = validateAndGetAccountIndexFromAddress(msg.sender)` and
 only range-checks the supplied account index. The sequencer accepts the
 request when the index is the caller's master or one of its sub-accounts.
@@ -387,7 +388,7 @@ The L1 `withdraw` path needs no API key, so the vault can drain a
 sub-account whose key is held only by the external trader. It goes through
 the same secure-withdrawal delay as an API-key withdrawal.
 
-Verified on Ethereum mainnet on 2026-10-26 with a full multi-sub-account
+Before the contract split, this flow was verified on Ethereum mainnet on 2026-10-26 with a full multi-sub-account
 run: sub-account creation, sub-account `changePubKey`, a master to
 sub-account transfer, the key-free L1 `withdraw(subAccountIndex)`, a master
 secure withdrawal and a full Lagoon redemption all succeeded. Observations

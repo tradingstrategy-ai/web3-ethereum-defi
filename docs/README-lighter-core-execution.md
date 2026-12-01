@@ -29,6 +29,22 @@ Share amounts are raw integers passed directly to `sign_mint_shares` and `sign_b
 
 Missing required equity or holdings fields raises an error on this execution path. Historical readers retain their existing permissive behaviour. Keep account equity and pool holdings valuations separate until real mint/burn observations establish whether equity includes pool shares.
 
+## Ethereum priority request contract upgrade
+
+From Ethereum block 26,370,475, issue on-chain withdrawal requests and API-key
+registrations to L1CoreMessaging. ZkLighter still accepts deposits and claims
+and serves the pending balance. Check the [upgrade announcement](https://t.me/s/lighter_api_updates)
+and the [contract addresses](../eth_defi/lighter/README-lighter-guard.md#lighter-l1-contracts-on-ethereum-mainnet).
+
+Fresh deployments install the updated guard permissions automatically. For an
+existing guard that still permits withdrawal requests only on ZkLighter, call
+`build_lighter_whitelist_call(web3, module, LighterDeployment.create_ethereum(), notes)`
+and use the returned function's encoded calldata as a single Safe transaction
+to the trading module with zero ETH. The batch preserves the custody contract’s existing permissions and any
+revoked USDC permissions. Rebuild the batch if the owner changes the policy
+between preparing and executing the Safe transaction. Verify that the module allows the withdrawal selector only on
+L1CoreMessaging and retains the previous permissions on deposits, claims and USDC.
+
 ## Secure withdrawal
 
 After confirmed pool redemption, wait for available collateral. `prepare_secure_withdrawal()` validates the available monetary amount and signs the secure USDC request. Submit/reconcile it separately. Fetch authenticated withdrawal history and identify the matching history ID from execution evidence; do not select a withdrawal merely because its amount or timestamp looks similar. `wait_for_claimable_withdrawal()` uses the exact ID, bounded logged polling and a refreshable read-only token callback. Claim the returned actual `amount` through `claim_usdc_to_lagoon_safe_from_lighter()`; fees/precision may make it differ from the request.

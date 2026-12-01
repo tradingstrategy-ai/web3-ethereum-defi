@@ -1,7 +1,7 @@
 """Print a Lighter ``changePubKey`` (API-key registration) transaction for the Safe Transaction Builder.
 
 Registering a Lighter API key for a Safe-controlled (Lagoon vault) account is an
-onchain ``ZkLighter.changePubKey(accountIndex, apiKeyIndex, pubKey)`` call made
+onchain ``L1CoreMessaging.changePubKey(accountIndex, apiKeyIndex, pubKey)`` call made
 **from the Safe** (Lighter recommends the onchain ChangePubKey for multisigs).
 This is a privileged setup action by the Safe owners (governance) — it is *not*
 part of the asset-manager guard whitelist, so it goes directly through the Safe,
@@ -32,7 +32,7 @@ Environment variables
 ``ACCOUNT_INDEX``  The Lighter account index. Required.
 ``API_KEY_INDEX``  API-key slot, 4-254 (0-3 reserved). Default 4.
 ``PUB_KEY``        New API-key public key, 40-byte hex. Required.
-``ZK_LIGHTER``     ZkLighter contract address. Default: Lighter mainnet proxy.
+``ZK_LIGHTER``     Override the priority request target for historical deployments.
 """
 
 import json
@@ -41,7 +41,7 @@ import os
 from web3 import Web3
 
 from eth_defi.abi import get_abi_by_filename
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT
+from eth_defi.lighter.constants import LIGHTER_L1_CORE_MESSAGING
 from eth_defi.lighter.pubkey import encode_change_pubkey, validate_lighter_pubkey
 
 #: Lighter deposits/withdrawals live on Ethereum mainnet.
@@ -60,13 +60,16 @@ def _require(name: str) -> str:
     return value
 
 
-def _change_pubkey_abi() -> dict[str, object]:
+def _change_pubkey_abi(target: str) -> dict[str, object]:
     """Return the ``changePubKey`` ABI fragment (for the Safe Transaction Builder)."""
-    abi = get_abi_by_filename("lighter/ZkLighter.json")["abi"]
+    filename = "lighter/L1CoreMessaging.json" if target == LIGHTER_L1_CORE_MESSAGING else "lighter/ZkLighter.json"
+    abi = get_abi_by_filename(filename)
+    if isinstance(abi, dict):
+        abi = abi["abi"]
     for entry in abi:
         if entry.get("name") == "changePubKey":
             return entry
-    msg = "changePubKey not found in ZkLighter ABI"
+    msg = "changePubKey not found in the Lighter target ABI"
     raise RuntimeError(msg)
 
 
@@ -79,14 +82,14 @@ def main() -> None:
     account_index = int(_require("ACCOUNT_INDEX"))
     api_key_index = int(os.environ.get("API_KEY_INDEX", "4"))
     pubkey = bytes.fromhex(_require("PUB_KEY").removeprefix("0x"))
-    zk_lighter = Web3.to_checksum_address(os.environ.get("ZK_LIGHTER", LIGHTER_L1_CONTRACT))
+    priority_target = Web3.to_checksum_address(os.environ.get("ZK_LIGHTER", LIGHTER_L1_CORE_MESSAGING))
 
     # Fail fast on a malformed pubkey before printing anything.
     validate_lighter_pubkey(pubkey)
 
     # Encode the calldata. No RPC connection is needed — a provider-less Web3 is
     # enough for ABI encoding.
-    target, data = encode_change_pubkey(Web3(), account_index, api_key_index, pubkey, zk_lighter)
+    target, data = encode_change_pubkey(Web3(), account_index, api_key_index, pubkey, priority_target)
     data_hex = "0x" + data.hex()
     pubkey_hex = "0x" + pubkey.hex()
     call = f"{target}.changePubKey({account_index}, {api_key_index}, {pubkey_hex})"
@@ -108,7 +111,7 @@ def main() -> None:
         f"  Data (calldata): {data_hex}",
         "",
         "  changePubKey ABI (for the Transaction Builder ABI mode):",
-        json.dumps(_change_pubkey_abi(), indent=2),
+        json.dumps(_change_pubkey_abi(target), indent=2),
     ]
     print("\n".join(lines))
 

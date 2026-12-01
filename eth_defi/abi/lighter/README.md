@@ -1,5 +1,12 @@
 # Lighter ABI sources
 
+| Filename | Source | Fetched at (UTC) | Reason to fetch |
+| --- | --- | --- | --- |
+| `ZkLighter.json` | [Ethereum custody proxy](https://etherscan.io/address/0x3b4d794a66304f130a4db8f2551b0070dfcf5ca7) and [earlier verified implementation](https://sourcify.dev/server/v2/contract/1/0x831ef69bab8af8b1037a4961b8d0674b124e7008?fields=abi) | Legacy retrieval timestamp unrecorded | Custody and account lookups, deposits and claims, and historical priority calls. |
+| `L1CoreMessaging.json` | [Ethereum proxy](https://etherscan.io/address/0x183ef7195d443a3dA7EC1d7003BaCa1ff490757D) and [verified implementation ABI](https://etherscan.io/address/0x15c3FEA3F0A18BfC308F5c9cE7996E44062aD1Bb#code) | 2026-12-01T15:14:51Z | Encode current `changePubKey` and `withdraw` calls and decode their errors and events. |
+
+## ZkLighter
+
 `ZkLighter.json` is a hand-maintained fragment of the Lighter L1 custody
 contract interface. It holds only the functions used by `eth_defi.lighter`
 and the guard tests: `USDC_ASSET_INDEX`, `addressToAccountIndex`,
