@@ -40,10 +40,10 @@ Fresh deployments install the updated guard permissions automatically. For an
 existing guard that still permits withdrawal requests only on ZkLighter, call
 `build_lighter_whitelist_call(web3, module, LighterDeployment.create_ethereum(), notes)`
 and use the returned function's encoded calldata as a single Safe transaction
-to the trading module with zero ETH. The guard owner must execute the
-transaction. Verify that the module allows the withdrawal selector only on
-L1CoreMessaging and retains the deposit and claim call sites and USDC approval
-destination on ZkLighter.
+to the trading module with zero ETH. The batch preserves the custody contract’s existing permissions and any
+revoked USDC permissions. Rebuild the batch if the owner changes the policy
+between preparing and executing the Safe transaction. Verify that the module allows the withdrawal selector only on
+L1CoreMessaging and retains the previous permissions on deposits, claims and USDC.
 
 ## Secure withdrawal
 

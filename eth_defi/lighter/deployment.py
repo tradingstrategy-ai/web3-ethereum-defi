@@ -169,6 +169,8 @@ def build_lighter_whitelist_call(
     module: Contract,
     deployment: LighterDeployment,
     notes: str,
+    *,
+    fresh_guard: bool = False,
 ) -> tuple[ContractFunction, list[LighterWhitelistEntry]]:
     """Prepare the guard owner's atomic Lighter custody policy update.
 
@@ -182,6 +184,7 @@ def build_lighter_whitelist_call(
     :param web3: Connection to the guard and Lighter contracts.
     :param module: Trading module or standalone guard whose owner executes the call.
     :param deployment: ZkLighter and USDC addresses.
+    :param fresh_guard: Install the full initial policy. For migration, preserve the existing custody and token restrictions.
     :param notes: Reason recorded in the guard events.
     :return: Bound guard call and entries for the deployment report.
     """
@@ -197,16 +200,31 @@ def build_lighter_whitelist_call(
         LighterWhitelistEntry("Lighter", "USDC", usdc),
     ]
     if priority == zk_lighter:
+        if not fresh_guard:
+            raise ValueError("Lighter withdrawal requests already use the custody contract on this chain")
         return whitelist, entries
 
+    if not fresh_guard and not functions.isAllowedCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR).call():
+        raise ValueError("The guard has no legacy Lighter withdrawal permission to migrate")
+
     calls = [
-        whitelist,
         functions.whitelistLighter(priority, usdc, asset_index, notes),
         functions.removeCallSite(priority, LIGHTER_DEPOSIT_SELECTOR, notes),
         functions.removeCallSite(priority, LIGHTER_CLAIM_SELECTOR, notes),
         functions.removeApprovalDestination(priority, notes),
         functions.removeCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR, notes),
     ]
+    if fresh_guard:
+        calls.insert(0, whitelist)
+    else:
+        # whitelistLighter also grants USDC transfer, approval and asset permissions.
+        # Undo any of those grants the owner had previously removed in this same batch.
+        for signature in ("transfer(address,uint256)", "approve(address,uint256)"):
+            selector = Web3.keccak(text=signature)[:4]
+            if not functions.isAllowedCallSite(usdc, selector).call():
+                calls.append(functions.removeCallSite(usdc, selector, notes))
+        if not functions.allowedAssets(usdc).call():
+            calls.append(functions.removeAsset(usdc, notes))
     entries.append(LighterWhitelistEntry("Lighter", "L1CoreMessaging withdrawal requests", priority))
     return functions.multicall(encode_multicalls(calls)), entries
 
@@ -265,7 +283,7 @@ def setup_lighter_whitelisting(
         broadcast = _default_broadcast(web3, owner)
 
     safe_address = Web3.to_checksum_address(safe_address)
-    whitelist, entries = build_lighter_whitelist_call(web3, module, deployment, notes)
+    whitelist, entries = build_lighter_whitelist_call(web3, module, deployment, notes, fresh_guard=True)
     broadcast(whitelist)
 
     # Only add the Safe as a receiver if it is not already whitelisted, to avoid

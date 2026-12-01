@@ -45,6 +45,7 @@ from typing import Callable
 from eth_typing import HexAddress
 from hexbytes import HexBytes
 from web3 import Web3
+from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
@@ -295,6 +296,20 @@ def fetch_lighter_pending_balance(
     return usdc.convert_to_decimals(raw)
 
 
+def prepare_lighter_withdrawal_call(web3: Web3, vault: AutomatedSafe, zk_lighter: HexAddress | str, account_index: int, raw_usdc: int) -> tuple[Contract, ContractFunction]:
+    """Build the Safe's L1 withdrawal request and check the guard before signing.
+
+    The custody contract supplies the USDC asset index on either side of the
+    upgrade. Return the priority contract and its bound call for the signer.
+    """
+    custody = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
+    priority = fetch_lighter_priority_contract(web3, custody.address)
+    if not vault.trading_strategy_module.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call():
+        raise RuntimeError(f"The Lagoon guard must allow Lighter withdrawals on {priority.address} before withdrawing")
+    asset_index = custody.functions.USDC_ASSET_INDEX().call()
+    return priority, priority.functions.withdraw(account_index, asset_index, LIGHTER_ROUTE_PERP, raw_usdc)
+
+
 def request_usdc_withdrawal_from_lighter_account(
     web3: Web3,
     hot_wallet: HotWallet,
@@ -337,21 +352,13 @@ def request_usdc_withdrawal_from_lighter_account(
     """
     if amount < LIGHTER_MIN_MAINNET_USDC:
         raise ValueError(f"Lighter secure withdrawals have a {LIGHTER_MIN_MAINNET_USDC} USDC minimum, got {amount}")
-    zk_lighter = Web3.to_checksum_address(zk_lighter)
-    zk = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
-    asset_index = zk.functions.USDC_ASSET_INDEX().call()
-    # USDC has a Lighter tick size of one raw unit, so base amount equals raw USDC.
-    amount_raw = usdc.convert_to_raw(amount)
-    module = get_deployed_contract(web3, "safe-integration/TradingStrategyModuleV0.json", vault.trading_strategy_module_address)
-    priority = fetch_lighter_priority_contract(web3, zk_lighter)
-    if priority.address != zk_lighter and not module.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call():
-        raise RuntimeError("The Lagoon guard must allow Lighter withdrawals on L1CoreMessaging before withdrawing")
-    withdraw_data = priority.functions.withdraw(account_index, asset_index, LIGHTER_ROUTE_PERP, amount_raw)._encode_transaction_data()
+    priority, withdraw_call = prepare_lighter_withdrawal_call(web3, vault, zk_lighter, account_index, usdc.convert_to_raw(amount))
+    withdraw_data = withdraw_call._encode_transaction_data()
     logger.info("Requesting %s USDC L1 withdrawal from Lighter account %d to Safe %s", amount, account_index, vault.safe_address)
     return broadcast_tx(
         web3,
         hot_wallet,
-        module.functions.performCall(priority.address, withdraw_data, 0),
+        vault.trading_strategy_module.functions.performCall(priority.address, withdraw_data, 0),
         f"Request Lighter withdrawal from account {account_index}",
         gas_limit=LIGHTER_L1_WITHDRAW_GAS_LIMIT,
     )

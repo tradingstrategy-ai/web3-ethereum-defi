@@ -40,6 +40,7 @@ from eth_defi.lighter.deployment import (
     LIGHTER_WITHDRAW_SELECTOR,
     LighterDeployment,
     deploy_lighter_lib,
+    build_lighter_whitelist_call,
     fetch_lighter_priority_contract,
     setup_lighter_whitelisting,
 )
@@ -431,5 +432,32 @@ def test_guard_lighter_routes_post_upgrade_calls():
         asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
         data = _calldata(priority.functions.withdraw(1, asset_index, 0, 1_000_000))
         guard.functions.validateCall(asset_manager, priority.address, data).call()
+
+        # Start a second guard with the old policy, then revoke deposits and USDC permissions.
+        legacy = deploy_lighter_simple_vault(web3, deployer, asset_manager, owner, lighter_lib)
+        old = get_deployed_contract(web3, "guard/GuardV0.json", legacy.functions.guard().call())
+        funcs = old.functions
+        usdc = LIGHTER_USDC_ETHEREUM
+        approve = Web3.keccak(text="approve(address,uint256)")[:4]
+        transfer = Web3.keccak(text="transfer(address,uint256)")[:4]
+        for call in (
+            funcs.whitelistLighter(custody, usdc, asset_index, "legacy"),
+            funcs.removeCallSite(custody, LIGHTER_DEPOSIT_SELECTOR, "wind down"),
+            funcs.removeApprovalDestination(custody, "wind down"),
+            funcs.removeCallSite(usdc, approve, "wind down"),
+            funcs.removeAsset(usdc, "wind down"),
+        ):
+            assert_transaction_success_with_explanation(web3, call.transact({"from": owner}))
+        migration, _ = build_lighter_whitelist_call(web3, old, LighterDeployment.create_ethereum(), "move withdrawals")
+        assert_transaction_success_with_explanation(web3, migration.transact({"from": owner}))
+        assert funcs.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call()
+        assert not funcs.isAllowedCallSite(custody, LIGHTER_WITHDRAW_SELECTOR).call()
+        assert not funcs.isAllowedCallSite(custody, LIGHTER_DEPOSIT_SELECTOR).call()
+        assert not funcs.isAllowedApprovalDestination(custody).call()
+        assert not funcs.isAllowedCallSite(usdc, approve).call()
+        assert not funcs.allowedAssets(usdc).call()
+        assert funcs.isAllowedCallSite(usdc, transfer).call()
+        assert funcs.isAllowedCallSite(custody, LIGHTER_CLAIM_SELECTOR).call()
+
     finally:
         launch.close()
