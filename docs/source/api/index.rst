@@ -84,6 +84,7 @@ See :ref:`tutorials <tutorials>` for guides and examples on how to use the libra
    kinexys/index
    securitize/index
    shift/index
+   shift_defi/index
    wisdomtree/index
    superstate/index
    symbiotic/index

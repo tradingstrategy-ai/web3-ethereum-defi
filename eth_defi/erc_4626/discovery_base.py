@@ -40,6 +40,7 @@ from eth_defi.erc_4626.vault_protocol.k3.constants import K3_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.nara.constants import NARAUSD_PLUS_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_HARDCODED_LEADS
+from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.t3tris.constants import T3TRIS_HARDCODED_LEADS
 from eth_defi.midas.constants import MIDAS_HARDCODED_LEADS
 from eth_defi.tokenised_fund.asseto.constants import ASSETO_HARDCODED_LEADS
@@ -95,6 +96,7 @@ DEFAULT_HARDCODED_VAULT_LEAD_SOURCES: HardcodedVaultLeadSources = (
     ("Sygnum", SYGNUM_HARDCODED_LEADS),
     ("Theo iToken", THEO_ITOKEN_HARDCODED_LEADS),
     ("Shift", SHIFT_HARDCODED_LEADS),
+    ("Shift DeFi", SHIFT_DEFI_HARDCODED_LEADS),
     ("Nara", NARAUSD_PLUS_HARDCODED_LEADS),
     ("Axis", AXIS_HARDCODED_LEADS),
     ("K3", K3_HARDCODED_LEADS),

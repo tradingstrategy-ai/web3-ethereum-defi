@@ -89,6 +89,8 @@ from eth_defi.erc_4626.vault_protocol.flying_tulip.vault import get_flying_tulip
 from eth_defi.erc_4626.vault_protocol.infinit.historical_context import InfinitHistoryCoverageError, fetch_and_store_infinit_history, fetch_infinit_timestamp_tail, get_infinit_historical_context_path, validate_infinit_price_coverage
 from eth_defi.erc_4626.vault_protocol.infinit.vault import InfinitVault
 from eth_defi.erc_4626.vault_protocol.rysk.historical_context import fetch_and_store_rysk_premium_history, get_rysk_historical_context_path
+from eth_defi.erc_4626.vault_protocol.shift_defi.historical import fetch_shift_defi_settlements, read_shift_defi_history_start
+from eth_defi.erc_4626.vault_protocol.shift_defi.vault import ShiftDeFiVault
 from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID, get_multicall_batch_size_from_env
 from eth_defi.event_reader.webshare import refresh_stale_proxy_state
 from eth_defi.feed.database import resolve_feed_database_path
@@ -103,7 +105,7 @@ from eth_defi.hibachi.vault_data_export import merge_into_vault_database as hiba
 from eth_defi.hyperliquid.constants import HYPEREVM_MULTICALL_GREYLIST
 from eth_defi.hyperliquid.daily_metrics import run_daily_scan as hyperliquid_run_daily_scan
 from eth_defi.hyperliquid.session import create_hyperliquid_session
-from eth_defi.hypersync.hypersync_timestamp import HypersyncFlaky
+from eth_defi.hypersync.hypersync_timestamp import HypersyncFlaky, get_hypersync_block_height_with_retries
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.lighter.constants import LIGHTER_DAILY_METRICS_DATABASE, LIGHTER_DEPLOYMENTS, LIGHTER_ETHEREUM, LighterAPIConfig
 from eth_defi.lighter.daily_metrics import run_daily_scan as lighter_run_daily_scan
@@ -1235,7 +1237,6 @@ def scan_prices_for_chain(
 
         # Configure HyperSync (shares throttle with vault lead discovery)
         hypersync_config = configure_hypersync_from_env(web3, concurrency=hypersync_concurrency)
-
         metrics["low_activity_qualified"] = low_activity_qualified
         metrics["low_activity_unverified"] = low_activity_unverified
 
@@ -1432,6 +1433,44 @@ def scan_prices_for_chain(
                 # An empty cycle must neither restart at deployment nor rewrite it.
                 return True, {**metrics, "items_scanned": len(vaults), "rows_written": antarctic_repair_rows, "end_block": current_end_block, "antarctic_observations_inserted": antarctic_prefill.observations_inserted}
 
+        shift_defi = next((vault for vault in vaults if isinstance(vault, ShiftDeFiVault)), None)
+        shift_defi_scoped = start_block is None and end_block is None
+        shift_defi_rows = 0
+        if shift_defi is not None:
+            shift_defi.historical_hypersync_client = hypersync_config.hypersync_client
+            if shift_defi_scoped:
+                # The sparse settlement series owns its resume point. Index
+                # lag must neither slow other Ethereum vaults nor skip events.
+                vaults.remove(shift_defi)
+                source_start = read_shift_defi_history_start(uncleaned_price_path)
+                try:
+                    client = shift_defi.historical_hypersync_client
+                    if client is None:
+                        message = "Shift DeFi settlement history requires Hypersync"
+                        raise RuntimeError(message)
+                    indexed_end = get_hypersync_block_height_with_retries(client) + 1
+                    source_end = min(current_end_block, indexed_end, get_almost_latest_block_number(web3))
+                    shift_defi.historical_settlements = fetch_shift_defi_settlements(client, source_start, source_end) if source_start < source_end else ()
+                    if shift_defi.historical_settlements:
+                        shift_result = scan_historical_prices_to_parquet(
+                            output_fname=uncleaned_price_path,
+                            web3=web3,
+                            web3factory=web3factory,
+                            vaults=[shift_defi],
+                            token_cache=token_cache,
+                            start_block=source_start,
+                            end_block=source_end,
+                            max_workers=max_workers,
+                            frequency=frequency,
+                            hypersync_client=client,
+                            vault_addresses={shift_defi.address.lower()},
+                        )
+                        shift_defi_rows = shift_result["rows_written"]
+                except (HypersyncFlaky, OSError, RequestException, RuntimeError, ValueError, Web3Exception, duckdb.Error) as error:
+                    metrics["shift_defi_deferred"] = True
+                    metrics["warning"] = "Shift DeFi settlement scan deferred"
+                    logger.log(logging.ERROR if isinstance(error, ValueError) else logging.WARNING, "Shift DeFi settlement scan deferred", exc_info=True)
+
         # The application can publish observations behind the EVM reader cursor.
         # Replay this small retained history by address, independently of the
         # mixed-chain continuation point, including on recovery after failure.
@@ -1490,10 +1529,18 @@ def scan_prices_for_chain(
             metrics["warning"] = f"Infinit history deferred for {', '.join(metrics['infinit_deferred'])}; inspect source/context diagnostics"
         elif infinit_overdue:
             metrics["warning"] = "Infinit source prices are overdue; replayed rows retain their original dates"
-        if not vaults:
-            return True, {**metrics, "items_scanned": infinit_scanned, "rows_written": infinit_rows_written + antarctic_repair_rows, "end_block": current_end_block, "overdue_vaults": infinit_overdue}
 
-        metrics["items_scanned"] = len(vaults) + infinit_scanned
+        shift_defi_changes = {shift_defi.address.lower()} if shift_defi is not None and shift_defi_rows else set()
+        scoped_rows_written = antarctic_repair_rows + shift_defi_rows + infinit_rows_written
+        metrics["items_scanned"] = len(vaults) + int(shift_defi is not None and shift_defi_scoped) + infinit_scanned
+        if not vaults:
+            return not metrics.get("shift_defi_deferred"), {
+                **metrics,
+                "rows_written": scoped_rows_written,
+                "changed_price_vaults": frozenset(VaultSpec(chain_id, address).as_string_id() for address in shift_defi_changes),
+                "end_block": current_end_block,
+                "overdue_vaults": infinit_overdue,
+            }
 
         # Dedicated, activity-filtered or context-withheld vault states must
         # not move this batch's continuation point. Merge the updated subset
@@ -1545,12 +1592,13 @@ def scan_prices_for_chain(
         if persist_reader_state:
             publication_journal.unlink(missing_ok=True)
 
+        changed_addresses = result.get("rows_written_by_vault", {}).keys() | result.get("replaced_vault_addresses", set()) | shift_defi_changes
         return not result.get("audit_error"), {
             **metrics,
             "error": result.get("audit_error"),
             "error_category": "internal" if result.get("audit_error") else None,
-            "rows_written": result["rows_written"] + antarctic_repair_rows + infinit_rows_written,
-            "changed_price_vaults": frozenset(VaultSpec(chain_id, address).as_string_id() for address in result.get("rows_written_by_vault", {}).keys() | result.get("replaced_vault_addresses", set())),
+            "rows_written": result["rows_written"] + scoped_rows_written,
+            "changed_price_vaults": frozenset(VaultSpec(chain_id, address).as_string_id() for address in changed_addresses),
             "freshness_rows_written": result["freshness_rows_written"],
             "freshness_eligible_vaults": result["freshness_eligible_vaults"],
             "overdue_vaults": result["overdue_vaults"] | infinit_overdue,
