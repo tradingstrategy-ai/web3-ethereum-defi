@@ -88,10 +88,9 @@ def whitelist_vaults(
 
         logger.info("Whitelisting vault %s at guard %s", vault.address, target)
 
-        # Check our individual whitelist calsl work, because Gnosis Safe MultiSendCallOnly contract
-        # has the worsst developer experience and you cannot get any kind of useful diagnostics information for
-        # failed transactions with it.
-        # If the transaction does not revert, we should get a gas estimation for it.
+        # Estimate the actual call from the Safe address before proposing this batch.
+        # On a v7 module with no ERC4626Lib link, the guard reverts here before
+        # submission. The same preflight also works with older module ABIs.
         tx = {
             "from": safe.address,
         }

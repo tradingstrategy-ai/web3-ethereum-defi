@@ -81,6 +81,12 @@ Key concepts
     Each chain's guard is configured with chain-specific whitelist rules.
     A chain may whitelist ERC-4626 vaults, CowSwap, Hypercore, or CCTP
     depending on what protocols are available on that chain.
+    Providing external vault descriptors in a chain's ``LagoonConfig.erc_4626_vaults``
+    deploys and links one ``ERC4626Lib`` for that guard. With an empty list, legacy deployments
+    keep the library for later registrations. Grouped deployments skip it by default.
+    Set ``link_erc4626_lib=True`` to reserve it or ``False`` to skip it on an empty
+    chain. Adding external vault support to a guard with a zero link requires a
+    replacement guard.
 
 Supported chains
 ----------------

@@ -92,6 +92,34 @@ GUARD_EVENT_ABI_FILES: tuple[str, ...] = (
     "guard/LagoonLib.json",
 )
 
+#: The 24 vault functions granted by grouped registration. Membership events identify this list with policyId 1.
+GENERIC_VAULT_SELECTORS = (
+    "0x6e553f65",  # SEL_DEPOSIT
+    "0xb460af94",  # SEL_WITHDRAW
+    "0xba087652",  # SEL_REDEEM
+    "0x983c676d",  # SEL_REDEEM_SHARES
+    "0x7bde82f2",  # SEL_PLUTUS_REDEEM
+    "0xc3f0d30e",  # SEL_PLUTUS_CANCEL_REDEEM
+    "0x8dbdbe6d",  # SEL_DEPOSIT_UMAMI
+    "0x0169a996",  # SEL_REDEEM_UMAMI
+    "0x2e2d2984",  # SEL_DEPOSIT_7540
+    "0x7d41c86e",  # SEL_REQUEST_REDEEM
+    "0x32f25a3a",  # SEL_REQUEST_WITHDRAW
+    "0x85b77f45",  # SEL_REQUEST_DEPOSIT
+    "0xd01d073a",  # SEL_LAGOON_SYNC_DEPOSIT
+    "0xa8abe905",  # SEL_MAKE_WITHDRAW_REQUEST
+    "0x0d1e6667",  # SEL_OSTIUM_REQUEST_DEPOSIT
+    "0xdaf6b5c0",  # SEL_OSTIUM_CLAIM_DEPOSIT
+    "0x6f0dfc86",  # SEL_OSTIUM_CANCEL_DEPOSIT
+    "0xd46a0a4f",  # SEL_OSTIUM_RECLAIM_DEPOSIT
+    "0x745400c9",  # SEL_OSTIUM_REQUEST_WITHDRAW
+    "0xdd9cc053",  # SEL_OSTIUM_CLAIM_WITHDRAW
+    "0x0665ddc2",  # SEL_OSTIUM_CANCEL_WITHDRAW
+    "0x984cf962",  # SEL_OSTIUM_RECLAIM_WITHDRAW
+    "0x9343d9e1",  # SEL_COOLDOWN_SHARES
+    "0xf2888dbb",  # SEL_UNSTAKE
+)
+
 #: Configuration events we care about.  Events not in this set
 #: (e.g. VeloraSwapExecuted, OrderSigned, OwnershipTransferred) are
 #: operational, not configuration, and are skipped during scanning.
@@ -118,6 +146,7 @@ GUARD_CONFIG_EVENT_NAMES: frozenset[str] = frozenset(
         "LagoonSettlementLimitSet",
         "LagoonSettlementCooldownSet",
         "ERC4626Approved",
+        "GenericVaultMembershipSet",
         "CCTPMessengerApproved",
         "CCTPDestinationApproved",
         "CCTPDestinationRemoved",
@@ -295,7 +324,8 @@ class ChainGuardConfig:
     # Protocol integrations
     #: Lagoon vault addresses allowed for settlement
     lagoon_vaults: tuple[HexAddress, ...]
-    #: ERC-4626 vault addresses allowed for deposit/redeem
+    #: Historical admissions from ERC4626Approved. After group removal the vault
+    #: stays in this inventory. Use call_sites for the effective selector grants.
     erc4626_vaults: tuple[HexAddress, ...]
     #: CCTP TokenMessenger addresses
     cctp_messengers: tuple[HexAddress, ...]
@@ -2195,6 +2225,7 @@ def _build_chain_config(
     hypercore_vaults: set[HexAddress] = set()
     lighter_contracts: set[HexAddress] = set()
     call_sites: set[tuple[HexAddress, str]] = set()
+    generic_members: set[HexAddress] = set()
 
     for event in events:
         name = event.event_name
@@ -2259,6 +2290,13 @@ def _build_chain_config(
                     current_limit,
                     settlement_window=args["settlementWindow"],
                 )
+        elif name == "GenericVaultMembershipSet":
+            if args["policyId"] != 1:
+                raise ValueError(f"Unknown generic vault policy {args['policyId']} on {module_address}")
+            if args["enabled"]:
+                generic_members.add(args["vault"])
+            else:
+                generic_members.discard(args["vault"])
         elif name == "ERC4626Approved":
             erc4626_vaults.add(args["vault"])
         elif name == "CCTPMessengerApproved":
@@ -2294,6 +2332,7 @@ def _build_chain_config(
         elif name == "CallSiteRemoved":
             call_sites.discard((args["target"], args["selector"]))
 
+    call_sites.update((vault, selector) for vault in generic_members for selector in GENERIC_VAULT_SELECTORS)
     return ChainGuardConfig(
         chain_id=chain_id,
         chain_name=get_chain_name(chain_id),

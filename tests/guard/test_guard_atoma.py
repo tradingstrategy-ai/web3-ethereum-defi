@@ -26,7 +26,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626 import deposit_probe
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaFlowAnalysis
@@ -92,7 +92,7 @@ def custodies(atoma_web3: Web3) -> dict[str, Custody]:
     """Deploy expensive custody contracts once, before per-test snapshots."""
     w = atoma_web3
     governance, trader = w.eth.accounts[:2]
-    simple = deploy_contract(w, "guard/SimpleVaultV0.json", governance, trader, libraries=GUARD_LIBRARIES)
+    simple = deploy_contract(w, "guard/SimpleVaultV0.json", governance, trader, libraries=deploy_vault_guard_libraries(w, governance))
     assert_transaction_success_with_explanation(w, simple.functions.initialiseOwnership(governance).transact({"from": governance}))
     guard = get_deployed_contract(w, "guard/GuardV0.json", simple.functions.guard().call())
     for address in sorted(ATOMA_VAULT_ADDRESSES):
@@ -104,7 +104,7 @@ def custodies(atoma_web3: Web3) -> dict[str, Custody]:
     module = deploy_safe_trading_strategy_module(w, deployer.account, safe, lagoon=False)
     make_anvil_custom_rpc_request(w, "anvil_impersonateAccount", [deployer.address])
     try:
-        setup_guard(web3=w, safe=safe, deployer=deployer, owner=deployer.address, asset_managers=[trader], vault=None, module=module, broadcast_func=lambda f: f.transact({"from": deployer.address}), erc_4626_vaults=[AtomaVault(w, VaultSpec(42161, a)) for a in sorted(ATOMA_VAULT_ADDRESSES)], hack_sleep=0)
+        setup_guard(web3=w, safe=safe, deployer=deployer, owner=deployer.address, asset_managers=[trader], vault=None, module=module, broadcast_func=lambda f: f.transact({"from": deployer.address}), group_generic_vaults=True, erc_4626_vaults=[AtomaVault(w, VaultSpec(42161, a)) for a in sorted(ATOMA_VAULT_ADDRESSES)], hack_sleep=0)
     finally:
         make_anvil_custom_rpc_request(w, "anvil_stopImpersonatingAccount", [deployer.address])
     assert len(w.eth.get_code(guard.address)) <= 24_576

@@ -10,7 +10,7 @@ import pytest
 from web3 import Web3
 from web3.contract import Contract
 
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 
 
 def deploy_simple_vault(
@@ -25,7 +25,7 @@ def deploy_simple_vault(
         Override specific library addresses.
         Merged with :data:`GUARD_LIBRARIES` defaults.
     """
-    libs = {**GUARD_LIBRARIES}
+    libs = deploy_vault_guard_libraries(web3, deployer)
     if libraries:
         libs.update(libraries)
     return deploy_contract(

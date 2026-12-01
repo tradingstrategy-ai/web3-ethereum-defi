@@ -603,6 +603,13 @@ class LagoonConfig:
     #: source chain needs a vault contract.
     satellite_chain: bool = False
 
+    #: Admit generic vaults through the fixed v7 selector group.
+    group_generic_vaults: bool = False
+
+    #: With no external vaults on this chain, reserve the validator for future registration.
+    #: None preserves this capability for legacy deployments and skips it in grouped mode.
+    link_erc4626_lib: bool | None = None
+
     def __post_init__(self) -> None:
         """Normalise and validate the public deployment configuration.
 
@@ -801,6 +808,12 @@ class LagoonAutomatedDeployment:
     #: Optional Lighter activation and API-key registration completed during deployment.
     lighter_account_setup: LighterAccountSetup | None = None
 
+    #: Registration mode requested for this guard. Older records omit it.
+    group_generic_vaults: bool | None = None
+
+    #: Whether the deployer linked ERC4626Lib into this module. Older records omit it.
+    erc4626_lib_linked: bool | None = None
+
     @property
     def safe(self) -> Safe:
         return self.vault.safe
@@ -841,6 +854,8 @@ class LagoonAutomatedDeployment:
             "ABI": self.vault_abi,
             "Gas used": float(self.gas_used) if self.gas_used else 0.0,
             "Safe salt nonce": self.safe_salt_nonce,
+            "Group generic vaults": self.group_generic_vaults,
+            "ERC4626Lib linked": self.erc4626_lib_linked,
         }
 
         if self.lighter_account_setup is not None:
@@ -901,6 +916,8 @@ class LagoonAutomatedDeployment:
             "beacon_proxy_factory": self.beacon_proxy_factory,
             "gas_used": str(self.gas_used) if self.gas_used is not None else None,
             "safe_salt_nonce": self.safe_salt_nonce,
+            "group_generic_vaults": self.group_generic_vaults,
+            "erc4626_lib_linked": self.erc4626_lib_linked,
             "whitelisted_items": [asdict(entry) for entry in self.whitelisted_items],
             "lighter_account_setup": None,
         }
@@ -1056,6 +1073,8 @@ class LagoonAutomatedDeployment:
             beacon_proxy_factory=Web3.to_checksum_address(data["beacon_proxy_factory"]) if data.get("beacon_proxy_factory") else None,
             gas_used=Decimal(data["gas_used"]) if data.get("gas_used") else None,
             safe_salt_nonce=data.get("safe_salt_nonce"),
+            group_generic_vaults=data.get("group_generic_vaults"),
+            erc4626_lib_linked=data.get("erc4626_lib_linked"),
             whitelisted_items=tuple(WhitelistEntry(**entry) for entry in data.get("whitelisted_items", [])),
             lighter_account_setup=lighter_account_setup,
         )
@@ -1067,7 +1086,8 @@ class LagoonAutomatedDeployment:
         io = StringIO()
         print("{:<30} {:30}".format("Key", "Label"), file=io)
         for k, v in fields.items():
-            print("{:<30} {:<30}".format(k, v or "-"), file=io)
+            value = str(v) if isinstance(v, bool) else v or "-"
+            print("{:<30} {:<30}".format(k, value), file=io)
 
         return io.getvalue()
 
@@ -1666,6 +1686,7 @@ def deploy_safe_trading_strategy_module(
     lighter_deployment: "LighterDeployment | None" = None,
     lagoon: bool = True,
     redemption_recovery: bool = False,
+    link_erc4626_lib: bool = True,
 ) -> Contract:
     """Deploy TradingStrategyModuleV0 for Safe and Lagoon.
 
@@ -1714,6 +1735,10 @@ def deploy_safe_trading_strategy_module(
         Deploy and link public redemption-recovery validation. Enable only when
         at least one reviewed descriptor supplies a fee cap. Existing modules
         without this library must be redeployed, not granted an unchecked call.
+    :param link_erc4626_lib:
+        Link the external vault validator. Defaults to true for callers that register
+        vaults after deploying the module. A zero link requires a replacement module
+        before owners can register external vaults.
     :return:
         TradingStrategyModuleV0 instance
     """
@@ -1771,6 +1796,8 @@ def deploy_safe_trading_strategy_module(
             module_gas = None
 
         # TradingStrategyModuleV0 uses external Forge libraries via DELEGATECALL:
+        # - ERC4626Lib: external vault operations
+        # - MorphoLib: redemption recovery
         # - UniswapLib: Uniswap V2/V3 swap validation
         # - CowSwapLib: CowSwap order creation/signing
         # - GmxLib: GMX perpetuals validation
@@ -1779,6 +1806,8 @@ def deploy_safe_trading_strategy_module(
         chain_id = web3.eth.chain_id
 
         library_addresses = {}
+
+        library_addresses["ERC4626Lib"] = deploy_contract(web3, "guard/ERC4626Lib.json", deployer, gas=guard_gas).address if link_erc4626_lib else ZERO_ADDRESS
 
         # Link recovery only when a reviewed descriptor explicitly enables it.
         # Existing deployments need a new module before adding this permission.
@@ -1945,6 +1974,7 @@ def setup_guard(
     uniswap_v3: UniswapV3Deployment | None = None,
     aave_v3: AaveV3Deployment | None = None,
     erc_4626_vaults: list[ERC4626Vault] | None = None,
+    group_generic_vaults: bool = False,
     cowswap: bool = False,
     velora: bool = False,
     gmx_deployment: GMXDeployment | None = None,
@@ -2009,6 +2039,7 @@ def setup_guard(
     :param uniswap_v2: Whitelist the deployment router for Uniswap V2 calls; token permissions are configured separately.
     :param uniswap_v3: Deployment whose router calls need Guard permissions; None omits this integration.
     :param aave_v3: Lending deployment whose supported asset operations need Guard permissions.
+    :param group_generic_vaults: Enable group membership for generic vaults after resolving specialised policies.
     :param erc_4626_vaults: External vault descriptors to admit. An explicit recovery cap additionally configures the guarded public recovery call.
     :param cowswap: Whitelist CoW Swap calls using the validation library already linked into the module.
     :param velora: Whitelist Velora calls using the validation library already linked into the module.
@@ -2095,6 +2126,17 @@ def setup_guard(
                 resolved = create_vault_instance(web3, descriptor.vault_address, features=features, token_cache=descriptor.token_cache, default_block_identifier=descriptor.default_block_identifier, require_denomination_token=descriptor.require_denomination_token)
                 assert isinstance(resolved, (AtomaVault, T3trisVault, UpshiftVault)), f"Conflicting guard policy features for {descriptor.vault_address}: {features}"
                 erc_4626_vaults[index] = resolved
+        internal_version = module.functions.getInternalVersion().call()
+        if internal_version >= 7:
+            assert module.functions.supportsGenericVaultGroup().call(), "Vault policies require ERC4626Lib on v7 modules"
+        if group_generic_vaults:
+            assert internal_version >= 7, "Grouped vaults require guard version 7"
+            policies = {}
+            for descriptor in erc_4626_vaults:
+                policy = (type(descriptor) if isinstance(descriptor, (AtomaVault, T3trisVault, UpshiftVault)) else ERC4626Vault, descriptor.redemption_recovery_max_fee_bps)
+                address = descriptor.vault_address.lower()
+                if policies.setdefault(address, policy) != policy:
+                    raise ValueError(f"Conflicting vault guard policies for {address}")
         if any(v.redemption_recovery_max_fee_bps is not None for v in erc_4626_vaults):
             assert module.functions.getInternalVersion().call() >= 6, "Public recovery needs GuardV0 internal version 6; deploy a new module"
             assert module.functions.supportsMorphoV2Recovery().call(), "MorphoLib is not linked; deploy a new module with redemption recovery enabled"
@@ -2203,6 +2245,8 @@ def setup_guard(
                     multicalls.append(module.functions.whitelistAtoma(erc_4626_vault.vault_address, note))
                 elif isinstance(erc_4626_vault, T3trisVault):
                     multicalls.append(module.functions.whitelistT3tris(erc_4626_vault.vault_address, note))
+                elif group_generic_vaults:
+                    multicalls.append(module.functions.whitelistERC4626Group(erc_4626_vault.vault_address, note))
                 else:
                     multicalls.append(module.functions.whitelistERC4626(erc_4626_vault.vault_address, note))
                 if erc_4626_vault.redemption_recovery_max_fee_bps is not None:
@@ -2222,6 +2266,9 @@ def setup_guard(
         # Double check we really whitelisted the vault,
         # e.g. not a bad contract version
         for idx, erc_4626_vault in enumerate(erc_4626_vaults, start=1):
+            if group_generic_vaults:
+                expected = not isinstance(erc_4626_vault, (AtomaVault, T3trisVault, UpshiftVault))
+                assert module.functions.isGenericVaultMember(erc_4626_vault.vault_address).call() == expected, f"Unexpected generic vault membership: {erc_4626_vault.vault_address}"
             result = module.functions.isAllowedApprovalDestination(erc_4626_vault.vault_address).call()
             assert result == True, f"Guard {module.address} approval check for ERC-4626 vault failed, attempted to whitelist: {erc_4626_vault.vault_address}, isAllowedApprovalDestination(): {result}"
 
@@ -2884,6 +2931,7 @@ def deploy_automated_lagoon_vault(
     use_forge: bool = False,
     between_contracts_delay_seconds: float = 5.0,
     erc_4626_vaults: list[ERC4626Vault] | None = None,
+    group_generic_vaults: bool = False,
     guard_only: bool = False,
     existing_vault_address: HexAddress | str | None = None,
     existing_safe_address: HexAddress | str | None = None,
@@ -2896,6 +2944,7 @@ def deploy_automated_lagoon_vault(
     max_settlement_amount: Decimal | None = None,
     settlement_window: int = DEFAULT_LAGOON_SETTLEMENT_WINDOW,
     _defer_safe_owners: bool = False,
+    link_erc4626_lib: bool | None = None,
 ) -> LagoonAutomatedDeployment:
     """Deploy a full Lagoon setup with a guard.
 
@@ -3001,6 +3050,11 @@ def deploy_automated_lagoon_vault(
     :param verifier_url: Custom verification API endpoint when the chain needs one.
     :param use_forge: Use Forge deployment with optional explorer source verification.
     :param between_contracts_delay_seconds: Seconds between live-chain deployment stages to allow nonce propagation; skipped on Anvil.
+    :param link_erc4626_lib:
+        Select vault validation on a chain with no initial external vault descriptors.
+        By default, legacy deployments link it for future registrations and grouped
+        deployments skip it. Configured external vaults always require the library.
+    :param group_generic_vaults: Enable group membership for generic vaults after resolving specialised policies.
     :param erc_4626_vaults: External vault descriptors to admit. An explicit recovery cap additionally configures the guarded public recovery call.
     :param guard_only:
         Deploy a new version of the guard smart contract and skip deploying the actual vault.
@@ -3067,6 +3121,8 @@ def deploy_automated_lagoon_vault(
         verifier_url = config.verifier_url
         use_forge = config.use_forge
         between_contracts_delay_seconds = config.between_contracts_delay_seconds
+        link_erc4626_lib = config.link_erc4626_lib
+        group_generic_vaults = config.group_generic_vaults
         erc_4626_vaults = config.erc_4626_vaults
         guard_only = config.guard_only
         existing_vault_address = config.existing_vault_address
@@ -3378,6 +3434,10 @@ def deploy_automated_lagoon_vault(
     # can use Forge because they have no library dependencies.
     # Big blocks are handled inside deploy_safe_trading_strategy_module() —
     # only the module itself (~5.4M gas) needs big blocks, not the libraries.
+    if link_erc4626_lib is None:
+        # Legacy deployments allow owners to add their first external vault later.
+        link_erc4626_lib = not group_generic_vaults
+    erc4626_lib_linked = bool(erc_4626_vaults) or link_erc4626_lib
     module = deploy_safe_trading_strategy_module(
         web3=web3,
         deployer=deployer,
@@ -3394,6 +3454,7 @@ def deploy_automated_lagoon_vault(
         gmx_deployment=gmx_deployment,
         lighter_deployment=lighter_deployment,
         lagoon=not satellite_chain,
+        link_erc4626_lib=erc4626_lib_linked,
         redemption_recovery=any(v.redemption_recovery_max_fee_bps is not None for v in (erc_4626_vaults or [])),
     )
 
@@ -3447,6 +3508,7 @@ def deploy_automated_lagoon_vault(
         hypercore_vaults=hypercore_vaults,
         any_hypercore_vault=any_hypercore_vault,
         erc_4626_vaults=erc_4626_vaults,
+        group_generic_vaults=group_generic_vaults,
         any_asset=any_asset,
         broadcast_func=_broadcast,
         assets=assets,
@@ -3590,6 +3652,8 @@ def deploy_automated_lagoon_vault(
         gas_used=Decimal((start_balance - end_balance) / 10**18),
         safe_salt_nonce=safe_salt_nonce,
         whitelisted_items=tuple(whitelisted_items),
+        group_generic_vaults=group_generic_vaults,
+        erc4626_lib_linked=erc4626_lib_linked,
         lighter_account_setup=lighter_account_setup,
     )
 

@@ -25,7 +25,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -204,7 +204,7 @@ def guarded_simple_vault(web3: Web3, protocol_vault: ERC4626Vault) -> tuple[Cont
     set_balance(web3, asset_manager.address, Web3.to_wei(10, "ether"))
     deployer.sync_nonce(web3)
     asset_manager.sync_nonce(web3)
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager.address, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager.address, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = _broadcast(web3, deployer, simple_vault.functions.initialiseOwnership(deployer.address))
     assert_transaction_success_with_explanation(web3, initialise_hash)
 

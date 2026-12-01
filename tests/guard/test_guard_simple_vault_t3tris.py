@@ -25,7 +25,7 @@ from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.lagoon.deployment import deploy_safe_trading_strategy_module, setup_guard
@@ -140,7 +140,7 @@ def _deploy_simple_custody(web3: Web3) -> Custody:
     :return: Guarded custody.
     """
     governance, manager = web3.eth.accounts[:2]
-    simple = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, manager, libraries=GUARD_LIBRARIES)
+    simple = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, manager, libraries=deploy_vault_guard_libraries(web3, governance))
     assert_transaction_success_with_explanation(web3, simple.functions.initialiseOwnership(governance).transact({"from": governance}))
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple.functions.guard().call())
     assert_transaction_success_with_explanation(web3, guard.functions.whitelistT3tris(FIRST_USDC, "T3tris").transact({"from": governance}))
