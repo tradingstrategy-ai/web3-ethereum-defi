@@ -106,6 +106,63 @@ contract GuardVaultProtocolTest is Test {
         assertEq(abi.decode(transferLog.data, (uint256)), expectedAmount, "Asset transfer amount");
     }
 
+    function testFuzzGroupedVaultMatchesPinnedLegacyPolicy(bytes4 candidate) public {
+        // Signatures from whitelistERC4626 at 1b077c1be, independent of the current guard.
+        bytes4[24] memory legacySelectors = [
+            bytes4(keccak256("deposit(uint256,address)")),
+            bytes4(keccak256("withdraw(uint256,address,address)")),
+            bytes4(keccak256("redeem(uint256,address,address)")),
+            bytes4(keccak256("redeemShares(uint256,address)")),
+            bytes4(keccak256("redeem(uint256,address)")),
+            bytes4(keccak256("cancelRedeemRequest(uint256)")),
+            bytes4(keccak256("deposit(uint256,uint256,address)")),
+            bytes4(keccak256("redeem(uint256,uint256,address,address)")),
+            bytes4(keccak256("deposit(uint256,address,address)")),
+            bytes4(keccak256("requestRedeem(uint256,address,address)")),
+            bytes4(keccak256("requestWithdraw(uint256,address,address)")),
+            bytes4(keccak256("requestDeposit(uint256,address,address)")),
+            bytes4(keccak256("syncDeposit(uint256,address,address)")),
+            bytes4(keccak256("makeWithdrawRequest(uint256,address)")),
+            bytes4(keccak256("requestDeposit(uint256)")),
+            bytes4(keccak256("claimDeposit(uint32)")),
+            bytes4(keccak256("cancelRequestDeposit(uint32,uint256)")),
+            bytes4(keccak256("reclaimDeposit(uint32)")),
+            bytes4(keccak256("requestWithdraw(uint256)")),
+            bytes4(keccak256("claimWithdraw(uint32)")),
+            bytes4(keccak256("cancelRequestWithdraw(uint32,uint256)")),
+            bytes4(keccak256("reclaimWithdraw(uint32)")),
+            bytes4(keccak256("cooldownShares(uint256)")),
+            bytes4(keccak256("unstake(address)"))
+        ];
+        address vault = address(new MockERC4626Vault(asset));
+        uint256 initialCount = guard.callSiteCount();
+        guard.whitelistERC4626Group(vault, "grouped");
+        uint256 groupedCount = guard.callSiteCount() - initialCount;
+        assertEq(groupedCount, 28, "24 vault selectors plus two selectors on each token");
+
+        address legacyVault = address(new MockERC4626Vault(asset));
+        initialCount = guard.callSiteCount();
+        guard.whitelistERC4626(legacyVault, "legacy");
+        assertEq(guard.callSiteCount() - initialCount, groupedCount);
+        assertFalse(guard.isGenericVaultMember(legacyVault));
+
+        // Token registration grants both of these explicitly on the share token.
+        bool expected = candidate == bytes4(keccak256("transfer(address,uint256)"))
+            || candidate == bytes4(keccak256("approve(address,uint256)"));
+        for (uint256 i; i < legacySelectors.length; ++i) {
+            bytes4 selector = legacySelectors[i];
+            for (uint256 j; j < i; ++j) {
+                assertTrue(selector != legacySelectors[j], "Legacy selector repeated");
+            }
+            assertTrue(guard.isAllowedCallSite(vault, selector));
+            assertTrue(guard.allowedCallSites(legacyVault, selector));
+            expected = expected || candidate == selector;
+        }
+        assertEq(guard.allowedCallSites(vault, candidate), expected);
+        assertEq(guard.isAllowedCallSite(legacyVault, candidate), expected);
+        assertFalse(guard.isAllowedCallSite(OUTSIDER, candidate));
+    }
+
     function testGroupedVaultPermissionsAndRevocation() public {
         address vault = address(new MockERC4626Vault(asset));
         guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");
@@ -569,7 +626,7 @@ contract MorphoRecoveryGuardTest is Test {
         RecoveryPolicyVault vault = new RecoveryPolicyVault(address(1));
         RecoveryPolicyAdapter adapter = new RecoveryPolicyAdapter(address(vault));
         vault.setAdapter(address(adapter));
-        guard.whitelistERC4626(address(vault), "ordinary");
+        guard.whitelistERC4626Group(address(vault), "ordinary");
         address custody = address(0xCAFE);
         guard.allowReceiver(custody, "custody");
         bytes memory payload = abi.encodeCall(IMorphoRecoveryVault.forceDeallocate, (address(adapter), bytes(""), 1001e6, custody));
@@ -590,5 +647,14 @@ contract MorphoRecoveryGuardTest is Test {
         guard.validateCall(address(0xA55E7), address(vault), abi.encodeCall(IMorphoRecoveryVault.forceDeallocate, (address(adapter), bytes(""), 1001e6, address(0xBAD))));
         vm.expectRevert(bytes("Recovery exceeds owner position"));
         guard.validateCall(address(0xA55E7), address(vault), abi.encodeCall(IMorphoRecoveryVault.forceDeallocate, (address(adapter), bytes(""), 1002e6, custody)));
+
+        // The owner removes grouped exits and the separately granted recovery in two steps.
+        guard.removeVaultGroup(address(vault));
+        assertFalse(guard.isAllowedCallSite(address(vault), SEL_REDEEM));
+        guard.validateCall(address(0xA55E7), address(vault), payload);
+
+        guard.removeCallSite(address(vault), IMorphoRecoveryVault.forceDeallocate.selector, "remove recovery");
+        vm.expectRevert(bytes("Selector not allowed"));
+        guard.validateCall(address(0xA55E7), address(vault), payload);
     }
 }

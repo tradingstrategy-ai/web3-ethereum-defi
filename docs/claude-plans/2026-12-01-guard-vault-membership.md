@@ -112,6 +112,44 @@ On an empty chain, `link_erc4626_lib=True` reserves the validator for future reg
 
 With Solidity 0.8.26, Cancun and one optimiser run, a matched inline build measured 25,066 runtime bytes. The linked Safe module measured 23,110 bytes, saving 1,956 bytes and leaving 1,466 bytes under EIP-170. ERC4626Lib itself measured 3,421 runtime bytes and cost 792,959 gas to deploy in the local Anvil test. With the normal size limit enabled, ten grouped registrations used 1,033,238 gas and the asset-manager deposit used 54,499 gas. The original guard used 7,581,604 and 47,630 gas respectively on those fixtures.
 
+## Local acceptance results
+
+Solidity 0.8.26 confirmed the four permissions share one mapping value slot at
+byte offsets 0 through 3 in both GuardV0 and TradingStrategyModuleV0. GuardV0
+keeps its call-site, target and counter slots at 0, 1 and 2. The Safe module
+keeps them at 2, 3 and 4 after its avatar and target. Removing the two
+permission mappings moves the packed flags and GuardV0 owner two slots
+earlier. The compiled layout therefore applies to fresh deployments.
+
+The selector test freezes the policy from `1b077c1be` and exercises both
+registration modes. The Base fork test checks the Safe module and scanner
+agree after an owner removes membership while retaining an explicit deposit
+grant. Both module call signatures reject the revoked exit, and a rejected
+exit in a multicall rolls back an earlier approval. The Morpho guard test
+confirms an explicit recovery grant survives group removal and can be revoked
+separately.
+
+A paired local Anvil run used the exact module artefact from `1b077c1be`
+and the linked build, the same mock Safe and a shared denomination token.
+The first registration starts with no token permissions. The ten-vault
+batch follows it on the same module. The module and library deployed with
+the EIP-170 limit enabled.
+
+| Receipt gas | Legacy | Grouped and linked |
+| --- | ---: | ---: |
+| Deploy module | 5,463,504 | 5,155,965 |
+| Deploy validator library | 0 | 792,959 |
+| Enable module and grant manager and receiver permissions | 144,782 | 144,892 |
+| Register first vault | 885,529 | 211,226 |
+| Register ten more vaults in one batch | 7,582,156 | 1,033,790 |
+| Approve | 73,875 | 76,322 |
+| Deposit | 179,779 | 186,636 |
+| Redeem | 92,869 | 102,555 |
+| Approve, deposit and redeem in one multicall | 148,907 | 158,934 |
+
+These mock receipts measure the guard change on identical inputs. Use the
+six-chain rehearsal to price ECO's full deployment.
+
 ## Release and ECO rehearsal
 
 1. Implement the contract, scanner, tests and versioned capability in web3-ethereum-defi. Pass an explicit opt-in through the existing deployment configuration into setup_guard. Fail preflight before any policy broadcasts if a requested group is unsupported. Leave the default path compatible with existing modules, including manual additions and guard replacement proposals.
