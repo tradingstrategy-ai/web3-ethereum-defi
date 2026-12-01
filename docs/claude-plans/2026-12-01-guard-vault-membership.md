@@ -9,7 +9,7 @@ Store the four permissions used together during generic vault registration in on
 ```solidity
 struct TargetPermissions {
     bool knownTarget;        // Used to distinguish an unknown target from a denied selector.
-    bool genericVaultMember; // Owner admitted this address to generic vault policy 1.
+    bool genericVaultMember; // The manager may call the 24 generic vault functions on this address.
     bool allowedAsset;       // Token is explicitly permitted as a trading asset.
     bool approvalDestination; // Address may be the spender in a guarded ERC-20 approval.
 }

@@ -84,26 +84,16 @@ abstract contract GuardV0Base is IGuard, Multicall {
     //                       POST-CALL VALIDATION CONTEXT
     // ========================================================================
 
-    /// Select the hardcoded validator which must run after a successful call.
-    ///
-    /// The enum is deliberately static rather than a governance-configurable
-    /// validator address. Post-call validators execute in the guard/module's
-    /// security boundary, so allowing arbitrary plugin addresses would create
-    /// a delegatecall-like extension point with unnecessary storage-corruption
-    /// and misconfiguration risk. Supporting another protocol means adding an
-    /// audited enum member and dispatch branch in this contract.
+    /// Select which check the module must run after the Safe executes a call.
+    /// Only checks compiled into the guard may run with access to its storage.
     enum PostCallValidationKind {
         None,
         LagoonSettlement
     }
 
-    /// Opaque state carried from pre-call validation to post-call validation.
-    ///
-    /// GuardV0Base owns the generic two-phase lifecycle, while each protocol
-    /// library owns the payload schema. The payload exists only in EVM memory
-    /// during one performCall() execution: it is never accepted from external
-    /// calldata or persisted between transactions. This prevents a caller from
-    /// selecting a validator or substituting another call's captured state.
+    /// Keep the balances captured before Lagoon settlement until the Safe call finishes.
+    /// The module holds these values in memory for one call. The manager cannot supply
+    /// substitute balances or choose which check runs after settlement.
     struct PostCallValidationContext {
         // Hardcoded post-call validator selected by _validateCallInternal().
         PostCallValidationKind kind;
@@ -125,20 +115,23 @@ abstract contract GuardV0Base is IGuard, Multicall {
     // Individual grants survive removal of a target from the generic vault group.
     mapping(address target => mapping(bytes4 selector => bool allowed)) private explicitCallSites;
 
-    /// Generic vault admission sets four permissions for the same address. Packing them
-    /// into one storage slot reduces registration gas. Update individual fields so
-    /// revoking one permission preserves grants made for other uses of the address.
+    /// Store a contract’s vault membership, token permissions and registration history together.
+    /// Revoking one permission preserves the others, including when the vault also serves as its share token.
     struct TargetPermissions {
         // Retained after revocation so the guard can distinguish a known target from an unknown one.
         bool knownTarget;
+        // Grants all 24 generic vault functions on this address.
         bool genericVaultMember;
+        // Allows this token in trades that check the asset list.
         bool allowedAsset;
+        // Allows the manager to approve this address as a token spender.
         bool approvalDestination;
     }
 
     mapping(address target => TargetPermissions) private targets;
 
-    /// The scanner uses policyId to expand membership into the selectors granted by that policy.
+    /// Records when a vault gains or loses a set of functions. In the event log, policyId 1
+    /// identifies the 24 functions in GENERIC_VAULT_SELECTORS and enabled records whether they were granted or revoked.
     event GenericVaultMembershipSet(address indexed vault, uint8 policyId, bool enabled);
 
     /// Removing an individual grant cannot revoke a selector inherited through membership.
@@ -286,16 +279,16 @@ abstract contract GuardV0Base is IGuard, Multicall {
     event CCTPDestinationApproved(uint32 domain, string notes);
     event CCTPDestinationRemoved(uint32 domain, string notes);
 
-    // Implementation needs to provide its own ownership policy hooks
+    /// Allow only the guard owner to change permissions. Each guard implementation defines how it checks ownership.
     modifier onlyGuardOwner() virtual;
 
-    // Implementation needs to provide its own ownership policy hooks
+    /// Return the governance account whose calls bypass asset-manager restrictions.
     function getGovernanceAddress() public view virtual returns (address);
 
     /**
-     * Track version during internal development.
+     * Return the version of the guard’s permission and settlement functions.
      *
-     * We bump up when new whitelistings added.
+     * Deployment tools read this version to select supported registration functions.
      * Version 2 adds Lagoon v0.5 settlement-limit configuration.
      * Version 3 makes the limit an amount-and-cooldown safety policy.
      * Version 4 changes it to a cumulative gross settlement-window budget.
@@ -307,6 +300,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return 7;
     }
 
+    /// Allow the manager to call one function on one contract, subject to its argument checks.
+    /// The first four bytes of the function signature hash identify the function.
     function allowCallSite(address target, bytes4 selector, string calldata notes) public onlyGuardOwner {
         explicitCallSites[target][selector] = true;
         targets[target].knownTarget = true;
@@ -314,6 +309,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit CallSiteApproved(target, selector, notes);
     }
 
+    /// Remove a function permission granted individually for this contract.
+    /// If vault membership also grants the function, remove membership first.
     function removeCallSite(address target, bytes4 selector, string calldata notes) public onlyGuardOwner {
         if (targets[target].genericVaultMember && _isGenericVaultSelector(selector)) {
             revert RemoveGenericVaultMembershipFirst();
@@ -322,80 +319,87 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit CallSiteRemoved(target, selector, notes);
     }
 
+    /// Authorise an account to submit trades through the guard.
     function allowSender(address sender, string calldata notes) public onlyGuardOwner {
         allowedSenders[sender] = true;
         emit SenderApproved(sender, notes);
     }
 
+    /// Revoke an account’s permission to submit trades as an asset manager.
     function removeSender(address sender, string calldata notes) public onlyGuardOwner {
         delete allowedSenders[sender];
         emit SenderRemoved(sender, notes);
     }
 
-    // Whitelist an address as a valid receiver for trading operations.
-    //
-    // IMPORTANT: The Safe/vault address must be whitelisted here for GMX, Aave, Uniswap,
-    // ERC-4626, and other protocols that send funds to a recipient address.
-    // Without this, trading operations will fail validation.
-    //
-    // Example: guard.allowReceiver(safeAddress, "Safe vault address");
-    //
+    /// Allow this address to receive trade proceeds or vault shares. Register the custody Safe here when it receives the payout.
     function allowReceiver(address receiver, string calldata notes) public onlyGuardOwner {
         allowedReceivers[receiver] = true;
         emit ReceiverApproved(receiver, notes);
     }
 
+    /// Revoke the address’s permission to receive trade proceeds or vault shares.
     function removeReceiver(address receiver, string calldata notes) public onlyGuardOwner {
         delete allowedReceivers[receiver];
         emit ReceiverRemoved(receiver, notes);
     }
 
+    /// Allow the manager to send tokens directly to this address using ERC-20 transfer.
     function allowWithdrawDestination(address destination, string calldata notes) public onlyGuardOwner {
         allowedWithdrawDestinations[destination] = true;
         emit WithdrawDestinationApproved(destination, notes);
     }
 
+    /// Revoke permission for direct ERC-20 transfers to this address.
     function removeWithdrawDestination(address destination, string calldata notes) public onlyGuardOwner {
         delete allowedWithdrawDestinations[destination];
         emit WithdrawDestinationRemoved(destination, notes);
     }
 
+    /// Allow the manager to give this spender an ERC-20 allowance.
     function allowApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
         targets[destination].approvalDestination = true;
         emit ApprovalDestinationApproved(destination, notes);
     }
 
+    /// Block new ERC-20 approvals for this spender. Revoke existing allowances on the tokens themselves.
     function removeApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
         delete targets[destination].approvalDestination;
         emit ApprovalDestinationRemoved(destination, notes);
     }
 
+    /// Allow the manager to delegate borrowing power to this address through approveDelegation.
     function allowDelegationApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
         allowedDelegationApprovalDestinations[destination] = true;
         emit DelegationApprovalDestinationApproved(destination, notes);
     }
 
+    /// Block new borrowing delegations to this address.
     function removeDelegationApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
         delete allowedDelegationApprovalDestinations[destination];
         emit DelegationApprovalDestinationRemoved(destination, notes);
     }
 
+    /// Add a token to the list checked when a protocol call spends or receives an asset.
     function allowAsset(address asset, string calldata notes) public onlyGuardOwner {
         targets[asset].allowedAsset = true;
         emit AssetApproved(asset, notes);
     }
 
+    /// Remove the token’s individual approval. The anyAsset setting can still permit it.
     function removeAsset(address asset, string calldata notes) public onlyGuardOwner {
         delete targets[asset].allowedAsset;
         emit AssetRemoved(asset, notes);
     }
 
+    /// Enable asset-manager settlement of this Lagoon vault without an amount cap.
+    /// Calling this on a vault with an existing settlement budget clears that budget.
     function whitelistLagoon(address vault, string calldata notes) public onlyGuardOwner {
         _requireLagoonLibrary();
         LagoonLib.whitelistVault(vault, notes);
         _allowLagoonSettlementCallSites(vault, notes);
     }
 
+    /// Enable Lagoon settlement with a cap on the total gross assets settled within the default 24-hour window.
     function whitelistLagoonWithSettlementLimit(
         address vault,
         address asset,
@@ -437,6 +441,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         _allowLagoonSettlementCallSites(vault, notes);
     }
 
+    /// Allow the Lagoon deposit and redemption settlement functions, including the versions that take a uint256 argument.
     function _allowLagoonSettlementCallSites(address vault, string calldata notes) internal {
         allowCallSite(vault, SEL_SETTLE_DEPOSIT, notes);
         allowCallSite(vault, SEL_SETTLE_REDEEM, notes);
@@ -445,10 +450,12 @@ abstract contract GuardV0Base is IGuard, Multicall {
         allowCallSite(vault, SEL_SETTLE_REDEEM_UINT, notes);
     }
 
+    /// Return true for ERC-20 approve, the one function for which anyAsset skips the token target check.
     function isAnyTokenApproveSelector(bytes4 selector) internal pure returns (bool) {
         return selector == SEL_APPROVE;
     }
 
+    /// Identify the four Lagoon settlement functions that require a balance check after execution.
     function _isLagoonSettlementSelector(bytes4 selector) internal pure returns (bool) {
         return selector == SEL_SETTLE_DEPOSIT || selector == SEL_SETTLE_REDEEM || selector == SEL_SETTLE_DEPOSIT_UINT
             || selector == SEL_SETTLE_REDEEM_UINT;
@@ -462,7 +469,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
             || explicitCallSites[target][selector];
     }
 
-    /// Preserve the legacy getter ABI for clients querying effective call-site grants.
+    /// Return whether the function is allowed on this target, including permissions from vault membership.
     function allowedCallSites(address target, bytes4 selector) external view returns (bool) {
         return isAllowedCallSite(target, selector);
     }
@@ -482,51 +489,56 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return targets[destination].approvalDestination;
     }
 
+    /// Return whether the guard has ever registered this contract. Each function still needs its own permission or vault membership.
     function isAllowedTarget(address target) public view returns (bool) {
         return targets[target].knownTarget;
     }
 
+    /// Return whether this account is authorised to submit guarded trades.
     function isAllowedSender(address sender) public view returns (bool) {
         return allowedSenders[sender];
     }
 
-    // Check if an address is whitelisted to receive funds from trading operations.
-    //
-    // Returns true if the address was previously whitelisted via allowReceiver().
-    // This is the primary mechanism for ensuring funds flow to authorised destinations.
-    //
+    /// Return whether this address may receive trade proceeds or vault shares.
     function isAllowedReceiver(address receiver) public view returns (bool) {
         return allowedReceivers[receiver];
     }
 
+    /// Return whether a direct ERC-20 transfer may send tokens to this address.
     function isAllowedWithdrawDestination(address receiver) public view returns (bool) {
         return allowedWithdrawDestinations[receiver];
     }
 
+    /// Return whether an ERC-20 approval may name this address as the spender.
     function isAllowedApprovalDestination(address receiver) public view returns (bool) {
         return targets[receiver].approvalDestination;
     }
 
+    /// Return whether approveDelegation may grant this address borrowing power.
     function isAllowedDelegationApprovalDestination(address receiver) public view returns (bool) {
         return allowedDelegationApprovalDestinations[receiver];
     }
 
     /**
-     * Are we allowed to trade/own an ERC-20.
+     * Return whether the token is registered or the owner has enabled trading in any asset.
      */
     function isAllowedAsset(address token) public view returns (bool) {
         return anyAsset || targets[token].allowedAsset;
     }
 
+    /// Return whether the owner has enabled asset-manager settlement for this Lagoon vault.
     function allowedLagoonVaults(address vault) public view returns (bool) {
         _requireLagoonLibrary();
         return LagoonLib.isAllowedVault(vault);
     }
 
+    /// Return whether the owner has enabled settlement for this vault, using the same check as allowedLagoonVaults.
     function isAllowedLagoonVault(address vault) public view returns (bool) {
         return allowedLagoonVaults(vault);
     }
 
+    /// Read the vault’s settlement permission, cap, underlying token and pending-deposit silo.
+    /// The cap is measured in the underlying token’s smallest unit.
     function getLagoonSettlementConfig(address vault)
         public
         view
@@ -585,47 +597,54 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return LagoonLib.getSettlementSafetyConfig(vault);
     }
 
+    /// Return whether this CoW Protocol settlement contract is registered with the guard.
     function isAllowedCowSwap(address settlement) public view returns (bool) {
         return CowSwapLib.isAllowedCowSwap(settlement);
     }
 
+    /// Return whether this Velora Augustus contract may execute guarded swaps.
     function isAllowedVeloraSwapper(address swapper) public view returns (bool) {
         return VeloraLib.isAllowedVeloraSwapper(swapper);
     }
 
+    /// Reject a direct ERC-20 transfer unless its destination has withdrawal permission.
     function validate_transfer(bytes calldata callData) internal view {
         (address to,) = abi.decode(callData, (address, uint256));
         require(isAllowedWithdrawDestination(to), "Receiver not whitelisted");
     }
 
+    /// Reject an ERC-20 approval unless the guard owner has authorised the spender.
     function validate_approve(bytes calldata callData) internal view {
         (address to,) = abi.decode(callData, (address, uint256));
         require(isAllowedApprovalDestination(to), "Approve address not allowed");
     }
 
+    /// Reject a credit delegation unless the guard owner has authorised the borrower.
     function validate_approveDelegation(bytes calldata callData) internal view {
         (address to,) = abi.decode(callData, (address, uint256));
         require(isAllowedDelegationApprovalDestination(to), "Delegation address not allowed");
     }
 
-    // Make this callable both internally and externally
+    /// Permit ERC-20 transfers and approvals on this token and allow its use as a trading asset.
+    /// Each transfer destination and approval spender still needs a separate permission.
     function _whitelistToken(address token, string calldata notes) internal {
         allowCallSite(token, SEL_TRANSFER, notes);
         allowCallSite(token, SEL_APPROVE, notes);
         allowAsset(token, notes);
     }
 
-    // Allow ERC-20.approve() to a specific asset and this asset used as the part of path of swaps
+    /// Allow the manager to trade this token and call its ERC-20 transfer and approve functions.
     function whitelistToken(address token, string calldata notes) external onlyGuardOwner {
         _whitelistToken(token, notes);
     }
 
+    /// Allow the manager to use this debt token as an asset and call approveDelegation on it.
     function whitelistTokenForDelegation(address token, string calldata notes) external onlyGuardOwner {
         allowCallSite(token, SEL_APPROVE_DELEGATION, notes);
         allowAsset(token, notes);
     }
 
-    // Whitelist SwapRouter or SwapRouter02
+    /// Allow the supported Uniswap V3 swap functions and permit the router to spend approved tokens.
     function whitelistUniswapV3Router(address router, string calldata notes) external onlyGuardOwner {
         allowCallSite(router, SEL_EXACT_INPUT, notes);
         allowCallSite(router, SEL_EXACT_OUTPUT, notes);
@@ -633,14 +652,15 @@ abstract contract GuardV0Base is IGuard, Multicall {
         allowApprovalDestination(router, notes);
     }
 
+    /// Allow exact-input token swaps on this Uniswap V2 router, including swaps with transfer fees.
     function whitelistUniswapV2Router(address router, string calldata notes) external onlyGuardOwner {
         allowCallSite(router, SEL_SWAP_EXACT_TOKENS, notes);
         allowCallSite(router, SEL_SWAP_EXACT_TOKENS_FEE, notes);
         allowApprovalDestination(router, notes);
     }
 
-    // Development escape hatch; see the anyAsset storage comment above.
-    // Product governance must whitelist every ERC-20 instead of enabling this.
+    /// Switch off individual token checks for development rehearsals when value is true.
+    /// This also allows approve on any token. Production deployments must explicitly register their tokens.
     function setAnyAssetAllowed(bool value, string calldata notes) external onlyGuardOwner {
         anyAsset = value;
         emit AnyAssetSet(value, notes);
@@ -651,31 +671,27 @@ abstract contract GuardV0Base is IGuard, Multicall {
     /// This narrowly bypasses the per-vault allowlist and leaves the generic
     /// ERC-20, approval-target, action-ID and recipient rules unchanged.
     ///
-    /// :param value: Whether all Hypercore native vault addresses are allowed.
-    /// :param notes: Human-readable governance audit note.
+    /// @param value Whether to permit transfers to and from every HyperCore vault.
+    /// @param notes Reason to record in the configuration event.
     function setAnyHypercoreVaultAllowed(bool value, string calldata notes) external onlyGuardOwner {
         anyHypercoreVault = value;
         emit AnyHypercoreVaultSet(value, notes);
     }
 
-    // Satisfy IGuard
+    /// Check whether the sender may call the target with these arguments. Revert if a guard check fails.
     function validateCall(address sender, address target, bytes calldata callDataWithSelector) external view {
         _validateCallInternal(sender, target, callDataWithSelector);
     }
 
-    /// Validate a proposed guarded call and capture optional post-call state.
-    ///
-    /// Most protocol calls return a context whose kind is None. Protocols that
-    /// need to compare state across execution return an opaque payload and a
-    /// hardcoded validator kind. TradingStrategyModuleV0 retains this context
-    /// in memory and passes it to _validateCallAfter() only after the Safe call
-    /// succeeds. The public validateCall() entry point intentionally discards
-    /// the context because it only answers whether a proposed call is valid.
+    /// Check the sender, target function and arguments before the Safe executes a trade.
+    /// For a capped Lagoon settlement, return the balances the module must compare after
+    /// execution. Other trades need no follow-up. The read-only validateCall entry point
+    /// uses the same checks without executing the trade.
     ///
     /// @param sender Account proposing the guarded call.
     /// @param target Contract the Safe will call.
     /// @param callDataWithSelector Complete target calldata.
-    /// @return context Validator kind and protocol-owned pre-call state.
+    /// @return context The follow-up check and the balances it needs.
     function _validateCallInternal(address sender, address target, bytes calldata callDataWithSelector)
         internal
         view
@@ -795,16 +811,9 @@ abstract contract GuardV0Base is IGuard, Multicall {
         }
     }
 
-    /// Run the hardcoded validator selected during pre-call validation.
-    ///
-    /// This function must be called in the same top-level transaction and only
-    /// after the guarded Safe call succeeds. A validator revert propagates back
-    /// through TradingStrategyModuleV0, atomically rolling back the Safe call,
-    /// target state changes, token transfers and emitted logs.
-    ///
-    /// The dispatcher is intentionally explicit. Adding another post-call
-    /// validator requires a reviewed code change rather than accepting an
-    /// arbitrary runtime address from governance or the asset manager.
+    /// Check the result of a successful Safe call in the same transaction.
+    /// If Lagoon moved more assets than allowed, reverting here undoes the settlement
+    /// and its token transfers. Calls that require no balance comparison return immediately.
     ///
     /// @param context Context returned by _validateCallInternal().
     function _validateCallAfter(PostCallValidationContext memory context) internal {
@@ -831,7 +840,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         require(isAllowedReceiver(owner), "Owner not whitelisted");
     }
 
-    /// Whitelist only Atoma's deposit, request and owner-bound claim surface.
+    /// Allow deposits, withdrawal requests and claims on Atoma. The caller can claim only its own position.
     function whitelistAtoma(address vault, string calldata notes) external onlyGuardOwner {
         _requireVaultValidator();
         address asset = IERC4626(vault).asset();
@@ -844,7 +853,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit ERC4626Approved(vault, notes);
     }
 
-    /// Whitelist T3tris' asynchronous request and claim surface.
+    /// Allow T3tris deposit and redemption requests and the calls that claim them after settlement.
     ///
     /// Managers may request and claim to an allowed receiver. Curator settlement,
     /// request decreases and forced claims stay outside this policy. Adding
@@ -863,7 +872,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit ERC4626Approved(vault, notes);
     }
 
-    /// Whitelist Upshift's manager-controlled multi-asset surface.
+    /// Allow the manager to deposit the specified asset into Upshift, redeem shares and claim queued withdrawals.
     ///
     /// ``processAllClaimsByDate`` is intentionally absent: it is an operator
     /// settlement action, not a call a guarded SimpleVault may initiate.
@@ -878,10 +887,9 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     /**
-     * Whitelist an ERC-4626/ERC-7540 vault and its legacy extension surface.
+     * Register the 24 generic vault functions individually for this vault.
      *
-     * This compatibility function predates the specialised Upshift whitelist
-     * above. Its broad selector set is retained for existing deployments.
+     * Use whitelistUpshift for an Upshift vault. Its deposit function takes an asset address.
      */
     function whitelistERC4626(address vault, string calldata notes) external onlyGuardOwner {
         _requireVaultValidator();
@@ -892,8 +900,10 @@ abstract contract GuardV0Base is IGuard, Multicall {
         _registerVaultTokens(vault, notes);
     }
 
-    /// Policy 1 freezes the legacy 24 selectors in registration order. A different set
-    /// needs a new policy ID so event replay can reconstruct historical permissions.
+    /// The 24 vault functions the guard permits when the owner calls whitelistERC4626Group.
+    /// Each four-byte selector identifies one function. whitelistERC4626 registers the same functions individually.
+    /// Membership events record this list as 1. Give any different list a new number so older events
+    /// still tell operators exactly which functions the owner authorised.
     bytes private constant GENERIC_VAULT_SELECTORS =
         hex"6e553f65" // SEL_DEPOSIT
         hex"b460af94" // SEL_WITHDRAW
@@ -920,6 +930,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         hex"9343d9e1" // SEL_COOLDOWN_SHARES
         hex"f2888dbb"; // SEL_UNSTAKE
 
+    /// Read a four-byte function selector at a byte offset in the packed list of generic vault functions.
     function _selectorAt(bytes memory selectors, uint256 offset) private pure returns (bytes4 selector) {
         // Skip the 32-byte length prefix. Each caller advances by four bytes,
         // and bytes4 takes the first selector in the loaded word.
@@ -928,6 +939,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         }
     }
 
+    /// Return whether the function is one of the 24 granted to every registered generic vault.
     function _isGenericVaultSelector(bytes4 selector) private pure returns (bool) {
         bytes memory selectors = GENERIC_VAULT_SELECTORS;
         for (uint256 offset; offset < selectors.length; offset += 4) {
@@ -942,10 +954,12 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return libraryAddress.code.length != 0 && IGuardLib(libraryAddress).isDeployed();
     }
 
+    /// Reject Lagoon settlement or configuration if this guard lacks its Lagoon validator.
     function _requireLagoonLibrary() private view {
         require(_isLibraryDeployed(address(LagoonLib)), "LagoonLib not linked");
     }
 
+    /// Reject swaps if this guard lacks the library that checks Uniswap swap arguments.
     function _requireUniswapLibrary() private view {
         require(_isLibraryDeployed(address(UniswapLib)), "UniswapLib not linked");
     }
@@ -957,16 +971,17 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return _isLibraryDeployed(address(ERC4626Lib));
     }
 
+    /// Reject external vault registration or execution if this guard lacks ERC4626Lib.
     function _requireVaultValidator() private view {
         require(_isLibraryDeployed(address(ERC4626Lib)), "ERC4626Lib not linked");
     }
 
-    /// @return True while the vault inherits policy 1 on this guard.
+    /// @return True while group membership grants the manager the 24 generic vault functions on this address.
     function isGenericVaultMember(address vault) external view returns (bool) {
         return targets[vault].genericVaultMember;
     }
 
-    /// @notice Admit an external vault to all 24 selectors in policy 1. Only the guard owner may register it.
+    /// @notice Allow the manager to call all 24 generic vault functions on this vault. Only the guard owner can grant membership.
     /// @dev Also registers the vault as a spender and the share and underlying tokens as assets.
     /// @param vault Vault whose asset() identifies the underlying token.
     /// @param notes Owner's reason recorded in the approval events.
@@ -979,16 +994,17 @@ abstract contract GuardV0Base is IGuard, Multicall {
         _registerVaultTokens(vault, notes);
     }
 
-    /// @notice Withdraw the vault's policy 1 membership. Only the guard owner may revoke it.
+    /// @notice Revoke the 24 function permissions granted through generic vault membership. Only the guard owner can do this.
     /// @dev Explicit selectors (including share-token calls), asset and spender grants, and
-    /// existing token allowances survive. Removal is idempotent, so check membership
-    /// first when retiring a vault that may have been registered through the legacy helper.
+    /// existing token allowances survive. Removing a non-member also succeeds. Check membership
+    /// first when retiring a vault that may have been registered with whitelistERC4626.
     /// @param vault Address whose inherited selector grants are being withdrawn.
     function removeVaultGroup(address vault) external onlyGuardOwner {
         targets[vault].genericVaultMember = false;
         emit GenericVaultMembershipSet(vault, 1, false);
     }
 
+    /// Allow the vault to spend tokens and register its share token and underlying asset for transfers and approvals.
     function _registerVaultTokens(address vault, string calldata notes) private {
         address asset = IERC4626(vault).asset();
         allowApprovalDestination(vault, notes);
@@ -997,7 +1013,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit ERC4626Approved(vault, notes);
     }
 
-    /// Deployment preflight: a version number alone does not prove library linking.
+    /// Return whether this guard has the Morpho library needed to recover assets from a vault market.
     function supportsMorphoV2Recovery() external view returns (bool) {
         return _isLibraryDeployed(address(MorphoLib));
     }
@@ -1010,27 +1026,29 @@ abstract contract GuardV0Base is IGuard, Multicall {
         allowCallSite(vault, IMorphoRecoveryVault.forceDeallocate.selector, notes);
     }
 
-    // Aave V3 implementation
-    // supply(address asset, uint256 amount, address onBehalfOf, uint16 referralCode)
+    /// Require an allowed asset and an authorised recipient of the Aave deposit position.
     function validate_aaveSupply(bytes calldata callData) internal view {
         (address token,, address onBehalfOf,) = abi.decode(callData, (address, uint256, address, uint256));
         require(isAllowedAsset(token), "Token not allowed");
         _requireAllowedReceiver(onBehalfOf);
     }
 
+    /// Require an allowed asset and an authorised recipient for an Aave withdrawal.
     function validate_aaveWithdraw(bytes calldata callData) internal view {
         (address token,, address to) = abi.decode(callData, (address, uint256, address));
         require(isAllowedAsset(token), "Token not allowed");
         _requireAllowedReceiver(to);
     }
 
+    /// Allow supply and withdraw on this Aave V3 pool and permit the pool to spend approved tokens.
     function whitelistAaveV3(address lendingPool, string calldata notes) external onlyGuardOwner {
         allowCallSite(lendingPool, SEL_AAVE_SUPPLY, notes);
         allowCallSite(lendingPool, SEL_AAVE_WITHDRAW, notes);
         allowApprovalDestination(lendingPool, notes);
     }
 
-    // https://github.com/cowprotocol/contracts/tree/main/deployments
+    /// Register the CoW settlement contract and allow token approvals for it and its relayer.
+    /// See https://github.com/cowprotocol/contracts/tree/main/deployments for deployed addresses.
     function whitelistCowSwap(address settlementContract, address relayerContract, string calldata notes)
         external
         onlyGuardOwner
@@ -1041,11 +1059,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         CowSwapLib.whitelistCowSwap(settlementContract, notes);
     }
 
-    // Whitelist Velora (ParaSwap) Augustus Swapper for atomic swaps.
-    //
-    // TokenTransferProxy must be approved for token spending (not Augustus).
-    // See: https://developers.velora.xyz
-    //
+    /// Register the Velora Augustus swapper and approve its separate token-transfer proxy as a spender.
     function whitelistVelora(address augustusSwapper, address tokenTransferProxy, string calldata notes)
         external
         onlyGuardOwner
@@ -1054,19 +1068,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
         VeloraLib.whitelistVelora(augustusSwapper, notes);
     }
 
-    // Whitelist GMX Exchange Router for perpetuals trading.
-    //
-    // GMX uses multicall() on ExchangeRouter to batch: sendWnt, sendTokens, createOrder.
-    // SyntheticsRouter must be approved for collateral token spending.
-    // OrderVault is where tokens are sent before order execution.
-    // Collateral tokens are whitelisted for approve() and transfer() automatically.
-    //
-    // IMPORTANT: After calling this function, you must also:
-    // 1. Call allowReceiver(safeAddress, "notes") to whitelist the Safe as order receiver
-    // 2. Call whitelistGMXMarket(market, "notes") for each allowed market (or setAnyAssetAllowed)
-    //
-    // See: https://docs.gmx.io
-    //
+    /// Allow this GMX exchange router to batch orders and its synthetics router to spend the listed collateral tokens.
+    /// Register the Safe as an allowed receiver and authorise each market before placing orders.
     function whitelistGMX(
         address exchangeRouter,
         address syntheticsRouter,
@@ -1082,45 +1085,29 @@ abstract contract GuardV0Base is IGuard, Multicall {
         }
     }
 
+    /// Return whether this GMX exchange router is registered for perpetual orders.
     function isAllowedGMXRouter(address router) public view returns (bool) {
         return GmxLib.isAllowedRouter(router);
     }
 
+    /// Allow the manager to place GMX orders for this market.
     function whitelistGMXMarket(address market, string calldata notes) external onlyGuardOwner {
         GmxLib.whitelistMarket(market, notes);
     }
 
+    /// Remove this market’s individual GMX trading permission.
     function removeGMXMarket(address market, string calldata notes) external onlyGuardOwner {
         GmxLib.removeMarket(market, notes);
     }
 
+    /// Return whether the market is registered or permitted by the guard’s anyAsset setting.
     function isAllowedGMXMarket(address market) public view returns (bool) {
         return GmxLib.isAllowedMarket(market, anyAsset);
     }
 
-    // Whitelist the Lighter L1 contract (ZkLighter proxy) for USDC
-    // deposits/withdrawals.
-    //
-    // USDC-only: a single deposit asset index is whitelisted per call. To
-    // support more assets, call this again with another assetIndex (each adds
-    // to LighterLib's allowedAssetIndices set); there is no multi-asset/
-    // multicall batching helper yet (unlike Hypercore).
-    //
-    // Enables: deposit() credits the Safe's Lighter account, withdraw() requests
-    // a withdrawal, withdrawPendingBalance() releases funds back to the Safe.
-    //
-    // `assetIndex` is the USDC asset index on Lighter (ZkLighter.USDC_ASSET_INDEX()).
-    // After calling this you must also:
-    // 1. whitelistToken(usdc, notes)        — for approve()/transfer()
-    // 2. allowReceiver(safeAddress, notes)  — Safe must be receiver for
-    //    deposit._to / withdraw _owner (same requirement as whitelistGMX).
-    //
-    // NOTE: account registration is off-chain (EIP-712/EIP-1271 Safe signature) —
-    // no guard call. changePubKey (trading-key rotation) is intentionally NOT
-    // whitelisted here.
-    //
-    // See: https://docs.lighter.xyz
-    //
+    /// Allow deposits, withdrawals and pending-balance claims on the Lighter contract for this asset index.
+    /// Register USDC for transfers and approvals, and allow the Lighter contract to spend it.
+    /// Register the custody Safe separately as a receiver. Lighter account registration and trading-key rotation use separate procedures.
     function whitelistLighter(address zkLighter, address usdc, uint16 assetIndex, string calldata notes)
         external
         onlyGuardOwner
@@ -1133,31 +1120,23 @@ abstract contract GuardV0Base is IGuard, Multicall {
         LighterLib.whitelistLighter(zkLighter, assetIndex, notes);
     }
 
+    /// Return whether this Lighter contract is registered for guarded deposits and withdrawals.
     function isAllowedLighter(address zkLighter) public view returns (bool) {
         return LighterLib.isAllowedLighter(zkLighter);
     }
 
-    // Mirrors isAllowedGMXMarket — passes the guard's anyAsset joker through.
+    /// Return whether the Lighter asset index is registered or permitted by the guard’s anyAsset setting.
     function isAllowedLighterAssetIndex(uint16 assetIndex) public view returns (bool) {
         return LighterLib.isAllowedAssetIndex(assetIndex, anyAsset);
     }
 
+    /// Return the GMX vault that holds collateral while this exchange router’s orders await execution.
     function gmxOrderVaults(address exchangeRouter) public view returns (address) {
         return GmxLib.getOrderVault(exchangeRouter);
     }
 
-    // Whitelist CCTP TokenMessengerV2 for cross-chain USDC transfers.
-    //
-    // TokenMessengerV2.depositForBurn() is the main call that burns USDC on source chain.
-    // USDC must be approved to TokenMessengerV2 for spending.
-    //
-    // IMPORTANT: After calling this function, you must also:
-    // 1. Call whitelistCCTPDestination(domain, "notes") for each allowed destination chain
-    // 2. Call whitelistToken(usdcAddress, "notes") for the USDC token on this chain
-    // 3. Call allowReceiver(recipientAddress, "notes") for allowed mint recipients
-    //
-    // See: https://developers.circle.com/cctp
-    //
+    /// Permit this Circle token messenger to spend and burn USDC for cross-chain transfers.
+    /// Register the local token, each destination domain and the receiving address separately.
     function whitelistCCTP(address tokenMessenger, string calldata notes) external onlyGuardOwner {
         allowCallSite(tokenMessenger, SEL_CCTP_DEPOSIT_FOR_BURN, notes);
         allowApprovalDestination(tokenMessenger, notes);
@@ -1165,34 +1144,29 @@ abstract contract GuardV0Base is IGuard, Multicall {
         emit CCTPMessengerApproved(tokenMessenger, notes);
     }
 
-    // Whitelist a CCTP destination domain for cross-chain transfers.
-    //
-    // CCTP uses its own domain IDs (not EVM chain IDs):
-    // Ethereum=0, Arbitrum=3, Base=6, Polygon=7
-    //
+    /// Allow USDC transfers to the destination identified by this Circle domain number. Circle assigns its own numbers to chains.
     function whitelistCCTPDestination(uint32 domain, string calldata notes) external onlyGuardOwner {
         allowedCCTPDestinations[domain] = true;
         emit CCTPDestinationApproved(domain, notes);
     }
 
+    /// Block new Circle transfers to this destination domain.
     function removeCCTPDestination(uint32 domain, string calldata notes) external onlyGuardOwner {
         allowedCCTPDestinations[domain] = false;
         emit CCTPDestinationRemoved(domain, notes);
     }
 
+    /// Return whether this Circle messenger may burn USDC for a transfer.
     function isAllowedCCTPMessenger(address messenger) public view returns (bool) {
         return allowedCCTPMessengers[messenger];
     }
 
+    /// Return whether the manager may send USDC to this Circle destination domain.
     function isAllowedCCTPDestination(uint32 domain) public view returns (bool) {
         return allowedCCTPDestinations[domain];
     }
 
-    // Whitelist Hypercore CoreWriter and CoreDepositWallet.
-    // Enables action IDs 2 (vaultTransfer), 7 (transferUsdClass), 13 (sendAsset).
-    // CoreWriter/CoreDepositWallet call sites are handled by dedicated validation
-    // branches (bypassing the general allowCallSite check) to save bytecode.
-    // See README-Hypercore-guard.md for full documentation.
+    /// Register the HyperCore action and deposit contracts and allow USDC approvals for the deposit wallet.
     function whitelistCoreWriter(address coreWriter, address coreDepositWallet, string calldata notes)
         external
         onlyGuardOwner
@@ -1202,26 +1176,18 @@ abstract contract GuardV0Base is IGuard, Multicall {
         allowApprovalDestination(coreDepositWallet, notes);
     }
 
-    // Whitelist a Hypercore native vault address for deposits/withdrawals.
+    /// Allow deposits to and withdrawals from this HyperCore native vault through CoreWriter.
     function whitelistHypercoreVault(address vault, string calldata notes) external onlyGuardOwner {
         HypercoreVaultLib.whitelistHypercoreVault(vault, notes);
     }
 
-    // Remove a previously whitelisted Hypercore vault.
+    /// Remove the individual permission for this HyperCore vault. The anyHypercoreVault setting can still permit transfers.
     function removeHypercoreVault(address vault, string calldata notes) external onlyGuardOwner {
         HypercoreVaultLib.removeHypercoreVault(vault, notes);
     }
 
-    // Validate CCTP depositForBurn call parameters.
-    //
-    // Checks:
-    // - TokenMessenger is whitelisted
-    // - Destination domain is whitelisted
-    // - Burn token (USDC) is an allowed asset
-    // - Mint recipient (converted from bytes32 to address) is an allowed receiver
-    // - destinationCaller is bytes32(0), allowing any relayer to complete the
-    //   destination receiveMessage() call
-    //
+    /// Require an approved Circle messenger, destination domain, burn token and mint recipient.
+    /// The destination caller must be zero so any relayer can complete the transfer.
     function validate_cctpDepositForBurn(address target, bytes calldata callData) internal view {
         require(isAllowedCCTPMessenger(target), "CCTP messenger not allowed");
 

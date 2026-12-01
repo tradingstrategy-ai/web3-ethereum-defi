@@ -146,7 +146,7 @@ library ERC4626Lib {
         }
     }
 
-    // Gains/Ostium: validate makeWithdrawRequest(uint256,address owner).
+    /// Require the share owner named in a Gains or Ostium withdrawal request to be an authorised custody address.
     function _validate_MakeWithdrawRequest(bytes calldata callData) internal view {
         (, address owner) = abi.decode(callData, (uint256, address));
         _requireAllowedOwner(owner);
@@ -162,89 +162,68 @@ library ERC4626Lib {
         require(IGuardChecks(address(this)).isAllowedReceiver(owner), "Owner not whitelisted");
     }
 
-    // ERC-4626/ERC-7540: validate the receiver/controller and share owner.
-    //
-    // In ERC-4626 the second argument is the receiver; in ERC-7540 requests
-    // it is the controller. The owner determines the share balance from which
-    // the vault may pull under an existing allowance. Restricting only the
-    // second argument would permit an asset manager to target an unrelated
-    // approved share owner.
+    /// Check both addresses on an ERC-4626 exit or ERC-7540 withdrawal request.
+    /// The second address argument names the owner whose shares the vault can spend. The other address receives the payout or controls the request.
     function _validate_ERC4626WithdrawOrRedeem(bytes calldata callData) internal view {
         (, address receiver, address owner) = abi.decode(callData, (uint256, address, address));
         _requireAllowedReceiver(receiver);
         _requireAllowedOwner(owner);
     }
 
-    // ERC-4626: validate deposit(uint256 assets, address receiver)
-    //
-    // Token approval lets the vault pull the underlying. Checking the receiver
-    // separately keeps the minted shares in an authorised account.
+    /// Require the recipient of newly minted vault shares to be an authorised custody address.
+    /// Approving the underlying token for deposit does not restrict where the vault sends the shares.
     function _validate_ERC4626Deposit(bytes calldata callData) internal view {
         (, address receiver) = abi.decode(callData, (uint256, address));
         _requireAllowedReceiver(receiver);
     }
 
-    // Ember: redeemShares(uint256 shares, address receiver).
-    //
-    // Ember transfers the denomination assets to receiver later from an
-    // operator processing transaction. Validating the receiver at request time
-    // prevents an asset manager from redirecting that later payout.
+    /// Check the payout address when Ember accepts a redemption request. An operator sends the assets to that address later.
     function _validate_EmberRedeemShares(bytes calldata callData) internal view {
         (, address receiver) = abi.decode(callData, (uint256, address));
         _requireAllowedReceiver(receiver);
     }
 
-    // Plutus Hedge: validate redeem(uint256 requestId, address receiver).
+    /// Require the receiver of a fulfilled Plutus Hedge redemption to be authorised before claiming the payout.
     function _validate_PlutusRedeem(bytes calldata callData) internal view {
         (, address receiver) = abi.decode(callData, (uint256, address));
         _requireAllowedReceiver(receiver);
     }
 
-    // ERC-7540: validate deposit(uint256 assets, address receiver, address controller)
-    // and requestDeposit(uint256 assets, address controller, address owner).
-    //
-    // Both ABIs put the receiver or request controller after the amount.
-    // The final address identifies the controller whose claim is consumed or
-    // the owner supplying assets. Both addresses must belong to guarded custody.
+    /// Check both custody accounts on an asynchronous deposit. For a request these are the controller and asset owner.
+    /// When claiming shares, they are the share recipient and the controller whose claim is consumed.
     function _validate_ERC7540Deposit(bytes calldata callData) internal view {
         (, address receiver, address controllerOrOwner) = abi.decode(callData, (uint256, address, address));
         _requireAllowedReceiver(receiver);
         _requireAllowedOwner(controllerOrOwner);
     }
 
-    // Validate a call whose only argument is a receiver: NaraUSD+
-    // unstake(address receiver) and T3tris claimDeposit(address receiver).
+    /// Check the sole address argument on NaraUSD+ unstake and T3tris claimDeposit. It receives the assets or shares.
     function _validate_SingleReceiver(bytes calldata callData) internal view {
         address receiver = abi.decode(callData, (address));
         _requireAllowedReceiver(receiver);
     }
 
-    // Upshift: validate deposit(address asset,uint256 amount,address receiver).
+    /// Require an approved deposit asset and an authorised share recipient. Upshift lets the caller choose both.
     function _validate_UpshiftDeposit(bytes calldata callData) internal view {
         (address asset,, address receiver) = abi.decode(callData, (address, uint256, address));
         require(IGuardChecks(address(this)).isAllowedAsset(asset), "Token not allowed");
         _requireAllowedReceiver(receiver);
     }
 
-    // Upshift: instantRedeem(uint256 shares,address receiver) and
-    // requestRedeem(uint256 shares,address receiver).
+    /// Check who receives the proceeds of an immediate or queued Upshift redemption. The caller supplies the shares.
     function _validate_UpshiftRedeemReceiver(bytes calldata callData) internal view {
         (, address receiver) = abi.decode(callData, (uint256, address));
         _requireAllowedReceiver(receiver);
     }
 
-    // Upshift: claim(uint256 year,uint256 month,uint256 day,address receiver).
+    /// Check the recipient of the queued Upshift withdrawal identified by the year, month and day in the call.
     function _validate_UpshiftClaimReceiver(bytes calldata callData) internal view {
         (,,, address receiver) = abi.decode(callData, (uint256, uint256, uint256, address));
         _requireAllowedReceiver(receiver);
     }
 
-    // T3tris: validate requestDeposit(address receiver,bool unsafe,uint256 assets,bytes permit2Data).
-    //
-    // A new request first claims any settled deposit shares to receiver, so
-    // the receiver also controls that auto-claim. Only the plain ERC-20
-    // allowance path is admitted: unsafe mode and Permit2 payloads are
-    // rejected because their semantics are not published.
+    /// Check the receiver because a new T3tris deposit request also claims any previously settled shares for that address.
+    /// Only ordinary ERC-20 approvals are supported. Reject unsafe mode and extra Permit2 instructions.
     function _validate_T3trisRequestDeposit(bytes calldata callData) internal view {
         (address receiver, bool unsafe,, bytes memory permit2Data) =
             abi.decode(callData, (address, bool, uint256, bytes));
@@ -252,10 +231,8 @@ library ERC4626Lib {
         require(!unsafe && permit2Data.length == 0, "T3tris unsafe");
     }
 
-    // T3tris: validate requestRedeem(address receiver,address owner,address previousClaimReceiver,bool unsafe,uint256 shares).
-    //
-    // owner is the share account the vault pulls from; previousClaimReceiver
-    // receives any settled redemption that the new request claims first.
+    /// Check the share owner, the recipient of the new T3tris redemption and the recipient of any previous settled claim.
+    /// Reject unsafe mode even when all three addresses are authorised.
     function _validate_T3trisRequestRedeem(bytes calldata callData) internal view {
         (address receiver, address owner, address previousClaimReceiver, bool unsafe,) =
             abi.decode(callData, (address, address, address, bool, uint256));
@@ -265,7 +242,7 @@ library ERC4626Lib {
         require(!unsafe, "T3tris unsafe");
     }
 
-    // T3tris: validate claimRedeem(address owner,address receiver,bool unsafe).
+    /// Require an authorised share owner and payout receiver when claiming a T3tris redemption, and reject unsafe mode.
     function _validate_T3trisClaimRedeem(bytes calldata callData) internal view {
         (address owner, address receiver, bool unsafe) = abi.decode(callData, (address, address, bool));
         _requireAllowedOwner(owner);
@@ -273,14 +250,14 @@ library ERC4626Lib {
         require(!unsafe, "T3tris unsafe");
     }
 
-    // Umami non-standard ERC-4626 deposit
+    /// Check the third argument of Umami’s deposit call, which selects the account receiving newly minted shares.
     function _validate_UmamiDeposit(bytes calldata callData) internal view {
         (,, address receiver) = abi.decode(callData, (uint256, uint256, address));
         require(IGuardChecks(address(this)).isAllowedReceiver(receiver), "Receiver not whitelisted");
     }
 
-    // Umami non-standard ERC-4626 redeem. The final owner argument controls
-    // which account's shares the vault may transfer under an allowance.
+    /// Check the payout receiver and the share owner in Umami’s redemption call.
+    /// An existing allowance can let the vault spend the named owner’s shares.
     function _validate_UmamiRedeem(bytes calldata callData) internal view {
         (,, address receiver, address owner) = abi.decode(callData, (uint256, uint256, address, address));
         _requireAllowedReceiver(receiver);

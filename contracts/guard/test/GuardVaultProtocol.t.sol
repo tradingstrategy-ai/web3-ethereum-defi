@@ -46,6 +46,7 @@ contract GuardVaultProtocolTest is Test {
     SimpleVaultV0 internal simpleVault;
     GuardV0 internal guard;
 
+    /// Deploy a test token and a SimpleVault with separate owner and asset-manager accounts so tests exercise the guard.
     function setUp() public {
         asset = new GuardMockERC20("Mock USD", "mUSD", 6);
         simpleVault = new SimpleVaultV0(ASSET_MANAGER);
@@ -53,15 +54,18 @@ contract GuardVaultProtocolTest is Test {
         guard = simpleVault.guard();
     }
 
+    /// Send a call through SimpleVault as the asset manager so the owner’s governance exemption cannot bypass validation.
     function _call(address target, bytes memory callData) internal {
         vm.prank(ASSET_MANAGER);
         simpleVault.performCall(target, callData);
     }
 
+    /// Have the asset manager approve the test token through the vault, using the same guard as the subsequent deposit.
     function _approve(address spender, uint256 amount) internal {
         _call(address(asset), abi.encodeCall(GuardMockERC20.approve, (spender, amount)));
     }
 
+    /// Find a log from the expected contract with the given event signature. Fail the test if the operation emitted no such event.
     function _findEvent(Vm.Log[] memory logs, address emitter, bytes32 eventSignature)
         internal
         pure
@@ -76,6 +80,7 @@ contract GuardVaultProtocolTest is Test {
         revert("Expected event not emitted");
     }
 
+    /// Check the underlying assets and shares reported by the vault’s withdrawal event.
     function _assertWithdrawEvent(Vm.Log[] memory logs, address vault, uint256 expectedAssets, uint256 expectedShares)
         internal
     {
@@ -85,6 +90,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(shares, expectedShares, "Withdraw event shares");
     }
 
+    /// Check the underlying assets and newly minted shares reported by the vault’s deposit event.
     function _assertDepositEvent(Vm.Log[] memory logs, address vault, uint256 expectedAssets, uint256 expectedShares)
         internal
     {
@@ -94,6 +100,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(shares, expectedShares, "Deposit event shares");
     }
 
+    /// Check the sender, recipient and amount of the underlying token transfer in the recorded logs.
     function _assertAssetTransfer(
         Vm.Log[] memory logs,
         address expectedSender,
@@ -106,6 +113,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(abi.decode(transferLog.data, (uint256)), expectedAmount, "Asset transfer amount");
     }
 
+    /// Compare grouped and individual registration with the original list of 24 vault functions and an arbitrary four-byte selector.
     function testFuzzGroupedVaultMatchesPinnedLegacyPolicy(bytes4 candidate) public {
         // Pin the pre-group ABI independently so changing production constants cannot change the expected policy.
         // These signatures come from whitelistERC4626 at 1b077c1be.
@@ -164,7 +172,7 @@ contract GuardVaultProtocolTest is Test {
         assertFalse(guard.isAllowedCallSite(OUTSIDER, candidate));
     }
 
-    /// An explicitly approved deposit survives group removal, while an inherited redeem is revoked.
+    /// Remove the validator’s code and call an otherwise approved function. The revert must identify the missing library.
     function _assertMissingValidator(address validator, bytes4 selector, string memory reason) internal {
         guard.allowCallSite(address(asset), selector, "exercise dispatcher");
         vm.etch(validator, hex"");
@@ -172,6 +180,7 @@ contract GuardVaultProtocolTest is Test {
         guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(selector));
     }
 
+    /// Check that each missing validator is named and that a linked vault validator rejects an unsupported function.
     function testMissingValidatorsReportTheLibraryAndLinkedVaultsRejectUnknownSelectors() public {
         bytes4 unknown = bytes4(keccak256("unsupported()"));
         guard.allowCallSite(address(asset), unknown, "exercise fallback");
@@ -189,6 +198,7 @@ contract GuardVaultProtocolTest is Test {
         assertFalse(guard.supportsMorphoV2Recovery());
     }
 
+    /// Verify that removing vault membership revokes inherited redemption permission and preserves an individually approved deposit.
     function testGroupedVaultPermissionsAndRevocation() public {
         address vault = address(new MockERC4626Vault(asset));
         guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");
@@ -215,6 +225,7 @@ contract GuardVaultProtocolTest is Test {
         assertTrue(guard.allowedTargets(vault));
     }
 
+    /// Verify that Lagoon checks the share receiver on a synchronous deposit and accepts a zero referral address.
     function testLagoonSyncDepositValidatesReceiverNotReferral() public {
         MockERC4626Vault vault = new MockERC4626Vault(asset);
         guard.whitelistERC4626(address(vault), "Lagoon sync deposit");
@@ -231,6 +242,7 @@ contract GuardVaultProtocolTest is Test {
         );
     }
 
+    /// Follow an asynchronous vault request through settlement and claim with the custody vault controlling the request.
     function testERC7540AcceptsSelfControlledRequestAndClaim() public {
         MockERC7540Vault vault = new MockERC7540Vault(asset);
         guard.whitelistERC4626(address(vault), "ERC-7540 test vault");
@@ -309,6 +321,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(vault.claimableRedeemRequest(2, address(simpleVault)), 0, "ERC-7540 redeem was consumed");
     }
 
+    /// Reject asynchronous vault calls that name an unauthorised controller or spend another account’s shares.
     function testERC7540RejectsUnapprovedControllerAndOwner() public {
         MockERC7540Vault vault = new MockERC7540Vault(asset);
         guard.whitelistERC4626(address(vault), "ERC-7540 test vault");
@@ -338,6 +351,7 @@ contract GuardVaultProtocolTest is Test {
         _call(address(vault), abi.encodeCall(MockERC7540Vault.redeem, (AMOUNT, address(simpleVault), OUTSIDER)));
     }
 
+    /// Reject a Circle transfer that would give a single address exclusive permission to complete the transfer on the destination chain.
     function testCCTPRejectsExclusiveDestinationCaller() public {
         address tokenMessenger = address(0xCC71);
         uint32 destinationDomain = 6;
@@ -380,6 +394,7 @@ contract GuardVaultProtocolTest is Test {
         _call(tokenMessenger, exclusiveCallerCallData);
     }
 
+    /// Exercise cSigma’s standard vault calls through the guard and check the mock’s pending withdrawal behaviour.
     function testCsigmaMockPreservesTheGuardedStandardERC4626Flow() public {
         MockCsigmaV2Pool vault = new MockCsigmaV2Pool(asset);
         guard.whitelistERC4626(address(vault), "cSigma test vault");
@@ -400,6 +415,7 @@ contract GuardVaultProtocolTest is Test {
         _call(address(vault), abi.encodeCall(MockERC4626Vault.redeem, (1, address(simpleVault), address(simpleVault))));
     }
 
+    /// Check the receiver of a Plutus redemption claim and the amount paid after the mock fulfils the request.
     function testPlutusAsyncClaimUsesTheGuardedReceiverAndTransfersTheFulfilledAmount() public {
         MockPlutusVault vault = new MockPlutusVault(asset);
         guard.whitelistERC4626(address(vault), "Plutus test vault");
@@ -433,6 +449,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(asset.balanceOf(address(simpleVault)), AMOUNT, "Plutus redeemed assets");
     }
 
+    /// Check who can receive an Ember redemption and whose shares a Gains withdrawal request can use.
     function testEmberRequestAndGainsClaimUseTheirGuardedRedemptionSurfaces() public {
         MockEmberVault ember = new MockEmberVault(asset);
         guard.whitelistERC4626(address(ember), "Ember test vault");
@@ -494,6 +511,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(asset.balanceOf(address(simpleVault)), AMOUNT * 2, "Gains redeemed assets");
     }
 
+    /// Exercise the approved Ostium request, cancellation and claim functions against the registered mock vault.
     function testOstiumAsyncSelectorsReachTheConfiguredTarget() public {
         MockOstiumV15Vault vault = new MockOstiumV15Vault(asset);
         guard.whitelistERC4626(address(vault), "Ostium test vault");
@@ -531,6 +549,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(asset.balanceOf(address(simpleVault)), AMOUNT);
     }
 
+    /// Exercise a Nara cooldown and confirm the manager can unstake only to an authorised receiver.
     function testNaraCooldownAndUnstakeValidateThePayoutReceiver() public {
         MockNaraVault vault = new MockNaraVault(asset);
         guard.whitelistERC4626(address(vault), "Nara test vault");
@@ -551,6 +570,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(asset.balanceOf(address(simpleVault)), AMOUNT);
     }
 
+    /// Check that an Upshift deposit accepts only an approved input token and an authorised share receiver.
     function testUpshiftDepositChecksAssetAndReceiver() public {
         MockUpshiftVault vault = new MockUpshiftVault(asset);
         guard.whitelistUpshift(address(vault), address(asset), "Upshift test vault");
@@ -568,6 +588,7 @@ contract GuardVaultProtocolTest is Test {
         _call(address(vault), abi.encodeCall(MockUpshiftVault.deposit, (address(asset), 1, OUTSIDER)));
     }
 
+    /// Exercise an immediate Upshift redemption and verify that its payout goes to the authorised receiver.
     function testUpshiftInstantRedeemChecksReceiverAndTransfersAssets() public {
         MockUpshiftVault vault = new MockUpshiftVault(asset);
         guard.whitelistUpshift(address(vault), address(asset), "Upshift test vault");
@@ -584,6 +605,7 @@ contract GuardVaultProtocolTest is Test {
         assertEq(asset.balanceOf(address(simpleVault)), AMOUNT, "Upshift instant redeem transfer amount");
     }
 
+    /// Follow an Upshift redemption through the queue and settlement, then verify who may receive the claim.
     function testUpshiftQueuedRedeemSettlementAndClaim() public {
         MockUpshiftVault vault = new MockUpshiftVault(asset);
         guard.whitelistUpshift(address(vault), address(asset), "Upshift test vault");
@@ -627,24 +649,33 @@ contract GuardVaultProtocolTest is Test {
     }
 }
 
-/// Minimal policy fixture: tests validate the real Guard, not Morpho economics.
+/// Supply the vault balances, fee and adapter address that the real guard reads during recovery.
 contract RecoveryPolicyVault {
     address public asset;
     address public adapter;
     uint256 public fee = 1e14;
+    /// Set the underlying token returned by the mock Morpho vault during guard registration.
     constructor(address token) { asset = token; }
+    /// Select the adapter the mock vault recognises when the guard checks a recovery request.
     function setAdapter(address value) external { adapter = value; }
+    /// Set the mock vault’s recovery fee so the test can exercise the owner’s fee cap.
     function setFee(uint256 value) external { fee = value; }
+    /// Report whether the candidate matches the adapter selected for this test vault.
     function isAdapter(address value) external view returns (bool) { return value == adapter; }
+    /// Return the test fee that the guard compares with the configured maximum.
     function forceDeallocatePenalty(address) external view returns (uint256) { return fee; }
+    /// Give the mock share owner a fixed position so the test can request recovery just above its value.
     function balanceOf(address) external pure returns (uint256) { return 1001e6; }
+    /// Use one unit of underlying per mock share to make the recovery limit calculable directly from the balance.
     function previewRedeem(uint256 shares) external pure returns (uint256) { return shares; }
 }
 contract RecoveryPolicyAdapter {
     address public parentVault;
+    /// Identify the parent vault the guard should see when checking this mock adapter.
     constructor(address vault) { parentVault = vault; }
 }
 contract MorphoRecoveryGuardTest is Test {
+    /// Exercise Morpho recovery with a separate owner grant, a fee cap, a registered adapter and an authorised share owner.
     function testRecoveryRequiresExplicitCapAndCustodyOwner() public {
         // 1. The ordinary vault allowlist never authorises fee-paying recovery.
         GuardV0 guard = new GuardV0();

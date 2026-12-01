@@ -92,7 +92,7 @@ GUARD_EVENT_ABI_FILES: tuple[str, ...] = (
     "guard/LagoonLib.json",
 )
 
-#: Fixed policy 1 selectors in legacy ERC-4626 registration order.
+#: The 24 vault functions granted by grouped registration. Membership events identify this list with policyId 1.
 GENERIC_VAULT_SELECTORS = (
     "0x6e553f65",  # SEL_DEPOSIT
     "0xb460af94",  # SEL_WITHDRAW
