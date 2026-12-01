@@ -5,7 +5,7 @@ Purpose: Publish source-proven deposit floors for existing catalogue rows.
 Scope: Rows with the reviewed detection features and the _minimum_deposit field.
 Branch: feat/vault-protocol-minimum-deposits
 PR title: feat: expose source-proven minimum deposits across vault protocols
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841
 Preserves: Price history, reader state, leads and all unrelated metadata.
 Expected: Publish readable amounts, including confirmed zeros. Clear stale
 values for unresolved routes and preserve values when a read fails.

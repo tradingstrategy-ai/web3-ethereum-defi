@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Export source-backed minimum deposits across vault protocols and refresh existing catalogue rows with migration 112 (2026-12-01).
+- feat: Export source-backed minimum deposits across vault protocols and refresh existing catalogue rows with migration 112 (2026-12-01, [#1841](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841)).
 
 - feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
 
