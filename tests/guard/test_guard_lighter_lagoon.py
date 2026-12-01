@@ -32,9 +32,17 @@ from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.provider.fallback import ExtraValueError
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_USDC_ETHEREUM
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_USDC_ETHEREUM
 from eth_defi.lighter.api import LIGHTER_SUB_ACCOUNT_INDEX_START
-from eth_defi.lighter.deployment import LighterDeployment, deploy_lighter_lib, setup_lighter_whitelisting
+from eth_defi.lighter.deployment import (
+    LIGHTER_CLAIM_SELECTOR,
+    LIGHTER_DEPOSIT_SELECTOR,
+    LIGHTER_WITHDRAW_SELECTOR,
+    LighterDeployment,
+    deploy_lighter_lib,
+    fetch_lighter_priority_contract,
+    setup_lighter_whitelisting,
+)
 from eth_defi.lighter.lagoon import fetch_lighter_pending_balance, wait_for_lighter_pending_balance
 from eth_defi.lighter.testing import credit_lighter_pending_balance_on_anvil, deploy_lighter_simple_vault, register_lighter_account_on_anvil
 from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil, fund_erc20_on_anvil
@@ -392,3 +400,36 @@ def test_guard_lighter_sub_account_withdraw_and_claim(
     assert_transaction_success_with_explanation(web3, vault.functions.performCall(target, call_data).transact({"from": asset_manager}))
     assert usdc.fetch_raw_balance_of(vault.address) == amount
     assert fetch_lighter_pending_balance(web3, owner=vault.address, usdc=usdc) == 0
+
+
+def test_guard_lighter_routes_post_upgrade_calls():
+    """Permit withdrawal requests only on the new contract after the split."""
+    launch = fork_network_anvil(JSON_RPC_ETHEREUM, fork_block_number=LIGHTER_L1_CORE_MESSAGING_BLOCK)
+    try:
+        web3 = create_multi_provider_web3(launch.json_rpc_url)
+        deployer, owner, asset_manager, safe = web3.eth.accounts[:4]
+        lighter_lib = deploy_lighter_lib(web3, deployer)
+        vault = deploy_lighter_simple_vault(web3, deployer, asset_manager, owner, lighter_lib)
+        guard = get_deployed_contract(web3, "guard/GuardV0.json", vault.functions.guard().call())
+
+        setup_lighter_whitelisting(web3, guard, owner, LighterDeployment.create_ethereum(), safe)
+
+        custody = LIGHTER_L1_CONTRACT
+        priority = fetch_lighter_priority_contract(web3)
+        assert priority.address == LIGHTER_L1_CORE_MESSAGING
+        assert guard.functions.isAllowedLighter(priority.address).call()
+        assert guard.functions.isAllowedApprovalDestination(custody).call()
+        assert not guard.functions.isAllowedApprovalDestination(priority.address).call()
+        for selector in (LIGHTER_DEPOSIT_SELECTOR, LIGHTER_CLAIM_SELECTOR):
+            assert guard.functions.isAllowedCallSite(custody, selector).call()
+            assert not guard.functions.isAllowedCallSite(priority.address, selector).call()
+        assert guard.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call()
+        assert not guard.functions.isAllowedCallSite(custody, LIGHTER_WITHDRAW_SELECTOR).call()
+        assert not guard.functions.isAllowedCallSite(priority.address, SEL_CHANGE_PUBKEY).call()
+
+        zk_lighter = get_deployed_contract(web3, "lighter/ZkLighter.json", custody)
+        asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
+        data = _calldata(priority.functions.withdraw(1, asset_index, 0, 1_000_000))
+        guard.functions.validateCall(asset_manager, priority.address, data).call()
+    finally:
+        launch.close()
