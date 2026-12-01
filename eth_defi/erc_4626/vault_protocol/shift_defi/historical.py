@@ -1,6 +1,5 @@
 """Reconstruct Liquid USDC issuance prices from onchain settlements."""
 
-import asyncio
 import datetime
 import logging
 from collections.abc import Iterator
@@ -19,10 +18,10 @@ from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_CHA
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
 from eth_defi.event_reader.timestamp_cache import DEFAULT_TIMESTAMP_CACHE_FOLDER
 from eth_defi.hypersync.hypersync_timestamp import fetch_exact_block_timestamps_using_hypersync_cached
-from eth_defi.hypersync.session import ThrottledHypersyncClient, open_hypersync_stream
+from eth_defi.hypersync.session import ThrottledHypersyncClient
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.vault.base import VaultBase, VaultHistoricalRead, VaultHistoricalReader
-from eth_defi.vault.flow_events import decode_hypersync_int
+from eth_defi.vault.flow_events import IndexedVaultFlowLog, decode_hypersync_int, event_data_to_bytes, fetch_vault_flow_logs_hypersync
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +90,7 @@ class ShiftDeFiSettlement:
         )
 
 
-def decode_shift_defi_settlement(log: hypersync.Log) -> ShiftDeFiSettlement | None:
+def decode_shift_defi_settlement(log: hypersync.Log | IndexedVaultFlowLog) -> ShiftDeFiSettlement | None:
     """Decode a funded settlement from the verified Vault implementation ABI.
 
     Zero-share batches establish no issuance price and are omitted.
@@ -99,7 +98,7 @@ def decode_shift_defi_settlement(log: hypersync.Log) -> ShiftDeFiSettlement | No
     :param log: Address- and topic-filtered Hypersync log.
     :return: Decoded settlement when it establishes a price.
     """
-    data = bytes.fromhex(log.data.removeprefix("0x"))
+    data = event_data_to_bytes(log.data)
     if len(data) != 32 * len(_EVENT_TYPES):
         msg = "Invalid Shift DeFi settlement event length"
         raise ValueError(msg)
@@ -112,36 +111,6 @@ def decode_shift_defi_settlement(log: hypersync.Log) -> ShiftDeFiSettlement | No
     return ShiftDeFiSettlement(decode_hypersync_int(log.block_number), decode_hypersync_int(log.log_index), delta, minted, nav)
 
 
-async def _fetch_settlements(client: ThrottledHypersyncClient, start_block: int, end_block: int) -> tuple[ShiftDeFiSettlement, ...]:
-    """Collect all settlement events and retain the final priced batch per block."""
-    query = hypersync.Query(
-        from_block=start_block,
-        to_block=end_block,
-        logs=[hypersync.LogSelection(address=[SHIFT_DEFI_VAULT_ADDRESS], topics=[[_EVENT_TOPIC]])],
-        field_selection=hypersync.FieldSelection(log=[hypersync.LogField.BLOCK_NUMBER, hypersync.LogField.LOG_INDEX, hypersync.LogField.DATA]),
-    )
-    receiver = await open_hypersync_stream(client, query)
-    reached = start_block
-    by_block: dict[int, ShiftDeFiSettlement] = {}
-    try:
-        while (response := await asyncio.wait_for(receiver.recv(), timeout=55)) is not None:
-            reached = max(reached, response.next_block)
-            for log in response.data.logs or ():
-                settlement = decode_shift_defi_settlement(log)
-                if settlement is None:
-                    continue
-                previous = by_block.get(settlement.block_number)
-                if previous is None or settlement.log_index > previous.log_index:
-                    by_block[settlement.block_number] = settlement
-            logger.info("Shift DeFi settlements scanned through %d, %d priced blocks", reached, len(by_block))
-        if reached < end_block:
-            raise RuntimeError(f"Incomplete Shift DeFi settlement range: {reached} < {end_block}")
-    finally:
-        receiver.close()
-        await asyncio.sleep(0.05)
-    return tuple(by_block[block] for block in sorted(by_block))
-
-
 def fetch_shift_defi_settlements(client: ThrottledHypersyncClient, start_block: int, end_block: int) -> tuple[ShiftDeFiSettlement, ...]:
     """Scan a bounded Ethereum range for Liquid USDC settlements.
 
@@ -151,7 +120,24 @@ def fetch_shift_defi_settlements(client: ThrottledHypersyncClient, start_block: 
     :return: Final priced settlement per block in ascending order.
     :raises RuntimeError: If Hypersync does not cover the full input range.
     """
-    return asyncio.run(_fetch_settlements(client, start_block, end_block))
+    if start_block == end_block:
+        return ()
+    logs = fetch_vault_flow_logs_hypersync(
+        hypersync_client=client,
+        vault_address=SHIFT_DEFI_VAULT_ADDRESS,
+        topic0_list=[_EVENT_TOPIC],
+        start_block=start_block,
+        end_block=end_block - 1,
+        require_complete=True,
+    )
+    # Logs arrive in block and log order. Each funded batch supersedes any
+    # earlier priced batch in the same block.
+    by_block: dict[int, ShiftDeFiSettlement] = {}
+    for log in logs:
+        if settlement := decode_shift_defi_settlement(log):
+            by_block[settlement.block_number] = settlement
+    logger.info("Shift DeFi settlements scanned in [%d, %d), %d priced blocks", start_block, end_block, len(by_block))
+    return tuple(by_block.values())
 
 
 def read_shift_defi_history_start(path: Path) -> int:

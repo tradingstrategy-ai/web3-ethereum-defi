@@ -19,7 +19,7 @@ from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_APP_URL, SHIFT_DEFI_CHAIN_ID, SHIFT_DEFI_DEPLOYMENT_BLOCK, SHIFT_DEFI_IMPLEMENTATION, SHIFT_DEFI_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.shift_defi.historical import ShiftDeFiHistoricalReader, ShiftDeFiSettlement, fetch_shift_defi_settlements
-from eth_defi.erc_4626.vault_protocol.shift_defi.offchain_metadata import get_shift_defi_metadata
+from eth_defi.erc_4626.vault_protocol.shift_defi.offchain_metadata import LIQUID_USDC_METADATA
 from eth_defi.erc_4626.vault_protocol.shift_defi.tags import SHIFT_DEFI_STRATEGY_TAGS
 from eth_defi.event_reader.timestamp_cache import DEFAULT_TIMESTAMP_CACHE_FOLDER
 from eth_defi.hypersync.session import ThrottledHypersyncClient
@@ -103,9 +103,7 @@ class ShiftDeFiVault(VaultBase):  # noqa: PLR0904 - VaultBase interface.
 
     @property
     def name(self) -> str:
-        metadata = get_shift_defi_metadata(self.chain_id, self.address)
-        assert metadata is not None
-        return metadata.name
+        return LIQUID_USDC_METADATA.name
 
     @property
     def symbol(self) -> str:
@@ -116,14 +114,12 @@ class ShiftDeFiVault(VaultBase):  # noqa: PLR0904 - VaultBase interface.
         return "Shift DeFi"
 
     @property
-    def description(self) -> str | None:
-        metadata = get_shift_defi_metadata(self.chain_id, self.address)
-        return metadata.description if metadata else None
+    def description(self) -> str:
+        return LIQUID_USDC_METADATA.description
 
     @property
-    def short_description(self) -> str | None:
-        metadata = get_shift_defi_metadata(self.chain_id, self.address)
-        return metadata.short_description if metadata else None
+    def short_description(self) -> str:
+        return LIQUID_USDC_METADATA.short_description
 
     @cached_property
     def vault_contract(self) -> Contract:
