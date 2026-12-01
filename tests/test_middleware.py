@@ -91,7 +91,7 @@ def test_drpc_pruned_history_is_retryable():
     assert is_retryable_http_exception(exc)
 
 
-def test_pruned_node_errors_are_retried_by_rpc_proxy():
+def test_pruned_node_errors_are_retried_by_rpc_proxy() -> None:
     """Retry other pruned-node wordings through the fallback provider and the Anvil RPC proxy.
 
     Other pruned nodes behind dRPC's load balancer answer code ``-32000``
