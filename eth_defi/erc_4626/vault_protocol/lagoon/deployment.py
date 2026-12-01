@@ -808,6 +808,12 @@ class LagoonAutomatedDeployment:
     #: Optional Lighter activation and API-key registration completed during deployment.
     lighter_account_setup: LighterAccountSetup | None = None
 
+    #: Registration mode requested for this guard. Older records omit it.
+    group_generic_vaults: bool | None = None
+
+    #: Whether the deployer linked ERC4626Lib into this module. Older records omit it.
+    erc4626_lib_linked: bool | None = None
+
     @property
     def safe(self) -> Safe:
         return self.vault.safe
@@ -848,6 +854,8 @@ class LagoonAutomatedDeployment:
             "ABI": self.vault_abi,
             "Gas used": float(self.gas_used) if self.gas_used else 0.0,
             "Safe salt nonce": self.safe_salt_nonce,
+            "Group generic vaults": self.group_generic_vaults,
+            "ERC4626Lib linked": self.erc4626_lib_linked,
         }
 
         if self.lighter_account_setup is not None:
@@ -908,6 +916,8 @@ class LagoonAutomatedDeployment:
             "beacon_proxy_factory": self.beacon_proxy_factory,
             "gas_used": str(self.gas_used) if self.gas_used is not None else None,
             "safe_salt_nonce": self.safe_salt_nonce,
+            "group_generic_vaults": self.group_generic_vaults,
+            "erc4626_lib_linked": self.erc4626_lib_linked,
             "whitelisted_items": [asdict(entry) for entry in self.whitelisted_items],
             "lighter_account_setup": None,
         }
@@ -1063,6 +1073,8 @@ class LagoonAutomatedDeployment:
             beacon_proxy_factory=Web3.to_checksum_address(data["beacon_proxy_factory"]) if data.get("beacon_proxy_factory") else None,
             gas_used=Decimal(data["gas_used"]) if data.get("gas_used") else None,
             safe_salt_nonce=data.get("safe_salt_nonce"),
+            group_generic_vaults=data.get("group_generic_vaults"),
+            erc4626_lib_linked=data.get("erc4626_lib_linked"),
             whitelisted_items=tuple(WhitelistEntry(**entry) for entry in data.get("whitelisted_items", [])),
             lighter_account_setup=lighter_account_setup,
         )
@@ -1074,7 +1086,8 @@ class LagoonAutomatedDeployment:
         io = StringIO()
         print("{:<30} {:30}".format("Key", "Label"), file=io)
         for k, v in fields.items():
-            print("{:<30} {:<30}".format(k, v or "-"), file=io)
+            value = str(v) if isinstance(v, bool) else v or "-"
+            print("{:<30} {:<30}".format(k, value), file=io)
 
         return io.getvalue()
 
@@ -3424,6 +3437,7 @@ def deploy_automated_lagoon_vault(
     if link_erc4626_lib is None:
         # Legacy deployments allow owners to add their first external vault later.
         link_erc4626_lib = not group_generic_vaults
+    erc4626_lib_linked = bool(erc_4626_vaults) or link_erc4626_lib
     module = deploy_safe_trading_strategy_module(
         web3=web3,
         deployer=deployer,
@@ -3440,7 +3454,7 @@ def deploy_automated_lagoon_vault(
         gmx_deployment=gmx_deployment,
         lighter_deployment=lighter_deployment,
         lagoon=not satellite_chain,
-        link_erc4626_lib=bool(erc_4626_vaults) or link_erc4626_lib,
+        link_erc4626_lib=erc4626_lib_linked,
         redemption_recovery=any(v.redemption_recovery_max_fee_bps is not None for v in (erc_4626_vaults or [])),
     )
 
@@ -3638,6 +3652,8 @@ def deploy_automated_lagoon_vault(
         gas_used=Decimal((start_balance - end_balance) / 10**18),
         safe_salt_nonce=safe_salt_nonce,
         whitelisted_items=tuple(whitelisted_items),
+        group_generic_vaults=group_generic_vaults,
+        erc4626_lib_linked=erc4626_lib_linked,
         lighter_account_setup=lighter_account_setup,
     )
 

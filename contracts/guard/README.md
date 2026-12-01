@@ -28,6 +28,7 @@ for their whitelist state.
 │                     │ ◄─────────────────────── │  GmxLib.sol      │
 │                     │ ◄─────────────────────── │  HypercoreVaultLi│
 │                     │ ◄─────────────────────── │  LagoonLib.sol   │
+│                     │ ◄─────────────────────── │  ERC4626Lib.sol  │
 └─────────────────────┘                          └──────────────────┘
          ▲
          │ validateCall()
@@ -39,7 +40,7 @@ for their whitelist state.
 └─────────────────────┘
 ```
 
-All libraries implement the [IGuardLib](./src/lib/IGuardLib.sol) deployment check interface.
+For vault operations, the guard checks that the linked [ERC4626Lib](./src/lib/ERC4626Lib.sol) address contains code. The library reads receiver and owner permissions from the calling guard.
 
 ### Compiler pipeline
 
@@ -63,13 +64,13 @@ The guard dispatcher validates calls to the following protocols:
 | **Uniswap V2** | [UniswapLib](./src/lib/UniswapLib.sol) | Development adapter; not approved for product use |
 | **Uniswap V3** | [UniswapLib](./src/lib/UniswapLib.sol) | Development adapter; not approved for product use |
 | **Aave V3** | Built-in | `supply`, `withdraw` with asset and receiver checks |
-| **ERC-4626** | Built-in | `deposit`, `withdraw`, `redeem` with receiver and share-owner validation |
-| **ERC-7540** | Built-in | Request and claim calls with controller/receiver and owner validation |
-| **Ember** | Built-in | `redeemShares` payout-receiver validation |
-| **Gains V1** | Built-in | `makeWithdrawRequest` share-owner and standard `redeem` receiver/owner validation |
-| **Ostium V1.5** | Built-in | Request, claim, cancellation and reclaim call-site validation |
-| **NaraUSD+** | Built-in | `cooldownShares` and `unstake(receiver)` validation |
-| **Upshift** | Built-in | `deposit`, instant/queued redemption and claim receiver validation |
+| **ERC-4626** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `deposit`, `withdraw`, `redeem` with receiver and share-owner validation |
+| **ERC-7540** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | Request and claim calls with controller/receiver and owner validation |
+| **Ember** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `redeemShares` payout-receiver validation |
+| **Gains V1** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `makeWithdrawRequest` share-owner and standard `redeem` receiver/owner validation |
+| **Ostium V1.5** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | Request, claim, cancellation and reclaim call-site validation |
+| **NaraUSD+** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `cooldownShares` and `unstake(receiver)` validation |
+| **Upshift** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `deposit`, instant/queued redemption and claim receiver validation |
 | **CowSwap** | [CowSwapLib](./src/lib/CowSwapLib.sol) | Development adapter; not approved for product use |
 | **Velora (ParaSwap)** | [VeloraLib](./src/lib/VeloraLib.sol) | Development adapter; not approved for product use |
 | **GMX V2** | [GmxLib](./src/lib/GmxLib.sol) | Perpetuals multicall validation with market/router whitelisting |
@@ -85,7 +86,7 @@ and general-purpose call-site whitelisting for any contract+selector pair.
 Every trade or action must pass through these checks:
 
 1. **Sender validation** — only whitelisted asset managers can initiate calls
-2. **Call-site whitelisting** — every (contract address, function selector) pair must be pre-approved
+2. **Call-site whitelisting** — the guard checks explicit grants and the selectors inherited from vault group membership
 3. **Asset whitelisting** — tokens involved in trades must be on the allowed list in every product deployment
 4. **Receiver validation** — swap output, deposit shares, and withdrawal proceeds can only go to whitelisted addresses
 5. **Protocol-specific validation** — each supported protocol has tailored checks (swap paths, order parameters, balance envelopes, etc.)
@@ -96,13 +97,18 @@ claim and request cancellation. Upshift is deliberately separate because it is m
 and does not use the ERC-4626 deposit ABI: configure every accepted asset with
 ``whitelistUpshift(vault, asset, notes)``. Unknown selectors remain rejected.
 
+For a vault that needs the full generic policy, `whitelistERC4626Group()` grants the same
+24 selectors with one packed membership flag. Both registration paths also grant the
+share and underlying token permissions. To retire a grouped vault, call `removeVaultGroup()`
+and check its explicit grants, spender permission and outstanding token allowances separately.
+A guard deployed without `ERC4626Lib` needs replacement before it can register external vaults.
+
 T3tris vaults use ``whitelistT3tris(vault, notes)``. It registers only the
 asynchronous ``requestDeposit``, ``claimDeposit``, ``requestRedeem`` and
 ``claimRedeem`` calls, and the guard requires every receiver, owner and
 previous-claim receiver to be allowed, ``unsafe`` to be ``false`` and the
 Permit2 payload to be empty. Curator settlement, request decreases, forced
-claims and the unsafe ERC-4626 exits stay unregistered. Do not also call
-``whitelistERC4626()`` for a T3tris vault: it would register the synchronous
+claims and the unsafe ERC-4626 exits stay unregistered. Either generic vault registration would also grant the synchronous
 exits and the share token's ``transfer`` and ``approve``.
 
 ### Product deployment restrictions
@@ -303,7 +309,7 @@ which handles the full deployment flow:
 
 1. Deploy a Safe 1.4.1 multisig (or attach to an existing one)
 2. Deploy the Lagoon vault contract
-3. Deploy and link the required protocol libraries (UniswapLib, CowSwapLib, VeloraLib, GmxLib, HypercoreVaultLib, LagoonLib)
+3. Deploy and link the required protocol libraries (UniswapLib, CowSwapLib, VeloraLib, GmxLib, HypercoreVaultLib, LagoonLib and ERC4626Lib as configured)
 4. Deploy the GuardV0-based TradingStrategyModuleV0 and enable it as a Safe module
 5. Whitelist routers, assets, and protocol-specific contracts
 6. Optionally verify all contracts on Etherscan/Blockscout/Sourcify

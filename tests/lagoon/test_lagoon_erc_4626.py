@@ -80,6 +80,9 @@ def test_lagoon_erc_4626(
         link_erc4626_lib=False,  # The configured vault still requires its validator.
     )
 
+    assert deploy_info.group_generic_vaults is group_generic_vaults
+    assert deploy_info.erc4626_lib_linked is True
+    assert deploy_info.trading_strategy_module.functions.supportsGenericVaultGroup().call() is True
     vault = deploy_info.vault
     assert not vault.trading_strategy_module.functions.anyAsset().call()
 

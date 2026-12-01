@@ -783,6 +783,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
             require(LighterLib.isDeployed(), "LighterLib not linked");
             LighterLib.validateCall(selector, target, callData, anyAsset);
         } else {
+            // This fallback also receives unknown selectors. Without the vault library
+            // there is no remaining validator that can accept the call.
             require(address(ERC4626Lib).code.length != 0, "Unknown function selector");
             ERC4626Lib.validateCall(selector, callData);
         }
@@ -960,7 +962,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     /// @notice Withdraw the vault's policy 1 membership. Only the guard owner may revoke it.
     /// @dev Explicit selectors (including share-token calls), asset and spender grants, and
-    /// existing token allowances survive. Check these separately when retiring a vault.
+    /// existing token allowances survive. Removal is idempotent, so check membership
+    /// first when retiring a vault that may have been registered through the legacy helper.
     /// @param vault Address whose inherited selector grants are being withdrawn.
     function removeVaultGroup(address vault) external onlyGuardOwner {
         targets[vault].genericVaultMember = false;
