@@ -324,7 +324,8 @@ class ChainGuardConfig:
     # Protocol integrations
     #: Lagoon vault addresses allowed for settlement
     lagoon_vaults: tuple[HexAddress, ...]
-    #: ERC-4626 vault addresses allowed for deposit/redeem
+    #: Historical admissions from ERC4626Approved. After group removal the vault
+    #: stays in this inventory. Use call_sites for the effective selector grants.
     erc4626_vaults: tuple[HexAddress, ...]
     #: CCTP TokenMessenger addresses
     cctp_messengers: tuple[HexAddress, ...]

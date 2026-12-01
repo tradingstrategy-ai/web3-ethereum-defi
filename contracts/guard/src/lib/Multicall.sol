@@ -19,6 +19,8 @@ abstract contract Multicall {
             (bool success, bytes memory result) = address(this).delegatecall(data[i]);
 
             if (!success) {
+                // Short errors such as RemoveGenericVaultMembershipFirst revert the whole batch.
+                // Simulate the individual owner call to recover its custom error.
                 // Next 5 lines from https://ethereum.stackexchange.com/a/83577
                 if (result.length < 68) revert();
                 assembly {
