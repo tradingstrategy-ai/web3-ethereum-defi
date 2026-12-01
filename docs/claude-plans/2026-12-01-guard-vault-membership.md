@@ -14,7 +14,7 @@ struct TargetPermissions {
     bool approvalDestination; // Address may be the spender in a guarded ERC-20 approval.
 }
 
-mapping(address target => mapping(bytes4 selector => bool)) private explicitCallSites;
+mapping(address target => mapping(bytes4 selector => bool)) public explicitCallSites;
 mapping(address target => TargetPermissions) private targets;
 uint256 public callSiteCount;
 ```
@@ -137,15 +137,15 @@ the EIP-170 limit enabled.
 
 | Receipt gas | Legacy | Grouped and linked |
 | --- | ---: | ---: |
-| Deploy module | 5,463,504 | 4,991,475 |
+| Deploy module | 5,463,504 | 5,006,148 |
 | Deploy validator library | 0 | 799,664 |
-| Enable module and grant manager and receiver permissions | 144,782 | 144,892 |
+| Enable module and grant manager and receiver permissions | 144,782 | 144,914 |
 | Register first vault | 885,529 | 211,833 |
-| Register ten more vaults in one batch | 7,582,156 | 1,039,860 |
-| Approve | 73,875 | 76,322 |
-| Deposit | 179,779 | 187,284 |
-| Redeem | 92,869 | 103,203 |
-| Approve, deposit and redeem in one multicall | 148,907 | 159,971 |
+| Register ten more vaults in one batch | 7,582,156 | 1,039,882 |
+| Approve | 73,875 | 76,344 |
+| Deposit | 179,779 | 187,328 |
+| Redeem | 92,869 | 103,269 |
+| Approve, deposit and redeem in one multicall | 148,907 | 160,094 |
 
 These mock receipts measure the guard change on identical inputs. Use the
 six-chain rehearsal to price ECO's full deployment.

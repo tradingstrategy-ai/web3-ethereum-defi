@@ -112,8 +112,9 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     // ----- Core access control -----
 
-    // Individual grants survive removal of a target from the generic vault group.
-    mapping(address target => mapping(bytes4 selector => bool allowed)) private explicitCallSites;
+    /// True when the owner has granted this function individually on the target contract.
+    /// Use allowedCallSites(target, selector) to include permissions from vault membership.
+    mapping(address target => mapping(bytes4 selector => bool allowed)) public explicitCallSites;
 
     /// Store a contract’s vault membership, token permissions and registration history together.
     /// Revoking one permission preserves the others, including when the vault also serves as its share token.

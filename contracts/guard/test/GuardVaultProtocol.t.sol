@@ -204,6 +204,8 @@ contract GuardVaultProtocolTest is Test {
         guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");
         guard.whitelistERC4626Group(vault, "grouped vault");
         assertTrue(guard.isGenericVaultMember(vault));
+        assertTrue(guard.explicitCallSites(vault, SEL_DEPOSIT));
+        assertFalse(guard.explicitCallSites(vault, SEL_REDEEM));
         assertTrue(guard.allowedCallSites(vault, SEL_REDEEM));
         assertFalse(guard.allowedCallSites(vault, SEL_SETTLE_DEPOSIT));
         assertFalse(guard.isGenericVaultMember(address(asset)));
