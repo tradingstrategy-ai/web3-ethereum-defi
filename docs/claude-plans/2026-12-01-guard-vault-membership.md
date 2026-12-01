@@ -100,6 +100,16 @@ Packing asset and spender permissions saved an additional 440,000 gas per ten-va
 
 The implementation builds ERC4626Lib from `contracts/guard/src/lib/ERC4626Lib.sol`. The guard checks sender and call-site authorisation before the linked library validates vault calldata. The library reads receiver and asset permissions through IGuardChecks. Morpho recovery, Lagoon settlement and Safe execution retain their dedicated paths. The deployer creates the library before linking its address into the module, using the same Forge artefact and link-reference mechanism as the other guard libraries.
 
+Fresh deployments and guard replacements use each chain’s own `LagoonConfig`. The primary chain and satellites follow the same rules.
+
+| Chain configuration | ERC4626Lib deployment |
+| --- | --- |
+| One or more external vault descriptors | Deploy and link once for this module. Generic, Atoma, T3tris and Upshift policies all use the validator. |
+| Empty vault list, grouped registration (ECO) | Skip the transaction and link the zero address. Lagoon settlement and native HyperCore positions alone do not require the library. |
+| Empty vault list, legacy registration | Deploy and link by default so existing owner scripts can register the first vault later. |
+
+On an empty chain, `link_erc4626_lib=True` reserves the validator for future registrations and `False` skips it. Linking grants no vault permissions. A zero link is fixed in the bytecode, so adding external vault support later requires a replacement guard. Direct callers of `deploy_safe_trading_strategy_module()` retain a linked validator by default because they can configure permissions after deployment.
+
 With Solidity 0.8.26, Cancun and one optimiser run, a matched inline build measured 25,066 runtime bytes. The linked Safe module measured 23,110 bytes, saving 1,956 bytes and leaving 1,466 bytes under EIP-170. ERC4626Lib itself measured 3,421 runtime bytes and cost 792,959 gas to deploy in the local Anvil test. With the normal size limit enabled, ten grouped registrations used 1,033,238 gas and the asset-manager deposit used 54,499 gas. The original guard used 7,581,604 and 47,630 gas respectively on those fixtures.
 
 ## Release and ECO rehearsal

@@ -606,6 +606,10 @@ class LagoonConfig:
     #: Admit generic vaults through the fixed v7 selector group.
     group_generic_vaults: bool = False
 
+    #: With no external vaults on this chain, reserve the validator for future registration.
+    #: None preserves this capability for legacy deployments and skips it in grouped mode.
+    link_erc4626_lib: bool | None = None
+
     def __post_init__(self) -> None:
         """Normalise and validate the public deployment configuration.
 
@@ -1669,6 +1673,7 @@ def deploy_safe_trading_strategy_module(
     lighter_deployment: "LighterDeployment | None" = None,
     lagoon: bool = True,
     redemption_recovery: bool = False,
+    link_erc4626_lib: bool = True,
 ) -> Contract:
     """Deploy TradingStrategyModuleV0 for Safe and Lagoon.
 
@@ -1717,6 +1722,10 @@ def deploy_safe_trading_strategy_module(
         Deploy and link public redemption-recovery validation. Enable only when
         at least one reviewed descriptor supplies a fee cap. Existing modules
         without this library must be redeployed, not granted an unchecked call.
+    :param link_erc4626_lib:
+        Link the external vault validator. Defaults to true for callers that register
+        vaults after deploying the module. A zero link requires a replacement module
+        before owners can register external vaults.
     :return:
         TradingStrategyModuleV0 instance
     """
@@ -1774,6 +1783,8 @@ def deploy_safe_trading_strategy_module(
             module_gas = None
 
         # TradingStrategyModuleV0 uses external Forge libraries via DELEGATECALL:
+        # - ERC4626Lib: external vault operations
+        # - MorphoLib: redemption recovery
         # - UniswapLib: Uniswap V2/V3 swap validation
         # - CowSwapLib: CowSwap order creation/signing
         # - GmxLib: GMX perpetuals validation
@@ -1783,7 +1794,7 @@ def deploy_safe_trading_strategy_module(
 
         library_addresses = {}
 
-        library_addresses["ERC4626Lib"] = deploy_contract(web3, "guard/ERC4626Lib.json", deployer, gas=guard_gas).address
+        library_addresses["ERC4626Lib"] = deploy_contract(web3, "guard/ERC4626Lib.json", deployer, gas=guard_gas).address if link_erc4626_lib else ZERO_ADDRESS
 
         # Link recovery only when a reviewed descriptor explicitly enables it.
         # Existing deployments need a new module before adding this permission.
@@ -2920,6 +2931,7 @@ def deploy_automated_lagoon_vault(
     max_settlement_amount: Decimal | None = None,
     settlement_window: int = DEFAULT_LAGOON_SETTLEMENT_WINDOW,
     _defer_safe_owners: bool = False,
+    link_erc4626_lib: bool | None = None,
 ) -> LagoonAutomatedDeployment:
     """Deploy a full Lagoon setup with a guard.
 
@@ -3025,6 +3037,10 @@ def deploy_automated_lagoon_vault(
     :param verifier_url: Custom verification API endpoint when the chain needs one.
     :param use_forge: Use Forge deployment with optional explorer source verification.
     :param between_contracts_delay_seconds: Seconds between live-chain deployment stages to allow nonce propagation; skipped on Anvil.
+    :param link_erc4626_lib:
+        Select vault validation on a chain with no initial external vault descriptors.
+        By default, legacy deployments link it for future registrations and grouped
+        deployments skip it. Configured external vaults always require the library.
     :param group_generic_vaults: Enable group membership for generic vaults after resolving specialised policies.
     :param erc_4626_vaults: External vault descriptors to admit. An explicit recovery cap additionally configures the guarded public recovery call.
     :param guard_only:
@@ -3092,6 +3108,7 @@ def deploy_automated_lagoon_vault(
         verifier_url = config.verifier_url
         use_forge = config.use_forge
         between_contracts_delay_seconds = config.between_contracts_delay_seconds
+        link_erc4626_lib = config.link_erc4626_lib
         group_generic_vaults = config.group_generic_vaults
         erc_4626_vaults = config.erc_4626_vaults
         guard_only = config.guard_only
@@ -3404,6 +3421,9 @@ def deploy_automated_lagoon_vault(
     # can use Forge because they have no library dependencies.
     # Big blocks are handled inside deploy_safe_trading_strategy_module() —
     # only the module itself (~5.4M gas) needs big blocks, not the libraries.
+    if link_erc4626_lib is None:
+        # Legacy deployments allow owners to add their first external vault later.
+        link_erc4626_lib = not group_generic_vaults
     module = deploy_safe_trading_strategy_module(
         web3=web3,
         deployer=deployer,
@@ -3420,6 +3440,7 @@ def deploy_automated_lagoon_vault(
         gmx_deployment=gmx_deployment,
         lighter_deployment=lighter_deployment,
         lagoon=not satellite_chain,
+        link_erc4626_lib=bool(erc_4626_vaults) or link_erc4626_lib,
         redemption_recovery=any(v.redemption_recovery_max_fee_bps is not None for v in (erc_4626_vaults or [])),
     )
 

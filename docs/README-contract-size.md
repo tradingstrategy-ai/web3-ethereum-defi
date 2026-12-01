@@ -25,7 +25,7 @@ to stay within the [EIP-170 24,576-byte limit](https://eips.ethereum.org/EIPS/ei
 `TradingStrategyModuleV0` is the critical contract — it inherits all guard logic
 from `GuardV0Base` and is closest to the EIP-170 limit.
 
-Measured on 1 December 2026 after linking ERC4626Lib. With the same four-field registration implementation, the inline vault validator compiled to a 25,066-byte Safe module. External validation saved 1,956 bytes. The library adds one deployment per module and performs read-only permission callbacks to the guard.
+Measured on 1 December 2026 after linking ERC4626Lib. With the same four-field registration implementation, the inline vault validator compiled to a 25,066-byte Safe module. External validation saved 1,956 bytes. The library adds one deployment per module configured for external vaults and performs read-only permission callbacks to the guard.
 
 ## Compiler options
 

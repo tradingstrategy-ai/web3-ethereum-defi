@@ -34,7 +34,9 @@ def erc4626_vault(web3) -> ERC4626Vault:
     return cast(ERC4626Vault, vault)
 
 
+@pytest.mark.parametrize("group_generic_vaults", [False, True], ids=["legacy", "grouped"])
 def test_lagoon_erc_4626(
+    group_generic_vaults: bool,
     web3: Web3,
     base_usdc: TokenDetails,
     base_weth: TokenDetails,
@@ -71,6 +73,8 @@ def test_lagoon_erc_4626(
         uniswap_v3=None,
         any_asset=False,
         erc_4626_vaults=[erc4626_vault],
+        group_generic_vaults=group_generic_vaults,
+        link_erc4626_lib=False,  # The configured vault still requires its validator.
     )
 
     vault = deploy_info.vault

@@ -173,6 +173,7 @@ def multichain_deployment(
         any_asset=True,
         safe_salt_nonce=salt_nonce,
         cctp_deployment=arb_cctp,
+        group_generic_vaults=True,
     )
 
     # Base: satellite chain with CCTP back to Arbitrum + Uniswap V3
@@ -188,6 +189,8 @@ def multichain_deployment(
         satellite_chain=True,
         uniswap_v3=uniswap_v3_base,
         cctp_deployment=base_cctp,
+        group_generic_vaults=True,
+        link_erc4626_lib=True,  # Reserve support for external vaults on Base alone.
     )
 
     chain_web3 = {"arbitrum": web3_arbitrum, "base": web3_base}
@@ -201,6 +204,8 @@ def multichain_deployment(
 
     assert isinstance(result.deployments["arbitrum"].vault, LagoonVault)
     assert isinstance(result.deployments["base"].vault, LagoonSatelliteVault)
+    assert not result.deployments["arbitrum"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
+    assert result.deployments["base"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
 
     return result
 
