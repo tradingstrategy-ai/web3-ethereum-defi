@@ -165,6 +165,30 @@ contract GuardVaultProtocolTest is Test {
     }
 
     /// An explicitly approved deposit survives group removal, while an inherited redeem is revoked.
+    function _assertMissingValidator(address validator, bytes4 selector, string memory reason) internal {
+        guard.allowCallSite(address(asset), selector, "exercise dispatcher");
+        vm.etch(validator, hex"");
+        vm.expectRevert(bytes(reason));
+        guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(selector));
+    }
+
+    function testMissingValidatorsReportTheLibraryAndLinkedVaultsRejectUnknownSelectors() public {
+        bytes4 unknown = bytes4(keccak256("unsupported()"));
+        guard.allowCallSite(address(asset), unknown, "exercise fallback");
+        vm.expectRevert(bytes("Unknown function selector"));
+        guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(unknown));
+
+        _assertMissingValidator(address(UniswapLib), SEL_EXACT_INPUT, "UniswapLib not linked");
+        _assertMissingValidator(address(LagoonLib), SEL_SETTLE_DEPOSIT, "LagoonLib not linked");
+        _assertMissingValidator(address(MorphoLib), IMorphoRecoveryVault.forceDeallocate.selector, "MorphoLib not linked");
+        _assertMissingValidator(address(GmxLib), SEL_GMX_MULTICALL, "GmxLib not linked");
+        _assertMissingValidator(address(HypercoreVaultLib), SEL_SEND_RAW_ACTION, "HypercoreVaultLib not linked");
+        _assertMissingValidator(address(LighterLib), SEL_LIGHTER_DEPOSIT, "LighterLib not linked");
+        _assertMissingValidator(address(ERC4626Lib), SEL_DEPOSIT, "ERC4626Lib not linked");
+        assertFalse(guard.supportsGenericVaultGroup());
+        assertFalse(guard.supportsMorphoV2Recovery());
+    }
+
     function testGroupedVaultPermissionsAndRevocation() public {
         address vault = address(new MockERC4626Vault(asset));
         guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");

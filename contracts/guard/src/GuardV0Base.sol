@@ -15,6 +15,7 @@ pragma solidity ^0.8.0;
 
 import "./IGuard.sol";
 import "./lib/ERC4626Lib.sol";
+import {IGuardLib} from "./lib/IGuardLib.sol";
 import {MorphoLib, IMorphoRecoveryVault} from "./lib/MorphoLib.sol";
 
 import "./lib/IERC4626.sol";
@@ -390,7 +391,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     function whitelistLagoon(address vault, string calldata notes) public onlyGuardOwner {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         LagoonLib.whitelistVault(vault, notes);
         _allowLagoonSettlementCallSites(vault, notes);
     }
@@ -402,7 +403,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         uint256 maxSettlementAmount,
         string calldata notes
     ) public onlyGuardOwner {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         LagoonLib.whitelistVaultWithSettlementLimit(vault, asset, pendingSilo, maxSettlementAmount, notes);
         _allowLagoonSettlementCallSites(vault, notes);
     }
@@ -429,7 +430,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         uint256 settlementWindow,
         string calldata notes
     ) public onlyGuardOwner {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         LagoonLib.whitelistVaultWithSettlementLimitAndCooldown(
             vault, asset, pendingSilo, maxSettlementAmount, settlementWindow, notes
         );
@@ -518,7 +519,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     function allowedLagoonVaults(address vault) public view returns (bool) {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         return LagoonLib.isAllowedVault(vault);
     }
 
@@ -531,7 +532,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         view
         returns (bool allowed, bool limitEnabled, address asset, address pendingSilo, uint256 maxSettlementAmount)
     {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         return LagoonLib.getVaultConfig(vault);
     }
 
@@ -545,7 +546,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         view
         returns (uint256 settlementWindow, uint256 settledAmountInWindow, uint256 windowEndTimestamp)
     {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         return LagoonLib.getSettlementCooldownConfig(vault);
     }
 
@@ -580,7 +581,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
             uint256 windowEndTimestamp
         )
     {
-        require(LagoonLib.isDeployed());
+        _requireLagoonLibrary();
         return LagoonLib.getSettlementSafetyConfig(vault);
     }
 
@@ -722,13 +723,17 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
         // --- DEX swaps (Uniswap V2/V3) ---
         if (selector == SEL_SWAP_EXACT_TOKENS || selector == SEL_SWAP_EXACT_TOKENS_FEE) {
+            _requireUniswapLibrary();
             UniswapLib.validateSwapV2(callData);
         } else if (selector == SEL_EXACT_INPUT) {
+            _requireUniswapLibrary();
             UniswapLib.validateExactInput(callData);
         } else if (selector == SEL_EXACT_OUTPUT) {
+            _requireUniswapLibrary();
             UniswapLib.validateExactOutput(callData);
         } else if (selector == SEL_EXACT_INPUT_ROUTER02) {
             require(anyAsset, "SwapRouter02 requires anyAsset");
+            _requireUniswapLibrary();
             UniswapLib.validateExactInputRouter02(callData, anyAsset);
 
             // --- ERC-20 token operations ---
@@ -747,7 +752,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
             // --- Lagoon vault settlement ---
         } else if (_isLagoonSettlementSelector(selector)) {
-            require(LagoonLib.isDeployed());
+            _requireLagoonLibrary();
             bytes memory payload = LagoonLib.capturePostCallContext(target);
             if (payload.length != 0) {
                 context.kind = PostCallValidationKind.LagoonSettlement;
@@ -759,10 +764,11 @@ abstract contract GuardV0Base is IGuard, Multicall {
             // This public method burns onBehalf's shares as a fee. The library
             // checks the owner-configured cap and route; custody checks remain
             // shared with other share-consuming vault calls.
+            require(_isLibraryDeployed(address(MorphoLib)), "MorphoLib not linked");
             _requireAllowedOwner(MorphoLib.validate(target, callData));
             // --- GMX perpetuals ---
         } else if (selector == SEL_GMX_MULTICALL) {
-            require(GmxLib.isDeployed(), "GmxLib not linked");
+            require(_isLibraryDeployed(address(GmxLib)), "GmxLib not linked");
             GmxLib.validateMulticall(target, callData, anyAsset);
 
             // --- CCTP cross-chain transfers ---
@@ -772,7 +778,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
             // --- Hypercore (CoreWriter + CoreDepositWallet) ---
         } else if (selector == SEL_SEND_RAW_ACTION || selector == SEL_CORE_DEPOSIT || selector == SEL_CORE_DEPOSIT_FOR)
         {
-            require(HypercoreVaultLib.isDeployed(), "HypercoreVaultLib not linked");
+            require(_isLibraryDeployed(address(HypercoreVaultLib)), "HypercoreVaultLib not linked");
             HypercoreVaultLib.validateCall(selector, target, callData, anyHypercoreVault);
 
             // --- Lighter (zk-rollup perps DEX, Ethereum L1) ---
@@ -780,12 +786,11 @@ abstract contract GuardV0Base is IGuard, Multicall {
             selector == SEL_LIGHTER_DEPOSIT || selector == SEL_LIGHTER_WITHDRAW
                 || selector == SEL_LIGHTER_WITHDRAW_PENDING
         ) {
-            require(LighterLib.isDeployed(), "LighterLib not linked");
+            require(_isLibraryDeployed(address(LighterLib)), "LighterLib not linked");
             LighterLib.validateCall(selector, target, callData, anyAsset);
         } else {
-            // This fallback also receives unknown selectors. Without the vault library
-            // there is no remaining validator that can accept the call.
-            require(address(ERC4626Lib).code.length != 0, "Unknown function selector");
+            // The vault validator rejects selectors outside its supported protocols.
+            _requireVaultValidator();
             ERC4626Lib.validateCall(selector, callData);
         }
     }
@@ -931,15 +936,29 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return false;
     }
 
+    /// @dev Check code before calling the marker so an empty link returns false
+    /// instead of reverting while Solidity decodes the missing return value.
+    function _isLibraryDeployed(address libraryAddress) private view returns (bool) {
+        return libraryAddress.code.length != 0 && IGuardLib(libraryAddress).isDeployed();
+    }
+
+    function _requireLagoonLibrary() private view {
+        require(_isLibraryDeployed(address(LagoonLib)), "LagoonLib not linked");
+    }
+
+    function _requireUniswapLibrary() private view {
+        require(_isLibraryDeployed(address(UniswapLib)), "UniswapLib not linked");
+    }
+
     /// @notice Check whether this deployment supports vault registration.
     /// @dev The Lagoon deployer checks this before sending vault registration calls.
-    /// @return True when the fixed ERC4626Lib address contains code.
+    /// @return True when the linked ERC4626Lib reports that it is deployed.
     function supportsGenericVaultGroup() public view returns (bool) {
-        return address(ERC4626Lib).code.length != 0;
+        return _isLibraryDeployed(address(ERC4626Lib));
     }
 
     function _requireVaultValidator() private view {
-        require(supportsGenericVaultGroup(), "ERC4626Lib not linked");
+        require(_isLibraryDeployed(address(ERC4626Lib)), "ERC4626Lib not linked");
     }
 
     /// @return True while the vault inherits policy 1 on this guard.
@@ -980,7 +999,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     /// Deployment preflight: a version number alone does not prove library linking.
     function supportsMorphoV2Recovery() external view returns (bool) {
-        return address(MorphoLib).code.length != 0;
+        return _isLibraryDeployed(address(MorphoLib));
     }
 
     /// Explicitly authorise fee-paying recovery after ordinary vault whitelisting.

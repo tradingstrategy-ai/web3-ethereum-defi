@@ -31,6 +31,12 @@ interface IMorphoRecoveryAdapter {
  * governance should reconfigure the cap before deliberately re-enabling it.
  */
 library MorphoLib {
+    /// @notice Identify this linked validator to the guard before it dispatches a call.
+    /// @return True when the deployed library executes this marker.
+    function isDeployed() external pure returns (bool) {
+        return true;
+    }
+
     bytes32 private constant SLOT = keccak256("eth_defi.morpho.recovery.v1");
     struct Policy { mapping(address => uint256) capPlusOne; }
     function policy() private pure returns (Policy storage p) {

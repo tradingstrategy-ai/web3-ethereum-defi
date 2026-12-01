@@ -7,9 +7,9 @@ to stay within the [EIP-170 24,576-byte limit](https://eips.ethereum.org/EIPS/ei
 
 | Contract | Project | Size (bytes) | % of 24,576 limit | Margin (bytes) |
 |----------|---------|-------------:|------------------:|---------------:|
-| TradingStrategyModuleV0 | safe-integration | 23,110 | 94.0% | 1,466 |
-| GuardV0 | guard | 21,156 | 86.1% | 3,420 |
-| ERC4626Lib | guard | 3,421 | 13.9% | 21,155 |
+| TradingStrategyModuleV0 | safe-integration | 22,344 | 90.9% | 2,232 |
+| GuardV0 | guard | 20,390 | 83.0% | 4,186 |
+| ERC4626Lib | guard | 3,452 | 14.0% | 21,124 |
 | GmxLib | guard | 6,153 | 25.0% | 18,423 |
 | HypercoreVaultLib | guard | 3,927 | 16.0% | 20,649 |
 | LagoonLib | guard | 5,125 | 20.9% | 19,451 |
@@ -25,7 +25,7 @@ to stay within the [EIP-170 24,576-byte limit](https://eips.ethereum.org/EIPS/ei
 `TradingStrategyModuleV0` is the critical contract — it inherits all guard logic
 from `GuardV0Base` and is closest to the EIP-170 limit.
 
-Measured on 1 December 2026 after linking ERC4626Lib. With the same four-field registration implementation, the inline vault validator compiled to a 25,066-byte Safe module. External validation saved 1,956 bytes. The library adds one deployment per module configured for external vaults and performs read-only permission callbacks to the guard.
+Measured on 1 December 2026. Extracting ERC4626Lib reduced the Safe module from 25,066 to 23,110 bytes in the matched four-field build. Sharing the validator deployment check then reduced it to 22,344 bytes. The library adds one deployment per module configured for external vaults and performs read-only permission callbacks to the guard.
 
 ## Compiler options
 

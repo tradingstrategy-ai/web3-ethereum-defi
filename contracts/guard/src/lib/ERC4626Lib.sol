@@ -58,6 +58,12 @@ bytes4 constant SEL_T3TRIS_CLAIM_REDEEM = 0x9cb4b041; // claimRedeem(address,add
 /// The guard first authorises the sender, target and selector. DELEGATECALL then
 /// runs this library in the guard's context so its view callbacks read the guard's policy.
 library ERC4626Lib {
+    /// @notice Identify this linked validator to the guard before it dispatches a call.
+    /// @return True when the deployed library executes this marker.
+    function isDeployed() external pure returns (bool) {
+        return true;
+    }
+
     /// @notice Validate the arguments of an authorised vault call before custody executes it.
     /// @param selector First four bytes of the original vault call, used to select its ABI.
     /// @param callData ABI-encoded arguments following the selector.
