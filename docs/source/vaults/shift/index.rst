@@ -6,6 +6,8 @@ using perpetual-DEX funding, basis-trading and stablecoin positions. The
 reviewed vaults are custom ERC-20 ``ShiftVault`` share contracts: they do not
 implement ERC-4626.
 
+The Ethereum Liquid USDC vault belongs to :doc:`Shift DeFi <../shift_defi/index>`.
+
 The integration uses a chain-aware hardcoded registry for the published
 ``ltPARA`` and ``extUSD`` Base vaults and the ``ltLLP`` Arbitrum vault. This
 lets discovery track deployments that cannot be identified through ERC-4626

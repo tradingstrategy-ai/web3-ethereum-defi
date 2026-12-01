@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).
+
 - feat: Add grouped ERC-4626 registration on Lagoon guards and link vault calldata validation through ERC4626Lib (2026-12-01).
 
 - feat: Measure Staked USDS withdrawal capacity on Ethereum and surface low liquidity through the shared catalogue warning (2026-11-27).

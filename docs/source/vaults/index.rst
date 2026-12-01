@@ -239,6 +239,7 @@ Supported protocols
    secured_finance/index
    securitize/index
    shift/index
+   shift_defi/index
    superstate/index
    sentiment/index
    silo/index

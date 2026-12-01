@@ -26,13 +26,18 @@ from eth_defi.erc_4626.vault_protocol.gains.vault import GainsHistoricalReader
 from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_POOL_ADDRESS
 from eth_defi.erc_4626.vault_protocol.nova_markets.vault import NovaMarketsVault
+from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.shift_defi.historical import ShiftDeFiHistoricalReader
 from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
 from eth_defi.hyperliquid import tags as hyperliquid_tags
+from eth_defi.hypersync import hypersync_timestamp
+from eth_defi.hypersync import utils as hypersync_utils
 from eth_defi.lighter import tags as lighter_tags
 from eth_defi.neutral_trade import metrics as neutral_trade_metrics
 from eth_defi.neutral_trade.api import parse_vault
+from eth_defi.provider import broken_provider
 from eth_defi.provider import env as provider_env
 from eth_defi.provider import multi_provider
 from eth_defi.vault import post_processing
@@ -67,6 +72,9 @@ PEAPODS_USDC_METAVAULT = VaultSpec(8453, "0x0887354c58af4392f6012c8cb96354342912
 
 #: Llama Lend market onboarded by migration 082.
 LLAMA_LEND_WSTGBP = VaultSpec(1, "0xe279c1c1c246b6f8f32c55b7820c2164151c5570")
+
+#: Liquid USDC deployment onboarded by migration 111.
+SHIFT_DEFI_LIQUID_USDC = VaultSpec(1, SHIFT_DEFI_VAULT_ADDRESS)
 
 #: Euler deployment required by migration 040.
 K3_CLUSTER = VaultSpec(43114, "0x6fc9b3a52944a577cd8971fd8fde0819001bc595")
@@ -350,8 +358,21 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(wildcat, "read_price_cursor", lambda data_dir, chain_id: 26_000_000)
     # Vault onboarding reads are covered by tests/vault/test_vault_onboarding_migration.py.
     monkeypatch.setattr(vault_onboarding, "create_chain_web3", lambda chain_id: SimpleNamespace(eth=SimpleNamespace(block_number=26_500_000)))
-    monkeypatch.setattr(vault_onboarding, "build_vault_row", lambda web3, target, block: {"Protocol": target.expected_protocol, "_detection_data": detection(target.as_spec(), ERC4626Feature.llamma_like)})
+
+    def build_onboarded_vault(_web3: object, target: vault_onboarding.VaultOnboardingTarget, _block: int) -> dict:
+        """Return the reviewed catalogue rows required by the onboarding migrations."""
+        if target.as_spec() == SHIFT_DEFI_LIQUID_USDC:
+            return {"Protocol": "Shift DeFi", "Denomination": "USDC", "NAV": 1, "_detection_data": detection(target.as_spec(), ERC4626Feature.shift_defi_like)}
+        return {"Protocol": target.expected_protocol, "_detection_data": detection(target.as_spec(), ERC4626Feature.llamma_like)}
+
+    monkeypatch.setattr(vault_onboarding, "build_vault_row", build_onboarded_vault)
     monkeypatch.setattr(vault_onboarding, "read_price_cursor", lambda data_dir, chain_id: 26_500_000)
+    # Migration 111 has dedicated raw settlement tests. Keep the batch price
+    # file unchanged by supplying a quiet indexed range.
+    monkeypatch.setattr(broken_provider, "get_almost_latest_block_number", lambda web3: web3.eth.block_number)
+    monkeypatch.setattr(hypersync_utils, "configure_hypersync_from_env", lambda *_args, **_kwargs: SimpleNamespace(hypersync_client=object()))
+    monkeypatch.setattr(hypersync_timestamp, "get_hypersync_block_height_with_retries", lambda _client: 26_500_000)
+    monkeypatch.setattr(ShiftDeFiHistoricalReader, "fetch_contextual_historical_reads", lambda *_args, **_kwargs: ())
     # Veranta live reads are separately fork-tested; the batch checks composition.
     provider = Mock()
     provider.eth.chain_id = 8453
@@ -457,7 +478,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     # No reviewed Wildcat market is registered by the batch's lead cursor at block 12,345
     buoy_specs = {VaultSpec(999, address) for address, _, _ in BUOY_REVIEWED_LEADS}
     assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS
-    assert set(database.leads) == {LLAMA_LEND_WSTGBP} | buoy_specs
+    assert set(database.leads) == {LLAMA_LEND_WSTGBP, SHIFT_DEFI_LIQUID_USDC} | buoy_specs
+    assert database.rows[SHIFT_DEFI_LIQUID_USDC]["protocol_slug"] == "shift-defi"
     assert all(database.rows[spec]["Protocol"] == "Buoy" for spec in buoy_specs)
     assert runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version) == []
     assert path.read_bytes() == applied

@@ -35,6 +35,7 @@ from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_MARKETS
 from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_VAULT_ADDRESSES, PALLAS_VAULTS_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID, PEAR_VAULT_FACTORY
 from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_VAULT_ADDRESSES, SHIFT_VAULTS_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_CHAIN_ID, SHIFT_DEFI_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.tori.constants import TORI_CHAIN_ID, TORI_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.tori.vault import ToriVault
 from eth_defi.erc_4626.vault_protocol.vault_morpho.vault import VaultMorphoVault
@@ -415,6 +416,8 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
     normalised_address = HexAddress(address.lower())
     if normalised_address == VERANTA_VAULT_ADDRESS:
         return {ERC4626Feature.veranta_like, ERC4626Feature.gains_tranche_like} if chain_id == VERANTA_CHAIN_ID else None
+    if normalised_address == SHIFT_DEFI_VAULT_ADDRESS:
+        return {ERC4626Feature.shift_defi_like} if chain_id == SHIFT_DEFI_CHAIN_ID else None
     if normalised_address == TORI_VAULT_ADDRESS:
         return {ERC4626Feature.tori_like} if chain_id == TORI_CHAIN_ID else None
     if normalised_address in NOVA_MARKETS_HARDCODED_PROTOCOLS:
@@ -2426,6 +2429,10 @@ def create_vault_instance(
         from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
 
         return ShiftVault(web3, spec, **kwargs)
+    elif ERC4626Feature.shift_defi_like in features:
+        from eth_defi.erc_4626.vault_protocol.shift_defi.vault import ShiftDeFiVault
+
+        return ShiftDeFiVault(web3, spec, **kwargs)
     elif ERC4626Feature.midas_like in features:
         from eth_defi.midas.vault import MidasVault
 
