@@ -2,13 +2,14 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_erc1167_implementation
 from eth_defi.erc_4626.core import ERC4626Feature, get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
@@ -28,6 +29,10 @@ from eth_defi.vault.handwritten_metadata import BIRCH_HILL_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
+
+#: The verified Yearn V3 vault implementation with matching code on these chains.
+YEARN_V3_MINIMUM_DEPOSIT_CHAINS = frozenset({1, 137, 8453, 42161})
+YEARN_V3_MINIMUM_DEPOSIT_IMPLEMENTATION = "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"
 
 #: Birch Hill's hook-enabled Yearn V3 deployment on Base, source-reviewed 2026-11-06.
 #: https://basescan.org/address/0xa5afd3a598ef000a5edd96ed65929ac7a6feea39#code
@@ -258,6 +263,30 @@ class YearnV3Vault(YearnDetectedVaultMetadataMixin, ERC4626Vault):
             account-specific deposit-limit module.
         """
         return YearnV3DepositManager(self)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Yearn V3 vault release.
+
+        The `verified YearnV3Vault implementation <https://sourcify.dev/server/v2/contract/42161/0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467?fields=sources>`__
+        requires positive shares in ``_deposit()``. Its ``previewMint(1)``
+        converts one raw share to assets and rounds up at the same rate.
+        The deposit limit module in this version receives only the receiver
+        address and supplies an upper bound. This implementation was verified
+        with matching runtime code on Ethereum, Polygon, Base and Arbitrum.
+
+        :param block_identifier: Common block for the clone and preview reads.
+        :return: Decimal denomination-token amount, or ``None`` outside the
+            reviewed release or when the rate yields no positive preview.
+        """
+        if self.chain_id not in YEARN_V3_MINIMUM_DEPOSIT_CHAINS:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_erc1167_implementation(self.web3, self.address, block) != YEARN_V3_MINIMUM_DEPOSIT_IMPLEMENTATION:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and raw_minimum > 0 else None
 
     def can_check_deposit(self) -> bool:  # noqa: PLR6301
         """Disable generic zero-address closure detection for Yearn V3.

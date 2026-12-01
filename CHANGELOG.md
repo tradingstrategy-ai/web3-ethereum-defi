@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Export source-backed minimum deposits across vault protocols and refresh existing catalogue rows with migration 112 (2026-12-01).
+
 - feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
 
 - feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).

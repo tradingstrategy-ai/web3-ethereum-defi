@@ -34,7 +34,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
+from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, fetch_eip1967_implementation, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot, is_lagoon_private_vault_allowlisted
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
@@ -174,6 +174,23 @@ LAGOON_MODERN_VERSIONS: frozenset[LagoonVersion] = frozenset(
         LagoonVersion.v_1_0_0,
     }
 )
+
+#: Reviewed direct Opt-in Proxy implementations on Ethereum and Arbitrum.
+LAGOON_V050_MINIMUM_IMPLEMENTATION = "0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf"
+LAGOON_V060_MINIMUM_IMPLEMENTATION = "0x6c77c47fb8168e22976c3b0338cb1769c952249f"
+
+#: Reviewed Base beacon deployments.
+LAGOON_MINIMUM_DEPOSIT_BEACONS = frozenset({"0x652716fad571f04d26a3c8ffd9e593f17123ab20", "0x16648324d68b86e341051767e749f9f074714228"})
+
+#: Reviewed active vault implementations by chain, including legacy Base versions.
+LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
+    1: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, LAGOON_V060_MINIMUM_IMPLEMENTATION}),
+    8453: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, "0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404", "0x45b6969152a186bafc524048f36a160fac096d50"}),
+    42161: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, LAGOON_V060_MINIMUM_IMPLEMENTATION}),
+}
+
+#: ERC-1967 slot pointing to a shared upgradeable beacon.
+LAGOON_BEACON_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.beacon"), "big") - 1
 
 #: ERC-7201 ``hopper.storage.Roles`` slot from the official Lagoon v0.6 source.
 #: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/RolesLib.sol
@@ -581,6 +598,35 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
             return LagoonVersion.legacy
         except (ValueError, ContractLogicError, InsufficientDataBytes):
             return LagoonVersion.v_0_5_0
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of a deposit floor for reviewed Lagoon releases.
+
+        ``_requestDeposit()`` transfers and queues assets in the verified
+        `v0.5.0 implementation <https://sourcify.dev/server/v2/contract/1/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf?fields=sources>`__,
+        `v0.6.0 implementation <https://sourcify.dev/server/v2/contract/1/0x6C77c47FB8168E22976C3B0338CB1769c952249f?fields=sources>`__
+        and legacy Base implementations
+        `0xd51a… <https://basescan.org/address/0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404#code>`__
+        and `0x45b6… <https://sourcify.dev/server/v2/contract/8453/0x45b6969152a186bafc524048f36a160fac096d50?fields=sources>`__.
+        The newer ``syncDeposit()`` paths also have no lower amount check.
+        Resolve the effective implementation through the Opt-in Proxy slot
+        or a reviewed Base beacon at the observation block.
+
+        :param block_identifier: Block at which the implementation is read.
+        :return: Zero for a reviewed implementation, otherwise ``None``.
+        """
+        reviewed = LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+        if reviewed is None:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation == ZERO_ADDRESS_STR and self.chain_id == 8453:
+            slot = self.web3.eth.get_storage_at(self.address, LAGOON_BEACON_SLOT, block_identifier=block)
+            beacon_address = "0x" + slot[-20:].hex()
+            if beacon_address in LAGOON_MINIMUM_DEPOSIT_BEACONS:
+                beacon = get_deployed_contract(self.web3, "lagoon/UpgradeableBeacon.json", beacon_address)
+                implementation = beacon.functions.implementation().call(block_identifier=block).lower()
+        return Decimal(0) if implementation in reviewed else None
 
     def check_version_compatibility(self):
         """Throw if there is mismatch between ABI and contract exposed EVM calls"""

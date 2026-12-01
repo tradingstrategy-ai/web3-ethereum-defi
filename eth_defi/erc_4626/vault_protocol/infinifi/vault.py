@@ -7,12 +7,19 @@ for yield through siUSD (liquid staking) or liUSD (locked staking).
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 
 logger = logging.getLogger(__name__)
+
+#: The verified, directly deployed Ethereum siUSD vault.
+_REVIEWED_SIUSD = HexAddress("0xdbdc1ef57537e34680b898e1febd3d68c7389bcb")
+
+#: First block containing the reviewed vault deployment.
+_REVIEWED_SIUSD_BLOCK = 22_540_416
 
 
 class InfiniFiVault(ERC4626Vault):
@@ -39,6 +46,24 @@ class InfiniFiVault(ERC4626Vault):
     - DefiLlama: https://defillama.com/protocol/infinifi
     - siUSD vault contract: https://etherscan.io/address/0xdbdc1ef57537e34680b898e1febd3d68c7389bcb
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of a minimum on the reviewed Ethereum siUSD vault.
+
+        The `verified StakedToken source <https://sourcify.dev/server/v2/contract/1/0xdbdc1ef57537e34680b898e1febd3d68c7389bcb?fields=all>`__
+        updates cached staking state in ``_deposit()`` before calling
+        OpenZeppelin's hook. Neither hook enforces a lower asset limit or a
+        nonzero-share check.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero denomination-token units for the reviewed deployment, or
+            None for an unsupported chain or vault address.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_SIUSD:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_SIUSD_BLOCK):
+            return None
+        return Decimal(0)
 
     def has_custom_fees(self) -> bool:
         """infiniFi does not have explicit deposit/withdrawal fees."""

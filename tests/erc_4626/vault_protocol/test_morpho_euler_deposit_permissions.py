@@ -1,13 +1,21 @@
-"""Unit coverage for Morpho and Euler deposit-permission discovery."""
+"""Test Morpho and Euler deposit permission and minimum metadata."""
 
+import os
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
+from eth_typing import HexAddress
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.vault_protocol.euler.vault import EULER_OP_DEPOSIT, EulerEarnVault, EulerVault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
+from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
+from eth_defi.vault.base import VaultSpec
+
+JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 
 
 def test_canonical_morpho_and_euler_earn_vaults_are_permissionless() -> None:
@@ -77,3 +85,47 @@ def test_morpho_v2_gate_policy() -> None:
         patch.object(MorphoV2Vault, "address", custom_gate),
     ):
         assert vault.is_whitelisted_deposit() is True
+
+
+@pytest.mark.skipif(not JSON_RPC_ETHEREUM, reason="JSON_RPC_ETHEREUM required")
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+def test_euler_evk_minimum_deposit(anvil_fork_pool: AnvilForkPool) -> None:
+    """Read the exact one-share minimum for the verified Ethereum EVK route."""
+    assert JSON_RPC_ETHEREUM
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_ETHEREUM, ETHEREUM_MIDNIGHT_BLOCK)
+    vault = EulerVault(web3, VaultSpec(1, "0x1e548cfce5fcf17247e024ef06d32a01841ff404"))
+
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000000000000000002")
+    assert vault.vault_contract.functions.previewDeposit(1).call() == 0
+    assert vault.vault_contract.functions.previewDeposit(2).call() == 1
+
+
+@pytest.mark.skipif(not JSON_RPC_ETHEREUM, reason="JSON_RPC_ETHEREUM required")
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+def test_morpho_v1_minimum_deposit(anvil_fork_pool: AnvilForkPool) -> None:
+    """Distinguish a canonical MetaMorpho vault from an unrecognised deployment."""
+    assert JSON_RPC_ETHEREUM
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_ETHEREUM, ETHEREUM_MIDNIGHT_BLOCK)
+    canonical = MorphoV1Vault(web3, VaultSpec(1, "0x4881ef0bf6d2365d3dd6499ccd7532bcdbce0658"))
+    unrecognised = MorphoV1Vault(web3, VaultSpec(1, "0x91393f69a308844a1b4830de1a57fb489c9d88ce"))
+
+    assert canonical.get_deposit_manager().get_min_deposit() == Decimal(0)
+    assert unrecognised.get_deposit_manager().get_min_deposit() is None
+
+
+@pytest.mark.skipif(not JSON_RPC_ETHEREUM, reason="JSON_RPC_ETHEREUM required")
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    (
+        ("0x91393f69a308844a1b4830de1a57fb489c9d88ce", Decimal(0)),
+        ("0xe44b314e95a40a590975fc878dabd0c76c25a366", None),
+    ),
+)
+def test_morpho_v2_minimum_deposit(anvil_fork_pool: AnvilForkPool, address: HexAddress, expected: Decimal | None) -> None:
+    """Distinguish a direct deposit with no floor from an unresolved allocation route."""
+    assert JSON_RPC_ETHEREUM
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_ETHEREUM, ETHEREUM_MIDNIGHT_BLOCK)
+    vault = MorphoV2Vault(web3, VaultSpec(1, address))
+
+    assert vault.get_deposit_manager().get_min_deposit() == expected

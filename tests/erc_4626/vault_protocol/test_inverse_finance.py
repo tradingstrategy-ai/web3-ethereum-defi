@@ -5,6 +5,7 @@
 """
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,7 @@ def test_inverse_finance(
     # 3. Check protocol name and feature flags
     assert vault.get_protocol_name() == "Inverse Finance"
     assert vault.features == {ERC4626Feature.inverse_finance_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("2e-18")
 
     # 4. Verify fee data (no fees)
     assert vault.get_management_fee("latest") == 0.0

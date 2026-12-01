@@ -129,6 +129,7 @@ def test_gearbox_poolv3_gho(
     assert isinstance(vault, GearboxVault)
     assert vault.get_protocol_name() == "Gearbox"
     assert vault.features == {ERC4626Feature.gearbox_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # Gearbox has zero fees for passive lenders (internalised in share price)
     assert vault.get_management_fee("latest") == 0.0

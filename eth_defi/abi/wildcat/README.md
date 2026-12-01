@@ -17,6 +17,10 @@ ABIs for the read-only Wildcat version 2 market adapter in
 - `WildcatArchController.json`: the market registry
   [`0xfEB516d9D946dD487A9346F6fee11f40C6945eE4`](https://etherscan.io/address/0xfEB516d9D946dD487A9346F6fee11f40C6945eE4),
   a full match on [Sourcify](https://sourcify.dev/server/v2/contract/1/0xfEB516d9D946dD487A9346F6fee11f40C6945eE4?fields=abi).
+- `HooksFactory.json`: the complete verified
+  [Ethereum HooksFactory ABI](https://sourcify.dev/server/v2/contract/1/0xdd7dd3b5076cf89440d05585ff56d246386207be?fields=all),
+  retrieved on 2026-12-01. The minimum reader uses
+  `getHooksTemplateForInstance()` to verify the configured hook template.
 
 The `HookedMarket` structs returned by `getHookedMarket()` differ between the
 two hooks templates, so the adapter selects the ABI from the hooks instance's

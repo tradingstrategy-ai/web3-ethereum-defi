@@ -28,7 +28,7 @@ import logging
 from decimal import Decimal
 from typing import Iterable
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -45,6 +45,12 @@ from eth_defi.vault.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The verified, directly deployed Gearbox GHO pool on Ethereum.
+_REVIEWED_GHO_POOL = HexAddress("0x4d56c9cba373ad39df69eb18f076b7348000ae09")
+
+#: First block containing the reviewed GHO pool.
+_REVIEWED_GHO_POOL_BLOCK = 19_510_524
 
 #: Minimal ABI for Gearbox PoolV3 functions not in standard ERC-4626
 GEARBOX_POOL_V3_ABI = [
@@ -186,6 +192,23 @@ class GearboxVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Gearbox pools have no custom deposit/withdrawal fees for passive lenders."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of a minimum on the reviewed Ethereum Gearbox pool.
+
+        The `exact-match PoolV3 source <https://sourcify.dev/server/v2/contract/1/0x4d56c9cba373ad39df69eb18f076b7348000ae09?fields=all>`__
+        calculates fee-adjusted assets in ``deposit()``. Its ``_deposit()``
+        transfers the assets, updates base interest and mints the calculated
+        shares. These functions impose no lower amount or nonzero-share check.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero denomination-token units, or None outside the verified scope.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_GHO_POOL:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_GHO_POOL_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """No management fee for passive lenders."""

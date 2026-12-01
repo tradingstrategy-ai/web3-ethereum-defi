@@ -19,13 +19,20 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Avalanche savUSD vault with verified, immutable deposit logic.
+_REVIEWED_SAVUSD = HexAddress("0x06d47f3fb376649c3a9dafe069b3d6e35572219e")
+
+#: Smallest permitted nonzero share supply from StakedAvUSDV2.MIN_SHARES.
+_MIN_SHARE_SUPPLY = 10**18
 
 
 class AvantVault(ERC4626Vault):
@@ -47,6 +54,22 @@ class AvantVault(ERC4626Vault):
         smart contract level.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount needed to satisfy Avant's post-deposit share floor.
+
+        The `verified Avalanche savUSD source <https://snowtrace.io/address/0x06d47f3fb376649c3a9dafe069b3d6e35572219e#code>`__
+        requires ``_deposit()`` to mint nonzero shares. After minting,
+        ``_checkMinShares()`` requires the total supply to reach
+        ``MIN_SHARES`` (one full share). Invert the missing raw shares with
+        the ceiling-rounded ERC-4626 ``previewMint()`` at the same block.
+
+        :param block_identifier: Block at which both supply and mint rate are read.
+        :return: Decimal avUSD amount, or None outside the reviewed deployment.
+        """
+        if self.chain_id != 43114 or self.vault_address.lower() != _REVIEWED_SAVUSD:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(_MIN_SHARE_SUPPLY, block_identifier)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get the current management fee as a percent.

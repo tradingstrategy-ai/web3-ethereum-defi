@@ -324,6 +324,7 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
     vault_minimum = int(vault.vault_contract.functions.MIN_AMOUNT_WEI().call())
     strategy_minimum = manager._fetch_strategy_loan_min_deposit()
     assert strategy_minimum is not None and strategy_minimum > vault_minimum
+    assert manager.get_min_deposit() == vault.denomination_token.convert_to_decimals(strategy_minimum)
 
     # Clears MIN_AMOUNT_WEI but is below the strategy loan minimum.
     below_strategy = strategy_minimum - 1

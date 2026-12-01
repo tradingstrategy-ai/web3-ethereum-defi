@@ -154,19 +154,21 @@ refuses amounts that truncate to zero; one-raw-share requests remain valid.
 ``VaultBase`` exposes optional, block-aware minimum accessors so a caller can
 size a deposit and a later redemption from one adapter contract. Deposit
 minimums are denomination-token amounts and redemption minimums are vault-share
-amounts. The API exposes one decimal accessor for each direction:
-``fetch_minimum_deposit()`` and ``fetch_minimum_redemption()``. A manager
-converts a known value with the denomination or share token only when it needs
-an exact raw-unit comparison or transaction input.
+amounts. The scanner uses ``fetch_minimum_deposit()`` at its source block
+and publishes the resulting amount in ``minimum_deposit`` and
+``deposit_manager.min_deposit`` when a manager is published. Call
+``VaultDepositManager.get_min_deposit()`` for the latest amount from the
+same accessor. ``fetch_minimum_redemption()`` is the block-aware share
+minimum. A manager converts a known value with the denomination or share
+token when it needs an exact raw-unit comparison or transaction input.
 
-``None`` means only that the adapter has no source-proven minimum getter. It
-does not prove that the deployed protocol accepts every positive amount. An
-adapter must not infer a minimum by broadcasting a deliberately failing
-transaction, cache a latest-block value, or use a capacity getter as a
-minimum. Accountable exposes its verified vault scalar in both relevant unit
-contexts, while Ember exposes its ``minWithdrawableShares()`` redemption
-threshold. Managers consume these accessors for their existing typed
-``below_minimum`` preflights.
+``None`` means the amount could not be established. Return ``Decimal(0)``
+when the reviewed deposit path confirms the absence of a vault-wide floor.
+Review the deployed implementation, including any inherited checks and
+configured hooks or strategies. Link to that source in the adapter docstring
+and honour the requested block for mutable limits. Capacity and account
+admission are separate checks. Only report a rounding-derived floor when the
+contract explicitly rejects deposits below it.
 
 ## Whitelisting
 

@@ -23,10 +23,11 @@ import logging
 from decimal import Decimal
 from typing import Iterable
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.fluid.tags import STRATEGY_TAGS
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
@@ -42,6 +43,14 @@ logger = logging.getLogger(__name__)
 _IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
 #: Reviewed Fluid Lite implementation from the Fluid Lite integration docs.
 _LITE_IMPLEMENTATION = bytes.fromhex("e16ccc91a8134d428e7b6240177f9e2b227b9743")
+
+#: Verified, non-proxy Ethereum lending tokens with a ``minDeposit()`` getter.
+_REVIEWED_MINIMUM_VAULTS = frozenset(
+    {
+        HexAddress("0x9fb7b4477576fe5b32be4c1843afb1e55f251b33"),
+        HexAddress("0x7f47b1ced85f5d773cd68ca606ed6f0fee381046"),
+    }
+)
 
 
 class FluidVault(ERC4626Vault):
@@ -62,6 +71,26 @@ class FluidVault(ERC4626Vault):
     - Fees are internalised into the share price through interest accrual
     - No explicit deposit or withdrawal fees
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the reviewed Fluid lending token's minimum at the source block.
+
+        `fToken.minDeposit() <https://sourcify.dev/server/v2/contract/1/0x9fb7b4477576fe5b32be4c1843afb1e55f251b33?fields=all>`__
+        accounts for both the Liquidity layer's compressed balance granularity
+        and the amount that mints one raw share.
+        `iToken.minDeposit() <https://sourcify.dev/server/v2/contract/1/0x7f47b1ced85f5d773cd68ca606ed6f0fee381046?fields=all>`__
+        returns the ceiling-rounded ``previewMint(1)``. Both expose the same
+        no-argument ABI getter. Unreviewed vaults, including Lite, remain unknown.
+
+        :param block_identifier: Block for the token's minimum calculation.
+        :return: Decimal denomination-token amount, or None outside the verified scope.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() not in _REVIEWED_MINIMUM_VAULTS:
+            return None
+        contract = get_deployed_contract(self.web3, "fluid/iToken.json", self.address)
+        raw_minimum = contract.functions.minDeposit().call(block_identifier=block_identifier)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
 
     def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
         """Read withdrawal capacity at a fixed block.

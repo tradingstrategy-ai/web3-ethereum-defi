@@ -2,12 +2,14 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
 from web3 import Web3
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.aave.tags import get_strategy_tags as get_aave_strategy_tags
@@ -17,6 +19,11 @@ from eth_defi.vault.strategy_tag import StrategyTag
 logger = logging.getLogger(__name__)
 
 UINT256_RETURN_SIZE = 32
+
+#: Reviewed Ethereum Core USDC Tokenization Spoke and its Hub implementation.
+CORE_USDC_SPOKE = "0x531e90a2376902de8915789fcc1075e3b0c153e7"
+CORE_USDC_SPOKE_IMPLEMENTATION = "0x1ee96dcb226cccf609c80dc394badcbf47d05326"
+CORE_USDC_HUB_IMPLEMENTATION = "0xfe89fd96f270ac3c0f11921af0390dbb1340f704"
 
 
 class AaveVault(ERC4626Vault):
@@ -67,6 +74,36 @@ class AaveVault(ERC4626Vault):
             Strategy tags including :attr:`StrategyTag.lending`.
         """
         return get_aave_strategy_tags(self.vault_address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Aave V4 Core USDC route.
+
+        `TokenizationSpoke._deposit() <https://sourcify.dev/server/v2/contract/1/0x1Ee96dcB226Cccf609C80DC394BadcBF47D05326?fields=sources>`__
+        forwards the assets to
+        `Hub.add() <https://sourcify.dev/server/v2/contract/1/0xfE89fd96F270ac3C0F11921aF0390dbB1340F704?fields=sources>`__,
+        which requires a positive amount and reverts when it would mint zero
+        Hub shares. ``previewMint(1)`` calls the Hub's upward-rounded
+        ``previewAddByShares()`` on the same asset.
+
+        :param block_identifier: Block shared by the Spoke, Hub and preview reads.
+        :return: Minimum in USDC, or ``None`` for a deployment or upgrade whose
+            deposit route has yet to be verified.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != CORE_USDC_SPOKE:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != CORE_USDC_SPOKE_IMPLEMENTATION:
+            return None
+        functions = self.vault_contract.functions
+        hub = functions.hub().call(block_identifier=block)
+        if fetch_eip1967_implementation(self.web3, hub, block) != CORE_USDC_HUB_IMPLEMENTATION:
+            return None
+
+        token = self.denomination_token
+        if token is None:
+            return None
+        raw_minimum = functions.previewMint(1).call(block_identifier=block)
+        return token.convert_to_decimals(max(1, raw_minimum))
 
     @cached_property
     def vault_contract(self) -> Contract:

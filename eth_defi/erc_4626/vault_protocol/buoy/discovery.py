@@ -9,8 +9,12 @@ from collections.abc import Iterator
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_erc1167_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_CHAIN_ID, BUOY_FACTORIES, BUOY_IMPLEMENTATIONS, BUOY_ROUTER
+
+
+class BuoyVaultIdentityError(ValueError):
+    """The candidate is outside the reviewed Buoy clone and factory set."""
 
 
 def fetch_buoy_factories(web3: Web3, block_identifier: BlockIdentifier = "latest") -> tuple[HexAddress, ...]:
@@ -44,12 +48,11 @@ def fetch_buoy_implementation(web3: Web3, address: HexAddress, block_identifier:
     :return: Lowercase reviewed implementation address.
     :raises ValueError: Not a reviewed EIP-1167 clone.
     """
-    code = web3.eth.get_code(Web3.to_checksum_address(address), block_identifier=block_identifier).hex()
-    if len(code) != 90 or not code.startswith("363d3d373d3d3d363d73") or not code.endswith("5af43d82803e903d91602b57fd5bf3"):
-        raise ValueError(f"Not a Buoy minimal proxy: {address}")
-    implementation = HexAddress("0x" + code[20:60])
+    implementation = fetch_erc1167_implementation(web3, address, block_identifier)
+    if implementation is None:
+        raise BuoyVaultIdentityError(f"Not a Buoy minimal proxy: {address}")
     if implementation not in BUOY_IMPLEMENTATIONS:
-        raise ValueError(f"Unreviewed Buoy implementation {implementation} at {address}")
+        raise BuoyVaultIdentityError(f"Unreviewed Buoy implementation {implementation} at {address}")
     return implementation
 
 

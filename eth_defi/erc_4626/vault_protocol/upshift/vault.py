@@ -24,7 +24,7 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault, VaultReaderState
 from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UpshiftDepositManager, UpshiftMultiAssetDepositManager
@@ -50,6 +50,14 @@ UPSHIFT_BASIS_POINTS_DENOMINATOR = 10_000
 #: calculates ``totalAssetsIncrease * performanceFeeRate / 1e6``.
 #: https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code
 UPSHIFT_PERFORMANCE_FEE_DENOMINATOR = 1_000_000
+
+#: Reviewed Ethereum TokenizedAccount implementations with a positive-share check.
+UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset(
+    {
+        "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
+        "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
+    }
+)
 
 
 class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
@@ -262,6 +270,30 @@ class UpshiftVault(ERC4626Vault):
         """
         data = upshift_observation(self, block_identifier)
         return data
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Upshift single-asset vaults.
+
+        `TokenizedAccount.deposit() <https://sourcify.dev/server/v2/contract/1/0x83AF2736AD2f59BA60F2da1493DE95730Bc0649d?fields=sources>`__
+        and the reviewed `custody variant <https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code>`__
+        reject positive asset amounts when the conversion yields zero shares.
+        ``previewMint(1)`` provides the upward-rounded conversion at the
+        same exchange rate. The multi-asset contracts can use external
+        conversion and receiver limit modules, which need their own review.
+
+        :param block_identifier: Block for the proxy and preview reads.
+        :return: Decimal denomination-token amount, or ``None`` outside the
+            reviewed routes or when the rate yields no positive preview.
+        """
+        if self.chain_id != 1 or self.multi_asset_like:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        token = self.denomination_token
+        return token.convert_to_decimals(raw_minimum) if token and raw_minimum > 0 else None
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained strategy tags for this Upshift vault.

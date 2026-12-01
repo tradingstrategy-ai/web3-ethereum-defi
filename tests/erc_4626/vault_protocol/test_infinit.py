@@ -53,6 +53,7 @@ def test_infinit_contract_metadata(web3: Web3) -> None:
     assert vault.fetch_scan_record_extra_data()["_infinit_matures_at"] == datetime.datetime(2026, 10, 28, 10)
     assert vault.share_token.address.lower() == APEX_PRODUCT.share_token
     assert vault.denomination_token.address.lower() == INFINIT_USDC
+    assert vault.fetch_minimum_deposit(ARBITRUM_MIDNIGHT_BLOCK) == Decimal(0)
     assert vault.share_token.decimals == 6
     assert vault.fetch_total_supply() == Decimal("506013.231165")
     assert vault.get_risk() == VaultTechnicalRisk.dangerous

@@ -54,6 +54,7 @@ def test_d2(
 
     manager = vault.get_deposit_manager()
     assert isinstance(manager, D2DepositManager)
+    assert manager.get_min_deposit() == Decimal(0)
     with pytest.raises(VaultFlowUnavailable, match=DEPOSIT_CLOSED_FUNDING_PHASE) as exc_info:
         manager.estimate_deposit(web3.eth.accounts[0], Decimal("1"))
     assert exc_info.value.direction == "deposit"

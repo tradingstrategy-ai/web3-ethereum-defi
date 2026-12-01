@@ -1,6 +1,7 @@
 """Untangle Finance vault tests"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,7 @@ def test_untangle(
     assert vault.get_management_fee("latest") == 0.00
     assert vault.get_performance_fee("latest") == 0.00
     assert vault.has_custom_fees() is False
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     modules = vault.fetch_modules()
     assert modules.withdrawModule == "0x85501D012d38c28bB08BD4297F9e1f9Ff48b636a"

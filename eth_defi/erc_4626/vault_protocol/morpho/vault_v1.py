@@ -16,7 +16,9 @@ from typing import Iterable
 
 from eth_typing import BlockIdentifier
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV1DepositManager
@@ -38,6 +40,19 @@ from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.withdrawal_capacity_readers import morpho_v1_observation
 
 logger = logging.getLogger(__name__)
+
+#: Reviewed factories for MetaMorpho V1.1 and, where deployed, V1.0.
+METAMORPHO_MINIMUM_DEPOSIT_FACTORIES = {
+    1: (
+        "0x1897A8997241C1cD4bD0698647e4EB7213535c24",
+        "0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101",
+    ),
+    8453: (
+        "0xFf62A7c278C62eD665133147129245053Bbf5918",
+        "0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101",
+    ),
+    42161: ("0x878988f5f561081deEa117717052164ea1Ef0c82",),
+}
 
 
 class MorphoV1VaultHistoricalReader(ERC4626HistoricalReader):
@@ -179,6 +194,43 @@ class MorphoV1Vault(ERC4626Vault):
     def get_deposit_manager(self) -> MorphoV1DepositManager:
         """Use MetaMorpho's bounded redemption rounding preflight."""
         return MorphoV1DepositManager(self)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Check the minimum for a vault from a reviewed MetaMorpho factory.
+
+        The verified Ethereum factories for
+        `V1.0 <https://sourcify.dev/server/v2/contract/1/0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101?fields=sources>`__
+        and `V1.1 <https://sourcify.dev/server/v2/contract/1/0x1897A8997241C1cD4bD0698647e4EB7213535c24?fields=sources>`__
+        include the exact vault code they deploy. In each, ``_deposit()``
+        calls the standard ERC-4626 deposit path, then supplies assets to
+        markets with room under their supply caps.
+        `Morpho Blue supply() <https://sourcify.dev/server/v2/contract/1/0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb?fields=sources>`__
+        accepts positive assets without a lower amount or a minimum number
+        of minted market shares.
+
+        The matching verified factories on Base and Arbitrum are listed in
+        `Morpho's deployment registry <https://docs.morpho.org/developers/contracts/addresses/#morpho-vault-v1>`__.
+        Check membership at the requested block to distinguish canonical
+        deployments from other contracts that expose the MetaMorpho ABI.
+
+        :param block_identifier: Block at which factory membership is read.
+        :return: Zero for a vault from a reviewed factory, otherwise ``None``.
+        """
+        addresses = METAMORPHO_MINIMUM_DEPOSIT_FACTORIES.get(self.chain_id)
+        if not addresses:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        for address in addresses:
+            factory = get_deployed_contract(self.web3, "morpho/MetaMorphoV1_1Factory.json", address)
+            try:
+                recognised = factory.functions.isMetaMorpho(self.address).call(block_identifier=block)
+            except BadFunctionCallOutput:
+                # The requested block may predate this factory.
+                continue
+            if recognised:
+                return Decimal(0)
+        return None
 
     def get_strategy_tags(self) -> set[StrategyTag]:
         """Return automatic lending plus any maintained Morpho tags.

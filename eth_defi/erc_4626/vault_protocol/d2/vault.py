@@ -33,6 +33,12 @@ from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, WhitelistingRequ
 
 logger = logging.getLogger(__name__)
 
+#: Verified non-proxy Arbitrum vault with no amount floor.
+_REVIEWED_MINIMUM_VAULT = HexAddress("0x75288264fdfea8ce68e6d852696ab1ce2f3e5004")
+
+#: First block containing the reviewed vault deployment.
+_REVIEWED_MINIMUM_VAULT_BLOCK = 276_124_793
+
 
 class D2DepositManager(ERC4626DepositManager):
     """D2 Finance epoch-gated ERC-4626 lifecycle with zero-price admission failure.
@@ -1116,6 +1122,24 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
 
     def get_historical_reader(self, stateful) -> VaultHistoricalReader:
         return D2HistoricalReader(self, stateful)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of a minimum on the reviewed D2 Arbitrum vault.
+
+        The `exact-match VaultV1Whitelisted source <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__
+        applies its funding window, allow-list and ``maxDeposit()`` cap before
+        forwarding to OpenZeppelin ``deposit()``. Its ``_deposit()`` hook
+        increments total deposits and the inherited hook sets no amount floor.
+        This result is scoped to the verified non-proxy deployment.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero in denomination units, or None outside the verified scope.
+        """
+        if self.chain_id != 42161 or self.vault_address.lower() != _REVIEWED_MINIMUM_VAULT:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_MINIMUM_VAULT_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_deposit_manager(self) -> D2DepositManager:
         """Create the D2 phase-aware lifecycle manager.

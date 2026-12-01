@@ -1614,6 +1614,25 @@ class ERC4626Vault(VaultBase):
     def get_flow_manager(self) -> VaultFlowManager:
         return NotImplementedError()
 
+    def _fetch_minimum_deposit_for_share_supply(self, minimum_supply: int, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Invert a reviewed post-deposit share supply floor.
+
+        For adapters whose deposit hook rejects zero assets and shares and
+        checks total supply after minting, read the missing share amount and
+        its ceiling-rounded mint cost at the same block.
+
+        :param minimum_supply: Required total supply after depositing, in raw shares.
+        :param block_identifier: Block for both the supply and mint-rate reads.
+        :return: Minimum in denomination-token units, or None without token metadata.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        functions = self.vault_contract.functions
+        supply = functions.totalSupply().call(block_identifier=block)
+        shares_needed = max(1, minimum_supply - supply)
+        raw_minimum = functions.previewMint(shares_needed).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(max(1, raw_minimum)) if denomination else None
+
     def get_deposit_manager(self) -> "ERC4626DepositManager":
         from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 

@@ -1,6 +1,7 @@
 """Test Ember vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -13,7 +14,7 @@ from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import fetch_ember
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
-from eth_defi.vault.base import VaultTechnicalRisk
+from eth_defi.vault.base import VaultSpec, VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 MIN_DESCRIPTION_LENGTH = 10
@@ -92,6 +93,15 @@ def test_ember(
 
     # Check link
     assert vault.get_link() == "https://ember.so/earn"
+
+
+def test_ember_minimum_deposit(web3: Web3) -> None:
+    """Read the exact floor enforced by the nonzero-share check."""
+    vault = EmberVault(web3, VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4"))
+
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
+    assert vault.vault_contract.functions.previewDeposit(1).call() == 0
+    assert vault.vault_contract.functions.previewDeposit(2).call() == 1
 
 
 def test_ember_offchain_fetch(tmp_path: Path):

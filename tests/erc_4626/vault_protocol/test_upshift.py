@@ -95,6 +95,7 @@ def test_upshift(
     assert isinstance(vault, UpshiftVault)
     assert vault.get_protocol_name() == "Upshift"
     assert vault.features == {ERC4626Feature.upshift_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
     # Vault name should contain "Upshift"
     assert "Upshift" in vault.name

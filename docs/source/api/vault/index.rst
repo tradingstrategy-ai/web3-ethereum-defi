@@ -51,9 +51,12 @@ capability. The minimum applies across accounts. Account admission and
 available deposit capacity are separate checks.
 
 :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
-lets callers read the current minimum from a manager. See
-:ref:`atoma-minimum-deposit` for an implementation that shares the
-block-aware vault accessor.
+uses the vault accessor to read the current minimum. See
+:ref:`atoma-minimum-deposit` for an implementation backed by an onchain
+getter. A generic `ERC-4626 <https://eips.ethereum.org/EIPS/eip-4626>`__
+or `ERC-7540 <https://eips.ethereum.org/EIPS/eip-7540>`__ interface alone
+leaves the minimum unknown because individual vault implementations may
+add deposit rules.
 
 .. autosummary::
    :toctree: _autosummary_vault

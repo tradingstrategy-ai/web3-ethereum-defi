@@ -55,6 +55,7 @@ def test_goat_protocol(
     assert vault.features == {ERC4626Feature.goat_like}
     assert isinstance(vault, GoatVault)
     assert vault.get_protocol_name() == "Goat Protocol"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     assert vault.name == "Yield Chasing Silo USDC"
     assert vault.denomination_token.address == "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8"
     assert vault.denomination_token.symbol == "USDC.e"

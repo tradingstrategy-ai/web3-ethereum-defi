@@ -22,7 +22,7 @@ from functools import cached_property
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, fetch_erc1167_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.infinit.api import InfinitHistory, fetch_infinit_history, fetch_infinit_trading_equity
 from eth_defi.erc_4626.vault_protocol.infinit.constants import INFINIT_APP, INFINIT_CHAIN_ID, INFINIT_MANAGEMENT_FEE, INFINIT_MAX_PRICE_AGE, INFINIT_PERFORMANCE_FEE, INFINIT_PRODUCTS, INFINIT_USDC, is_quarantined
@@ -38,6 +38,11 @@ from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
+
+#: Reviewed Arbitrum manager, vault and receipt implementations for Apex.
+INFINIT_MANAGER_IMPLEMENTATION = "0x0bb4f37f9bd8fe3a72c8acb53509ae95ca5343ab"
+INFINIT_VAULT_IMPLEMENTATION = "0x3bdabf4bb61069b7ec117241c437f32b269306cf"
+INFINIT_RECEIPT_IMPLEMENTATION = "0x40247dc12a4f3b9ccac8095e349827c37fd276a3"
 
 
 class InfinitVault(VaultBase):
@@ -133,6 +138,35 @@ class InfinitVault(VaultBase):
 
     def fetch_denomination_token(self) -> TokenDetails:
         return fetch_erc20_details(self.web3, self.fetch_denomination_token_address(), cache=self.token_cache, chain_id=self.chain_id)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of an amount floor for the reviewed Infinit route.
+
+        `VaultManager.deposit() <https://sourcify.dev/server/v2/contract/42161/0x0bb4f37f9bd8fe3a72c8acb53509ae95ca5343ab?fields=sources>`__
+        requires a positive amount and an open deposit window.
+        `Vault.deposit() <https://sourcify.dev/server/v2/contract/42161/0x3bdabf4bb61069b7ec117241c437f32b269306cf?fields=sources>`__
+        mints that same raw amount through
+        `TokenVault.mint() <https://arbiscan.io/address/0x40247dc12a4f3b9ccac8095e349827c37fd276a3#code>`__,
+        which checks an upper supply limit. The verified implementations
+        therefore accept positive amounts without a vault-wide floor.
+
+        :param block_identifier: Block shared by the implementation and registry reads.
+        :return: Zero for the reviewed Apex route, otherwise ``None``.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if block == "earliest" or (isinstance(block, int) and block < self.product.deployment_block):
+            return None
+
+        if fetch_eip1967_implementation(self.web3, self.product.manager, block) != INFINIT_MANAGER_IMPLEMENTATION:
+            return None
+        row = self.manager_contract.functions.vaults(self.product.vault_id).call(block_identifier=block)
+        if tuple(address.lower() for address in row[:3]) != (self.product.share_token, INFINIT_USDC, self.product.address):
+            return None
+        if fetch_erc1167_implementation(self.web3, self.address, block) != INFINIT_VAULT_IMPLEMENTATION:
+            return None
+        if fetch_erc1167_implementation(self.web3, self.product.share_token, block) != INFINIT_RECEIPT_IMPLEMENTATION:
+            return None
+        return Decimal(0)
 
     def fetch_total_supply(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Read receipt supply at the same block used for valuation.

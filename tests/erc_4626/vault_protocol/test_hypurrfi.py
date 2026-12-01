@@ -1,6 +1,7 @@
 """Test HypurrFi vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_hypurrfi(
     assert isinstance(vault, HypurrFiVault)
     assert vault.get_protocol_name() == "HypurrFi"
     assert vault.features == {ERC4626Feature.hypurrfi_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     assert vault.name == "hyUSDXL (Purr) - 2"
     assert vault.symbol == "hyUSDXL(PURR)-2"
 

@@ -200,6 +200,29 @@ class ShiftVault(VaultBase):
         """Bind the verified ShiftVault interface for public read methods."""
         return get_deployed_contract(self.web3, "shift/ShiftVault.json", self.address)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the minimum base-token amount accepted after a Shift request.
+
+        The directly deployed Shift vaults
+        `ltPARA <https://sourcify.dev/server/v2/contract/8453/0xaf69bf9ea9e0166498c0502af5b5945980ed1e0e?fields=sources>`__,
+        `extUSD <https://sourcify.dev/server/v2/contract/8453/0x4ce3ec1b7b4ffb33a0b70c64a0560a3f341aa2e1?fields=sources>`__
+        and `ltLLP <https://sourcify.dev/server/v2/contract/42161/0x956bdd9c18b786b082fd50c52722d254f0cb6964?fields=sources>`__
+        check ``minDepositAmount()`` in ``deposit(uint256)`` before
+        transferring the submitted amount of base tokens.
+
+        :param block_identifier: Block at which the configuration is read.
+        :return: Base-token amount, or ``None`` outside the reviewed deployments.
+        """
+        deployment = SHIFT_VAULT_PRODUCTS.get((self.chain_id, self.vault_address.lower()))
+        if deployment is None:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < deployment.first_seen_at_block):
+            return None
+
+        raw_minimum = self.shift_contract.functions.minDepositAmount().call(block_identifier=block_identifier)
+        token = self.denomination_token
+        return token.convert_to_decimals(raw_minimum) if token else None
+
     @cached_property
     def tvl_feed(self) -> Contract:
         """Bind the immutable feed used by the source-reviewed vault deployment."""

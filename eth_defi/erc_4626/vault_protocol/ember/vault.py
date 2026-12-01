@@ -27,6 +27,7 @@ from eth_typing import BlockIdentifier
 from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import ContractLogicError
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.provider.fallback import ExtraValueError
 
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
@@ -40,6 +41,14 @@ from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
+
+#: Verified Ethereum EmberVault implementations enforcing nonzero shares.
+_REVIEWED_MINIMUM_IMPLEMENTATIONS = frozenset(
+    {
+        "0xab222201c5bd8a18dc6b340ba78a709589e01781",
+        "0xd0ac2cd802604702df874bc45aee88e8884b896d",
+    }
+)
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
@@ -79,6 +88,30 @@ class EmberVault(ERC4626Vault):
             self.spec.vault_address,
             abi_fname="ember/EmberVault.json",
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the smallest amount that can mint a nonzero Ember share.
+
+        The `current reviewed implementation <https://sourcify.dev/server/v2/contract/1/0xd0Ac2Cd802604702DF874Bc45AEE88E8884B896D?fields=all>`__
+        and `earlier reviewed implementation <https://sourcify.dev/server/v2/contract/1/0xab222201c5bd8a18dc6b340ba78a709589e01781?fields=all>`__
+        reject deposits in ``_deposit()`` if ``convertToShares(assets)``
+        rounds to zero. ``previewMint(1)`` uses the ceiling conversion in
+        ``_convertToAssets()``, yielding the assets needed for one raw share.
+        The `deployment records <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/deployments/mainnet-deployment.json>`__
+        tie this implementation to the Ethereum vault proxies.
+
+        :param block_identifier: Block at which both implementation and rate are read.
+        :return: Decimal denomination-token amount, or None for an unreviewed deployment
+            or a rate that has no positive preview.
+        """
+        if self.chain_id != 1:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) not in _REVIEWED_MINIMUM_IMPLEMENTATIONS:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and raw_minimum > 0 else None
 
     @cached_property
     def ember_metadata(self) -> EmberVaultMetadata | None:

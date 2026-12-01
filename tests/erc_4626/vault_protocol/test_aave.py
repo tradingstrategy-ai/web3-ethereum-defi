@@ -8,6 +8,7 @@ This test:
 """
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -75,3 +76,4 @@ def test_aave(
     # 3. Fixed-block ERC-4626 reads (absolute values at the pinned fork block)
     assert float(vault.fetch_share_price(25_354_000)) == pytest.approx(1.0074095943073379)
     assert float(vault.fetch_total_assets(25_354_000)) == pytest.approx(68.088438)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")

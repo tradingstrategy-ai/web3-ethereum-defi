@@ -69,6 +69,9 @@ MANAGEMENT_FEE_SIGNATURE = Web3.keccak(text="managementFee()")[0:4]
 #: ABI return-word width for address getters
 ABI_ADDRESS_WORD_SIZE = 32
 
+#: Ethereum factory whose verified source creates immutable Vault V2 instances.
+ETHEREUM_VAULT_V2_FACTORY = HexAddress("0xA1D94F746dEfa1928926b84fB2596c06926C0405")
+
 
 #: Reviewed deployed adapter bytecode, including immutable parent/inner addresses.
 #: Ethereum/Base fixed-block source receipts are documented in the integration guide.
@@ -262,6 +265,40 @@ class MorphoV2Vault(ERC4626Vault):
             Strategy tags including :attr:`StrategyTag.lending`.
         """
         return get_morpho_strategy_tags(self.vault_address, self.chain_id)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read whether this Morpho V2 deposit path has a vault-wide floor.
+
+        The verified Vault V2 ``deposit()`` entry point previews shares and
+        calls ``enter()``, which checks account gates, transfers the assets and
+        creates shares. When ``liquidityAdapter`` is zero, no configurable
+        adapter is called, so this path has no vault-wide minimum. A configured
+        adapter receives each deposit and can have route-specific rules that
+        the vault ABI cannot describe; retain ``None`` for that unresolved
+        route. This does not treat account gates or allocation capacity as a
+        minimum amount.
+
+        Check membership in the reviewed Ethereum factory because an ABI
+        match alone cannot identify the implementation. See the factory's
+        `verified sources <https://sourcify.dev/server/v2/contract/1/0xA1D94F746dEfa1928926b84fB2596c06926C0405?fields=sources>`__,
+        including ``VaultV2Factory.createVaultV2()`` and
+        ``VaultV2.deposit()`` and ``VaultV2.enter()``.
+
+        :param block_identifier: Block at which the route is inspected.
+        :return: ``Decimal(0)`` for a verified deployment without a liquidity
+            adapter, or ``None`` when the minimum is unresolved.
+        """
+        if self.chain_id != 1:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        factory = get_deployed_contract(self.web3, "morpho/VaultV2Factory.json", ETHEREUM_VAULT_V2_FACTORY)
+        try:
+            recognised = factory.functions.isVaultV2(self.address).call(block_identifier=block)
+        except BadFunctionCallOutput:
+            return None
+        if not recognised:
+            return None
+        return Decimal(0) if self._fetch_liquidity_adapter(block) == ZERO_ADDRESS_STR else None
 
     def is_whitelisted_deposit(self) -> bool:
         """Determine whether Morpho V2 has depositor gates configured.

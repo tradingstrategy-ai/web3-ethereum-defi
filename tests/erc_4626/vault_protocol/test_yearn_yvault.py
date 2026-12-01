@@ -1,6 +1,7 @@
 """YVault token symbol tests"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,7 @@ def test_yvault_usdce_symbol(
     assert vault.is_whitelisted_deposit() is False
     assert vault.denomination_token.address == "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8"
     assert vault.denomination_token.symbol == "USDC.e"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
     assert vault.get_management_fee("latest") == 0.00
     assert vault.get_performance_fee("latest") == 0.00
 

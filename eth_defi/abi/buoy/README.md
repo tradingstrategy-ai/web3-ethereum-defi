@@ -10,7 +10,7 @@ Chain: HyperEVM (999). Retrieved and checked on 2026-11-14.
 | BuoyVaultV3.json | `0x47d0e7aca4246da0334f97d6840cf8559d771663` | Etherscan v2 verified source/ABI |
 | Router.json | proxy `0x4f4e4e94b94d40600b30100a7f8e5e312f59738e` | Official application export |
 | VaultFactory.json | `0x8c5e0ef4efbf57016d1b55d37e035f115d65a0a5` | Official application export |
-| VaultPolicy.json | `0xa5ff5ab8e8d2ce7d059490f74942f03fb99905fd` | Official application export |
+| VaultPolicy.json | `0xa5ff5ab8e8d2ce7d059490f74942f03fb99905fd` | Official application export. Verified Solidity reviewed through the Etherscan v2 API on 2026-12-01 for the deposit floor. |
 
 The [explorer](https://hyperevmscan.io/) browser pages returned 403, but the
 [Etherscan API](https://api.etherscan.io/v2/api) returned verified Solidity
@@ -49,6 +49,8 @@ All four verified implementations have the same storage-only valuation rules:
   those views does not create a new valuation.
 - Pre-v3 implementations have no depositor whitelist. v3 consults its fixed
   policy pointer, which may be zero; policy read failures remain unknown.
+- Each reviewed vault checks `minDepositUsdc()` when accepting a deposit
+  request. The reviewed V3 policy adds account and upper-cap checks.
 - These accounting getters do not read live HyperCore precompiles. The separate
   Core movement and trading methods are not exposed through a deposit manager.
 

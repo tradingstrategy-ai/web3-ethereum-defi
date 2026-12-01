@@ -17,8 +17,9 @@ from typing import Iterable
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.euler.deposit_redeem import EulerEarnDepositManager
@@ -42,6 +43,18 @@ HOOK_CONFIG_SIGNATURE = Web3.keccak(text="hookConfig()")[0:4]
 #: EVK operation bitmap values from ``Constants.sol``.
 EULER_OP_DEPOSIT = 1 << 0
 EULER_OP_MINT = 1 << 1
+
+#: Reviewed EVK factory and dispatcher pair by chain.
+EVK_MINIMUM_DEPOSIT_DEPLOYMENTS = {
+    1: (
+        "0x29A56a1b8214D9cF7c5561811750D5cBDb45CC8e",
+        "0x8ff1c814719096b61abf00bb46ead0c9a529dd7d",
+    ),
+    8453: (
+        "0x7f321498A801A191a93C840750ed637149dDf8D0",
+        "0x30a9a9654804f1e5b3291a86e83eded7cf281618",
+    ),
+}
 
 #: Monad mainnet chain id.
 MONAD_CHAIN_ID = 143
@@ -284,6 +297,49 @@ class EulerVault(ERC4626Vault):
         :return: Primitive withdrawal-capacity observation in denomination units.
         """
         return euler_observation(self, block_identifier)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount that first yields a positive EVK share balance.
+
+        The verified `Ethereum Vault module <https://sourcify.dev/server/v2/contract/1/0xB4Ad4D9C02c01b01Cf586C16f01C58c73c7f0188?fields=sources>`__
+        and `Base Vault module <https://sourcify.dev/server/v2/contract/8453/0x1C376866039Aad238B3Ae977d28C02531B911f8A?fields=sources>`__
+        revert on a positive deposit that rounds down to zero shares.
+        Their ``previewMint(1)`` converts one raw share to assets and rounds
+        up using the same conversion as deposits.
+
+        `GenericFactory.getProxyConfig() <https://sourcify.dev/server/v2/contract/1/0x29a56a1b8214d9cf7c5561811750d5cbdb45cc8e?fields=sources>`__
+        identifies the effective dispatcher at the requested block, including
+        upgrades. An enabled custom deposit hook can add its own rules, so
+        its floor is unresolved.
+
+        :param block_identifier: Block shared by the factory, hook and preview reads.
+        :return: Minimum in denomination tokens for the reviewed deposit route,
+            or ``None`` when its amount rule is unresolved.
+        """
+        deployment = EVK_MINIMUM_DEPOSIT_DEPLOYMENTS.get(self.chain_id)
+        if deployment is None:
+            return None
+
+        factory_address, reviewed_implementation = deployment
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        factory = get_deployed_contract(self.web3, "euler/GenericFactory.json", factory_address)
+        try:
+            _, implementation, _ = factory.functions.getProxyConfig(self.address).call(block_identifier=block)
+        except BadFunctionCallOutput:
+            return None
+        if implementation.lower() != reviewed_implementation:
+            return None
+
+        functions = get_deployed_contract(self.web3, "euler/EVault.json", self.address).functions
+        hook_target, hooked_ops = functions.hookConfig().call(block_identifier=block)
+        if hook_target.lower() != ZERO_ADDRESS_STR and hooked_ops & EULER_OP_DEPOSIT:
+            return None
+
+        token = self.denomination_token
+        if token is None:
+            return None
+        raw_minimum = functions.previewMint(1).call(block_identifier=block)
+        return token.convert_to_decimals(max(1, raw_minimum))
 
     def get_strategy_tags(self) -> set[StrategyTag]:
         """Return automatic lending plus any maintained Euler tags.

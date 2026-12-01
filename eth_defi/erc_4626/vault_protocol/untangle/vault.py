@@ -1,8 +1,9 @@
 """Untangle Finance vault support."""
 
-from dataclasses import dataclass
-from functools import cached_property
 import logging
+from dataclasses import dataclass
+from decimal import Decimal
+from functools import cached_property
 
 from web3.contract import Contract
 from eth_typing import BlockIdentifier, HexAddress
@@ -12,6 +13,12 @@ from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_7540.vault import ERC7540Vault
 
 logger = logging.getLogger(__name__)
+
+#: Exact-match Arbitrum deployment whose deposit path is verified on Sourcify.
+UNTANGLE_VERIFIED_VAULT_ADDRESS = "0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9"
+
+#: Deployment block of the reviewed Arbitrum vault.
+UNTANGLE_VERIFIED_VAULT_BLOCK = 342_012_719
 
 
 @dataclass(slots=True)
@@ -54,6 +61,28 @@ class UntangleVault(ERC7540Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the proven vault-wide deposit floor for the verified deployment.
+
+        The exact-match Arbitrum deployment inherits ``ERC4626.deposit()`` and
+        ``mint()``, which both reach the verified ``Vault._deposit()`` hook.
+        That hook validates ``lockDeposit`` and receiver authentication, then
+        accrues fees, transfers assets and mints shares; it has no amount floor.
+        See the `verified Vault and ERC4626 source <https://sourcify.dev/server/v2/contract/42161/0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9?fields=sources>`__.
+
+        :param block_identifier:
+            Block at which the observation is requested. The source-proven
+            result is constant for this exact deployment.
+        :return:
+            ``Decimal(0)`` for the verified deployment, or ``None`` for an
+            Untangle deployment whose deposit implementation is not established.
+        """
+        if self.chain_id != 42161 or self.vault_address.lower() != UNTANGLE_VERIFIED_VAULT_ADDRESS:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < UNTANGLE_VERIFIED_VAULT_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         return 0.0

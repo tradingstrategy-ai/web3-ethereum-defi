@@ -5,7 +5,7 @@ import logging
 from decimal import Decimal
 from functools import cached_property
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
@@ -14,6 +14,12 @@ from eth_defi.erc_4626.vault_protocol.goat.deposit_redeem import GoatDepositMana
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Verified, non-proxy Silo USDC Multistrategy vault on Arbitrum.
+_REVIEWED_MINIMUM_VAULT = HexAddress("0x8a1ef3066553275829d1c0f64ee8d5871d5ce9d3")
+
+#: First block containing the reviewed vault deployment.
+_REVIEWED_MINIMUM_VAULT_BLOCK = 274_846_141
 
 
 class GoatVault(ERC4626Vault):
@@ -193,6 +199,23 @@ class GoatVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of a vault-wide amount floor in the reviewed Goat vault.
+
+        The `exact-match Multistrategy source <https://sourcify.dev/server/v2/contract/42161/0x8a1eF3066553275829d1c0F64EE8D5871D5ce9d3?fields=all>`__
+        caps ``deposit()`` with ``maxDeposit()`` and forwards to ``_deposit()``.
+        That hook requires positive assets and allows all positive amounts
+        within the cap, with no separate lower bound or nonzero-share check.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero denomination-token units, or None outside the verified scope.
+        """
+        if self.chain_id != 42161 or self.vault_address.lower() != _REVIEWED_MINIMUM_VAULT:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_MINIMUM_VAULT_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_deposit_manager(self) -> GoatDepositManager:
         """Create the Goat manager with explicit overloaded-event support.

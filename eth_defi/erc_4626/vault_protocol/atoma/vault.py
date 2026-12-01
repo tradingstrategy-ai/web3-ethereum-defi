@@ -224,15 +224,36 @@ class AtomaVault(ERC4626Vault):
             raise ValueError("Atoma receipt implementation is unknown or changed within its block; reconcile the mined receipt")
         return get_deployed_contract(self.web3, ATOMA_RECEIPT_INTERFACES[implementation], self.address), implementation
 
-    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
-        """Fetch the denomination-token deposit minimum.
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read Atoma's source-proven vault-wide deposit floor.
 
-        Read the source-proven constant at the requested block.
+        Every implementation recognised in ``ATOMA_RECEIPT_INTERFACES``
+        declares ``uint256 public constant MIN_DEPOSIT = 100e6`` and enforces
+        it in ``deposit()`` and ``mint()``. Fee-split versions also route
+        ``depositWithReferral()`` through ``deposit()``. This is separate from
+        the receiver admission check and the mutable ``maxTotalAssets`` cap.
+        The exact-match sources for ``src/AtomaVault.sol`` are:
 
-        :param block_identifier: State block.
-        :return: Decimal USDC minimum.
+        * `0x027b459075f93537381f401874a8480f887228a1 <https://sourcify.dev/server/v2/contract/42161/0x027b459075f93537381f401874a8480f887228a1?fields=all>`_
+        * `0x153b97751f8979deea74506ea6b0be3c59dbd527 <https://sourcify.dev/server/v2/contract/42161/0x153b97751f8979deea74506ea6b0be3c59dbd527?fields=all>`_
+        * `0x9161be115867c347adfb4c88a80e759920de86dc <https://sourcify.dev/server/v2/contract/42161/0x9161be115867c347adfb4c88a80e759920de86dc?fields=all>`_
+        * `0x9521b08303ae010e85e24fc15d5334a0e506641e <https://sourcify.dev/server/v2/contract/42161/0x9521b08303ae010e85e24fc15d5334a0e506641e?fields=all>`_
+
+        Read the complete ABI's generated ``MIN_DEPOSIT()`` view getter at the
+        requested state block and convert raw denomination units using the
+        token's decimals. Resolve ``"latest"`` once so the implementation slot
+        and getter use one block. Unknown implementations return ``None``;
+        their matching selector is not evidence that they retain this floor.
+
+        :param block_identifier: State block for both implementation and getter reads.
+        :return: Decimal denomination-token minimum, or ``None`` for an unknown implementation.
         """
-        return self.denomination_token.convert_to_decimals(self.vault_contract.functions.MIN_DEPOSIT().call(block_identifier=block_identifier))
+        state_block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = self.fetch_implementation(state_block)
+        if implementation not in ATOMA_RECEIPT_INTERFACES:
+            return None
+        raw_minimum = self.vault_contract.functions.MIN_DEPOSIT().call(block_identifier=state_block)
+        return self.denomination_token.convert_to_decimals(raw_minimum)
 
     def fetch_current_epoch(self, block_identifier: BlockIdentifier = "latest") -> int:
         """Read the active epoch from the contract's mutable schedule.

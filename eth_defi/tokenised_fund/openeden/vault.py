@@ -19,7 +19,16 @@ from eth_defi.vault.fee import BROKEN_FEE_DATA, FeeData
 
 
 class OpenEdenVault(USYCVault):
-    """Read TBILL supply and NAV from OpenEden's published price oracle."""
+    """Read TBILL supply and NAV from OpenEden's published price oracle.
+
+    The
+    `verified Ethereum TBILL vault implementation <https://sourcify.dev/server/v2/contract/1/0xc4545Bf80f935894CbE138D86b506923Dab7c048?fields=sources>`__
+    reads the current subscription thresholds from its fee manager. The
+    deposit path applies a separate floor to senders making their first
+    deposit, as described in the
+    `OpenEden subscription rules <https://docs.openeden.com/tbill/subscriptions>`__.
+    The vault-wide minimum therefore remains unknown.
+    """
 
     def __init__(self, web3: Web3, spec: VaultSpec, **kwargs) -> None:
         """Create the reviewed TBILL adapter.

@@ -1672,15 +1672,19 @@ class VaultBase(ABC):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch a source-proven minimum deposit in decimal token units.
 
-        Override this method when the protocol exposes a vault-wide deposit
-        minimum. Read the protocol configuration at ``block_identifier``
-        and use the denomination token's decimals to convert raw amounts.
-        Return ``None`` when the minimum is unknown and ``Decimal(0)`` only
-        when the protocol confirms that the vault has no minimum.
+        Override this method when the deployed deposit path establishes a
+        vault-wide amount floor. Cite the applicable smart contract source
+        and identify the deployment or implementation covered. Read any
+        configurable threshold or rate at ``block_identifier`` and use the
+        denomination token's decimals to convert raw amounts.
+        Return ``None`` for an unresolved or account-dependent minimum. Return
+        ``Decimal(0)`` when the reviewed deposit path has no lower amount rule.
 
-        The scanner stores the result as ``_minimum_deposit``. The JSON export
-        uses that observation for ``minimum_deposit`` and
-        ``deposit_manager.min_deposit``. See
+        :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
+        calls this accessor to obtain the latest amount. The scanner stores
+        the result as ``_minimum_deposit``. The JSON export publishes it as
+        ``minimum_deposit`` and includes ``deposit_manager.min_deposit`` when
+        deposit capability metadata is available. See
         :meth:`~eth_defi.erc_4626.vault_protocol.atoma.vault.AtomaVault.fetch_minimum_deposit`
         for an example and
         :meth:`~eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem.AtomaDepositManager.get_min_deposit`

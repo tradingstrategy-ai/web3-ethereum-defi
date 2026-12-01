@@ -662,9 +662,14 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch Accountable's effective minimum deposit in token units.
 
-        Accountable checks both the vault's ``MIN_AMOUNT_WEI()`` threshold and
-        the strategy's configured ``loan.minDeposit``. The larger value is the
-        amount an LP must satisfy.
+        The verified Accountable vault calls ``_checkMinAmount(assets)``
+        before delegating to ``strategy.onDeposit()``. A strategy such as
+        OpenTermCompoundV1 enforces its own configurable ``loan.minDeposit``.
+        Both checks apply to the same asset amount, so use the greatest
+        available threshold.
+
+        See the `verified vault deposit path <https://sourcify.dev/server/v2/contract/143/0x1a5b77cef5e4b6f806aeac6f6ea9213a617dc7e3?fields=sources>`__
+        and the `verified Hyperithm strategy implementation <https://monadscan.com/address/0x647c9584072a4f1c96d5f82a7133af5642f39402#code>`__.
 
         :param block_identifier:
             Block tag or number shared by both reads.
@@ -673,9 +678,10 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             Human-readable denomination-token amount, or ``None`` when the
             getter or denomination token is unavailable.
         """
-        _, strategy_contract = self._fetch_strategy_contract(block_identifier)
-        vault_minimum = self._fetch_vault_minimum_raw(block_identifier)
-        strategy_minimum = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier)
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        _, strategy_contract = self._fetch_strategy_contract(block)
+        vault_minimum = self._fetch_vault_minimum_raw(block)
+        strategy_minimum = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block)
         minimum_raw = self._effective_minimum_raw_deposit(vault_minimum, strategy_minimum)
         if minimum_raw is None or self.denomination_token is None:
             return None

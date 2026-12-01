@@ -163,4 +163,23 @@ class AntarcticVault(VaultBase):  # noqa: PLR0904
         return datetime.timedelta(seconds=self.manager_contract.functions.removeLiquidityCooldown().call(block_identifier=self.default_block_identifier))
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the deployed manager's vault-wide minimum USDT deposit.
+
+        Both reviewed, non-proxy managers expose ``minimumLiquidityAmount``
+        as a public raw-USDT value. Their ``addLiquidity`` and
+        ``addLiquidityFromVault`` entry points enforce ``_amount >=
+        minimumLiquidityAmount`` for every caller; governance can change the
+        floor through ``setMinimumLiquidityAmount``. Those entry points also
+        share a global ``notInPrivateMode`` gate, which is separate from the
+        amount floor. See the verified
+        `AMLP manager <https://sourcify.dev/server/v2/contract/42161/0x98a6aEE58699e4f4E13D8d8d0800e4e9cbBcf8dD?fields=sources>`__
+        and `AHLP manager <https://sourcify.dev/server/v2/contract/42161/0xc5F9d4b9f68CAAA869317Baa09a233b22940bd9f?fields=sources>`__.
+
+        Read the mutable getter at the requested block and convert using the
+        denomination token's decimals instead of assuming its initial 10 USDT
+        value.
+
+        :param block_identifier: State block for the manager configuration.
+        :return: Minimum USDT amount in decimal token units.
+        """
         return self.denomination_token.convert_to_decimals(self.manager_contract.functions.minimumLiquidityAmount().call(block_identifier=block_identifier))

@@ -23,8 +23,9 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.ethena.tags import STRATEGY_TAGS
@@ -32,6 +33,12 @@ from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
+
+#: The verified immutable sUSDe vault on Ethereum.
+_REVIEWED_ETHEREUM_VAULT = HexAddress("0x9d39a5de30e57443bff2a8307a4256c8797a3497")
+
+#: Smallest permitted nonzero share supply from StakedUSDe.MIN_SHARES.
+_MIN_SHARE_SUPPLY = 10**18
 
 
 class EthenaVault(ERC4626Vault):
@@ -64,6 +71,22 @@ class EthenaVault(ERC4626Vault):
         smart contract level.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount needed to satisfy sUSDe's share supply floor.
+
+        The `exact-match Ethereum source <https://sourcify.dev/server/v2/contract/1/0x9d39a5de30e57443bff2a8307a4256c8797a3497?fields=all>`__
+        requires ``_deposit()`` to mint nonzero shares and then calls
+        ``_checkMinShares()`` to require at least one full share in total
+        supply. Use the ABI-backed, ceiling-rounded ``previewMint()`` to
+        convert the missing shares to USDe at the same block.
+
+        :param block_identifier: Block at which both supply and mint rate are read.
+        :return: Decimal USDe amount, or None outside the verified deployment.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_ETHEREUM_VAULT:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(_MIN_SHARE_SUPPLY, block_identifier)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get the current management fee as a percent.
