@@ -802,6 +802,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
             // --- External vaults (ERC-4626, ERC-7540 and supported extensions) ---
         } else {
+            // As with LighterLib, a zero library address makes isDeployed() revert with empty data.
+            // This blocks the vault call before require() can report "ERC4626Lib not linked".
             require(ERC4626Lib.isDeployed(), "ERC4626Lib not linked");
             ERC4626Lib.validateCall(selector, callData);
         }
