@@ -68,9 +68,9 @@ library ERC4626Lib {
         } else if (selector == SEL_DEPOSIT_7540) {
             _validate_ERC7540Deposit(callData);
         } else if (selector == SEL_DEPOSIT_UMAMI) {
-            validate_UmamiDeposit(callData);
+            _validate_UmamiDeposit(callData);
         } else if (selector == SEL_REDEEM_UMAMI) {
-            validate_UmamiRedeem(callData);
+            _validate_UmamiRedeem(callData);
         } else if (selector == SEL_WITHDRAW) {
             _validate_ERC4626WithdrawOrRedeem(callData);
         } else if (selector == SEL_REDEEM) {
@@ -101,7 +101,7 @@ library ERC4626Lib {
             _validate_ERC7540Deposit(callData);
         } else if (selector == SEL_MAKE_WITHDRAW_REQUEST) {
             // Gains/Ostium V1.0: makeWithdrawRequest(uint256,address owner)
-            validate_makeWithdrawRequest(callData);
+            _validate_MakeWithdrawRequest(callData);
         } else if (selector == SEL_COOLDOWN_SHARES) {
             // NaraUSD+: cooldownShares(uint256). The request always acts on msg.sender.
         } else if (selector == SEL_UNSTAKE) {
@@ -141,7 +141,7 @@ library ERC4626Lib {
     }
 
     // Gains/Ostium: validate makeWithdrawRequest(uint256,address owner).
-    function validate_makeWithdrawRequest(bytes calldata callData) internal view {
+    function _validate_MakeWithdrawRequest(bytes calldata callData) internal view {
         (, address owner) = abi.decode(callData, (uint256, address));
         _requireAllowedOwner(owner);
     }
@@ -268,14 +268,14 @@ library ERC4626Lib {
     }
 
     // Umami non-standard ERC-4626 deposit
-    function validate_UmamiDeposit(bytes calldata callData) internal view {
+    function _validate_UmamiDeposit(bytes calldata callData) internal view {
         (,, address receiver) = abi.decode(callData, (uint256, uint256, address));
         require(IGuardChecks(address(this)).isAllowedReceiver(receiver), "Receiver not whitelisted");
     }
 
     // Umami non-standard ERC-4626 redeem. The final owner argument controls
     // which account's shares the vault may transfer under an allowance.
-    function validate_UmamiRedeem(bytes calldata callData) internal view {
+    function _validate_UmamiRedeem(bytes calldata callData) internal view {
         (,, address receiver, address owner) = abi.decode(callData, (uint256, uint256, address, address));
         _requireAllowedReceiver(receiver);
         _requireAllowedOwner(owner);
