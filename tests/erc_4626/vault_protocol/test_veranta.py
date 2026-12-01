@@ -14,7 +14,7 @@ from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import fetch_deposit_permission
@@ -217,7 +217,7 @@ def test_veranta_guarded_lifecycle(web3: Web3, vault: VerantaVault, fork_block: 
     for wallet in (governance, manager_wallet):
         set_balance(web3, wallet.address, Web3.to_wei(10, "ether"))
         wallet.sync_nonce(web3)
-    custody = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, manager_wallet.address, libraries=GUARD_LIBRARIES)
+    custody = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, manager_wallet.address, libraries=deploy_vault_guard_libraries(web3, governance))
     broadcast(web3, governance, custody.functions.initialiseOwnership(governance.address))
     guard = get_deployed_contract(web3, "guard/GuardV0.json", custody.functions.guard().call())
     broadcast(web3, governance, guard.functions.whitelistERC4626(vault.address, "Veranta"))

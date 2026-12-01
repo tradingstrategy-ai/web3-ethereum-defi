@@ -106,6 +106,32 @@ contract GuardVaultProtocolTest is Test {
         assertEq(abi.decode(transferLog.data, (uint256)), expectedAmount, "Asset transfer amount");
     }
 
+    function testGroupedVaultPermissionsAndRevocation() public {
+        address vault = address(new MockERC4626Vault(asset));
+        guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");
+        guard.whitelistERC4626Group(vault, "grouped vault");
+        assertTrue(guard.isGenericVaultMember(vault));
+        assertTrue(guard.allowedCallSites(vault, SEL_REDEEM));
+        assertFalse(guard.allowedCallSites(vault, SEL_SETTLE_DEPOSIT));
+        assertFalse(guard.isGenericVaultMember(address(asset)));
+
+        vm.expectRevert(GuardV0Base.RemoveGenericVaultMembershipFirst.selector);
+        guard.removeCallSite(vault, SEL_DEPOSIT, "still inherited");
+        guard.removeAsset(vault, "remove only asset");
+        guard.removeApprovalDestination(vault, "remove only spender");
+        assertTrue(guard.isGenericVaultMember(vault));
+        assertFalse(guard.allowedAssets(vault));
+        assertFalse(guard.allowedApprovalDestinations(vault));
+
+        guard.whitelistERC4626Group(vault, "restore ancillary permissions");
+        guard.removeVaultGroup(vault);
+        assertFalse(guard.allowedCallSites(vault, SEL_REDEEM));
+        assertTrue(guard.allowedCallSites(vault, SEL_DEPOSIT));
+        assertTrue(guard.allowedAssets(vault));
+        assertTrue(guard.allowedApprovalDestinations(vault));
+        assertTrue(guard.allowedTargets(vault));
+    }
+
     function testLagoonSyncDepositValidatesReceiverNotReferral() public {
         MockERC4626Vault vault = new MockERC4626Vault(asset);
         guard.whitelistERC4626(address(vault), "Lagoon sync deposit");

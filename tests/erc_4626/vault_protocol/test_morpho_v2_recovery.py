@@ -20,7 +20,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.vault_protocol.morpho.recovery import MorphoRecoveryRequest
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 from eth_defi.provider.anvil import create_anvil_snapshot_state, fund_erc20_on_anvil, make_anvil_custom_rpc_request, mine, reset_anvil_snapshot
@@ -111,7 +111,7 @@ def test_guarded_morpho_recovery_restart(web3: Web3, address: str, expected_net:
     governance, operator = web3.eth.accounts[:2]
     vault = MorphoV2Vault(web3, VaultSpec(1, address))
     library = deploy_contract(web3, "guard/MorphoLib.json", governance)
-    custody = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, operator, libraries={**GUARD_LIBRARIES, "MorphoLib": library.address})
+    custody = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, operator, libraries={**deploy_vault_guard_libraries(web3, governance), "MorphoLib": library.address})
     _send(web3, custody.functions.initialiseOwnership(governance), governance)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", custody.functions.guard().call())
     _send(web3, guard.functions.whitelistERC4626(vault.address, "ordinary"), governance)

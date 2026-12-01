@@ -148,7 +148,7 @@ Common targets (run with `make <target>`):
 
 | Target | Rebuilds into | Source |
 |--------|---------------|--------|
-| `guard` | `eth_defi/abi/guard/` | GuardV0 / SimpleVaultV0 (`contracts/guard`, forge) |
+| `guard` | `eth_defi/abi/guard/` | GuardV0 / SimpleVaultV0 and linked ERC4626Lib (`contracts/guard`, forge) |
 | `safe-integration` | `eth_defi/abi/safe-integration/` | TradingStrategyModuleV0 Safe/Zodiac module (forge) |
 | `terms-of-service` | `eth_defi/abi/terms-of-service/` | Terms-of-service acceptance (forge) |
 | `in-house` | `eth_defi/abi/` | Web3-Eth-Defi integration contracts (forge; depends on `enzyme`) |

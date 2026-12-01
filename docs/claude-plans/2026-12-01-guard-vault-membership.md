@@ -96,6 +96,12 @@ Local Anvil receipts used the same module entry points, mock Safe forwarder and 
 
 Packing asset and spender permissions saved an additional 440,000 gas per ten-vault batch, or 44,000 per vault. Total measured batch savings against the current guard were 86.4%. The extra packing added 11 gas to the mixed multicall versus two fields. Keep the optimisation scoped to these four fields, then repeat the measurements on the deployable build and on ECO’s actual protocol mix.
 
+## Linked vault validator
+
+The implementation builds ERC4626Lib from `contracts/guard/src/lib/ERC4626Lib.sol`. The guard checks sender and call-site authorisation before the linked library validates vault calldata. The library reads receiver and asset permissions through IGuardChecks. Morpho recovery, Lagoon settlement and Safe execution retain their dedicated paths. The deployer creates the library before linking its address into the module, using the same Forge artefact and link-reference mechanism as the other guard libraries.
+
+With Solidity 0.8.26, Cancun and one optimiser run, a matched inline build measured 25,066 runtime bytes. The linked Safe module measured 23,110 bytes, saving 1,956 bytes and leaving 1,466 bytes under EIP-170. ERC4626Lib itself measured 3,421 runtime bytes and cost 792,959 gas to deploy in the local Anvil test. With the normal size limit enabled, ten grouped registrations used 1,033,238 gas and the asset-manager deposit used 54,499 gas. The original guard used 7,581,604 and 47,630 gas respectively on those fixtures.
+
 ## Release and ECO rehearsal
 
 1. Implement the contract, scanner, tests and versioned capability in web3-ethereum-defi. Pass an explicit opt-in through the existing deployment configuration into setup_guard. Fail preflight before any policy broadcasts if a requested group is unsupported. Leave the default path compatible with existing modules, including manual additions and guard replacement proposals.

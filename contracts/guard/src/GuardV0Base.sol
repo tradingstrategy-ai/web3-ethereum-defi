@@ -14,6 +14,7 @@
 pragma solidity ^0.8.0;
 
 import "./IGuard.sol";
+import "./lib/ERC4626Lib.sol";
 import {MorphoLib, IMorphoRecoveryVault} from "./lib/MorphoLib.sol";
 
 import "./lib/IERC4626.sol";
@@ -63,56 +64,6 @@ bytes4 constant SEL_EXACT_INPUT_ROUTER02 = 0xb858183f; // SwapRouter02 exactInpu
 // ===== Aave V3 =====
 bytes4 constant SEL_AAVE_SUPPLY = 0x617ba037; // supply(address,uint256,address,uint16)
 bytes4 constant SEL_AAVE_WITHDRAW = 0x69328dec; // withdraw(address,uint256,address)
-
-// ===== ERC-4626 =====
-bytes4 constant SEL_DEPOSIT = 0x6e553f65; // deposit(uint256,address)
-bytes4 constant SEL_WITHDRAW = 0xb460af94; // withdraw(uint256,address,address)
-bytes4 constant SEL_REDEEM = 0xba087652; // redeem(uint256,address,address)
-bytes4 constant SEL_REDEEM_SHARES = 0x983c676d; // redeemShares(uint256,address)
-bytes4 constant SEL_PLUTUS_REDEEM = 0x7bde82f2; // redeem(uint256,address)
-bytes4 constant SEL_ATOMA_REQUEST = 0x9ee679e8; // requestWithdrawal(uint256)
-bytes4 constant SEL_ATOMA_CLAIM = 0xf8444436; // claimWithdrawal(uint256)
-bytes4 constant SEL_PLUTUS_CANCEL_REDEEM = 0xc3f0d30e; // cancelRedeemRequest(uint256)
-
-// ===== ERC-4626 Umami (non-standard) =====
-bytes4 constant SEL_DEPOSIT_UMAMI = 0x8dbdbe6d; // deposit(uint256,uint256,address)
-bytes4 constant SEL_REDEEM_UMAMI = 0x0169a996; // redeem(uint256,uint256,address,address)
-
-// ===== ERC-7540 =====
-bytes4 constant SEL_DEPOSIT_7540 = 0x2e2d2984; // deposit(uint256,address,address)
-bytes4 constant SEL_REQUEST_REDEEM = 0x7d41c86e; // requestRedeem(uint256,address,address)
-bytes4 constant SEL_REQUEST_WITHDRAW = 0x32f25a3a; // requestWithdraw(uint256,address,address)
-bytes4 constant SEL_LAGOON_SYNC_DEPOSIT = bytes4(keccak256("syncDeposit(uint256,address,address)"));
-bytes4 constant SEL_REQUEST_DEPOSIT = 0x85b77f45; // requestDeposit(uint256,address,address)
-
-// ===== Gains/Ostium V1.0 =====
-bytes4 constant SEL_MAKE_WITHDRAW_REQUEST = 0xa8abe905; // makeWithdrawRequest(uint256,address)
-
-// ===== NaraUSD+ =====
-bytes4 constant SEL_COOLDOWN_SHARES = 0x9343d9e1; // cooldownShares(uint256)
-bytes4 constant SEL_UNSTAKE = 0xf2888dbb; // unstake(address)
-
-// ===== Upshift =====
-bytes4 constant SEL_UPSHIFT_DEPOSIT = 0xf45346dc; // deposit(address,uint256,address)
-bytes4 constant SEL_UPSHIFT_INSTANT_REDEEM = 0x22928208; // instantRedeem(uint256,address)
-bytes4 constant SEL_UPSHIFT_REQUEST_REDEEM = 0x107703ab; // requestRedeem(uint256,address)
-bytes4 constant SEL_UPSHIFT_CLAIM = 0xb3c9e83d; // claim(uint256,uint256,uint256,address)
-
-// ===== Gains/Ostium V1.5 =====
-bytes4 constant SEL_OSTIUM_REQUEST_DEPOSIT = 0x0d1e6667; // requestDeposit(uint256)
-bytes4 constant SEL_OSTIUM_CLAIM_DEPOSIT = 0xdaf6b5c0; // claimDeposit(uint32)
-bytes4 constant SEL_OSTIUM_CANCEL_DEPOSIT = 0x6f0dfc86; // cancelRequestDeposit(uint32,uint256)
-bytes4 constant SEL_OSTIUM_RECLAIM_DEPOSIT = 0xd46a0a4f; // reclaimDeposit(uint32)
-bytes4 constant SEL_OSTIUM_REQUEST_WITHDRAW = 0x745400c9; // requestWithdraw(uint256)
-bytes4 constant SEL_OSTIUM_CLAIM_WITHDRAW = 0xdd9cc053; // claimWithdraw(uint32)
-bytes4 constant SEL_OSTIUM_CANCEL_WITHDRAW = 0x0665ddc2; // cancelRequestWithdraw(uint32,uint256)
-bytes4 constant SEL_OSTIUM_RECLAIM_WITHDRAW = 0x984cf962; // reclaimWithdraw(uint32)
-
-// ===== T3tris =====
-bytes4 constant SEL_T3TRIS_REQUEST_DEPOSIT = 0xafd933fb; // requestDeposit(address,bool,uint256,bytes)
-bytes4 constant SEL_T3TRIS_CLAIM_DEPOSIT = 0xde56603c; // claimDeposit(address)
-bytes4 constant SEL_T3TRIS_REQUEST_REDEEM = 0x5fb8c2cf; // requestRedeem(address,address,address,bool,uint256)
-bytes4 constant SEL_T3TRIS_CLAIM_REDEEM = 0x9cb4b041; // claimRedeem(address,address,bool)
 
 // ===== CCTP V2 =====
 bytes4 constant SEL_CCTP_DEPOSIT_FOR_BURN = 0x8e0250ee; // depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)
@@ -171,23 +122,26 @@ abstract contract GuardV0Base is IGuard, Multicall {
     // ----- Core access control -----
 
     // Allowed external smart contract calls (address, function selector) tuples
-    mapping(address target => mapping(bytes4 selector => bool allowed)) public allowedCallSites;
+    mapping(address target => mapping(bytes4 selector => bool allowed)) private explicitCallSites;
 
-    // Because of EVM limitations, maintain a separate list of allowed target smart contracts,
-    // so we can produce better error messages.
-    // Note: This list is only referential, as because EVM and Solidity are such crap,
-    // it is not possible to smartly remove items from this list.
-    // It is not used in the security checks.
-    mapping(address target => bool allowed) public allowedTargets;
+    /// Generic vault registration sets all four roles on the vault address.
+    /// Each permission can subsequently be read and updated independently.
+    struct TargetPermissions {
+        bool knownTarget;
+        bool genericVaultMember;
+        bool allowedAsset;
+        bool approvalDestination;
+    }
+
+    mapping(address target => TargetPermissions) private targets;
+    event GenericVaultMembershipSet(address indexed vault, uint8 policyId, bool enabled);
+    error RemoveGenericVaultMembershipFirst();
 
     // How many call sites we have enabled all-time counter.
     //
     // Used for diagnostics/debugging.
     //
     uint256 public callSiteCount;
-
-    // Allowed ERC-20 tokens we may receive or send in a trade
-    mapping(address token => bool allowed) public allowedAssets;
 
     // Allowed trade executor hot wallets
     mapping(address sender => bool allowed) public allowedSenders;
@@ -212,9 +166,6 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     // Allowed owners
     mapping(address destination => bool allowed) public allowedWithdrawDestinations;
-
-    // Allowed routers
-    mapping(address destination => bool allowed) public allowedApprovalDestinations;
 
     // Allowed delegation approval destinations
     mapping(address destination => bool allowed) public allowedDelegationApprovalDestinations;
@@ -346,20 +297,24 @@ abstract contract GuardV0Base is IGuard, Multicall {
      * Version 4 changes it to a cumulative gross settlement-window budget.
      * Version 5 adds T3tris request and claim whitelisting.
      * Version 6 adds explicitly capped public Morpho V2 recovery.
+     * Version 7 adds generic ERC-4626 group membership.
      */
     function getInternalVersion() public pure returns (uint8) {
-        return 6;
+        return 7;
     }
 
     function allowCallSite(address target, bytes4 selector, string calldata notes) public onlyGuardOwner {
-        allowedCallSites[target][selector] = true;
-        allowedTargets[target] = true;
+        explicitCallSites[target][selector] = true;
+        targets[target].knownTarget = true;
         callSiteCount++;
         emit CallSiteApproved(target, selector, notes);
     }
 
     function removeCallSite(address target, bytes4 selector, string calldata notes) public onlyGuardOwner {
-        delete allowedCallSites[target][selector];
+        if (targets[target].genericVaultMember && _isGenericVaultSelector(selector)) {
+            revert RemoveGenericVaultMembershipFirst();
+        }
+        delete explicitCallSites[target][selector];
         emit CallSiteRemoved(target, selector, notes);
     }
 
@@ -402,12 +357,12 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     function allowApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
-        allowedApprovalDestinations[destination] = true;
+        targets[destination].approvalDestination = true;
         emit ApprovalDestinationApproved(destination, notes);
     }
 
     function removeApprovalDestination(address destination, string calldata notes) public onlyGuardOwner {
-        delete allowedApprovalDestinations[destination];
+        delete targets[destination].approvalDestination;
         emit ApprovalDestinationRemoved(destination, notes);
     }
 
@@ -422,12 +377,12 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     function allowAsset(address asset, string calldata notes) public onlyGuardOwner {
-        allowedAssets[asset] = true;
+        targets[asset].allowedAsset = true;
         emit AssetApproved(asset, notes);
     }
 
     function removeAsset(address asset, string calldata notes) public onlyGuardOwner {
-        delete allowedAssets[asset];
+        delete targets[asset].allowedAsset;
         emit AssetRemoved(asset, notes);
     }
 
@@ -497,11 +452,29 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     // Basic check if any target contract is whitelisted
     function isAllowedCallSite(address target, bytes4 selector) public view returns (bool) {
-        return allowedCallSites[target][selector];
+        TargetPermissions storage permissions = targets[target];
+        return (permissions.knownTarget && permissions.genericVaultMember && _isGenericVaultSelector(selector))
+            || explicitCallSites[target][selector];
+    }
+
+    function allowedCallSites(address target, bytes4 selector) external view returns (bool) {
+        return isAllowedCallSite(target, selector);
+    }
+
+    function allowedTargets(address target) public view returns (bool) {
+        return targets[target].knownTarget;
+    }
+
+    function allowedAssets(address token) public view returns (bool) {
+        return targets[token].allowedAsset;
+    }
+
+    function allowedApprovalDestinations(address destination) public view returns (bool) {
+        return targets[destination].approvalDestination;
     }
 
     function isAllowedTarget(address target) public view returns (bool) {
-        return allowedTargets[target];
+        return targets[target].knownTarget;
     }
 
     function isAllowedSender(address sender) public view returns (bool) {
@@ -522,7 +495,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     function isAllowedApprovalDestination(address receiver) public view returns (bool) {
-        return allowedApprovalDestinations[receiver];
+        return targets[receiver].approvalDestination;
     }
 
     function isAllowedDelegationApprovalDestination(address receiver) public view returns (bool) {
@@ -533,7 +506,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
      * Are we allowed to trade/own an ERC-20.
      */
     function isAllowedAsset(address token) public view returns (bool) {
-        return anyAsset || allowedAssets[token];
+        return anyAsset || targets[token].allowedAsset;
     }
 
     function allowedLagoonVaults(address vault) public view returns (bool) {
@@ -779,81 +752,6 @@ abstract contract GuardV0Base is IGuard, Multicall {
             // checks the owner-configured cap and route; custody checks remain
             // shared with other share-consuming vault calls.
             _requireAllowedOwner(MorphoLib.validate(target, callData));
-        } else if (selector == SEL_DEPOSIT) {
-            _validate_ERC4626Deposit(callData);
-        } else if (selector == SEL_DEPOSIT_7540) {
-            _validate_ERC7540Deposit(callData);
-        } else if (selector == SEL_DEPOSIT_UMAMI) {
-            // Umami non-standard ERC-4626 deposit with minShares slippage parameter
-            validate_UmamiDeposit(callData);
-        } else if (selector == SEL_REDEEM_UMAMI) {
-            // Umami non-standard ERC-4626 redeem with minShares slippage parameter
-            validate_UmamiRedeem(callData);
-        } else if (selector == SEL_WITHDRAW) {
-            _validate_ERC4626WithdrawOrRedeem(callData);
-        } else if (selector == SEL_REDEEM) {
-            _validate_ERC4626WithdrawOrRedeem(callData);
-        } else if (selector == SEL_REDEEM_SHARES) {
-            _validate_EmberRedeemShares(callData);
-        } else if (selector == SEL_ATOMA_REQUEST || selector == SEL_ATOMA_CLAIM) {
-            // Both operations are bound to msg.sender (the custody contract).
-            // There is no external owner, controller or payout receiver.
-            require(callData.length == 32, "Invalid Atoma payload");
-            abi.decode(callData, (uint256));
-        } else if (selector == SEL_PLUTUS_REDEEM) {
-            // Plutus Hedge: redeem(uint256 requestId, address receiver)
-            _validate_PlutusRedeem(callData);
-        } else if (selector == SEL_PLUTUS_CANCEL_REDEEM) {
-            // Plutus Hedge: cancelRedeemRequest(uint256 requestId).
-            // The request is bound to msg.sender and has no receiver argument.
-        } else if (selector == SEL_REQUEST_REDEEM) {
-            // ERC-7540: requestRedeem(uint256 shares, address controller, address owner)
-            _validate_ERC4626WithdrawOrRedeem(callData);
-        } else if (selector == SEL_REQUEST_WITHDRAW) {
-            // ERC-7540: requestWithdraw(uint256 assets, address controller, address owner)
-            _validate_ERC4626WithdrawOrRedeem(callData);
-        } else if (selector == SEL_LAGOON_SYNC_DEPOSIT) {
-            // Final address is a referral, never an owner/controller.
-            _validate_ERC4626Deposit(callData);
-        } else if (selector == SEL_REQUEST_DEPOSIT) {
-            _validate_ERC7540Deposit(callData);
-        } else if (selector == SEL_MAKE_WITHDRAW_REQUEST) {
-            // Gains/Ostium V1.0: makeWithdrawRequest(uint256,address owner)
-            validate_makeWithdrawRequest(callData);
-        } else if (selector == SEL_COOLDOWN_SHARES) {
-            // NaraUSD+: cooldownShares(uint256). The request always acts on msg.sender.
-        } else if (selector == SEL_UNSTAKE) {
-            // NaraUSD+: unstake(address receiver)
-            _validate_SingleReceiver(callData);
-        } else if (selector == SEL_UPSHIFT_DEPOSIT) {
-            // Upshift: deposit(address asset,uint256 amount,address receiver)
-            _validate_UpshiftDeposit(callData);
-        } else if (selector == SEL_UPSHIFT_INSTANT_REDEEM || selector == SEL_UPSHIFT_REQUEST_REDEEM) {
-            // Upshift: instantRedeem(uint256 shares,address receiver) and
-            // requestRedeem(uint256 shares,address receiver). Shares always
-            // belong to msg.sender (the guarded SimpleVault).
-            _validate_UpshiftRedeemReceiver(callData);
-        } else if (selector == SEL_UPSHIFT_CLAIM) {
-            // Upshift: claim(uint256 year,uint256 month,uint256 day,address receiver).
-            _validate_UpshiftClaimReceiver(callData);
-        } else if (
-            selector == SEL_OSTIUM_REQUEST_DEPOSIT || selector == SEL_OSTIUM_CLAIM_DEPOSIT
-                || selector == SEL_OSTIUM_CANCEL_DEPOSIT || selector == SEL_OSTIUM_RECLAIM_DEPOSIT
-                || selector == SEL_OSTIUM_REQUEST_WITHDRAW || selector == SEL_OSTIUM_CLAIM_WITHDRAW
-                || selector == SEL_OSTIUM_CANCEL_WITHDRAW || selector == SEL_OSTIUM_RECLAIM_WITHDRAW
-        ) {
-            // Ostium V1.5 async settlement functions.
-            // No receiver parameter — all functions act on msg.sender.
-            // Call-site check (allowedCallSites) is sufficient.
-        } else if (selector == SEL_T3TRIS_REQUEST_DEPOSIT) {
-            _validate_T3trisRequestDeposit(callData);
-        } else if (selector == SEL_T3TRIS_CLAIM_DEPOSIT) {
-            _validate_SingleReceiver(callData);
-        } else if (selector == SEL_T3TRIS_REQUEST_REDEEM) {
-            _validate_T3trisRequestRedeem(callData);
-        } else if (selector == SEL_T3TRIS_CLAIM_REDEEM) {
-            _validate_T3trisClaimRedeem(callData);
-
             // --- GMX perpetuals ---
         } else if (selector == SEL_GMX_MULTICALL) {
             require(GmxLib.isDeployed(), "GmxLib not linked");
@@ -877,7 +775,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
             require(LighterLib.isDeployed(), "LighterLib not linked");
             LighterLib.validateCall(selector, target, callData, anyAsset);
         } else {
-            revert("Unknown function selector");
+            require(address(ERC4626Lib).code.length != 0, "Unknown function selector");
+            ERC4626Lib.validateCall(selector, callData);
         }
     }
 
@@ -907,12 +806,6 @@ abstract contract GuardV0Base is IGuard, Multicall {
         revert UnknownPostCallValidationKind(uint8(context.kind));
     }
 
-    // Gains/Ostium: validate makeWithdrawRequest(uint256,address owner).
-    function validate_makeWithdrawRequest(bytes calldata callData) internal view {
-        (, address owner) = abi.decode(callData, (uint256, address));
-        _requireAllowedOwner(owner);
-    }
-
     /// Require an allowed destination for funds, minted shares or a request.
     function _requireAllowedReceiver(address receiver) internal view {
         require(isAllowedReceiver(receiver), "Receiver not whitelisted");
@@ -923,138 +816,9 @@ abstract contract GuardV0Base is IGuard, Multicall {
         require(isAllowedReceiver(owner), "Owner not whitelisted");
     }
 
-    // ERC-4626/ERC-7540: validate the receiver/controller and share owner.
-    //
-    // In ERC-4626 the second argument is the receiver; in ERC-7540 requests
-    // it is the controller. The owner determines the share balance from which
-    // the vault may pull under an existing allowance. Restricting only the
-    // second argument would permit an asset manager to target an unrelated
-    // approved share owner.
-    function _validate_ERC4626WithdrawOrRedeem(bytes calldata callData) internal view {
-        (, address receiver, address owner) = abi.decode(callData, (uint256, address, address));
-        _requireAllowedReceiver(receiver);
-        _requireAllowedOwner(owner);
-    }
-
-    // ERC-4626: validate deposit(uint256 assets, address receiver)
-    //
-    // Without this check a malicious asset manager could mint vault shares
-    // to a non-whitelisted address, effectively exfiltrating the deposited
-    // assets. The approve() whitelist only controls which vault can pull
-    // the Safe's tokens — it does NOT restrict who receives the minted shares.
-    function _validate_ERC4626Deposit(bytes calldata callData) internal view {
-        (, address receiver) = abi.decode(callData, (uint256, address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // Ember: redeemShares(uint256 shares, address receiver).
-    //
-    // Ember transfers the denomination assets to receiver later from an
-    // operator processing transaction. Validating the receiver at request time
-    // prevents an asset manager from redirecting that later payout.
-    function _validate_EmberRedeemShares(bytes calldata callData) internal view {
-        (, address receiver) = abi.decode(callData, (uint256, address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // Plutus Hedge: validate redeem(uint256 requestId, address receiver).
-    function _validate_PlutusRedeem(bytes calldata callData) internal view {
-        (, address receiver) = abi.decode(callData, (uint256, address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // ERC-7540: validate deposit(uint256 assets, address receiver, address controller)
-    // and requestDeposit(uint256 assets, address controller, address owner).
-    //
-    // Same threat as _validate_ERC4626Deposit — the second address parameter
-    // (receiver or controller) determines who controls the minted shares or
-    // deposit claim; it must be a whitelisted receiver. The final argument
-    // is respectively the controller or the asset owner and must also be
-    // restricted: either address can otherwise bind the vault to an unrelated
-    // account's request or claim.
-    function _validate_ERC7540Deposit(bytes calldata callData) internal view {
-        (, address receiver, address controllerOrOwner) = abi.decode(callData, (uint256, address, address));
-        _requireAllowedReceiver(receiver);
-        _requireAllowedOwner(controllerOrOwner);
-    }
-
-    // Validate a call whose only argument is a receiver: NaraUSD+
-    // unstake(address receiver) and T3tris claimDeposit(address receiver).
-    function _validate_SingleReceiver(bytes calldata callData) internal view {
-        address receiver = abi.decode(callData, (address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // Upshift: validate deposit(address asset,uint256 amount,address receiver).
-    function _validate_UpshiftDeposit(bytes calldata callData) internal view {
-        (address asset,, address receiver) = abi.decode(callData, (address, uint256, address));
-        require(isAllowedAsset(asset), "Token not allowed");
-        _requireAllowedReceiver(receiver);
-    }
-
-    // Upshift: instantRedeem(uint256 shares,address receiver) and
-    // requestRedeem(uint256 shares,address receiver).
-    function _validate_UpshiftRedeemReceiver(bytes calldata callData) internal view {
-        (, address receiver) = abi.decode(callData, (uint256, address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // Upshift: claim(uint256 year,uint256 month,uint256 day,address receiver).
-    function _validate_UpshiftClaimReceiver(bytes calldata callData) internal view {
-        (,,, address receiver) = abi.decode(callData, (uint256, uint256, uint256, address));
-        _requireAllowedReceiver(receiver);
-    }
-
-    // T3tris: validate requestDeposit(address receiver,bool unsafe,uint256 assets,bytes permit2Data).
-    //
-    // A new request first claims any settled deposit shares to receiver, so
-    // the receiver also controls that auto-claim. Only the plain ERC-20
-    // allowance path is admitted: unsafe mode and Permit2 payloads are
-    // rejected because their semantics are not published.
-    function _validate_T3trisRequestDeposit(bytes calldata callData) internal view {
-        (address receiver, bool unsafe,, bytes memory permit2Data) =
-            abi.decode(callData, (address, bool, uint256, bytes));
-        _requireAllowedReceiver(receiver);
-        require(!unsafe && permit2Data.length == 0, "T3tris unsafe");
-    }
-
-    // T3tris: validate requestRedeem(address receiver,address owner,address previousClaimReceiver,bool unsafe,uint256 shares).
-    //
-    // owner is the share account the vault pulls from; previousClaimReceiver
-    // receives any settled redemption that the new request claims first.
-    function _validate_T3trisRequestRedeem(bytes calldata callData) internal view {
-        (address receiver, address owner, address previousClaimReceiver, bool unsafe,) =
-            abi.decode(callData, (address, address, address, bool, uint256));
-        _requireAllowedReceiver(receiver);
-        _requireAllowedOwner(owner);
-        _requireAllowedReceiver(previousClaimReceiver);
-        require(!unsafe, "T3tris unsafe");
-    }
-
-    // T3tris: validate claimRedeem(address owner,address receiver,bool unsafe).
-    function _validate_T3trisClaimRedeem(bytes calldata callData) internal view {
-        (address owner, address receiver, bool unsafe) = abi.decode(callData, (address, address, bool));
-        _requireAllowedOwner(owner);
-        _requireAllowedReceiver(receiver);
-        require(!unsafe, "T3tris unsafe");
-    }
-
-    // Umami non-standard ERC-4626 deposit
-    function validate_UmamiDeposit(bytes calldata callData) internal view {
-        (,, address receiver) = abi.decode(callData, (uint256, uint256, address));
-        require(isAllowedReceiver(receiver), "Receiver not whitelisted");
-    }
-
-    // Umami non-standard ERC-4626 redeem. The final owner argument controls
-    // which account's shares the vault may transfer under an allowance.
-    function validate_UmamiRedeem(bytes calldata callData) internal view {
-        (,, address receiver, address owner) = abi.decode(callData, (uint256, uint256, address, address));
-        _requireAllowedReceiver(receiver);
-        _requireAllowedOwner(owner);
-    }
-
     /// Whitelist only Atoma's deposit, request and owner-bound claim surface.
     function whitelistAtoma(address vault, string calldata notes) external onlyGuardOwner {
+        _requireVaultValidator();
         address asset = IERC4626(vault).asset();
         allowCallSite(vault, SEL_DEPOSIT, notes);
         allowCallSite(vault, SEL_ATOMA_REQUEST, notes);
@@ -1073,6 +837,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
     /// whitelistERC4626() for a T3tris vault: it would add the synchronous
     /// exits and share-token transfer and approve call sites.
     function whitelistT3tris(address vault, string calldata notes) external onlyGuardOwner {
+        _requireVaultValidator();
         address asset = IERC4626(vault).asset();
         allowCallSite(vault, SEL_T3TRIS_REQUEST_DEPOSIT, notes);
         allowCallSite(vault, SEL_T3TRIS_CLAIM_DEPOSIT, notes);
@@ -1089,6 +854,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
     /// ``processAllClaimsByDate`` is intentionally absent: it is an operator
     /// settlement action, not a call a guarded SimpleVault may initiate.
     function whitelistUpshift(address vault, address asset, string calldata notes) external onlyGuardOwner {
+        _requireVaultValidator();
         allowCallSite(vault, SEL_UPSHIFT_DEPOSIT, notes);
         allowCallSite(vault, SEL_UPSHIFT_INSTANT_REDEEM, notes);
         allowCallSite(vault, SEL_UPSHIFT_REQUEST_REDEEM, notes);
@@ -1104,39 +870,90 @@ abstract contract GuardV0Base is IGuard, Multicall {
      * above. Its broad selector set is retained for existing deployments.
      */
     function whitelistERC4626(address vault, string calldata notes) external onlyGuardOwner {
-        IERC4626 vault_ = IERC4626(vault);
-        address denominationToken = vault_.asset();
-        address shareToken = vault;
+        _requireVaultValidator();
+        bytes memory selectors = GENERIC_VAULT_SELECTORS;
+        for (uint256 offset; offset < selectors.length; offset += 4) {
+            allowCallSite(vault, _selectorAt(selectors, offset), notes);
+        }
+        _registerVaultTokens(vault, notes);
+    }
 
-        allowCallSite(vault, SEL_DEPOSIT, notes);
-        allowCallSite(vault, SEL_WITHDRAW, notes);
-        allowCallSite(vault, SEL_REDEEM, notes);
-        allowCallSite(vault, SEL_REDEEM_SHARES, notes);
-        allowCallSite(vault, SEL_PLUTUS_REDEEM, notes);
-        allowCallSite(vault, SEL_PLUTUS_CANCEL_REDEEM, notes);
-        allowCallSite(vault, SEL_DEPOSIT_UMAMI, notes);
-        allowCallSite(vault, SEL_REDEEM_UMAMI, notes);
-        allowCallSite(vault, SEL_DEPOSIT_7540, notes);
-        allowCallSite(vault, SEL_REQUEST_REDEEM, notes);
-        allowCallSite(vault, SEL_REQUEST_WITHDRAW, notes);
-        allowCallSite(vault, SEL_REQUEST_DEPOSIT, notes);
-        allowCallSite(vault, SEL_LAGOON_SYNC_DEPOSIT, notes);
-        allowCallSite(vault, SEL_MAKE_WITHDRAW_REQUEST, notes);
-        allowCallSite(vault, SEL_OSTIUM_REQUEST_DEPOSIT, notes);
-        allowCallSite(vault, SEL_OSTIUM_CLAIM_DEPOSIT, notes);
-        allowCallSite(vault, SEL_OSTIUM_CANCEL_DEPOSIT, notes);
-        allowCallSite(vault, SEL_OSTIUM_RECLAIM_DEPOSIT, notes);
-        allowCallSite(vault, SEL_OSTIUM_REQUEST_WITHDRAW, notes);
-        allowCallSite(vault, SEL_OSTIUM_CLAIM_WITHDRAW, notes);
-        allowCallSite(vault, SEL_OSTIUM_CANCEL_WITHDRAW, notes);
-        allowCallSite(vault, SEL_OSTIUM_RECLAIM_WITHDRAW, notes);
-        allowCallSite(vault, SEL_COOLDOWN_SHARES, notes);
-        allowCallSite(vault, SEL_UNSTAKE, notes);
+    /// Policy 1 uses the legacy 24 selectors in registration order.
+    bytes private constant GENERIC_VAULT_SELECTORS =
+        hex"6e553f65" // SEL_DEPOSIT
+        hex"b460af94" // SEL_WITHDRAW
+        hex"ba087652" // SEL_REDEEM
+        hex"983c676d" // SEL_REDEEM_SHARES
+        hex"7bde82f2" // SEL_PLUTUS_REDEEM
+        hex"c3f0d30e" // SEL_PLUTUS_CANCEL_REDEEM
+        hex"8dbdbe6d" // SEL_DEPOSIT_UMAMI
+        hex"0169a996" // SEL_REDEEM_UMAMI
+        hex"2e2d2984" // SEL_DEPOSIT_7540
+        hex"7d41c86e" // SEL_REQUEST_REDEEM
+        hex"32f25a3a" // SEL_REQUEST_WITHDRAW
+        hex"85b77f45" // SEL_REQUEST_DEPOSIT
+        hex"d01d073a" // SEL_LAGOON_SYNC_DEPOSIT
+        hex"a8abe905" // SEL_MAKE_WITHDRAW_REQUEST
+        hex"0d1e6667" // SEL_OSTIUM_REQUEST_DEPOSIT
+        hex"daf6b5c0" // SEL_OSTIUM_CLAIM_DEPOSIT
+        hex"6f0dfc86" // SEL_OSTIUM_CANCEL_DEPOSIT
+        hex"d46a0a4f" // SEL_OSTIUM_RECLAIM_DEPOSIT
+        hex"745400c9" // SEL_OSTIUM_REQUEST_WITHDRAW
+        hex"dd9cc053" // SEL_OSTIUM_CLAIM_WITHDRAW
+        hex"0665ddc2" // SEL_OSTIUM_CANCEL_WITHDRAW
+        hex"984cf962" // SEL_OSTIUM_RECLAIM_WITHDRAW
+        hex"9343d9e1" // SEL_COOLDOWN_SHARES
+        hex"f2888dbb"; // SEL_UNSTAKE
 
+    function _selectorAt(bytes memory selectors, uint256 offset) private pure returns (bytes4 selector) {
+        // Both callers iterate over aligned entries of the fixed selector list.
+        assembly ("memory-safe") {
+            selector := mload(add(add(selectors, 32), offset))
+        }
+    }
+
+    function _isGenericVaultSelector(bytes4 selector) private pure returns (bool) {
+        bytes memory selectors = GENERIC_VAULT_SELECTORS;
+        for (uint256 offset; offset < selectors.length; offset += 4) {
+            if (_selectorAt(selectors, offset) == selector) return true;
+        }
+        return false;
+    }
+
+    function supportsGenericVaultGroup() public view returns (bool) {
+        return address(ERC4626Lib).code.length != 0;
+    }
+
+    function _requireVaultValidator() private view {
+        require(supportsGenericVaultGroup(), "ERC4626Lib not linked");
+    }
+
+    function isGenericVaultMember(address vault) external view returns (bool) {
+        return targets[vault].genericVaultMember;
+    }
+
+    /// Admit the full generic policy. Explicit grants remain independently owned.
+    function whitelistERC4626Group(address vault, string calldata notes) external onlyGuardOwner {
+        _requireVaultValidator();
+        targets[vault].knownTarget = true;
+        targets[vault].genericVaultMember = true;
+        callSiteCount += GENERIC_VAULT_SELECTORS.length / 4;
+        emit GenericVaultMembershipSet(vault, 1, true);
+        _registerVaultTokens(vault, notes);
+    }
+
+    /// Remove inherited policy 1 grants. Explicit selectors, spender permissions
+    /// and token allowances survive this call, including share-token permissions.
+    function removeVaultGroup(address vault) external onlyGuardOwner {
+        targets[vault].genericVaultMember = false;
+        emit GenericVaultMembershipSet(vault, 1, false);
+    }
+
+    function _registerVaultTokens(address vault, string calldata notes) private {
+        address asset = IERC4626(vault).asset();
         allowApprovalDestination(vault, notes);
-        _whitelistToken(shareToken, notes);
-        _whitelistToken(denominationToken, notes);
-
+        _whitelistToken(vault, notes);
+        _whitelistToken(asset, notes);
         emit ERC4626Approved(vault, notes);
     }
 
