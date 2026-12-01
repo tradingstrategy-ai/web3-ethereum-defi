@@ -208,6 +208,19 @@ DEFAULT_RETRYABLE_RPC_ERROR_MESSAGES = {
     # ignore_error and so skip this retry list; see that entry for the full
     # analysis. Observed on Ethereum in CI run 40874580065 on 2026-10-29.
     "pruned history unavailable",
+    # Other pruned nodes behind the same dRPC load balancer answer with their
+    # client's own wording, JSON-RPC code -32000:
+    #
+    #   {'code': -32000, 'message': 'old data not available due to pruning: requested block 25598869, history is available from block 26275859'}
+    #   {'code': -32000, 'message': 'historical state 53fbdd1696d27c777192488cadda5349d6eadb1acdb3336704b8c0df95179cd4 is not available'}
+    #
+    # Anvil forks fetch account state lazily through RPCProxy, which uses this
+    # list to decide whether to try again. Without these entries the proxy
+    # returned the error to Anvil, which failed the test with "failed to get
+    # account". Observed on Ethereum and Arbitrum fork tests in trade-executor
+    # CI run 46748796556 on 2026-12-01.
+    "old data not available due to pruning",
+    "historical state",
 }
 
 #: Ethereum JSON-RPC calls where the value never changes
