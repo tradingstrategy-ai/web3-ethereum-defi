@@ -901,30 +901,30 @@ abstract contract GuardV0Base is IGuard, Multicall {
     /// Membership events record this list as 1. Give any different list a new number so older events
     /// still tell operators exactly which functions the owner authorised.
     bytes private constant GENERIC_VAULT_SELECTORS =
-        hex"6e553f65" // SEL_DEPOSIT
-        hex"b460af94" // SEL_WITHDRAW
-        hex"ba087652" // SEL_REDEEM
-        hex"983c676d" // SEL_REDEEM_SHARES
-        hex"7bde82f2" // SEL_PLUTUS_REDEEM
-        hex"c3f0d30e" // SEL_PLUTUS_CANCEL_REDEEM
-        hex"8dbdbe6d" // SEL_DEPOSIT_UMAMI
-        hex"0169a996" // SEL_REDEEM_UMAMI
-        hex"2e2d2984" // SEL_DEPOSIT_7540
-        hex"7d41c86e" // SEL_REQUEST_REDEEM
-        hex"32f25a3a" // SEL_REQUEST_WITHDRAW
-        hex"85b77f45" // SEL_REQUEST_DEPOSIT
-        hex"d01d073a" // SEL_LAGOON_SYNC_DEPOSIT
-        hex"a8abe905" // SEL_MAKE_WITHDRAW_REQUEST
-        hex"0d1e6667" // SEL_OSTIUM_REQUEST_DEPOSIT
-        hex"daf6b5c0" // SEL_OSTIUM_CLAIM_DEPOSIT
-        hex"6f0dfc86" // SEL_OSTIUM_CANCEL_DEPOSIT
-        hex"d46a0a4f" // SEL_OSTIUM_RECLAIM_DEPOSIT
-        hex"745400c9" // SEL_OSTIUM_REQUEST_WITHDRAW
-        hex"dd9cc053" // SEL_OSTIUM_CLAIM_WITHDRAW
-        hex"0665ddc2" // SEL_OSTIUM_CANCEL_WITHDRAW
-        hex"984cf962" // SEL_OSTIUM_RECLAIM_WITHDRAW
-        hex"9343d9e1" // SEL_COOLDOWN_SHARES
-        hex"f2888dbb"; // SEL_UNSTAKE
+        hex"6e553f65" // SEL_DEPOSIT — ERC-4626 Tokenized Vaults accept underlying assets and mint shares to the receiver.
+        hex"b460af94" // SEL_WITHDRAW — ERC-4626 Tokenized Vaults pay out an exact amount of underlying assets by burning the required shares.
+        hex"ba087652" // SEL_REDEEM — ERC-4626 Tokenized Vaults burn an exact number of shares and pay the corresponding assets to the receiver.
+        hex"983c676d" // SEL_REDEEM_SHARES — Ember Protocol records the receiver when shares are submitted for a later redemption payout.
+        hex"7bde82f2" // SEL_PLUTUS_REDEEM — The PlutusDAO Hedge Token vault pays the receiver when a fulfilled redemption is claimed by request ID.
+        hex"c3f0d30e" // SEL_PLUTUS_CANCEL_REDEEM — The PlutusDAO Hedge Token vault lets the requester cancel a pending redemption and recover the shares.
+        hex"8dbdbe6d" // SEL_DEPOSIT_UMAMI — The Umami Finance gmUSDC vault takes a minimum share amount after fees when depositing assets.
+        hex"0169a996" // SEL_REDEEM_UMAMI — The Umami Finance gmUSDC vault takes a minimum asset payout after fees when redeeming shares.
+        hex"2e2d2984" // SEL_DEPOSIT_7540 — ERC-7540 Asynchronous Tokenized Vaults let the controller claim a settled deposit as shares for the receiver.
+        hex"7d41c86e" // SEL_REQUEST_REDEEM — ERC-7540 Asynchronous Tokenized Vaults queue the owner’s shares for redemption under the named controller.
+        hex"32f25a3a" // SEL_REQUEST_WITHDRAW — This extension to ERC-7540 Asynchronous Tokenized Vaults queues withdrawals by asset amount on vaults that implement it.
+        hex"85b77f45" // SEL_REQUEST_DEPOSIT — ERC-7540 Asynchronous Tokenized Vaults queue the owner’s assets so the controller can claim shares after settlement.
+        hex"d01d073a" // SEL_LAGOON_SYNC_DEPOSIT — Lagoon Finance accepts an immediate deposit with separate addresses for the share receiver and the referral.
+        hex"a8abe905" // SEL_MAKE_WITHDRAW_REQUEST — Gains Network gToken vaults and the Ostium Liquidity Pool Vault V1 schedule shares for redemption in a later epoch.
+        hex"0d1e6667" // SEL_OSTIUM_REQUEST_DEPOSIT — The Ostium Liquidity Pool Vault V1.5 queues USDC for deposit at the next settlement.
+        hex"daf6b5c0" // SEL_OSTIUM_CLAIM_DEPOSIT — The Ostium Liquidity Pool Vault V1.5 lets the depositor collect OLP shares after settlement.
+        hex"6f0dfc86" // SEL_OSTIUM_CANCEL_DEPOSIT — The Ostium Liquidity Pool Vault V1.5 lets the depositor cancel a pending USDC deposit before settlement.
+        hex"d46a0a4f" // SEL_OSTIUM_RECLAIM_DEPOSIT — The Ostium Liquidity Pool Vault V1.5 returns the depositor’s USDC when a deposit fails to settle.
+        hex"745400c9" // SEL_OSTIUM_REQUEST_WITHDRAW — The Ostium Liquidity Pool Vault V1.5 queues OLP shares for withdrawal at the next settlement.
+        hex"dd9cc053" // SEL_OSTIUM_CLAIM_WITHDRAW — The Ostium Liquidity Pool Vault V1.5 lets the holder collect USDC after a withdrawal settles.
+        hex"0665ddc2" // SEL_OSTIUM_CANCEL_WITHDRAW — The Ostium Liquidity Pool Vault V1.5 lets the holder cancel a pending withdrawal before the shares are redeemed.
+        hex"984cf962" // SEL_OSTIUM_RECLAIM_WITHDRAW — The Ostium Liquidity Pool Vault V1.5 returns OLP shares when a withdrawal fails to settle.
+        hex"9343d9e1" // SEL_COOLDOWN_SHARES — The Nara Protocol NaraUSD+ vault starts the waiting period for redeeming the holder’s staked shares.
+        hex"f2888dbb"; // SEL_UNSTAKE — The Nara Protocol NaraUSD+ vault sends NaraUSD to the receiver once the waiting period ends.
 
     /// Read a four-byte function selector at a byte offset in the packed list of generic vault functions.
     function _selectorAt(bytes memory selectors, uint256 offset) private pure returns (bytes4 selector) {
