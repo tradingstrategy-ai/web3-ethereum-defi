@@ -771,7 +771,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
                 context.payload = payload;
             }
 
-            // --- ERC-4626 / ERC-7540 vaults ---
+            // --- Morpho Vault V2 liquidity recovery ---
         } else if (selector == IMorphoRecoveryVault.forceDeallocate.selector) {
             // This public method burns onBehalf's shares as a fee. The library
             // checks the owner-configured cap and route; custody checks remain
@@ -953,7 +953,7 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return address(ERC4626Lib).code.length != 0;
     }
 
-    /// Reject external vault registration or execution if this guard lacks ERC4626Lib.
+    /// Reject vault registration when the linked ERC4626Lib address has no code.
     function _requireVaultValidator() private view {
         require(supportsGenericVaultGroup(), "ERC4626Lib not linked");
     }
