@@ -172,28 +172,28 @@ contract GuardVaultProtocolTest is Test {
         assertFalse(guard.isAllowedCallSite(OUTSIDER, candidate));
     }
 
-    /// Remove the validator’s code and call an otherwise approved function. The revert must identify the missing library.
-    function _assertMissingValidator(address validator, bytes4 selector, string memory reason) internal {
+    /// Remove the validator’s code and call an otherwise approved function. Validation must revert before the call reaches its target.
+    function _assertMissingValidator(address validator, bytes4 selector) internal {
         guard.allowCallSite(address(asset), selector, "exercise dispatcher");
         vm.etch(validator, hex"");
-        vm.expectRevert(bytes(reason));
+        vm.expectRevert();
         guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(selector));
     }
 
-    /// Check that each missing validator is named and that a linked vault validator rejects an unsupported function.
-    function testMissingValidatorsReportTheLibraryAndLinkedVaultsRejectUnknownSelectors() public {
+    /// Check that missing validators reject calls and that a linked vault validator rejects unsupported functions.
+    function testMissingValidatorsAndUnknownVaultSelectorsRevert() public {
         bytes4 unknown = bytes4(keccak256("unsupported()"));
         guard.allowCallSite(address(asset), unknown, "exercise fallback");
         vm.expectRevert(bytes("Unknown function selector"));
         guard.validateCall(ASSET_MANAGER, address(asset), abi.encodeWithSelector(unknown));
 
-        _assertMissingValidator(address(UniswapLib), SEL_EXACT_INPUT, "UniswapLib not linked");
-        _assertMissingValidator(address(LagoonLib), SEL_SETTLE_DEPOSIT, "LagoonLib not linked");
-        _assertMissingValidator(address(MorphoLib), IMorphoRecoveryVault.forceDeallocate.selector, "MorphoLib not linked");
-        _assertMissingValidator(address(GmxLib), SEL_GMX_MULTICALL, "GmxLib not linked");
-        _assertMissingValidator(address(HypercoreVaultLib), SEL_SEND_RAW_ACTION, "HypercoreVaultLib not linked");
-        _assertMissingValidator(address(LighterLib), SEL_LIGHTER_DEPOSIT, "LighterLib not linked");
-        _assertMissingValidator(address(ERC4626Lib), SEL_DEPOSIT, "ERC4626Lib not linked");
+        _assertMissingValidator(address(UniswapLib), SEL_EXACT_INPUT);
+        _assertMissingValidator(address(LagoonLib), SEL_SETTLE_DEPOSIT);
+        _assertMissingValidator(address(MorphoLib), IMorphoRecoveryVault.forceDeallocate.selector);
+        _assertMissingValidator(address(GmxLib), SEL_GMX_MULTICALL);
+        _assertMissingValidator(address(HypercoreVaultLib), SEL_SEND_RAW_ACTION);
+        _assertMissingValidator(address(LighterLib), SEL_LIGHTER_DEPOSIT);
+        _assertMissingValidator(address(ERC4626Lib), SEL_DEPOSIT);
         assertFalse(guard.supportsGenericVaultGroup());
         assertFalse(guard.supportsMorphoV2Recovery());
     }

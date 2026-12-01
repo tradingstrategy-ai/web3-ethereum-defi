@@ -110,7 +110,7 @@ Fresh deployments and guard replacements use each chain’s own `LagoonConfig`. 
 
 On an empty chain, `link_erc4626_lib=True` reserves the validator for future registrations and `False` skips it. Linking grants no vault permissions. A zero link is fixed in the bytecode, so adding external vault support later requires a replacement guard. Direct callers of `deploy_safe_trading_strategy_module()` retain a linked validator by default because they can configure permissions after deployment.
 
-Before the shared library check, with Solidity 0.8.26, Cancun and one optimiser run, a matched inline build measured 25,066 runtime bytes. The linked Safe module measured 23,110 bytes, saving 1,956 bytes and leaving 1,466 bytes under EIP-170. ERC4626Lib itself measured 3,421 runtime bytes and cost 792,959 gas to deploy in the local Anvil test. With the normal size limit enabled, ten grouped registrations used 1,033,238 gas and the asset-manager deposit used 54,499 gas. The original guard used 7,581,604 and 47,630 gas respectively on those fixtures.
+Before the public getter for individual grants, with Solidity 0.8.26, Cancun and one optimiser run, a matched inline build measured 25,066 runtime bytes. The linked Safe module measured 23,110 bytes, saving 1,956 bytes and leaving 1,466 bytes under EIP-170. ERC4626Lib itself measured 3,421 runtime bytes and cost 792,959 gas to deploy in the local Anvil test. With the normal size limit enabled, ten grouped registrations used 1,033,238 gas and the asset-manager deposit used 54,499 gas. The original guard used 7,581,604 and 47,630 gas respectively on those fixtures.
 
 ## Local acceptance results
 
@@ -130,22 +130,22 @@ confirms an explicit recovery grant survives group removal and can be revoked
 separately.
 
 A paired local Anvil run used the exact module artefact from `1b077c1be`
-and the linked build with the shared deployment check, the same mock Safe and a shared denomination token.
+and the linked build with the public getter for individual grants, the same mock Safe and a shared denomination token.
 The first registration starts with no token permissions. The ten-vault
 batch follows it on the same module. The module and library deployed with
 the EIP-170 limit enabled.
 
 | Receipt gas | Legacy | Grouped and linked |
 | --- | ---: | ---: |
-| Deploy module | 5,463,504 | 5,006,148 |
-| Deploy validator library | 0 | 799,664 |
+| Deploy module | 5,463,504 | 5,170,723 |
+| Deploy validator library | 0 | 792,959 |
 | Enable module and grant manager and receiver permissions | 144,782 | 144,914 |
-| Register first vault | 885,529 | 211,833 |
-| Register ten more vaults in one batch | 7,582,156 | 1,039,882 |
+| Register first vault | 885,529 | 211,226 |
+| Register ten more vaults in one batch | 7,582,156 | 1,033,812 |
 | Approve | 73,875 | 76,344 |
-| Deposit | 179,779 | 187,328 |
-| Redeem | 92,869 | 103,269 |
-| Approve, deposit and redeem in one multicall | 148,907 | 160,094 |
+| Deposit | 179,779 | 186,680 |
+| Redeem | 92,869 | 102,621 |
+| Approve, deposit and redeem in one multicall | 148,907 | 159,057 |
 
 These mock receipts measure the guard change on identical inputs. Use the
 six-chain rehearsal to price ECO's full deployment.
