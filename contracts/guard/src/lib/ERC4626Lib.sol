@@ -52,20 +52,24 @@ bytes4 constant SEL_T3TRIS_CLAIM_DEPOSIT = 0xde56603c; // claimDeposit(address)
 bytes4 constant SEL_T3TRIS_REQUEST_REDEEM = 0x5fb8c2cf; // requestRedeem(address,address,address,bool,uint256)
 bytes4 constant SEL_T3TRIS_CLAIM_REDEEM = 0x9cb4b041; // claimRedeem(address,address,bool)
 
-/// Validate vault calldata after the guard has checked sender, target and selector.
+/// @title ERC-4626 and ERC-7540 vault call validation
+/// @notice Check which accounts may receive assets or shares, control requests or supply funds.
+/// @dev Linked separately to keep the Safe module within the runtime bytecode limit.
+/// The guard first authorises the sender, target and selector. DELEGATECALL then
+/// runs this library in the guard's context so its view callbacks read the guard's policy.
 library ERC4626Lib {
-    /// A linked library executes in the guard's context. Call its public getters
-    /// to verify custody against the same policy as all other protocols.
+    /// @notice Validate the arguments of an authorised vault call before custody executes it.
+    /// @param selector First four bytes of the original vault call, used to select its ABI.
+    /// @param callData ABI-encoded arguments following the selector.
+    /// @dev Reverts for unsupported selectors or arguments that violate the selected policy.
     function validateCall(bytes4 selector, bytes calldata callData) external view {
         if (selector == SEL_DEPOSIT) {
             _validate_ERC4626Deposit(callData);
         } else if (selector == SEL_DEPOSIT_7540) {
             _validate_ERC7540Deposit(callData);
         } else if (selector == SEL_DEPOSIT_UMAMI) {
-            // Umami non-standard ERC-4626 deposit with minShares slippage parameter
             validate_UmamiDeposit(callData);
         } else if (selector == SEL_REDEEM_UMAMI) {
-            // Umami non-standard ERC-4626 redeem with minShares slippage parameter
             validate_UmamiRedeem(callData);
         } else if (selector == SEL_WITHDRAW) {
             _validate_ERC4626WithdrawOrRedeem(callData);
@@ -109,7 +113,7 @@ library ERC4626Lib {
         } else if (selector == SEL_UPSHIFT_INSTANT_REDEEM || selector == SEL_UPSHIFT_REQUEST_REDEEM) {
             // Upshift: instantRedeem(uint256 shares,address receiver) and
             // requestRedeem(uint256 shares,address receiver). Shares always
-            // belong to msg.sender (the guarded SimpleVault).
+            // belong to msg.sender (the custody contract).
             _validate_UpshiftRedeemReceiver(callData);
         } else if (selector == SEL_UPSHIFT_CLAIM) {
             // Upshift: claim(uint256 year,uint256 month,uint256 day,address receiver).
@@ -167,10 +171,8 @@ library ERC4626Lib {
 
     // ERC-4626: validate deposit(uint256 assets, address receiver)
     //
-    // Without this check a malicious asset manager could mint vault shares
-    // to a non-whitelisted address, effectively exfiltrating the deposited
-    // assets. The approve() whitelist only controls which vault can pull
-    // the Safe's tokens — it does NOT restrict who receives the minted shares.
+    // Token approval lets the vault pull the underlying. Checking the receiver
+    // separately keeps the minted shares in an authorised account.
     function _validate_ERC4626Deposit(bytes calldata callData) internal view {
         (, address receiver) = abi.decode(callData, (uint256, address));
         _requireAllowedReceiver(receiver);
@@ -195,12 +197,9 @@ library ERC4626Lib {
     // ERC-7540: validate deposit(uint256 assets, address receiver, address controller)
     // and requestDeposit(uint256 assets, address controller, address owner).
     //
-    // Same threat as _validate_ERC4626Deposit — the second address parameter
-    // (receiver or controller) determines who controls the minted shares or
-    // deposit claim; it must be a whitelisted receiver. The final argument
-    // is respectively the controller or the asset owner and must also be
-    // restricted: either address can otherwise bind the vault to an unrelated
-    // account's request or claim.
+    // Both ABIs put the receiver or request controller after the amount.
+    // The final address identifies the controller whose claim is consumed or
+    // the owner supplying assets. Both addresses must belong to guarded custody.
     function _validate_ERC7540Deposit(bytes calldata callData) internal view {
         (, address receiver, address controllerOrOwner) = abi.decode(callData, (uint256, address, address));
         _requireAllowedReceiver(receiver);

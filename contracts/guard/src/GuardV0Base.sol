@@ -121,12 +121,14 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     // ----- Core access control -----
 
-    // Allowed external smart contract calls (address, function selector) tuples
+    // Individual grants survive removal of a target from the generic vault group.
     mapping(address target => mapping(bytes4 selector => bool allowed)) private explicitCallSites;
 
-    /// Generic vault registration sets all four roles on the vault address.
-    /// Each permission can subsequently be read and updated independently.
+    /// Generic vault admission sets four permissions for the same address. Packing them
+    /// into one storage slot reduces registration gas. Update individual fields so
+    /// revoking one permission preserves grants made for other uses of the address.
     struct TargetPermissions {
+        // Retained after revocation so the guard can distinguish a known target from an unknown one.
         bool knownTarget;
         bool genericVaultMember;
         bool allowedAsset;
@@ -134,13 +136,14 @@ abstract contract GuardV0Base is IGuard, Multicall {
     }
 
     mapping(address target => TargetPermissions) private targets;
+
+    /// The scanner uses policyId to expand membership into the selectors granted by that policy.
     event GenericVaultMembershipSet(address indexed vault, uint8 policyId, bool enabled);
+
+    /// Removing an individual grant cannot revoke a selector inherited through membership.
     error RemoveGenericVaultMembershipFirst();
 
-    // How many call sites we have enabled all-time counter.
-    //
-    // Used for diagnostics/debugging.
-    //
+    /// Cumulative selector grants for diagnostics. Repeated admissions count again.
     uint256 public callSiteCount;
 
     // Allowed trade executor hot wallets
@@ -450,25 +453,30 @@ abstract contract GuardV0Base is IGuard, Multicall {
             || selector == SEL_SETTLE_REDEEM_UINT;
     }
 
-    // Basic check if any target contract is whitelisted
+    /// Return the effective selector grant from group membership or individual registration.
+    /// The manager must also pass the sender and calldata checks before execution.
     function isAllowedCallSite(address target, bytes4 selector) public view returns (bool) {
         TargetPermissions storage permissions = targets[target];
         return (permissions.knownTarget && permissions.genericVaultMember && _isGenericVaultSelector(selector))
             || explicitCallSites[target][selector];
     }
 
+    /// Preserve the legacy getter ABI for clients querying effective call-site grants.
     function allowedCallSites(address target, bytes4 selector) external view returns (bool) {
         return isAllowedCallSite(target, selector);
     }
 
+    /// Return whether the guard has ever registered a call site or group for this target.
     function allowedTargets(address target) public view returns (bool) {
         return targets[target].knownTarget;
     }
 
+    /// Return the explicit token grant. Use isAllowedAsset() to include the anyAsset policy.
     function allowedAssets(address token) public view returns (bool) {
         return targets[token].allowedAsset;
     }
 
+    /// Return whether this spender may receive a guarded approval. Existing allowances live on each token.
     function allowedApprovalDestinations(address destination) public view returns (bool) {
         return targets[destination].approvalDestination;
     }
@@ -831,11 +839,10 @@ abstract contract GuardV0Base is IGuard, Multicall {
 
     /// Whitelist T3tris' asynchronous request and claim surface.
     ///
-    /// Curator settlement, request decreases, forced claims and the unsafe
-    /// ERC-4626 exits are intentionally absent: a guarded asset manager can
-    /// only request, then claim to an allowed receiver. Do not also call
-    /// whitelistERC4626() for a T3tris vault: it would add the synchronous
-    /// exits and share-token transfer and approve call sites.
+    /// Managers may request and claim to an allowed receiver. Curator settlement,
+    /// request decreases and forced claims stay outside this policy. Adding
+    /// whitelistERC4626() or whitelistERC4626Group() would grant synchronous exits
+    /// and share-token transfer and approval as well.
     function whitelistT3tris(address vault, string calldata notes) external onlyGuardOwner {
         _requireVaultValidator();
         address asset = IERC4626(vault).asset();
@@ -878,7 +885,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
         _registerVaultTokens(vault, notes);
     }
 
-    /// Policy 1 uses the legacy 24 selectors in registration order.
+    /// Policy 1 freezes the legacy 24 selectors in registration order. A different set
+    /// needs a new policy ID so event replay can reconstruct historical permissions.
     bytes private constant GENERIC_VAULT_SELECTORS =
         hex"6e553f65" // SEL_DEPOSIT
         hex"b460af94" // SEL_WITHDRAW
@@ -906,7 +914,8 @@ abstract contract GuardV0Base is IGuard, Multicall {
         hex"f2888dbb"; // SEL_UNSTAKE
 
     function _selectorAt(bytes memory selectors, uint256 offset) private pure returns (bytes4 selector) {
-        // Both callers iterate over aligned entries of the fixed selector list.
+        // Skip the 32-byte length prefix. Each caller advances by four bytes,
+        // and bytes4 takes the first selector in the loaded word.
         assembly ("memory-safe") {
             selector := mload(add(add(selectors, 32), offset))
         }
@@ -920,6 +929,9 @@ abstract contract GuardV0Base is IGuard, Multicall {
         return false;
     }
 
+    /// @notice Check whether this deployment supports vault registration.
+    /// @dev The Lagoon deployer checks this before sending vault registration calls.
+    /// @return True when the fixed ERC4626Lib address contains code.
     function supportsGenericVaultGroup() public view returns (bool) {
         return address(ERC4626Lib).code.length != 0;
     }
@@ -928,11 +940,15 @@ abstract contract GuardV0Base is IGuard, Multicall {
         require(supportsGenericVaultGroup(), "ERC4626Lib not linked");
     }
 
+    /// @return True while the vault inherits policy 1 on this guard.
     function isGenericVaultMember(address vault) external view returns (bool) {
         return targets[vault].genericVaultMember;
     }
 
-    /// Admit the full generic policy. Explicit grants remain independently owned.
+    /// @notice Admit an external vault to all 24 selectors in policy 1. Only the guard owner may register it.
+    /// @dev Also registers the vault as a spender and the share and underlying tokens as assets.
+    /// @param vault Vault whose asset() identifies the underlying token.
+    /// @param notes Owner's reason recorded in the approval events.
     function whitelistERC4626Group(address vault, string calldata notes) external onlyGuardOwner {
         _requireVaultValidator();
         targets[vault].knownTarget = true;
@@ -942,8 +958,10 @@ abstract contract GuardV0Base is IGuard, Multicall {
         _registerVaultTokens(vault, notes);
     }
 
-    /// Remove inherited policy 1 grants. Explicit selectors, spender permissions
-    /// and token allowances survive this call, including share-token permissions.
+    /// @notice Withdraw the vault's policy 1 membership. Only the guard owner may revoke it.
+    /// @dev Explicit selectors (including share-token calls), asset and spender grants, and
+    /// existing token allowances survive. Check these separately when retiring a vault.
+    /// @param vault Address whose inherited selector grants are being withdrawn.
     function removeVaultGroup(address vault) external onlyGuardOwner {
         targets[vault].genericVaultMember = false;
         emit GenericVaultMembershipSet(vault, 1, false);

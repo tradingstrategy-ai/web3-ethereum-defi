@@ -107,7 +107,8 @@ contract GuardVaultProtocolTest is Test {
     }
 
     function testFuzzGroupedVaultMatchesPinnedLegacyPolicy(bytes4 candidate) public {
-        // Signatures from whitelistERC4626 at 1b077c1be, independent of the current guard.
+        // Pin the pre-group ABI independently so changing production constants cannot change the expected policy.
+        // These signatures come from whitelistERC4626 at 1b077c1be.
         bytes4[24] memory legacySelectors = [
             bytes4(keccak256("deposit(uint256,address)")),
             bytes4(keccak256("withdraw(uint256,address,address)")),
@@ -163,6 +164,7 @@ contract GuardVaultProtocolTest is Test {
         assertFalse(guard.isAllowedCallSite(OUTSIDER, candidate));
     }
 
+    /// An explicitly approved deposit survives group removal, while an inherited redeem is revoked.
     function testGroupedVaultPermissionsAndRevocation() public {
         address vault = address(new MockERC4626Vault(asset));
         guard.allowCallSite(vault, SEL_DEPOSIT, "explicit deposit");
