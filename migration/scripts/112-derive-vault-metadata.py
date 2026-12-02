@@ -5,7 +5,7 @@ Purpose: Publish the reviewed strategy classifications and descriptions.
 Scope: Two description fields and strategy tags for six native mainnet vaults.
 Branch: verify-derive-vault-indexing
 PR title: feat: describe and categorise Derive vaults
-PR: Pending.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1842
 Preserves: Other vault metadata, all price history and scanner state.
 Expected: Up to six updated rows. Report vaults missing from the catalogue.
 

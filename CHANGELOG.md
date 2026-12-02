@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02).
+- feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02, [#1842](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1842)).
 
 - feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
 
