@@ -6,10 +6,12 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 from eth_typing import HexAddress
+from requests.exceptions import ReadTimeout
 
 import eth_defi.erc_4626.scan as scan_module
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
@@ -273,7 +275,92 @@ def test_create_vault_scan_record_persists_machine_readable_features(monkeypatch
     assert record["_lockup"] == datetime.timedelta(days=2)
     assert record["_share_price_source"] is PriceSource.smart_contract_state
     assert record["_minimum_deposit"] == Decimal("12.5")
+    assert "_slow_metadata_checked_at" not in record
     assert record["_minimum_redemption"] == Decimal(0)
+
+
+def test_scan_record_refreshes_minimum_deposit_after_30_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the saved minimum until due and retry a failed refresh on the next rebuild."""
+    first_checked_at = datetime.datetime(2026, 9, 30)
+    clock = SimpleNamespace(now=first_checked_at)
+    monkeypatch.setattr(scan_module, "native_datetime_utc_now", lambda: clock.now)
+    vault = _FakeVault()
+    fetch_minimum = Mock(side_effect=[Decimal(100), ReadTimeout("Deposit floor RPC timeout"), None])
+    monkeypatch.setattr(vault, "fetch_minimum_deposit", fetch_minimum)
+    monkeypatch.setattr(scan_module, "create_vault_instance", lambda *_args, **_kwargs: vault)
+    detection = _create_detection({ERC4626Feature.usdai_like})
+
+    row = scan_module.create_vault_scan_record(None, detection, 123, {}, slow_metadata_cache={})
+    assert row["_minimum_deposit"] == Decimal(100)
+    assert row["_slow_metadata_checked_at"] == first_checked_at
+
+    clock.now += datetime.timedelta(days=29)
+    row = scan_module.create_vault_scan_record(None, detection, 124, {}, slow_metadata_cache=row)
+    assert row["_minimum_deposit"] == Decimal(100)
+    assert row["_slow_metadata_checked_at"] == first_checked_at
+    fetch_minimum.assert_called_once_with(123)
+
+    clock.now += datetime.timedelta(days=1)
+    row = scan_module.create_vault_scan_record(None, detection, 125, {}, slow_metadata_cache=row)
+    assert row["_minimum_deposit"] == Decimal(100)
+    assert row["_slow_metadata_checked_at"] == first_checked_at
+    fetch_minimum.assert_called_with(125)
+    assert fetch_minimum.call_count == 2
+
+    clock.now += datetime.timedelta(days=1)
+    row = scan_module.create_vault_scan_record(None, detection, 126, {}, slow_metadata_cache=row)
+    assert row["_minimum_deposit"] is None
+    assert row["_slow_metadata_checked_at"] == clock.now
+
+    clock.now += datetime.timedelta(days=1)
+    row = scan_module.create_vault_scan_record(None, detection, 127, {}, slow_metadata_cache=row)
+    assert row["_minimum_deposit"] is None
+    fetch_minimum.assert_called_with(126)
+    assert fetch_minimum.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("changes", "force_refresh"),
+    [
+        ({"features": set()}, False),
+        ({"_denomination_token": {"address": "0x" + "1" * 40, "decimals": 6}}, False),
+        ({}, True),
+    ],
+    ids=["features", "denomination", "forced"],
+)
+def test_scan_record_refreshes_slow_metadata_before_expiry(monkeypatch: pytest.MonkeyPatch, changes: dict, force_refresh: bool) -> None:
+    """Refresh after a vault identity change or an explicit repair."""
+    now = datetime.datetime(2026, 9, 30)
+    monkeypatch.setattr(scan_module, "native_datetime_utc_now", lambda: now)
+    monkeypatch.setattr(scan_module, "create_vault_instance", lambda *_args, **_kwargs: _FakeVault())
+    detection = _create_detection({ERC4626Feature.usdai_like})
+    previous = {"features": detection.features, "_minimum_deposit": Decimal(100), "_slow_metadata_checked_at": now - datetime.timedelta(days=1), **changes}
+
+    row = scan_module.create_vault_scan_record(None, detection, 123, {}, slow_metadata_cache=previous, force_slow_metadata_refresh=force_refresh)
+
+    assert row["_minimum_deposit"] == Decimal("12.5")
+    assert row["_slow_metadata_checked_at"] == now
+
+
+def test_scan_record_retries_failed_forced_minimum_deposit_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the saved floor while making a failed forced refresh due again."""
+    now = datetime.datetime(2026, 9, 30)
+    monkeypatch.setattr(scan_module, "native_datetime_utc_now", lambda: now)
+    vault = _FakeVault()
+    fetch_minimum = Mock(side_effect=[ReadTimeout("Deposit floor RPC timeout"), Decimal(50)])
+    monkeypatch.setattr(vault, "fetch_minimum_deposit", fetch_minimum)
+    monkeypatch.setattr(scan_module, "create_vault_instance", lambda *_args, **_kwargs: vault)
+    detection = _create_detection({ERC4626Feature.usdai_like})
+    previous = {"features": detection.features, "_minimum_deposit": Decimal(100), "_slow_metadata_checked_at": now - datetime.timedelta(days=1)}
+
+    row = scan_module.create_vault_scan_record(None, detection, 123, {}, slow_metadata_cache=previous, force_slow_metadata_refresh=True)
+    assert row["_minimum_deposit"] == Decimal(100)
+    assert "_slow_metadata_checked_at" not in row
+
+    row = scan_module.create_vault_scan_record(None, detection, 124, {}, slow_metadata_cache=row)
+    assert row["_minimum_deposit"] == Decimal(50)
+    assert row["_slow_metadata_checked_at"] == now
+    assert fetch_minimum.call_count == 2
 
 
 def test_morpho_lookup_status_reaches_scan_row(monkeypatch: pytest.MonkeyPatch) -> None:

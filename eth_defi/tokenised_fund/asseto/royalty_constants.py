@@ -16,6 +16,13 @@ ROYALTY_CHAIN_ID = 1868
 ROYALTY_VAULT_ADDRESS = HexAddress("0x2ba3fc5bdbbe7be2630fb71e759739625246bcd9")
 #: ipUSD denomination token, distinct from the vault's investment shares.
 ROYALTY_ASSET_ADDRESS = HexAddress("0x9db3ddb02159e57b5078317a2391bc3c94ef5cd0")
+#: Verified RoyaltyVault implementation for the supported proxy.
+ROYALTY_VAULT_IMPLEMENTATION = HexAddress("0x8cfde91d3a4c55b426732f17df1745e6d0603e73")
+#: Verified UUPS PreDeposit queue proxy referenced by the IP Vault at the
+#: reviewed Soneium deployment block.
+ROYALTY_PRE_DEPOSIT_PROXY_ADDRESS = HexAddress("0xab407ce7242c08d5b876f3fafcbf94e537fe8255")
+#: Verified PreDeposit implementation for the supported queue proxy.
+ROYALTY_PRE_DEPOSIT_IMPLEMENTATION = HexAddress("0x1aa37323b03964765b37a51a841f416b74558c22")
 #: Verified proxy creation, used without fabricating deposit events.
 ROYALTY_DEPLOYMENT_BLOCK = 29_828_010
 ROYALTY_DEPLOYED_AT = datetime.datetime(2026, 10, 23, 21, 26, 11)  # noqa: DTZ001

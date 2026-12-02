@@ -85,6 +85,7 @@ def test_wildcat_open_term_market(web3: Web3) -> None:
     assert vault.fetch_lending_metrics(ETHEREUM_MIDNIGHT_BLOCK) == (Decimal("12112.552604"), pytest.approx(0.9998387312111519))
     assert vault.fetch_deposit_open() is True
     assert vault.fetch_deposit_closed_reason() is None
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(1000)
     assert fetch_deposit_permission(vault) == VaultDepositPermission.whitelisted
     assert vault.hooks_version == "OpenTermHooks"
     assert vault.fetch_fixed_term_end() is None
@@ -115,6 +116,7 @@ def test_wildcat_fixed_term_market_without_access_control(web3: Web3) -> None:
     assert vault.get_flags() == {VaultFlag.unofficial}
     assert vault.get_notes() == TEST_VAULT
     assert vault.hooks_version == "FixedTermHooks"
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(1001)
     assert fetch_deposit_permission(vault) == VaultDepositPermission.permissionless
     assert vault.fetch_fixed_term_end() == datetime.datetime(2025, 12, 25)
     assert vault.get_withdrawal_period().max_period == datetime.timedelta(days=3)
@@ -158,6 +160,7 @@ def test_wildcat_delinquency_flag(web3: Web3) -> None:
     assert read_history(web3, defaulted).utilisation == 1.0
 
     in_grace = create_market(web3, HYPERITHM_USDC)
+    assert in_grace.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal("0.000001")
     assert in_grace.current_state.is_delinquent is True
     assert in_grace.current_state.time_delinquent == 517_824
     assert in_grace.delinquency_grace_period == 604_800

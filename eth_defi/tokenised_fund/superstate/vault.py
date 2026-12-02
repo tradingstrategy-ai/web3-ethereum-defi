@@ -226,6 +226,24 @@ class SuperstateVault(TokenisedFundVault):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no vault-wide scalar for Superstate's token-selected subscription route.
+
+        Ethereum USTB's verified `FundToken V1.3.0
+        <https://etherscan.io/address/0xb3ac55dd09aa70e9bfbb12f45cd38a1f1597588c#code>`__
+        rejects subscriptions that round to zero shares. The conversion uses
+        the selected stablecoin's decimals and fee and the current oracle
+        price. The adapter exposes no single denomination token. The
+        `investor terms <https://docs.superstate.com/investors/tokenized-funds/available-funds/invesco-ustb.md>`__
+        separately describe the waivable USD 100,000 initial investment.
+
+        :param block_identifier: Observation block, unused for this multi-token route.
+        :return: ``None`` because the denomination-token deposit minimum is unknown.
+        """
+
+        del block_identifier
+        return None
+
     def _call_chainlink_price(self, block_identifier: BlockIdentifier) -> tuple[bool, int, int]:
         """Read USTB's documented continuous-price endpoint.
 

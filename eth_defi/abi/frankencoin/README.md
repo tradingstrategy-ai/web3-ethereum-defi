@@ -16,6 +16,11 @@ Read `eth_defi/abi/README.md` for the shared ABI loader conventions.
   confirmed through FCS's immutable `FPS1()` pointer. Its redemption and
   valuation views are covered by the fixed-block integration test.
 
-Load these with `get_deployed_contract(web3, "frankencoin/FCS.json", address)`
-and the corresponding `Equity.json` path. The ZCHF ERC-20 surface uses the
-shared token helpers; no custom ZCHF ABI is required by the adapter.
+- `Frankencoin.json`: complete verified ABI for the direct Ethereum
+  [ZCHF contract](https://etherscan.io/address/0xb58e61c3098d85632df34eecfb899a1ed80921cb#code),
+  fetched through Etherscan v2 on 2026-12-02 at 01:59:35 UTC. The FCS reader
+  uses `reserve()`, `minterReserve()` and `balanceOf()` to compute the
+  minimum deposit in ZCHF.
+
+Bind the interfaces with `get_deployed_contract()` at the reviewed FCS,
+FPS and ZCHF addresses.

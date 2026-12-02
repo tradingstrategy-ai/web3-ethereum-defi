@@ -121,6 +121,7 @@ def test_oda_fact_live_supply_nav_and_unsupported_actions(web3: Web3) -> None:
 
     assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.deposit_manager.get_min_deposit() is None
 
     with pytest.raises(NotImplementedError):
         vault.get_flow_manager()

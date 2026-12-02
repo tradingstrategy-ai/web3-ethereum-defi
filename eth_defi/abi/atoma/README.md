@@ -17,6 +17,13 @@ Both Arbitrum proxies use the corresponding implementation at these blocks:
 - [Atoma Index, `0xcc56410e1a136af0eceb7241c6ae394f4d8b581c`](https://arbiscan.io/address/0xcc56410e1a136af0eceb7241c6ae394f4d8b581c#code).
 - [Atoma RWA, `0x1c788e14d8e5b446e3f71b5142e2edabcab36da1`](https://arbiscan.io/address/0x1c788e14d8e5b446e3f71b5142e2edabcab36da1#code).
 
+At block 529403969, both proxies used the verified
+[implementation `0x8c348fc2391b9544924e62f16230957054a22f1c`](https://arbiscan.io/address/0x8c348fc2391b9544924e62f16230957054a22f1c#code).
+The minimum-deposit reader reuses `MIN_DEPOSIT()` from the existing fee-split
+interface because the verified getter has the same signature and return type.
+The deposit floor is 100 USDC on both routes. The execution and receipt review
+for this implementation is pending.
+
 Both proxies were upgraded from `0x9161be11…` to `0x153b9775…` in one
 transaction at block 519510080 (2026-10-29). Execution is restricted to these
 two addresses and to the reviewed `AtomaVaultFeeSplit.json` and

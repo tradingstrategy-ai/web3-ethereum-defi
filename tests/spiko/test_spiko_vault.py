@@ -65,6 +65,7 @@ def test_spiko_adapter_and_historical_reader(web3: Web3) -> None:
     assert vault.get_fee_data().deposit == 0.0
     assert vault.get_fee_data().withdraw == 0.0
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     reader = vault.get_historical_reader(stateful=True)
     assert isinstance(reader, SpikoHistoricalReader)

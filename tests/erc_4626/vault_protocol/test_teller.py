@@ -6,6 +6,7 @@ and earn yield from borrower interest payments.
 """
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -59,6 +60,8 @@ def test_teller_vault(
     assert isinstance(vault, TellerVault)
     assert vault.get_protocol_name() == "Teller"
     assert vault.features == {ERC4626Feature.teller_like}
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(1) is None
 
     # Check vault name and symbol
     assert vault.name == "USDC-TIBBIR shares"

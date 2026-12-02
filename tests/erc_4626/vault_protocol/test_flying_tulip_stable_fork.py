@@ -78,6 +78,7 @@ def test_flying_tulip_stable_real_prices_and_scan_record(stable_web3: Web3) -> N
     detection = ERC4262VaultDetection(1, address, SSFTUSD_REVIEW_BLOCK, native_datetime_utc_now(), vault.features, native_datetime_utc_now(), 36, 0)
     row = create_vault_scan_record(stable_web3, detection, SSFTUSD_REVIEW_BLOCK, None)
     assert row["Protocol"] == "Flying Tulip"
+    assert row["_minimum_deposit"] == Decimal("0.000001")
     assert row["_description"] == normalise_vault_description(vault.description)
     assert row["_short_description"] == normalise_vault_short_description(vault.short_description)
     assert row["_notes"] == FLYING_TULIP_SSFTUSD_NOTES

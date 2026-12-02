@@ -2,6 +2,7 @@
 
 import datetime
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_maple_syrup_usdc(
     assert isinstance(vault, SyrupVault)
     assert vault.get_protocol_name() == "Maple"
     assert vault.features == {ERC4626Feature.maple_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
     # Maple has internalised fees
     assert vault.get_management_fee("latest") is None
@@ -90,6 +92,7 @@ def test_maple_syrup_usdt(
     assert isinstance(vault, SyrupVault)
     assert vault.get_protocol_name() == "Maple"
     assert vault.features == {ERC4626Feature.maple_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
     # Check risk level
     assert vault.get_risk() == VaultTechnicalRisk.negligible

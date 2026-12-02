@@ -12,6 +12,7 @@ Flying Tulip vault equivalents.
 
 import datetime
 from collections.abc import Iterable
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -19,9 +20,10 @@ from typing import Any
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
+from eth_defi.abi import ZERO_ADDRESS, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_DESCRIPTION, FLYING_TULIP_FT_BY_CHAIN, FLYING_TULIP_NOTES, FLYING_TULIP_SFTUSD_BY_CHAIN, FLYING_TULIP_SHORT_DESCRIPTION, FLYING_TULIP_SSFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_DESCRIPTION, FLYING_TULIP_SSFTUSD_SHORT_DESCRIPTION, FLYING_TULIP_USDC_MINT_REDEEM_FEE_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_CIRCUIT_BREAKER_BY_CHAIN, FLYING_TULIP_CIRCUIT_BREAKER_IMPLEMENTATION_BY_CHAIN, FLYING_TULIP_DESCRIPTION, FLYING_TULIP_FT_BY_CHAIN, FLYING_TULIP_FTUSD, FLYING_TULIP_NOTES, FLYING_TULIP_SFTUSD_BY_CHAIN, FLYING_TULIP_SFTUSD_IMPLEMENTATION_BY_CHAIN, FLYING_TULIP_SHORT_DESCRIPTION, FLYING_TULIP_SSFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_DESCRIPTION, FLYING_TULIP_SSFTUSD_IMPLEMENTATION_BY_CHAIN, FLYING_TULIP_SSFTUSD_SHORT_DESCRIPTION, FLYING_TULIP_USDC_MINT_REDEEM_FEE_BY_CHAIN, FLYING_TULIP_YIELD_WRAPPER_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.flying_tulip.historical_context import FlyingTulipHistoricalContextStore, FlyingTulipSharePriceObservation
 from eth_defi.erc_4626.vault_protocol.flying_tulip.tags import STRATEGY_TAGS
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
@@ -154,6 +156,87 @@ class _FlyingTulipVaultBase(ERC4626Vault):
     Reward accounting and transaction capabilities remain in the concrete
     adapters so ssftUSD cannot inherit sftUSD's synthetic FT reward history.
     """
+
+    def _fetch_verified_minimum_deposit(
+        self,
+        block_identifier: BlockIdentifier,
+        implementation_by_chain: dict[int, HexAddress],
+        vault_abi_filename: str,
+        require_seed: bool,
+    ) -> Decimal | None:
+        """Read the reviewed ftUSD amount floor through the deployed wrapper.
+
+        The vault passes the full ftUSD deposit to ``ftYieldWrapperV2.deposit()``,
+        which rejects amounts below its configurable ``minDepositAmount``.
+        An ssftUSD deposit also needs to mint positive shares after seeding.
+        The verified circuit breakers record inflows and can pause the route.
+        They add no amount floor.
+        All deployment, route and amount reads use the same block.
+
+        The exact reviewed sources are the Ethereum, BNB and Sonic sftUSD
+        implementations at `0xEa95e4636BaDc00881f8f73A0623B0fe8627B6da <https://sourcify.dev/server/v2/contract/1/0xea95e4636badc00881f8f73a0623b0fe8627b6da?fields=sources>`_,
+        `0x1a5531176cb0055104bb3802eaa5087452d311cf <https://bscscan.com/address/0x1a5531176cb0055104bb3802eaa5087452d311cf#code>`_ and
+        `0x5AEe4b34Df62790581e2f2C31468DDFd7020e841 <https://sourcify.dev/server/v2/contract/146/0x5aee4b34df62790581e2f2c31468ddfd7020e841?fields=sources>`_. The Ethereum ssftUSD implementation is
+        `0xD940d531b983557884B31fD915A1Df97bebe6e09 <https://sourcify.dev/server/v2/contract/1/0xd940d531b983557884b31fd915a1df97bebe6e09?fields=sources>`_.
+        The Ethereum, BNB and Sonic non-proxy wrapper source is verified at
+        `0xB44a9C40EFc05Eb014EfFEac3CBed6A31F8cB87f <https://etherscan.io/address/0xb44a9c40efc05eb014effeac3cbed6a31f8cb87f#code>`_,
+        `0xbDBdeE14aaa5ff7b5E58F07DfEab4af1e915aa0F <https://bscscan.com/address/0xbdbdee14aaa5ff7b5e58f07dfeab4af1e915aa0f#code>`_ and
+        `0x9acdCE593888E52EC7CF70e3D22F0CF50682CD0b <https://sonicscan.org/address/0x9acdce593888e52ec7cf70e3d22f0cf50682cd0b#code>`_. Their ``deposit()`` calls ``_recordInflow``. The matching chain-specific circuit-breaker sources are
+        `Ethereum <https://sourcify.dev/server/v2/contract/1/0x70312a3e8b94a8023b2e0afe193b1939978cde3d?fields=sources>`_,
+        `BNB <https://bscscan.com/address/0x8e0fa0076e67b105ad4645522d73ecd801beff12#code>`_ and
+        `Sonic <https://sonicscan.org/address/0x8e0fa0076e67b105ad4645522d73ecd801beff12#code>`_. ``recordInflow()`` rejects an unprotected wrapper or paused state. Its verified limiter path records inflows without a lower amount threshold.
+
+        :param block_identifier:
+            Block at which vault, wrapper, circuit-breaker and floor reads are made.
+        :param implementation_by_chain:
+            Source-reviewed ERC-1967 implementation addresses for this product.
+        :param vault_abi_filename:
+            Complete verified implementation ABI used to read the wrapper and
+            optional seed configuration.
+        :param require_seed:
+            Whether the reviewed deposit route is closed until its share seed
+            has been established.
+        :return:
+            Minimum in denomination-token units, or ``None`` for an
+            unreviewed implementation, wrapper or circuit-breaker code,
+            denomination asset, or an unseeded ssftUSD deployment.
+        """
+        expected_implementation = implementation_by_chain.get(self.chain_id)
+        expected_wrapper = FLYING_TULIP_YIELD_WRAPPER_BY_CHAIN.get(self.chain_id)
+        denomination = self.denomination_token
+        if expected_implementation is None or expected_wrapper is None or denomination is None:
+            return None
+
+        # Pin "latest" once so proxy, route and threshold reads use one state.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != expected_implementation.lower():
+            return None
+
+        vault_abi = get_deployed_contract(self.web3, vault_abi_filename, self.address)
+        wrapper_address = vault_abi.functions.yieldWrapper().call(block_identifier=block)
+        if wrapper_address.lower() != expected_wrapper.lower():
+            return None
+
+        wrapper = get_deployed_contract(self.web3, "flying_tulip/ftYieldWrapperV2.json", wrapper_address)
+        asset_address = vault_abi.functions.asset().call(block_identifier=block)
+        if asset_address.lower() != FLYING_TULIP_FTUSD.lower() or denomination.address.lower() != asset_address.lower() or wrapper.functions.token().call(block_identifier=block).lower() != asset_address.lower():
+            return None
+
+        circuit_breaker = wrapper.functions.circuitBreaker().call(block_identifier=block)
+        if circuit_breaker.lower() != ZERO_ADDRESS:
+            if circuit_breaker.lower() != FLYING_TULIP_CIRCUIT_BREAKER_BY_CHAIN[self.chain_id].lower():
+                return None
+            expected_breaker_implementation = FLYING_TULIP_CIRCUIT_BREAKER_IMPLEMENTATION_BY_CHAIN[self.chain_id]
+            if fetch_eip1967_implementation(self.web3, circuit_breaker, block) != expected_breaker_implementation.lower():
+                return None
+
+        raw_minimum = wrapper.functions.minDepositAmount().call(block_identifier=block)
+        if require_seed:
+            if vault_abi.functions.MIN_SHARES().call(block_identifier=block) == 0:
+                return None
+            raw_minimum = max(1, raw_minimum, vault_abi.functions.previewMint(1).call(block_identifier=block))
+
+        return denomination.convert_to_decimals(raw_minimum)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Return Flying Tulip's zero direct management fee.
@@ -352,6 +435,26 @@ class FlyingTulipVault(_FlyingTulipVaultBase):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the reviewed sftUSD wrapper floor in ftUSD units.
+
+        The source-proven sftUSD conversion is one-to-one and accepts every
+        positive raw asset amount unless the configured wrapper minimum is
+        higher. Source and route checks are documented in
+        :meth:`_fetch_verified_minimum_deposit`.
+
+        :param block_identifier:
+            Common block for implementation, wrapper and threshold reads.
+        :return:
+            Minimum ftUSD amount, or ``None`` for unreviewed code or routing.
+        """
+        return self._fetch_verified_minimum_deposit(
+            block_identifier,
+            FLYING_TULIP_SFTUSD_IMPLEMENTATION_BY_CHAIN,
+            "flying_tulip/EpochRewardsVault.json",
+            require_seed=False,
+        )
+
     def get_notes(self) -> str:
         """Explain the backing strategies, reward model and exit conditions.
 
@@ -449,6 +552,28 @@ class FlyingTulipStableVault(_FlyingTulipVaultBase):
 
     def can_check_deposit(self) -> bool:
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the reviewed ssftUSD wrapper and one-share asset floor.
+
+        Public deposits stay closed until ``seed()`` sets ``MIN_SHARES``.
+        Once seeded, ``_depositAssets()`` also rejects a zero share result, so
+        ``previewMint(1)`` supplies the ceiling-rounded raw ftUSD amount needed
+        for one share. See :meth:`_fetch_verified_minimum_deposit` for the
+        wrapper floor and verified sources.
+
+        :param block_identifier:
+            Common block for implementation, seed, wrapper and rate reads.
+        :return:
+            Minimum ftUSD amount, or ``None`` for unreviewed code, routing, or
+            a vault that has not been seeded.
+        """
+        return self._fetch_verified_minimum_deposit(
+            block_identifier,
+            FLYING_TULIP_SSFTUSD_IMPLEMENTATION_BY_CHAIN,
+            "flying_tulip/StableEpochRewardsVault.json",
+            require_seed=True,
+        )
 
     def get_historical_reader(self, stateful: bool) -> FlyingTulipStableHistoricalReader:
         """Use ordinary share-price accounting without zero-address capacity.

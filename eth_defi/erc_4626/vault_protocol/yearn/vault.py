@@ -2,13 +2,14 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_erc1167_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature, get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
@@ -28,6 +29,52 @@ from eth_defi.vault.handwritten_metadata import BIRCH_HILL_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
+
+#: Verified Yearn V3 implementation targets with source-proven one-share deposits.
+YEARN_V3_MINIMUM_DEPOSIT_CLONE_IMPLEMENTATIONS = frozenset(
+    {
+        (1, "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"),
+        (100, "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"),
+        (137, "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"),
+        # Preserve the reviewed Base implementation pair even though it has
+        # no clone in the current catalogue snapshot.
+        (8453, "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"),
+        (42161, "0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467"),
+        (42161, "0x2e417e8cd5cdc38565c5c65ae00bf4332b84799d"),
+        (56, "0xf51c84c5d4eb01cfc9883297f1324171848fc324"),
+        (8453, "0xeb75af12cf3683bc52525279a3642fdf0862de16"),
+        (1, "0xca78af7443f3f8fa0148b746cb18ff67383cdf3f"),
+        (143, "0xdd3fa86409658d207a9be0141ee560c8db557824"),
+        (1, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+        (137, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+        (43114, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+        (747474, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+        (8453, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+        (9745, "0xd8063123bba3b480569244ae66bfe72b6c84b00d"),
+    }
+)
+
+#: Directly deployed verified Yearn V3 contracts with no post-deposit hook.
+YEARN_V3_MINIMUM_DEPOSIT_DIRECT_DEPLOYMENTS = frozenset(
+    {
+        (1, "0xe206656cd31d971b0ec6d2bf5d17d59e784cc310"),
+        (137, "0x90b2f54c6addad41b8f6c4fccd555197bc0f773b"),
+        (137, "0xa013fbd4b711f9ded6fb09c1c0d358e2fbc2eaa0"),
+        (137, "0xbb287e6017d3deb0e2e65061e8684eab21060123"),
+        (137, "0xf54a15f6da443041bb075959ea66ee47655ddfca"),
+        (42161, "0x6faf8b7ffee3306efcfc2ba9fec912b4d49834c1"),
+        (42161, "0xc0ba9bfed28ab46da48d2b69316a3838698ef3f5"),
+    }
+)
+
+#: Verified release ABIs for stateful deposit-route checks.
+YEARN_V3_MINIMUM_DEPOSIT_ROUTE_ABIS = {
+    "0xca78af7443f3f8fa0148b746cb18ff67383cdf3f": "yearn/YearnV3Vault303.json",
+    # The existing hook ABI has identical signatures for the three getters
+    # used here on the verified 3.1.0 Monad implementation.
+    "0xdd3fa86409658d207a9be0141ee560c8db557824": "yearn/BirchHillV3Vault.json",
+    "0xd8063123bba3b480569244ae66bfe72b6c84b00d": "yearn/YearnV3Vault304.json",
+}
 
 #: Birch Hill's hook-enabled Yearn V3 deployment on Base, source-reviewed 2026-11-06.
 #: https://basescan.org/address/0xa5afd3a598ef000a5edd96ed65929ac7a6feea39#code
@@ -258,6 +305,90 @@ class YearnV3Vault(YearnDetectedVaultMetadataMixin, ERC4626Vault):
             account-specific deposit-limit module.
         """
         return YearnV3DepositManager(self)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the source-proven one-raw-share boundary for reviewed Yearn V3 routes.
+
+        The pinned `Yearn release registry <https://github.com/yearn/yearn-devdocs/blob/622dd935f431d144a2dbe6306cabb9cc9e56b875/src/ethereum/constants.ts>`__
+        maps the canonical 3.0.2, 3.0.3 and 3.0.4 originals to their factories.
+        Each reviewed clone must match the chain and implementation in the
+        source inventory.
+        Verified V3 source targets include the `3.0.2 implementation on Arbitrum <https://arbiscan.io/address/0x1ab62413e0cf2ebeb73da7d40c70e7202ae14467#code>`__,
+        its `second Arbitrum implementation <https://arbiscan.io/address/0x2e417e8cd5cdc38565c5c65ae00bf4332b84799d#code>`__,
+        `BNB Chain implementation <https://bscscan.com/address/0xf51c84c5d4eb01cfc9883297f1324171848fc324#code>`__,
+        `Base implementation <https://basescan.org/address/0xeb75af12cf3683bc52525279a3642fdf0862de16#code>`__,
+        `3.0.3 Ethereum implementation <https://etherscan.io/address/0xca78af7443f3f8fa0148b746cb18ff67383cdf3f#code>`__
+        and `3.0.4 Ethereum implementation <https://etherscan.io/address/0xd8063123bba3b480569244ae66bfe72b6c84b00d#code>`__.
+        Their ``deposit()`` paths round share conversion down and reject zero
+        shares. ``previewMint(1)`` inverts the same conversion and rounds up.
+        The 3.0.2 deposit-limit module receives only the receiver and supplies
+        an upper capacity bound. Releases 3.0.3 and 3.0.4 can allocate into a
+        strategy after minting, so this reader reports a floor only when the
+        block-pinned ``auto_allocate()`` value is false.
+
+        The separate `3.1.0 Monad implementation <https://sourcify.dev/server/v2/contract/143/0xdd3fa86409658d207a9be0141ee560c8db557824?fields=sources>`__
+        invokes ``post_deposit(sender, receiver, assets, shares)``. The reader
+        uses the existing complete Birch Hill hook ABI, whose ``deposit_hook``,
+        ``auto_allocate`` and ``previewMint`` signatures match this verified
+        source, and returns a floor only with the hook unset and allocation
+        disabled. Birch Hill's `3.1.1 implementation <https://basescan.org/address/0xc1f484dee9a586c122d658b8afe3436c2f4290be#code>`__
+        may also call an amount-aware, sender-specific
+        `deposit hook <https://basescan.org/address/0x486aaf6bb111a837664331db65b811d5d707533e#code>`__,
+        so that route returns ``None``. It uses a different, complete ABI
+        recorded in ``eth_defi/abi/yearn/README.md``.
+
+        Seven old vaults are direct deployments on `Ethereum (3.0.0) <https://etherscan.io/address/0xe206656cd31d971b0ec6d2bf5d17d59e784cc310#code>`__,
+        `3.0.1 Polygon <https://polygonscan.com/address/0x90b2f54c6addad41b8f6c4fccd555197bc0f773b#code>`__,
+        `Polygon <https://polygonscan.com/address/0xa013fbd4b711f9ded6fb09c1c0d358e2fbc2eaa0#code>`__,
+        `Polygon <https://polygonscan.com/address/0xbb287e6017d3deb0e2e65061e8684eab21060123#code>`__,
+        `Polygon <https://polygonscan.com/address/0xf54a15f6da443041bb075959ea66ee47655ddfca#code>`__,
+        `Arbitrum <https://arbiscan.io/address/0x6faf8b7ffee3306efcfc2ba9fec912b4d49834c1#code>`__
+        and `Arbitrum <https://arbiscan.io/address/0xc0ba9bfed28ab46da48d2b69316a3838698ef3f5#code>`__.
+        Their exact chain/address pairs are allow-listed below and code presence
+        is checked at the requested block. The ``YearnV3Vault`` ABI is used for
+        ``previewMint``; complete verified 3.0.3/3.0.4 ABIs provide the
+        additional allocation-state read.
+
+        :param block_identifier:
+            Common block for implementation, allocation, code and preview reads.
+        :return:
+            Decimal denomination-token amount, or ``None`` for an unreviewed
+            implementation, active delegated route, or unprovable hook.
+        """
+        if self.spec == BIRCH_HILL_RWA_USDC:
+            # Its post_deposit hook receives sender and amount, so the shared
+            # account-free scalar accessor cannot model the accepted route.
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_erc1167_implementation(self.web3, self.address, block)
+        if implementation is not None:
+            implementation = implementation.lower()
+            deployment = (self.chain_id, implementation)
+            if deployment not in YEARN_V3_MINIMUM_DEPOSIT_CLONE_IMPLEMENTATIONS:
+                return None
+            abi_fname = YEARN_V3_MINIMUM_DEPOSIT_ROUTE_ABIS.get(implementation)
+            if abi_fname is not None:
+                preview_contract = get_deployed_contract(self.web3, abi_fname, self.address)
+                if implementation == "0xdd3fa86409658d207a9be0141ee560c8db557824":
+                    deposit_hook = preview_contract.functions.deposit_hook().call(block_identifier=block)
+                    if deposit_hook.lower() != ZERO_ADDRESS_STR.lower():
+                        return None
+                if preview_contract.functions.auto_allocate().call(block_identifier=block):
+                    return None
+            else:
+                preview_contract = self.vault_contract
+        else:
+            deployment = (self.chain_id, self.address.lower())
+            if deployment not in YEARN_V3_MINIMUM_DEPOSIT_DIRECT_DEPLOYMENTS:
+                return None
+            if not self.web3.eth.get_code(self.address, block_identifier=block):
+                return None
+            preview_contract = self.vault_contract
+
+        raw_minimum = preview_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and raw_minimum > 0 else None
 
     def can_check_deposit(self) -> bool:  # noqa: PLR6301
         """Disable generic zero-address closure detection for Yearn V3.

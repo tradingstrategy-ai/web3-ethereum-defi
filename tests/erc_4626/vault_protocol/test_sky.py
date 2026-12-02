@@ -47,6 +47,7 @@ def test_sky_vault_dispatch_and_withdrawal_capacity(web3: Web3) -> None:
         assert isinstance(vault, SkyVault)
         assert vault.features == {ERC4626Feature.sky_like}
         assert vault.can_check_redeem() is False
+        assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     assert staked.get_protocol_name() == "Sky"
     assert staked.get_management_fee(ETHEREUM_MIDNIGHT_BLOCK) == 0.0

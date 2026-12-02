@@ -19,6 +19,7 @@ from functools import cached_property
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626RedemptionRequest
 from eth_defi.erc_4626.estimate import estimate_value_by_share_price
@@ -31,6 +32,9 @@ from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, extract_revert_d
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
+
+#: Verified Arbitrum implementation with a nonzero-share deposit check.
+_REVIEWED_MINIMUM_IMPLEMENTATION = "0x12db19359159e8ab0822506adf15d4d8dbff66c3"
 
 
 class AutoPoolVault(ERC4626Vault):
@@ -83,6 +87,30 @@ class AutoPoolVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the Autopool deposit floor implied by its nonzero-share check.
+
+        The `verified AutopoolETH implementation <https://sourcify.dev/server/v2/contract/42161/0x12db19359159e8ab0822506adf15d4d8dbff66c3?fields=sources>`__
+        routes ``deposit()`` through ``Autopool4626.deposit()``, which rejects
+        assets that produce zero shares under downward conversion.
+        ``previewMint(1)`` inverts this conversion at the deposit NAV with
+        upward rounding. When supply is empty, the verified initial conversion
+        scales one token base unit into at least one share base unit.
+
+        :param block_identifier: Block for the proxy, supply and mint-rate reads.
+        :return: Decimal denomination-token amount, or None for an unreviewed deployment.
+        """
+        if self.chain_id != 42161:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != _REVIEWED_MINIMUM_IMPLEMENTATION:
+            return None
+        functions = self.vault_contract.functions
+        supply = functions.totalSupply().call(block_identifier=block)
+        raw_minimum = functions.previewMint(1).call(block_identifier=block) if supply else 1
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         return 0.0

@@ -2,6 +2,7 @@
 
 import datetime
 import os
+from decimal import Decimal
 
 import pytest
 from web3 import Web3
@@ -83,6 +84,8 @@ def test_axis_staked_usdx_vault(web3: Web3) -> None:
     assert vault.get_estimated_lock_up() == datetime.timedelta(0)
     assert vault.get_withdrawal_period() == INSTANT_WITHDRAWAL_PERIOD
     assert vault.get_deposit_manager_capability() is None
+    assert vault.fetch_minimum_deposit(PLASMA_MIDNIGHT_BLOCK) == Decimal("2e-18")
+    assert vault.fetch_minimum_deposit(10_000_000) is None  # Before this vault was deployed.
     assert vault.get_strategy_tags() is not None
 
     with pytest.raises((ExtraValueError, Web3Exception)):

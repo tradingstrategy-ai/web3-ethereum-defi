@@ -61,6 +61,11 @@ logger = logging.getLogger(__name__)
 #: Source status currently observed for pools closed to public participation.
 _CLOSED_PUBLIC_DEPOSIT_STATUSES = {1}
 
+#: Investor minimum in pool collateral units, including LLP, enforced by the official pool
+#: deposit forms on `Ethereum <https://app.lighter.xyz/assets/public-pool-DioaCbQ5.js>`__
+#: and `Robinhood <https://robinhoodchain.lighter.xyz/assets/public-pool-k0_i_aSp.js>`__.
+LIGHTER_PUBLIC_POOL_MINIMUM_DEPOSIT = Decimal(5)
+
 
 def get_lighter_price_deployments(prices_df: pd.DataFrame) -> set[LighterAPIConfig]:
     """Resolve deployments represented by a Lighter raw-price frame.
@@ -117,6 +122,8 @@ def create_lighter_pool_row(
     inactive status ``1`` exports the qualified native-perp ``whitelisted``
     compatibility value because public deposits are unavailable. Missing or
     unrecognised statuses export ``unknown``.
+    :py:data:`~eth_defi.lighter.vault_data_export.LIGHTER_PUBLIC_POOL_MINIMUM_DEPOSIT` is the minimum for
+    the investor deposit form in USDC on Ethereum and USDG on Robinhood.
 
     Manual descriptions in :py:mod:`eth_defi.vault.handwritten_metadata`
     take precedence over API descriptions. Manual flags and notes come from
@@ -220,6 +227,7 @@ def create_lighter_pool_row(
         "Features": "",
         "_detection_data": detection,
         "_denomination_token": {"address": "0x0000000000000000000000000000000000000000", "symbol": deployment.denomination, "decimals": 6},
+        "_minimum_deposit": LIGHTER_PUBLIC_POOL_MINIMUM_DEPOSIT,
         "_share_token": None,
         "_fees": fee_data,
         "_flags": flags,

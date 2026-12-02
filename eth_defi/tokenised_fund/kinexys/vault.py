@@ -512,6 +512,41 @@ class OdaFactVault(TokenisedFundVault):
         message = "ODA-FACT flow accounting is not implemented"
         raise NotImplementedError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown subscription floor for the Ethereum FACT tokens.
+
+        Sourcify verifies the exact `JLTXX <https://sourcify.dev/server/v2/contract/1/0x09864f52b035ae22ee739dfa5c748fa080d07bd8?fields=sources%2Ccompilation%2Cdeployment%2CproxyResolution>`_
+        and `MONY <https://sourcify.dev/server/v2/contract/1/0x6a7c6aa2b8b8a6a891de552bdeffa87c3f53bd46?fields=sources%2Ccompilation%2Cdeployment%2CproxyResolution>`_
+        ``contracts/FactTokenDiamond.sol`` deployments. Their `JLTXX facet list <https://eth.blockscout.com/api/v2/addresses/0x09864f52b035ae22ee739dfa5c748fa080d07bd8>`_
+        and `MONY facet list <https://eth.blockscout.com/api/v2/addresses/0x6a7c6aa2b8b8a6a891de552bdeffa87c3f53bd46>`_
+        show the shared `MintableFacet <https://eth.blockscout.com/address/0xe70C597957E542209eD44f2fbaE58370089E59be#code>`_.
+        It requires an active, unpaused token, an active requester and a
+        caller with the ``TOKENIZATION_AGENT`` role. ``LibMintable._mint``
+        requires an unused request ID, a nonzero requester and positive raw
+        shares. It accepts no subscription asset or denomination and performs
+        no asset-to-share conversion. The positive-share requirement applies
+        to the issuer after the subscription. The owner-only `DiamondCutFacet <https://eth.blockscout.com/address/0x6e4D1A8b0A6b2ED26c50873C2c75FeAC77385295#code>`_
+        can change routing. This finding covers the currently verified facets.
+
+        The `current JLTXX SEC summary <https://www.sec.gov/Archives/edgar/data/1659326/000119312526470986/d155667d497k.htm>`_
+        lists USD 1,000,000 to establish an account, no minimum for later
+        purchases, and direct contract interaction for redemptions only. The
+        `issuer page <https://am.jpmorgan.com/us/en/asset-management/adv/products/jpmorgan-onchain-liquidity-token-money-market-fund-token-class-46655r119>`_
+        says the initial minimum may be waived. `JLTXX <https://am.jpmorgan.com/us/en/asset-management/institutional/about-us/media/press-releases/jp-morgan-asset-management-launches-second-tokenized-fund-on-ethereum/>`_
+        and `MONY <https://am.jpmorgan.com/us/en/asset-management/per/about-us/media/press-releases/jp-morgan-asset-management-launches-its-first-tokenized-money-market-fund/>`_
+        subscriptions use cash or stablecoins through Morgan Money. The
+        published MONY terms leave the amount unspecified.
+
+        :param block_identifier:
+            Unused because the supported subscription thresholds are not
+            exposed as onchain deposit configuration.
+        :return:
+            ``None`` because there is no source-proven scalar deposit amount
+            shared by the supported contracts and all subscriber accounts.
+        """
+        del block_identifier
+        return None
+
     def fetch_deposit_closed_reason(self) -> str | None:
         """Return the Kinexys public deposit availability status.
 

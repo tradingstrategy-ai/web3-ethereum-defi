@@ -200,6 +200,38 @@ class ShiftVault(VaultBase):
         """Bind the verified ShiftVault interface for public read methods."""
         return get_deployed_contract(self.web3, "shift/ShiftVault.json", self.address)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the minimum base-token amount required for every Shift deposit.
+
+        The verified direct deployments
+        `ltPARA <https://basescan.org/address/0xaf69Bf9ea9E0166498c0502aF5B5945980Ed1E0E#code>`__,
+        `extUSD <https://basescan.org/address/0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1#code>`__
+        and
+        `ltLLP <https://arbiscan.io/address/0x956bdd9C18B786b082fd50C52722d254f0CB6964#code>`__
+        use the same deposit checks. The TVL feed approves each sender's
+        request and records a snapshot index. ``deposit(uint256)`` checks the
+        configured ``minDepositAmount()`` before transferring any tokens.
+        The accepted token receipt must also fit under the TVL cap and mint
+        positive shares using the sender's approved snapshot. That calculation
+        can raise the amount required from an individual sender.
+
+        :param block_identifier: Block for reading the deployed vault and its
+            deposit threshold.
+        :return: Positive minimum in base-token units, or ``None`` for an
+            unreviewed deployment or when the snapshot is the only amount rule.
+        """
+        if (self.chain_id, self.vault_address.lower()) not in SHIFT_VAULT_PRODUCTS:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+
+        raw_minimum = self.shift_contract.functions.minDepositAmount().call(block_identifier=block)
+        if raw_minimum == 0:
+            return None
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
+
     @cached_property
     def tvl_feed(self) -> Contract:
         """Bind the immutable feed used by the source-reviewed vault deployment."""

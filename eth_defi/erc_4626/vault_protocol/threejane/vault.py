@@ -35,9 +35,12 @@ an onchain probe call. Strategy tags are maintained in
 
 import datetime
 import logging
+from decimal import Decimal
 
+from eth_typing import HexAddress
 from web3.types import BlockIdentifier
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.threejane.tags import STRATEGY_TAGS
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
@@ -49,6 +52,14 @@ logger = logging.getLogger(__name__)
 #:
 #: https://etherscan.io/address/0xf689555121e529Ff0463e191F9Bd9d1E496164a7
 SUSD3_ADDRESS = "0xf689555121e529ff0463e191f9bd9d1e496164a7"
+
+#: Verified sUSD3 implementations which use the reviewed Yearn deposit path.
+_SUSD3_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x529cbf11ffbc272d63858ca40a2c7f2695712073"),
+        HexAddress("0x6093d95f6c102163d19f5681e7d84997060bbaed"),
+    }
+)
 
 #: sUSD3 junior-tranche withdrawal lock.
 #:
@@ -89,6 +100,37 @@ class ThreeJaneVault(ERC4626Vault):
     - Suppliers: https://docs.3jane.xyz/usd3-susd3/suppliers
     - FAQ (redemption fees): https://docs.3jane.xyz/resources/faq
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the sUSD3 one-share floor when its source-verified path applies.
+
+        The `USD3 senior implementation <https://etherscan.io/address/0xd1f1c3f485063712873285bf4ef25ab068f13893#code>`__
+        applies its ``minDeposit`` only to receivers without shares or a
+        supply-cap exemption. A vault-wide scalar cannot represent that rule.
+
+        The verified `historical sUSD3 implementation <https://etherscan.io/address/0x529cbf11ffbc272d63858ca40a2c7f2695712073#code>`__
+        and `current sUSD3 implementation <https://etherscan.io/address/0x6093d95f6c102163d19f5681e7d84997060bbaed#code>`__
+        use a deposit hook for sender admission and withdrawal locks. The
+        `Yearn TokenizedStrategy <https://etherscan.io/address/0xd377919fa87120584b21279a491f82d5265a139c#code>`__
+        rejects zero-share conversions. Its ceiling-rounded ``previewMint(1)``
+        quotes the smallest amount of USD3 that yields a positive share.
+
+        :param block_identifier: State block for the proxy implementation and
+            preview reads.
+        :return: Decimal amount in the denomination token, or ``None`` for
+            USD3 or an unreviewed deployment implementation.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != SUSD3_ADDRESS:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in _SUSD3_MINIMUM_DEPOSIT_IMPLEMENTATIONS:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and raw_minimum > 0 else None
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """No explicit management fee; yield is the net pool interest."""

@@ -286,6 +286,29 @@ class FrankencoinVault(ERC4626Vault):
         """
         return "Frankencoin Savings Vault"
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero for the four reviewed ZCHF savings wrappers.
+
+        The `legacy Ethereum wrapper <https://etherscan.io/address/0x637f00cab9665cb07d91bfb9c6f3fa8fabfef8bc#code>`__
+        and `current Ethereum wrapper <https://etherscan.io/address/0xe5f130253ff137f9917c0107659a4c5262abf6b0#code>`__
+        forward deposits to `Savings <https://etherscan.io/address/0x27d9ad987bde08a0d083ef7e0e4043c857a17b38#code>`__.
+        The `Base wrapper <https://basescan.org/address/0xa09ebdf8a01b9ef04149319d64f83b9c01a5b585#code>`__
+        and `Gnosis wrapper <https://gnosisscan.io/address/0x6165946250dd04740ab1409217e95a4f38374fe9#code>`__
+        call their verified BridgedSavings contracts on
+        `Base <https://basescan.org/address/0x6426324af1b14df3cd03b2d500529083c5ea61bc#code>`__
+        and `Gnosis <https://gnosisscan.io/address/0xbf594d0fed79ae56d910cb01b5dd4f4c57b04402#code>`__.
+        All use ``save(uint192(assets))``. One raw denomination unit suffices
+        for the amount checks when the savings module is enabled. The
+        wrappers permit share rounding to zero.
+
+        :param block_identifier: Block at which the wrapper must exist.
+        :return: Zero for a reviewed wrapper or ``None`` for an unresolved route.
+        """
+        if self.vault_address_checksumless not in FRANKENCOIN_SAVINGS_VAULTS_BY_CHAIN.get(self.chain_id, ()):
+            return None
+        code = self.web3.eth.get_code(self.address, block_identifier=block_identifier)
+        return Decimal(0) if code else None
+
     @cached_property
     def frankencoin_vault_contract(self) -> Contract:
         """Return the svZCHF wrapper contract with Frankencoin-specific ABI.

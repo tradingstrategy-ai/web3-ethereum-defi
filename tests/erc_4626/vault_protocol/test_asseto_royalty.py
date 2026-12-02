@@ -43,6 +43,8 @@ def test_asseto_royalty_onchain_reader_and_metadata(web3: Web3) -> None:
     assert vault.denomination_token.address.lower() == ROYALTY_ASSET_ADDRESS
     assert vault.denomination_token.symbol == "IPUSD"
     assert vault.denomination_token.decimals == 6
+    assert vault.fetch_minimum_deposit(SONEIUM_MIDNIGHT_BLOCK) == Decimal(100)
+    assert vault.fetch_minimum_deposit(ROYALTY_DEPLOYMENT_BLOCK - 1) is None
     assert vault.fetch_total_assets(SONEIUM_MIDNIGHT_BLOCK) == Decimal(0)
     assert vault.fetch_total_supply(SONEIUM_MIDNIGHT_BLOCK) == Decimal(0)
     assert vault.fetch_share_price(SONEIUM_MIDNIGHT_BLOCK) == Decimal(1)
@@ -78,5 +80,6 @@ def test_asseto_royalty_onchain_reader_and_metadata(web3: Web3) -> None:
     assert row["Denomination"] == "IPUSD"
     assert VaultFlag.review_needed in row["_flags"]
     assert row["_deposit_manager"] is None
+    assert row["_minimum_deposit"] == Decimal(100)
     assert row["_deposit_permission"] == "unknown"
     assert "under verification" in row["_notes"]

@@ -26,3 +26,10 @@ The separate Groma Ecosystem vault at
 `0xb038cf3e233b78225f6d350ac8319bec8457db4a` uses Morpho V2, with both deposit
 gates disabled at Base block 54,012,303. Frontend identity checks do not change
 its onchain deposit policy.
+
+## Additional verified ABI inventory
+
+| Filename | Source | Fetched at (UTC) | Reason to fetch |
+|---|---|---|---|
+| `YearnV3Vault303.json` | Etherscan V2 `getsourcecode` ABI for the verified [Ethereum 3.0.3 implementation](https://etherscan.io/address/0xca78af7443f3f8fa0148b746cb18ff67383cdf3f#code) | 2026-12-02 10:13:35 | Complete source-matched ABI for the block-pinned `auto_allocate()` and `previewMint()` reads. |
+| `YearnV3Vault304.json` | Etherscan V2 `getsourcecode` ABI for the verified [Ethereum 3.0.4 implementation](https://etherscan.io/address/0xd8063123bba3b480569244ae66bfe72b6c84b00d#code) | 2026-12-02 10:13:37 | Complete source-matched ABI for the block-pinned `auto_allocate()` and `previewMint()` reads. |

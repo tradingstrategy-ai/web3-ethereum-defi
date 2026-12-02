@@ -115,6 +115,7 @@ def test_forty_acres_blackhole(
     # 2. Verify instance type and protocol name
     assert isinstance(vault, FortyAcresVault)
     assert vault.get_protocol_name() == "40acres"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     assert ERC4626Feature.forty_acres_like in vault.features
     assert vault.is_whitelisted_deposit() is False
 
@@ -149,6 +150,7 @@ def test_pharaoh_redemption_capacity_and_recovery(
     assert pharaoh_avalanche_snapshot is None
     vault = create_vault_instance_autodetect(pharaoh_avalanche_web3, vault_address=PHARAOH_USDC_AVALANCHE_ADDRESS)
     assert isinstance(vault, FortyAcresVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     manager = vault.get_deposit_manager()
     assert isinstance(manager, FortyAcresDepositManager)
     owner = pharaoh_avalanche_web3.eth.accounts[0]
@@ -231,6 +233,7 @@ def test_aerodrome_redemption_capacity_preflight_and_anvil_liquidity_interventio
     assert aerodrome_base_snapshot is None
     vault = create_vault_instance_autodetect(aerodrome_base_web3, vault_address=AERODROME_USDC_VAULT)
     assert isinstance(vault, FortyAcresVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     manager = vault.get_deposit_manager()
     assert isinstance(manager, FortyAcresDepositManager)
     owner = aerodrome_base_web3.eth.accounts[0]

@@ -2,6 +2,8 @@
 
 - feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02, [#1842](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1842)).
 
+- feat: Export source-backed minimum deposits and exact raw amounts, including Hyperliquid and Lighter investor app minimums. Cache onchain reads for 30 days and refresh existing catalogue rows with migration 112 (2026-12-01, [#1841](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841)).
+
 - feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
 
 - feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).

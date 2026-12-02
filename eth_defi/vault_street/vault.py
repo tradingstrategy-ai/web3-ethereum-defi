@@ -20,6 +20,7 @@ from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.contract import Contract
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.types import Percent
@@ -86,6 +87,10 @@ class VaultStreetVaultInfo(VaultInfo, total=False):
     nav_source: str
 
 
+#: Verified request manager runtime, including its immutable primeUSD and USDC addresses.
+_PRIME_USD_REQUEST_MANAGER_CODE_HASH = bytes.fromhex("92f904e798e29a70fb351b61ad0f50a3978d20d898b4b295c8eb50b89e35525c")
+
+
 class VaultStreetVault(VaultBase):
     """Scan-only adapter for Vault Street's primeUSD token.
 
@@ -114,8 +119,8 @@ class VaultStreetVault(VaultBase):
         :param features:
             Shared pipeline features, expected to include ``vault_street_like``.
         :param default_block_identifier:
-            Accepted for the shared adapter factory. primeUSD token metadata is
-            immutable, so the adapter has no block-pinned metadata reads.
+            Accepted for the shared adapter factory. Historical reads take an
+            explicit observation block.
         :param require_denomination_token:
             Whether a missing denomination token must raise.
         """
@@ -321,6 +326,40 @@ class VaultStreetVault(VaultBase):
 
         raw_supply = self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
         return self.share_token.convert_to_decimals(raw_supply)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the configurable USDC floor for a primeUSD mint request.
+
+        The verified `ExternalRequestsManager
+        <https://etherscan.io/address/0x8c14b6e8ec9968cd9c69eedea4a1295aec5e5d6e#code>`__
+        requires a positive USDC amount at or above ``minMintRequestAmount()``
+        before taking custody of the funds. The reader checks the deployed
+        manager code, including its immutable issue and deposit tokens, at
+        the same block as the amount read. Provider authorisation, oracle
+        conversion and share requirements apply separately.
+
+        :param block_identifier: Block for checking the manager and its USDC floor.
+        :return: Decimal USDC request floor, or ``None`` for an unresolved manager.
+        """
+        if block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        address = Web3.to_checksum_address(PRIME_USD_REQUEST_MANAGER_ADDRESS)
+        runtime = self.web3.eth.get_code(address, block_identifier=block)
+        if Web3.keccak(runtime) != _PRIME_USD_REQUEST_MANAGER_CODE_HASH:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+        manager = get_deployed_contract(self.web3, "vault_street/ExternalRequestsManager.json", address)
+        raw_minimum = manager.functions.minMintRequestAmount().call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum)
 
     def fetch_total_assets(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Fetch primeUSD TVL from supply multiplied by NAV/share.

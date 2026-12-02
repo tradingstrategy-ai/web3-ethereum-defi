@@ -15,6 +15,7 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
@@ -54,6 +55,22 @@ class CrystalClearVault(ERC4626Vault):
             "crystalclear/CrystalVault.json",
             self.vault_address,
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return an unknown amount floor for the reviewed CrystalClear proxies.
+
+        CrystalClear's `deposit guide
+        <https://crystalclear.gitbook.io/crystalclear-docs/vault/deposits-and-withdrawals.md>`__
+        describes the ``minDeposit()`` setting. The deployed `HyperEVM
+        implementation <https://hyperscan.com/address/0x7b407b1f68421ef0b1917a5d6ad7574667423e67#code>`__
+        was identified through the registered proxies. Its exact source was
+        unavailable for checking the full deposit validation path.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the implementation's amount boundary is unverified.
+        """
+        del block_identifier
+        return None
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """CrystalClear has no management fee.

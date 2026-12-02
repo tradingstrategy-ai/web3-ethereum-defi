@@ -14,7 +14,7 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import Web3Exception
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_APP_URL, SHIFT_DEFI_CHAIN_ID, SHIFT_DEFI_DEPLOYMENT_BLOCK, SHIFT_DEFI_IMPLEMENTATION, SHIFT_DEFI_VAULT_ADDRESS
@@ -34,8 +34,6 @@ from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
-
-_IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation")) - 1
 
 # Reviewed Liquid USDC topology from the published Vault V1 deployments.
 _LOCAL_CONTAINER = "0xaba01d24e219f1b15c2207bd316bd3850eaf9850"
@@ -135,8 +133,15 @@ class ShiftDeFiVault(VaultBase):  # noqa: PLR0904 - VaultBase interface.
 
         :return: Lowercase address stored in the implementation slot.
         """
-        slot = self.web3.eth.get_storage_at(self.address, _IMPLEMENTATION_SLOT, block_identifier=self.default_block_identifier)
-        return HexAddress("0x" + slot[-20:].hex())
+        return self._fetch_implementation(self.default_block_identifier)
+
+    def _fetch_implementation(self, block_identifier: BlockIdentifier) -> HexAddress:
+        """Read the EIP-1967 implementation at the caller's state block.
+
+        :param block_identifier: Source block number or RPC block tag.
+        :return: Lowercase implementation address from the proxy slot.
+        """
+        return fetch_eip1967_implementation(self.web3, self.address, block_identifier)
 
     @cached_property
     def _valuation_cache(self) -> dict[int, ShiftDeFiSettlement | None]:
@@ -269,9 +274,33 @@ class ShiftDeFiVault(VaultBase):  # noqa: PLR0904 - VaultBase interface.
             raise NotImplementedError(f"Unreviewed Shift DeFi deposit policy at {self.implementation}")
         return False
 
-    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
-        """Return the minimum size of one request in USDC."""
-        raw = self.vault_contract.functions.minDepositAmount().call(block_identifier=block_identifier)
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the reviewed implementation's configurable per-transaction deposit floor.
+
+        In the deployed Vault V1 source, both ``deposit`` and
+        ``depositWithPermit`` call ``_deposit``, which enforces
+        ``amount >= minDepositAmount`` before separately checking the open
+        batch cap. ``setMinDepositAmount`` lets the configurator update this
+        vault-wide floor; ``minDepositBatchSize`` is a separate batch-start
+        threshold. The deployment registry ties the Ethereum Liquid USDC proxy
+        to the reviewed implementation and source commit.
+
+        See `the deployed Vault's deposit entry points and _deposit <https://github.com/ShiftDeFi/shift-defi-platform/blob/30f27218e890a5c69b53b93d64c5fce52fbe8294/contracts/Vault.sol#L416-L449>`__,
+        `the configurator setter <https://github.com/ShiftDeFi/shift-defi-platform/blob/30f27218e890a5c69b53b93d64c5fce52fbe8294/contracts/Vault.sol#L212-L214>`__,
+        `its minimum validation and state update <https://github.com/ShiftDeFi/shift-defi-platform/blob/30f27218e890a5c69b53b93d64c5fce52fbe8294/contracts/Vault.sol#L255-L258>`__,
+        the paired `SwapRouter's swap entry point <https://github.com/ShiftDeFi/shift-defi-platform/blob/30f27218e890a5c69b53b93d64c5fce52fbe8294/contracts/SwapRouter.sol#L125-L151>`__,
+        and `the Shift deployment registry <https://docs.shiftdefi.com/security/deployments>`__.
+
+        :param block_identifier: Block at which both implementation and floor are read.
+        :return: Denomination-token floor, or None if the proxy uses an unreviewed implementation.
+        """
+        # Pin "latest" once so an upgrade cannot occur between the implementation
+        # check and the ABI-backed read of the getter.
+        read_block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if self._fetch_implementation(read_block) != SHIFT_DEFI_IMPLEMENTATION:
+            return None
+
+        raw = self.vault_contract.functions.minDepositAmount().call(block_identifier=read_block)
         return self.denomination_token.convert_to_decimals(raw)
 
     def fetch_deposit_open(self) -> bool:

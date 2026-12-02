@@ -70,6 +70,7 @@ def test_plutus(
     }
     manager = vault.get_deposit_manager()
     assert isinstance(manager, PlutusAsyncDepositManager)
+    assert manager.get_min_deposit() == Decimal(0)
     estimated_deposit = manager.estimate_deposit(web3.eth.accounts[0], Decimal("1"))
     expected_estimate = vault.share_token.convert_to_decimals(vault.vault_contract.functions.convertToShares(vault.denomination_token.convert_to_raw(Decimal("1"))).call())
     assert estimated_deposit == expected_estimate
@@ -155,6 +156,18 @@ def midnight_web3(plutus_midnight_fork: AnvilLaunch) -> Web3:
 def plutus_snapshot(plutus_midnight_fork: AnvilLaunch) -> Iterator[None]:
     """Restore the shared fork after a mutating deposit/redeem test."""
     yield from evm_snapshot_revert(plutus_midnight_fork)
+
+
+@pytest.mark.xdist_group("fork:arbitrum:midnight")
+def test_plutus_minimum_deposit_implementations(midnight_web3: Web3) -> None:
+    """The known Hedge upgrade and Dolomite route have no positive deposit floor."""
+    hedge = create_vault_instance_autodetect(midnight_web3, PLUTUS_HEDGE_VAULT)
+    dolomite = create_vault_instance_autodetect(midnight_web3, "0xf84eaa0685626f84fe17bc6c3c9eb2ac8a90d3c1")
+
+    assert hedge.fetch_minimum_deposit(482_012_154) == Decimal(0)
+    assert hedge.get_deposit_manager().get_min_deposit() == Decimal(0)
+    assert dolomite.fetch_minimum_deposit(ARBITRUM_MIDNIGHT_BLOCK) == Decimal(0)
+    assert hedge.fetch_minimum_deposit(1) is None
 
 
 @flaky.flaky

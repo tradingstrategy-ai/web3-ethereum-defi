@@ -1,6 +1,7 @@
 """Test Yo vault metadata."""
 
 import os
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -10,6 +11,7 @@ from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.yo.vault import YoVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
 from eth_defi.vault.base import VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
@@ -25,7 +27,7 @@ def web3_ethereum(anvil_fork_pool: AnvilForkPool) -> Web3:
 @pytest.fixture(scope="module")
 def web3_base(anvil_fork_pool: AnvilForkPool) -> Web3:
     """Share the read-only Base Yo fork and its warmed RPC cache."""
-    return anvil_fork_pool.get_web3(JSON_RPC_BASE, 26_953_285, web3_retries=2)
+    return anvil_fork_pool.get_web3(JSON_RPC_BASE, BASE_MIDNIGHT_BLOCK, web3_retries=2)
 
 
 @flaky.flaky
@@ -34,7 +36,7 @@ def web3_base(anvil_fork_pool: AnvilForkPool) -> Web3:
     reason="JSON_RPC_ETHEREUM needed to run this test",
 )
 @pytest.mark.xdist_group("fork:ethereum:24303785")
-def test_yo_vault_ethereum(web3_ethereum: Web3):
+def test_yo_vault_ethereum(web3_ethereum: Web3) -> None:
     """Read Yo vault metadata on Ethereum."""
 
     vault = create_vault_instance_autodetect(
@@ -45,6 +47,7 @@ def test_yo_vault_ethereum(web3_ethereum: Web3):
     assert isinstance(vault, YoVault)
     assert vault.get_protocol_name() == "Yo"
     assert vault.features == {ERC4626Feature.yo_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # Yo vault has custom deposit/withdrawal fees
     assert vault.has_custom_fees() is True
@@ -70,8 +73,8 @@ def test_yo_vault_ethereum(web3_ethereum: Web3):
     JSON_RPC_BASE is None,
     reason="JSON_RPC_BASE needed to run this test",
 )
-@pytest.mark.xdist_group("fork:base:26953285")
-def test_yo_vault_base(web3_base: Web3):
+@pytest.mark.xdist_group("fork:base:midnight")
+def test_yo_vault_base(web3_base: Web3) -> None:
     """Read Yo vault metadata on Base.
 
     Same vault address deployed on Base:
@@ -86,6 +89,8 @@ def test_yo_vault_base(web3_base: Web3):
     assert isinstance(vault, YoVault)
     assert vault.get_protocol_name() == "Yo"
     assert vault.features == {ERC4626Feature.yo_like}
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(26_953_285) is None
 
     # Yo vault has custom deposit/withdrawal fees
     assert vault.has_custom_fees() is True

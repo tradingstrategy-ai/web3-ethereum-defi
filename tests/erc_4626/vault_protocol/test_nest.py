@@ -3,6 +3,7 @@
 import datetime
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -88,6 +89,19 @@ def test_nest_nopal_vault(web3: Web3) -> None:
     assert vault.get_estimated_lock_up().days == NEST_N_OPAL_REDEMPTION_TIME_DAYS
     assert vault.fetch_total_pending_shares() >= 0
     assert vault.get_link() == "https://app.nest.credit/vaults"
+
+
+@pytest.mark.skipif(JSON_RPC_AVALANCHE is None, reason="JSON_RPC_AVALANCHE needed to run this test")
+@pytest.mark.xdist_group("fork:avalanche:midnight")
+def test_nest_nopal_minimum_deposit(web3: Web3) -> None:
+    """The Avalanche nOPAL floor is the first raw amount that produces a share."""
+    vault = create_vault_instance_autodetect(web3, vault_address=NEST_N_OPAL_AVALANCHE_VAULT)
+
+    block = AVALANCHE_MIDNIGHT_BLOCK
+    assert vault.fetch_minimum_deposit(block) == Decimal("0.000002")
+    assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=block) == 0
+    assert vault.vault_contract.functions.previewDeposit(2).call(block_identifier=block) == 1
+    assert vault.fetch_minimum_deposit(NEST_N_OPAL_START_BLOCK - 1) is None
 
 
 @pytest.mark.skipif(JSON_RPC_ARC is None, reason="JSON_RPC_ARC needed to verify live Nest Arc contracts")

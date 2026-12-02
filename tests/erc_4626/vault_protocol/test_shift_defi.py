@@ -186,6 +186,9 @@ def test_shift_defi_backfill_scan_and_export(web3: Mock, tmp_path: Path, monkeyp
     assert vault["share_price_source"] == "smart-contract-event"
     assert vault["risk"] == "High"
     assert vault["deposit_permission"] == "permissionless"
+    assert vault["minimum_deposit"] == pytest.approx(100.0)
+    assert vault["deposit_manager"]["min_deposit"] == pytest.approx(100.0)
+    assert vault["deposit_manager"]["can_deposit"] is False
     assert vault["gross_fees"]["fee_mode"] == "internalised_skimming"
     assert vault["gross_fees"]["performance"] == pytest.approx(0.1)
     assert vault["net_fees"]["performance"] == pytest.approx(0.0)

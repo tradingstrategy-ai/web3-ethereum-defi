@@ -27,11 +27,19 @@ from web3.contract import Contract
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.frankencoin.constants import FRANKENCOIN_SHARES_CHAIN_ID
+from eth_defi.erc_4626.vault_protocol.frankencoin.constants import (
+    FRANKENCOIN_EQUITY_ADDRESS,
+    FRANKENCOIN_SHARES_ADDRESS,
+    FRANKENCOIN_SHARES_CHAIN_ID,
+    FRANKENCOIN_ZCHF_ADDRESS,
+)
 from eth_defi.erc_4626.vault_protocol.frankencoin.tags import STRATEGY_TAGS
 from eth_defi.types import Percent
 from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+
+#: Equity.invest() requires at least 1,000 ZCHF of post-deposit equity.
+_MINIMUM_EQUITY_RAW = 1_000 * 10**18
 
 
 class FrankencoinSharesVault(ERC4626Vault):
@@ -102,6 +110,52 @@ class FrankencoinSharesVault(ERC4626Vault):
         """
         address = self.vault_contract.functions.FPS1().call(block_identifier=self._get_block_identifier())
         return get_deployed_contract(self.web3, "frankencoin/Equity.json", address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Fetch the reserve equity shortfall for the reviewed Ethereum FCS.
+
+        `FCS <https://etherscan.io/address/0xdb861830d9ae2d1fcf99fa0cfd3973de382b0b5b#code>`__
+        passes the deposit to `Equity.invest() <https://etherscan.io/address/0x1ba26788dfde592fec8bcb0eaff472a42be341b2#code>`__
+        with zero expected shares. Equity takes the full amount and requires
+        at least 1,000 ZCHF in post-deposit equity. The
+        `Frankencoin contract <https://etherscan.io/address/0xb58e61c3098d85632df34eecfb899a1ed80921cb#code>`__
+        calculates equity as the reserve's token balance less minter reserves,
+        clamped at zero. Read the unclamped components to account for any
+        existing deficit. The reserve balance must reach the sum of the
+        minter reserve and the 1,000 ZCHF target.
+
+        :param block_identifier: Common block for the FCS and reserve reads.
+        :return: Decimal ZCHF shortfall, with zero when the equity target is
+            already met, or ``None`` outside the verified contract wiring.
+        """
+        if self.chain_id != FRANKENCOIN_SHARES_CHAIN_ID or self.vault_address_checksumless != FRANKENCOIN_SHARES_ADDRESS:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+
+        fcs = self.vault_contract
+        if fcs.functions.asset().call(block_identifier=block).lower() != FRANKENCOIN_ZCHF_ADDRESS:
+            return None
+
+        fps1_address = fcs.functions.FPS1().call(block_identifier=block)
+        zchf = get_deployed_contract(self.web3, "frankencoin/Frankencoin.json", FRANKENCOIN_ZCHF_ADDRESS)
+        reserve_address = zchf.functions.reserve().call(block_identifier=block)
+        if fps1_address.lower() != FRANKENCOIN_EQUITY_ADDRESS or reserve_address != fps1_address:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address.lower() != FRANKENCOIN_ZCHF_ADDRESS:
+            return None
+
+        minter_reserve = zchf.functions.minterReserve().call(block_identifier=block)
+        reserve_balance = zchf.functions.balanceOf(fps1_address).call(block_identifier=block)
+        raw_equity_target = minter_reserve + _MINIMUM_EQUITY_RAW
+        if raw_equity_target >= 2**256:
+            return None
+
+        return denomination.convert_to_decimals(max(0, raw_equity_target - reserve_balance))
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return equity and underlying lending and collateral classifications.

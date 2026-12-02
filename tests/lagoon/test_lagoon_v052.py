@@ -111,6 +111,7 @@ def test_lagoon_v052_fixed_block_erc4626_access_and_fees(lagoon_v052: LagoonVaul
     assert vault.fetch_total_assets(block) == Decimal("8161.861502741725374792")
     assert vault.fetch_total_supply(block) == Decimal("7989.011275768287077705")
     assert vault.fetch_share_price(block) == Decimal("1.021635997372755696842129249")
+    assert vault.fetch_minimum_deposit(block) == Decimal(0)
 
     assert vault.is_account_whitelisted(ZERO_ADDRESS_STR) is True
     # An arbitrary account is admitted only when the whitelist is inactive,

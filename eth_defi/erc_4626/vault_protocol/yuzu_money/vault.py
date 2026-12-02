@@ -45,12 +45,29 @@ Security:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.vault.base import VaultSpec
 
 logger = logging.getLogger(__name__)
+
+#: The Yuzu Protection Pool proxy registered on Plasma.
+YUZU_PROTECTION_POOL_SPEC = VaultSpec(9745, "0xebfc8c2fe73c431ef2a371aea9132110aab50dca")
+
+#: Implementations whose verified issuer path has no lower deposit amount rule.
+_LEGACY_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x7e8bc59b4126415c86c9bf1f8cb277b9d9249281"),
+        HexAddress("0x326839f792ba2ccf98a3ac28bb7de551539309bc"),
+    }
+)
+
+#: Verified V3 implementation active on the reviewed yzPP proxy.
+_YUZU_V3_IMPLEMENTATION = HexAddress("0x9a818df301a3d48f3b7bdb4ab769c8633662ab2e")
 
 
 class YuzuMoneyVault(ERC4626Vault):
@@ -77,6 +94,42 @@ class YuzuMoneyVault(ERC4626Vault):
     - Documentation: https://yuzu-money.gitbook.io/yuzu-money/
     - Contract (yzPP): https://plasmascan.to/address/0xebfc8c2fe73c431ef2a371aea9132110aab50dca
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the source-proven Yuzu deposit floor at the requested block.
+
+        The Plasma `yzPP proxy <https://plasmascan.to/address/0xebfc8c2fe73c431ef2a371aea9132110aab50dca#code>`_
+        used `YuzuILP V1 <https://plasmascan.to/address/0x7e8bc59b4126415c86c9bf1f8cb277b9d9249281#code>`_
+        and `YuzuILP V2 <https://plasmascan.to/address/0x326839f792ba2ccf98a3ac28bb7de551539309bc#code>`_,
+        which have no deposit amount floor. `YuzuILP V3 <https://plasmascan.to/address/0x9a818df301a3d48f3b7bdb4ab769c8633662ab2e#code>`_
+        delegates to a `fixed deposit facet <https://plasmascan.to/address/0x6bec60d216b6dbd9f0305aad1fcaff725d647036#code>`_
+        that rejects gross asset amounts below ``minDeposit()`` before applying
+        fees, capacity and receiver limits. The getter is configurable in raw
+        denomination-token units.
+
+        :param block_identifier: State block for implementation and threshold reads.
+        :return: Minimum in denomination-token units, zero for reviewed V1/V2, or None outside scope.
+        """
+        if self.spec != YUZU_PROTECTION_POOL_SPEC:
+            return None
+
+        state_block = block_identifier if isinstance(block_identifier, int) else self.web3.eth.get_block(block_identifier)["number"]
+        implementation = fetch_eip1967_implementation(self.web3, self.address, state_block)
+        if implementation in _LEGACY_IMPLEMENTATIONS:
+            return Decimal(0)
+        if implementation != _YUZU_V3_IMPLEMENTATION:
+            return None
+
+        vault = get_deployed_contract(self.web3, "yuzu_money/YuzuILPV3.json", self.address)
+        asset_address = vault.functions.asset().call(block_identifier=state_block)
+        denomination = self.denomination_token
+        if denomination is None or asset_address.lower() != denomination.address.lower():
+            return None
+        if denomination.contract.functions.decimals().call(block_identifier=state_block) != denomination.decimals:
+            return None
+
+        raw_minimum = vault.functions.minDeposit().call(block_identifier=state_block)
+        return denomination.convert_to_decimals(raw_minimum)
 
     def has_custom_fees(self) -> bool:
         """Whether this vault has deposit/withdrawal fees.

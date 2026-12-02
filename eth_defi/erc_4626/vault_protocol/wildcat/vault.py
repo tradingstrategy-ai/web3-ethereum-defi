@@ -37,7 +37,7 @@ from web3.contract import Contract
 from eth_defi.abi import get_deployed_contract
 from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4626Feature
-from eth_defi.erc_4626.vault_protocol.wildcat.constants import WILDCAT_FIXED_TERM_HOOKS_VERSION, WILDCAT_OPEN_TERM_HOOKS_VERSION, WILDCAT_TEST_BORROWERS
+from eth_defi.erc_4626.vault_protocol.wildcat.constants import WILDCAT_DEPLOYMENTS, WILDCAT_FIXED_TERM_HOOKS_VERSION, WILDCAT_OPEN_TERM_HOOKS_VERSION, WILDCAT_RAY, WILDCAT_TEST_BORROWERS
 from eth_defi.erc_4626.vault_protocol.wildcat.historical import WildcatHistoricalReader
 from eth_defi.erc_4626.vault_protocol.wildcat.offchain_metadata import WildcatMarketMetadata, extract_summary_line, fetch_wildcat_market_metadata
 from eth_defi.erc_4626.vault_protocol.wildcat.state import WildcatMarketState
@@ -62,6 +62,15 @@ REDEMPTION_CLOSED_FIXED_TERM = "Withdrawals open when the fixed term ends"
 
 #: Note shown for a market flagged ``delinquent_markets``.
 WILDCAT_DEFAULT_NOTE = "The borrower has kept less than the required reserve in the market for longer than its grace period, so a [penalty interest rate](https://docs.wildcat.finance/using-wildcat/delinquency) applies. The share price includes interest the borrower may never repay."
+
+#: Deposit hook flag in the market's packed HooksConfig word.
+WILDCAT_DEPOSIT_HOOK_FLAG = 1 << 95
+
+#: Reviewed hooks template address, ABI and tuple index of minimumDeposit.
+WILDCAT_MINIMUM_DEPOSIT_HOOKS = {
+    "0x4c62b4844c8371f321541e8d564a4b3896cecec7": ("wildcat/OpenTermHooks.json", 3),
+    "0x7e49caba6fb53cdc70cd98829731a2b8d76dfc36": ("wildcat/FixedTermHooks.json", 4),
+}
 
 
 class WildcatMarket(VaultBase):
@@ -288,6 +297,72 @@ class WildcatMarket(VaultBase):
         Account admission is separate, see :py:meth:`is_whitelisted_deposit`.
         """
         return self.current_state.max_deposit > 0
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the exact raw asset floor for a reviewed Wildcat V2 market.
+
+        The deployed Ethereum `wmtUSDC market source record <https://sourcify.dev/server/v2/contract/1/0xc9499006a149c553d18171747ed19aa7c6dd19e2?fields=compilation,proxyResolution,sources>`__
+        identifies a direct ``WildcatMarket`` with a Sourcify ``match``.
+        Its source agrees with the reviewed V2
+        `WildcatMarket.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/market/WildcatMarket.sol>`__
+        commit. The official `Ethereum V2 deployment list <https://github.com/wildcat-finance/wildcat-docs/blob/main/technical-overview/contract-deployments.md>`__
+        identifies the deployed HooksFactory and its OpenTermHooks and
+        FixedTermHooks templates. The deployed `HooksFactory source record <https://sourcify.dev/server/v2/contract/1/0xdd7dd3b5076cf89440d05585ff56d246386207be?fields=compilation,proxyResolution,sources>`__
+        has a Sourcify ``match`` for the direct deployment. Its `versioned source <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/HooksFactory.sol>`__
+        maps each hook instance to its approved template.
+
+        `_depositUpTo()` rejects a zero scaled mint. The official
+        `OpenTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/access/OpenTermHooks.sol>`__
+        and `FixedTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/access/FixedTermHooks.sol>`__
+        compare their mutable ``minimumDeposit`` with the rounded asset value
+        of that mint when the packed deposit-hook flag is enabled.
+
+        Invert ``scaleAmount()`` and ``normalizeAmount()`` from
+        `MarketState.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/libraries/MarketState.sol>`__
+        and the half-up conversions in
+        `MathUtils.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/libraries/MathUtils.sol>`__
+        to find the smallest submitted asset amount that clears both checks.
+        The cap and lender-eligibility checks apply independently.
+
+        :param block_identifier: Block shared by the registry, hook and rate reads.
+        :return: Decimal denomination-token amount, or ``None`` for an
+            unresolved route.
+        """
+        deployment = WILDCAT_DEPLOYMENTS.get(self.chain_id)
+        if deployment is None:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        registry = get_deployed_contract(self.web3, "wildcat/WildcatArchController.json", deployment.arch_controller)
+        if not registry.functions.isRegisteredMarket(self.address).call(block_identifier=block):
+            return None
+
+        config = self.market_contract.functions.hooks().call(block_identifier=block)
+        minimum = 0
+        if config & WILDCAT_DEPOSIT_HOOK_FLAG:
+            hook_address = Web3.to_checksum_address(f"0x{config >> 96:040x}")
+            factory = get_deployed_contract(self.web3, "wildcat/HooksFactory.json", deployment.hooks_factory)
+            template = factory.functions.getHooksTemplateForInstance(hook_address).call(block_identifier=block)
+            hook = WILDCAT_MINIMUM_DEPOSIT_HOOKS.get(template.lower())
+            if hook is None:
+                return None
+            abi, minimum_index = hook
+            contract = get_deployed_contract(self.web3, abi, hook_address)
+            hooked_market = contract.functions.getHookedMarket(self.address).call(block_identifier=block)
+            if not hooked_market[0]:
+                return None
+            minimum = hooked_market[minimum_index]
+
+        scale = self.fetch_market_state(block).scale_factor
+        token = self.denomination_token
+        if scale <= 0 or token is None:
+            return None
+
+        # Invert half-up rayMul to find the smallest acceptable scaled amount,
+        # then half-up rayDiv to find the smallest raw asset amount to submit.
+        scaled_minimum = max(1, (minimum * WILDCAT_RAY - WILDCAT_RAY // 2 + scale - 1) // scale)
+        raw_minimum = (scaled_minimum * scale - scale // 2 + WILDCAT_RAY - 1) // WILDCAT_RAY
+        return token.convert_to_decimals(raw_minimum)
 
     def fetch_deposit_closed_reason(self) -> str | None:
         """Explain a closed or full market."""

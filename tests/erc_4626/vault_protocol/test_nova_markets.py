@@ -69,6 +69,7 @@ def test_nova_live_metadata(web3: Web3) -> None:
     assert vault.name == "Nova Conviction Pool"
     assert vault.symbol == "nUSDC"
     assert vault.denomination_token.symbol == "USDC"
+    assert vault.deposit_manager.get_min_deposit() == Decimal(0)
     assert vault.get_link() == NOVA_POOL_APP
     implementation_slot = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
     implementation = web3.eth.get_storage_at(vault.address, implementation_slot)[-20:]

@@ -44,7 +44,7 @@ def royco_tranche_web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 @pytest.mark.xdist_group("fork:ethereum:24167930")
 def test_zerolend_royco_vault(
     web3: Web3,
-):
+) -> None:
     """Read ZeroLend vault metadata.
 
     ZeroLend RWA USDC vault wrapped by Royco.
@@ -72,6 +72,10 @@ def test_zerolend_royco_vault(
     # Both features should be present
     assert ERC4626Feature.zerolend_like in vault.features
     assert ERC4626Feature.royco_like in vault.features
+
+    # The earlier reserve accepts two raw USDC units. The fork tip is frozen.
+    assert vault.fetch_minimum_deposit(23_000_000) == Decimal("0.000002")
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     # Fees are handled by the underlying vault (inherited from RoycoVault)
     assert vault.get_management_fee("latest") is None

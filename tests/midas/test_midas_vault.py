@@ -437,6 +437,8 @@ def test_midas_live_supply_nav_and_unsupported_actions(web3: Web3) -> None:
     assert vault.fetch_info()["nav_source"] == MIDAS_NAV_SOURCE
     assert vault.fetch_info()["nav_estimated"] is False
 
+    assert vault.fetch_minimum_deposit(MIDAS_TEST_BLOCK) is None
+
     with pytest.raises(NotImplementedError):
         vault.get_deposit_manager()
 

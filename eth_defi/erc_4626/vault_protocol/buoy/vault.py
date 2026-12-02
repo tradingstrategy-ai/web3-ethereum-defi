@@ -17,11 +17,11 @@ from typing import Any, Callable
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_IMPLEMENTATIONS, BUOY_MIN_TVL_USD, BUOY_V3_IMPLEMENTATION
-from eth_defi.erc_4626.vault_protocol.buoy.discovery import fetch_buoy_factories, fetch_buoy_implementation
+from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_CHAIN_ID, BUOY_IMPLEMENTATIONS, BUOY_MIN_TVL_USD, BUOY_V3_IMPLEMENTATION
+from eth_defi.erc_4626.vault_protocol.buoy.discovery import BuoyVaultIdentityError, fetch_buoy_factories, fetch_buoy_implementation
 from eth_defi.erc_4626.vault_protocol.buoy.offchain_metadata import fetch_buoy_vault_metadata
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
 from eth_defi.erc_4626.vault_protocol.buoy.tags import STRATEGY_TAGS
@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 MAX_PERFORMANCE_FEE_BPS = 5000
 #: Immutable maximum referral share of the performance fee in v2/v3.
 MAX_PROTOCOL_FEE_SHARE_BPS = 5000
+#: Verified V3 policy. Its deposit hook imposes receiver and upper-cap rules.
+BUOY_REVIEWED_VAULT_POLICY = "0xa5ff5ab8e8d2ce7d059490f74942f03fb99905fd"
 #: Each canonical value is read at the same block, without API fallbacks.
 SNAPSHOT_FIELDS = ("pricePerShare", "totalAssets", "totalSupply", "latestNav", "latestNavTimestamp", "totalOwedUsdc", "pendingDepositsUsdc", "performanceFeeBps")
 
@@ -184,7 +186,7 @@ class BuoyVault(ERC4626Vault):
             factory = get_deployed_contract(self.web3, "buoy/VaultFactory.json", address)
             if factory.functions.isVault(self.address).call(block_identifier=block):
                 return implementation
-        raise ValueError(f"Unregistered Buoy vault {self.address}")
+        raise BuoyVaultIdentityError(f"Unregistered Buoy vault {self.address}")
 
     @cached_property
     def vault_contract(self) -> Contract:
@@ -195,6 +197,41 @@ class BuoyVault(ERC4626Vault):
         :return: Read contract with the generation-specific canonical ABI.
         """
         return get_deployed_contract(self.web3, "buoy/" + BUOY_IMPLEMENTATIONS[self.implementation], self.address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the configured USDC floor for a reviewed Buoy request route.
+
+        ``acceptDepositRequest()`` in the verified
+        `V1 <https://hyperevmscan.io/address/0x27cd383395f366be39b5a38a08dc98775d665bb0#code>`__,
+        `V1.1 <https://hyperevmscan.io/address/0x3fe85a627dcc8ff6896b1376beda7b1493f2c538#code>`__,
+        `V2 <https://hyperevmscan.io/address/0xe412625761b8256832a018765dcf2ef8e7b0397b#code>`__
+        and `V3 <https://hyperevmscan.io/address/0x47d0e7aca4246da0334f97d6840cf8559d771663#code>`__
+        implementations compares the deposited amount directly with
+        ``minDepositUsdc()``. A V3 policy can evaluate the amount. The
+        `reviewed VaultPolicy <https://hyperevmscan.io/address/0xa5ff5ab8e8d2ce7d059490f74942f03fb99905fd#code>`__
+        checks receiver eligibility and upper limits in ``onDepositRequest()``.
+
+        :param block_identifier: Block shared by the policy and limit reads.
+        :return: Decimal USDC amount, or ``None`` for an unreviewed route.
+        """
+        if self.chain_id != BUOY_CHAIN_ID:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        try:
+            functions = self.vault_contract.functions
+        except BuoyVaultIdentityError:
+            return None
+        if self.implementation == BUOY_V3_IMPLEMENTATION:
+            policy = functions.policy().call(block_identifier=block)
+            if policy.lower() not in {ZERO_ADDRESS_STR, BUOY_REVIEWED_VAULT_POLICY}:
+                return None
+
+        token = self.denomination_token
+        if token is None:
+            return None
+        raw_minimum = functions.minDepositUsdc().call(block_identifier=block)
+        return token.convert_to_decimals(raw_minimum)
 
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:
         """Construct the published-value reader.

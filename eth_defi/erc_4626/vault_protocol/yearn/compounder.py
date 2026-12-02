@@ -10,6 +10,7 @@ processed, diluting the share price rather than charging an investor directly.
 """
 
 import datetime
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier
 
@@ -39,6 +40,24 @@ class YearnCompounderVault(YearnDetectedVaultMetadataMixin, ERC4626Vault):
     deposit, or standard-withdrawal fee.  The performance fee is accrued during
     strategy reporting and therefore is already reflected in the share price.
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301
+        """Keep the floor unknown when a strategy-specific callback accepts deposits.
+
+        The verified `Yearn TokenizedStrategy implementation
+        <https://sourcify.dev/server/v2/contract/1/0xD377919FA87120584B21279a491F82D5265A139c?fields=sources>`__
+        delegates the deposit route to ``deployFunds()``. The verified
+        `Base Moonwell compounder <https://basescan.org/address/0xfdb431e661372fa1146efb70bf120ecded944a78#code>`__
+        and other strategy deployments can supply different callbacks, which
+        are not represented by the shared adapter's ``previewMint(1)`` read.
+
+        :param block_identifier:
+            Block at which the caller requested the minimum.
+        :return:
+            Always ``None`` for this strategy-specific adapter family.
+        """
+        del block_identifier
+        return None
 
     def is_whitelisted_deposit(self) -> bool:  # noqa: PLR6301
         """Report the TokenizedStrategy adapter family's default permission policy.

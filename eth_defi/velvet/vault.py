@@ -13,6 +13,7 @@ Notes:
 """
 
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 import requests
@@ -336,6 +337,24 @@ class VelvetVault(VaultBase):
 
     def fetch_denomination_token(self):
         raise NotImplementedError()
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return ``None`` for the reviewed Base Velvet deposit route.
+
+        The `verified portfolio implementation <https://basescan.org/address/0x3475dd4b852baf51279a463f0e5f38e5aed2e784#code>`_
+        accepts an amount for each token in the basket. Share minting uses
+        those amounts, the portfolio's balances, and a caller-supplied minimum
+        share output. The `deposit manager <https://sourcify.dev/server/v2/contract/8453/0x61F18d6BEEB37B0D0f6aF0a98bcCCf8115598448?fields=sources>`_
+        and its `batch contract <https://basescan.org/address/0xfe08616533cbb2db7f6e6086c60b50d3a4031fe6#code>`_
+        take a caller-selected input token and require a positive balance of
+        each basket token after swapping. The reviewed Base portfolio
+        ``0x205e80371f6d1b33dff7603ca8d3e92bebd7dc25`` has no common denomination token.
+
+        :param block_identifier: Ignored for this multi-token deposit route.
+        :return: ``None`` because the deposit floor depends on the selected input and route.
+        """
+
+        return None
 
     def fetch_share_token(self):
         # Velvet's share token is the same contract as

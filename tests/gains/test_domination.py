@@ -1,6 +1,7 @@
 """Domination Finance vault tests."""
 
 import os
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -56,3 +57,14 @@ def test_domination_read_data(web3: Web3):
     assert vault.get_risk() == VaultTechnicalRisk.severe
     assert vault.get_link() == "https://app.domination.finance/vault"
     assert vault.get_max_discount_percent() >= 0
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
+
+
+def test_domination_positive_share_floor(anvil_fork_pool: AnvilForkPool) -> None:
+    """The later DomFi implementation needs two raw USDC units to mint a share."""
+    block = 64_949_972  # After the upgrade that rejects zero-share deposits.
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_BASE, block)
+    vault = create_vault_instance_autodetect(web3, vault_address=DOMINATION_DFUSDC_ADDRESS)
+    assert isinstance(vault, DominationFinanceVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
+    assert vault.fetch_minimum_deposit(46_854_858) == Decimal(0)

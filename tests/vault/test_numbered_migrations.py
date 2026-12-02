@@ -4,6 +4,7 @@ import datetime
 import os
 import pickle
 import runpy
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,9 +13,11 @@ from unittest.mock import Mock
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address
+from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626 import scan as vault_scan
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.arcadia import offchain_metadata as arcadia
@@ -41,7 +44,7 @@ from eth_defi.neutral_trade.api import parse_vault
 from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
 from eth_defi.vault import post_processing
-from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.base import VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, ALPHAPING_IPOR_VAULT_METADATA, ALPHAPING_VAULT_METADATA, NEUTRAL_AUTOPILOT_NOTE, NEUTRAL_AUTOPILOT_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
@@ -356,8 +359,25 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(wildcat, "check_registry_coverage", lambda web3, cursor_block: None)
     monkeypatch.setattr(wildcat, "build_market_rows", lambda web3, candidates, block: {VaultSpec(c.chain, c.address): {"Protocol": "Wildcat", "_detection_data": c} for c in candidates})
     monkeypatch.setattr(wildcat, "read_price_cursor", lambda data_dir, chain_id: 26_000_000)
-    # Vault onboarding reads are covered by tests/vault/test_vault_onboarding_migration.py.
-    monkeypatch.setattr(vault_onboarding, "create_chain_web3", lambda chain_id: SimpleNamespace(eth=SimpleNamespace(block_number=26_500_000)))
+    # Vault onboarding and migration 112 share chain connections. Their dedicated
+    # tests cover provider reads. Supply one known minimum for batch composition.
+    onboarding_providers: dict[int, SimpleNamespace] = {}
+    classify_vault = classification.create_vault_instance
+    minimum_deposit_vault = Mock(spec=VaultBase)
+    minimum_deposit_vault.fetch_minimum_deposit.return_value = Decimal("12.5")
+
+    def create_onboarding_web3(chain_id: int) -> SimpleNamespace:
+        """Provide chain identity and a fixed head without a network connection."""
+        return onboarding_providers.setdefault(chain_id, SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id, block_number=26_500_000)))
+
+    def classify_batch_vault(web3: Web3, address: HexAddress, *args: object, **kwargs: object) -> VaultBase | None:
+        """Resolve the controlled minimum on the batch's mock chain connection."""
+        if any(web3 is provider for provider in onboarding_providers.values()):
+            return minimum_deposit_vault if address == NOVA.vault_address else None
+        return classify_vault(web3, address, *args, **kwargs)
+
+    monkeypatch.setattr(vault_onboarding, "create_chain_web3", create_onboarding_web3)
+    monkeypatch.setattr(classification, "create_vault_instance", classify_batch_vault)
 
     def build_onboarded_vault(_web3: object, target: vault_onboarding.VaultOnboardingTarget, _block: int) -> dict:
         """Return the reviewed catalogue rows required by the onboarding migrations."""
@@ -432,6 +452,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert database.last_scanned_block == {1: 12345, 42161: 67890}
     assert database.rows[NOVA]["Protocol"] == "Nova Markets"
     assert database.rows[NOVA]["_manager_name"] == "Preserve manager"
+    assert database.rows[NOVA]["_minimum_deposit"] == Decimal("12.5")
+    minimum_deposit_vault.fetch_minimum_deposit.assert_called_with(26_500_000)
     adapter = NovaMarketsVault(web3=Web3(), spec=NOVA, features={ERC4626Feature.nova_markets_like})
     assert database.rows[NOVA]["_strategy_tags"] == adapter.get_strategy_tags()
     assert database.rows[NOVA]["_notes"] == adapter.get_notes()
@@ -766,7 +788,7 @@ def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
     VaultDatabase(rows=rows).write(path)
     original = path.read_bytes()
 
-    migration = next(spec for spec in runner.discover_migrations() if spec.name == "112-derive-vault-metadata.py")
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "113-derive-vault-metadata.py")
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir()
     (scripts_dir / migration.name).write_bytes(migration.source)

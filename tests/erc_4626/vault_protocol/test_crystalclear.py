@@ -9,7 +9,6 @@ that trade perpetuals on HyperCore.
 """
 
 import os
-from pathlib import Path
 
 import flaky
 import pytest
@@ -39,7 +38,7 @@ def web3() -> Web3:
 
 
 @flaky.flaky
-def test_crystalclear_onyx(web3: Web3, tmp_path: Path):
+def test_crystalclear_onyx(web3: Web3) -> None:
     """Read CrystalClear Onyx vault metadata and verify autodetection.
 
     1. Autodetect the vault protocol from on-chain probes
@@ -57,6 +56,7 @@ def test_crystalclear_onyx(web3: Web3, tmp_path: Path):
     assert isinstance(vault, CrystalClearVault)
     assert vault.features == {ERC4626Feature.crystalclear_like}
     assert vault.get_protocol_name() == "CrystalClear"
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     # 3. Check fees — 0% management, 20% performance
     assert vault.get_management_fee("latest") == 0.0

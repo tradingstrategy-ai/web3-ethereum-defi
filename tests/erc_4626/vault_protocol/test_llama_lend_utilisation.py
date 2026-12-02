@@ -20,6 +20,8 @@ from eth_defi.erc_4626.scan import _fetch_lending_stats  # noqa: PLC2701
 from eth_defi.erc_4626.vault_protocol.llama_lend.vault import LlamaLendVault
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult, read_multicall_chunked
 from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
 
@@ -293,3 +295,16 @@ def test_llama_v2_real_withdrawal(block: int, liquidity: str, utilisation: float
     stats = _fetch_lending_stats(vault, Mock(features=vault.features), row.total_assets, block)
     assert stats["_available_liquidity"] == Decimal(liquidity)
     assert stats["_utilisation"] == pytest.approx(utilisation, rel=0, abs=1e-12)
+
+
+@pytest.mark.skipif(not os.environ.get("JSON_RPC_ETHEREUM"), reason="JSON_RPC_ETHEREUM archive provider needed")
+@pytest.mark.xdist_group("fork:ethereum:llama-lend-wstgbp")
+def test_llama_lend_v2_minimum_deposit(anvil_fork_pool: AnvilForkPool) -> None:
+    """Read the one-share floor when the wstGBP market first had a deposit."""
+    block = 26_436_263
+    web3 = anvil_fork_pool.get_web3(os.environ["JSON_RPC_ETHEREUM"], block)
+    vault = create_vault_instance_autodetect(web3, "0xe279c1c1c246b6f8f32c55b7820c2164151c5570")
+
+    assert isinstance(vault, LlamaLendVault)
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) is None
+    assert vault.fetch_minimum_deposit(block) == Decimal("1e-18")

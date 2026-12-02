@@ -16,10 +16,12 @@ supported investment currency.
 import datetime
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.centrifuge.centrifuge_utils import fetch_pool_id, fetch_tranche_id
 from eth_defi.erc_4626.vault_protocol.centrifuge.tags import STRATEGY_TAGS
@@ -58,6 +60,27 @@ SPXA_BASE_VAULT_ADDRESS = HexAddress("0x99e9092bae6d4394e54034ecb1e45441678323b9
 #:
 #: https://docs.centrifuge.io/developer/protocol/deployments/
 DESPXA_BASE_VAULT_ADDRESS = HexAddress("0x2da40f061536c2f3a8f95f23a5f4c133d07d393a")
+
+#: Runtime pointers reviewed for the two verified Base async vaults.
+#:
+#: Values are ABI filenames followed by the expected share token and hook.
+_BASE_MINIMUM_DEPOSIT_ROUTES: Final[dict[HexAddress, tuple[str, str, HexAddress, HexAddress]]] = {
+    SPXA_BASE_VAULT_ADDRESS: (
+        "centrifuge/AsyncVault_SPXA.json",
+        "centrifuge/ShareToken_SPXA.json",
+        HexAddress("0x09b61343097c1f9b159a3ae7151298efd10f0db2"),
+        HexAddress("0xde6ef3cd7bc1b1a22c5aaf9fecc7d863251ba944"),
+    ),
+    DESPXA_BASE_VAULT_ADDRESS: (
+        "centrifuge/AsyncVault_deSPXA.json",
+        "centrifuge/ShareToken_deSPXA.json",
+        HexAddress("0x9c5c365e764829876243d0b289733b9d2b729685"),
+        HexAddress("0x2a9b9c14851baf7ad19f26607c9171ca1e7a1a61"),
+    ),
+}
+
+#: The verified request manager shared by both reviewed Base vaults.
+_BASE_ASYNC_REQUEST_MANAGER = HexAddress("0xf48256abddf96ecddc4b3dbd23e8c1921f9761ae")
 
 #: Official Anemoy product page for the SPXA fund share class.
 SPXA_FUND_PAGE_URL: Final[str] = "https://www.anemoy.io/funds/spxa"
@@ -150,6 +173,59 @@ class CentrifugeVault(ERC4626Vault):
             classified.
         """
         return lookup_strategy_tags(STRATEGY_TAGS, self.vault_address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the zero request-submission floor for reviewed Base async vaults.
+
+        The verified `SPXA <https://sourcify.dev/server/v2/contract/8453/0x99e9092bae6d4394e54034ecb1e45441678323b9?fields=sources>`__
+        and `deSPXA <https://sourcify.dev/server/v2/contract/8453/0x2da40f061536c2f3a8f95f23a5f4c133d07d393a?fields=sources>`__
+        vaults delegate ``requestDeposit()`` to their active manager. The
+        reviewed `AsyncRequestManager <https://sourcify.dev/server/v2/contract/8453/0xf48256abddf96ecddc4b3dbd23e8c1921f9761ae?fields=sources>`__
+        rejects zero raw assets and uses the resulting shares only to check
+        transfer restrictions. The verified SPXA
+        `FullRestrictions hook <https://sourcify.dev/server/v2/contract/8453/0xde6ef3cd7bc1b1a22c5aaf9fecc7d863251ba944?fields=sources>`__
+        and deSPXA
+        `FreelyTransferable hook <https://sourcify.dev/server/v2/contract/8453/0x2a9b9c14851baf7ad19f26607c9171ca1e7a1a61?fields=sources>`__
+        check membership and freeze status. Neither imposes an amount floor.
+
+        This is the onchain request-submission boundary. Investor eligibility
+        and later Hub approval or settlement remain conditional. The manager
+        and share hook can change, so the reader verifies both at one block.
+
+        :param block_identifier:
+            Block at which to read the active manager, share token and hook.
+        :return:
+            ``Decimal(0)`` for either reviewed Base deployment with the
+            verified wiring, or ``None`` for all other deployments or changed
+            wiring.
+        """
+        if self.chain_id != 8453:
+            return None
+
+        route = _BASE_MINIMUM_DEPOSIT_ROUTES.get(self.vault_address.lower())
+        if route is None:
+            return None
+
+        vault_abi, share_abi, expected_share, expected_hook = route
+
+        # Resolve tags such as ``latest`` once so every ABI-backed read uses
+        # the same state, including calls made by the scanner at a source block.
+        block = block_identifier if isinstance(block_identifier, int) else self.web3.eth.get_block(block_identifier)["number"]
+        if block is None:
+            return None
+
+        vault = get_deployed_contract(self.web3, vault_abi, self.vault_address)
+        manager = vault.functions.asyncManager().call(block_identifier=block)
+        share = vault.functions.share().call(block_identifier=block)
+        if manager.lower() != _BASE_ASYNC_REQUEST_MANAGER or share.lower() != expected_share:
+            return None
+
+        share_token = get_deployed_contract(self.web3, share_abi, share)
+        hook = share_token.functions.hook().call(block_identifier=block)
+        if hook.lower() != expected_hook:
+            return None
+
+        return Decimal(0)
 
     def has_custom_fees(self) -> bool:
         """Centrifuge fees are managed at the pool/protocol level, not vault level."""

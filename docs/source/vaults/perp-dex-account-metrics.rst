@@ -97,3 +97,14 @@ ApeX               Explicit recognised lifecycle statuses           Open, closed
 Temporary capacity, lock-up and the Hyperliquid leader-share warning do not
 change this classification. Unknown or future ApeX statuses remain ``unknown``
 until their public-deposit meaning is verified.
+
+Minimum deposits
+----------------
+
+Native vault JSON includes ``minimum_deposit`` in denomination-token units
+and ``minimum_deposit_raw`` as an exact smallest-unit integer string when
+available. Hyperliquid and Lighter publish the investor app's amount floor.
+Hyperliquid uses the saved vault TVL, which can differ from the live value
+near the 100 million USD threshold. GRVT, Hibachi and Derive currently export
+``null``. See the `native vault source review
+<https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/docs/protocol-research/vault-minimum-deposits.md#native-vault-exports>`__.

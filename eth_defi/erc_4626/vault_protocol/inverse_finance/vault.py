@@ -27,13 +27,20 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Verified Ethereum sDOLA vault with the original DOLA Savings route.
+_REVIEWED_SDOLA = HexAddress("0xb45ad160634c528cc3d2926d9807104fa3157305")
+
+#: Required post-deposit share supply from sDola.MIN_SHARES.
+_MIN_SHARE_SUPPLY = 10**18
 
 
 class InverseFinanceVault(ERC4626Vault):
@@ -57,6 +64,23 @@ class InverseFinanceVault(ERC4626Vault):
         the DBR auction mechanism.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the DOLA amount required by sDOLA's minimum share supply.
+
+        The `verified Ethereum sDOLA contract <https://sourcify.dev/server/v2/contract/1/0xb45ad160634c528cc3d2926d9807104fa3157305?fields=all>`__
+        inherits Solmate's nonzero-share check and requires at least one full
+        share in total supply in ``afterDeposit()``. Read the upward-rounded
+        ``previewMint()`` quote for the missing shares. The immutable
+        `DolaSavings.stake() route <https://sourcify.dev/server/v2/contract/1/0xe5f24791e273cb96a1f8e5b67bc2397f0ad9b8b4?fields=all>`__
+        applies no additional amount floor.
+
+        :param block_identifier: Block at which both supply and mint rate are read.
+        :return: Decimal DOLA amount, or None outside the verified deployment.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_SDOLA:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(_MIN_SHARE_SUPPLY, block_identifier)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get the current management fee as a percent.

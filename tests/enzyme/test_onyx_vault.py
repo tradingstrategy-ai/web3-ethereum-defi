@@ -240,11 +240,14 @@ def test_enzyme_adapter_routes_through_vault_base() -> None:
     vault = create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_onyx_like})
 
     assert isinstance(vault, EnzymeVault)
+    assert vault.fetch_minimum_deposit() is None
     assert vault.vault_address == vault.address
     assert get_vault_protocol_name({ERC4626Feature.enzyme_onyx_like}) == "Enzyme"
     assert get_vault_protocol_name({ERC4626Feature.enzyme_blue_like}) == "Enzyme"
     assert ERC4626Feature("enzyme_like") is ERC4626Feature.enzyme_onyx_like
-    assert isinstance(create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_blue_like}), EnzymeBlueVault)
+    blue = create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_blue_like})
+    assert isinstance(blue, EnzymeBlueVault)
+    assert blue.fetch_minimum_deposit() is None
 
 
 def test_enzyme_risk_is_low() -> None:

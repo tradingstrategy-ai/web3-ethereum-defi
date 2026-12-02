@@ -126,7 +126,8 @@ class AccountableFeeData:
 
     #: Effective ERC-20 base-unit minimum accepted by ``deposit()``.
     #:
-    #: This is the maximum of the vault and strategy thresholds when present.
+    #: This is the maximum of the two thresholds, or ``None`` when either
+    #: threshold is unavailable.
     minimum_deposit_raw: int | None
 
     #: Human-readable minimum deposit in denomination-token units, if exposed.
@@ -585,7 +586,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             return metadata.get("company_name")
         return None
 
-    def _fetch_vault_minimum_raw(self, block_identifier: BlockIdentifier) -> int | None:
+    def _fetch_vault_minimum_raw(self, block_identifier: BlockIdentifier, *, raise_on_error: bool = False) -> int | None:
         """Fetch Accountable's context-sensitive vault-level dust threshold.
 
         The verified vault compares ``MIN_AMOUNT_WEI()`` directly with raw
@@ -596,6 +597,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
 
         :param block_identifier:
             Block tag or number at which to read the minimum.
+        :param raise_on_error:
+            Propagate read errors when the complete deposit floor is required.
 
         :return:
             Raw threshold, or ``None`` when the getter is unsupported.
@@ -603,6 +606,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         try:
             return int(self.vault_contract.functions.MIN_AMOUNT_WEI().call(block_identifier=block_identifier))
         except (BadFunctionCallOutput, ContractLogicError, ExtraValueError):
+            if raise_on_error:
+                raise
             return None
 
     def _fetch_strategy_contract(self, block_identifier: BlockIdentifier) -> tuple[HexAddress, Contract]:
@@ -624,13 +629,15 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         return strategy_address, strategy_contract
 
     @staticmethod
-    def _fetch_strategy_minimum_raw_deposit(strategy_contract: Contract, block_identifier: BlockIdentifier) -> int | None:
+    def _fetch_strategy_minimum_raw_deposit(strategy_contract: Contract, block_identifier: BlockIdentifier, *, raise_on_error: bool = False) -> int | None:
         """Fetch ``loan.minDeposit`` from an Accountable strategy.
 
         :param strategy_contract:
             Accountable strategy bound to the read ABI.
         :param block_identifier:
             Block tag or number at which to read the minimum.
+        :param raise_on_error:
+            Propagate read errors when the complete deposit floor is required.
 
         :return:
             Strategy-configured base units, or ``None`` when unsupported.
@@ -639,14 +646,30 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             loan = strategy_contract.functions.loan().call(block_identifier=block_identifier)
             return int(loan[0])
         except (BadFunctionCallOutput, ContractLogicError, ExtraValueError):
+            if raise_on_error:
+                raise
             return None
+
+    def _fetch_deposit_thresholds(self, block_identifier: BlockIdentifier, *, raise_on_error: bool) -> tuple[int | None, int | None]:
+        """Read the vault and strategy deposit thresholds at one block.
+
+        :param block_identifier: Observation block or tag.
+        :param raise_on_error: Propagate threshold read failures.
+        :return: Vault and strategy thresholds in raw denomination-token units.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        _, strategy_contract = self._fetch_strategy_contract(block)
+        return (
+            self._fetch_vault_minimum_raw(block, raise_on_error=raise_on_error),
+            self._fetch_strategy_minimum_raw_deposit(strategy_contract, block, raise_on_error=raise_on_error),
+        )
 
     @staticmethod
     def _effective_minimum_raw_deposit(vault_minimum: int | None, strategy_minimum: int | None) -> int | None:
         """Combine vault and strategy deposit thresholds.
 
-        Both checks can reject the same ERC-4626 deposit, so the effective
-        minimum is the greatest available value.
+        Both checks can reject the same ERC-4626 deposit. A single observed
+        threshold can therefore understate the actual minimum.
 
         :param vault_minimum:
             Vault-level dust threshold.
@@ -654,28 +677,64 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             Strategy loan-term threshold.
 
         :return:
-            Greatest configured threshold, or ``None`` when neither exists.
+            Greatest configured threshold, or ``None`` when either is unavailable.
         """
-        available_minimums = tuple(value for value in (vault_minimum, strategy_minimum) if value is not None)
-        return max(available_minimums) if available_minimums else None
+        if vault_minimum is None or strategy_minimum is None:
+            return None
+        return max(vault_minimum, strategy_minimum)
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch Accountable's effective minimum deposit in token units.
 
-        Accountable checks both the vault's ``MIN_AMOUNT_WEI()`` threshold and
-        the strategy's configured ``loan.minDeposit``. The larger value is the
-        amount an LP must satisfy.
+        Each reviewed direct ``AccountableAsyncRedeemVault`` deployment checks
+        raw ``assets`` against ``MIN_AMOUNT_WEI`` before passing that unchanged
+        denomination amount to ``strategy.onDeposit()``. The verified vault
+        source fixes ``MIN_AMOUNT_WEI`` at 10,000 and rejects only values below
+        it. The configured strategy may impose a larger ``loan.minDeposit``.
+        Its ``onDeposit`` path passes the same raw assets to
+        ``_requireMinDepositAmount``, which also rejects only smaller values.
+        Therefore the scalar floor is the greater of both thresholds. The
+        strategy loan terms can change, so both getters must be read at the
+        requested block. Account admission and capacity checks are separate.
+
+        This evidence covers the 27 supported catalogue deployments observed
+        on Ethereum (1), Monad (143), Arbitrum One (42161), Avalanche (43114)
+        and Robinhood Chain (4663). Their exact vault sources fall into three
+        verified source variants. Examples are the `Ethereum vault <https://etherscan.io/address/0x05ed3da1deeaaa57c8e09986e95ac271572dcf89#code>`__,
+        `Monad aHYPER vault <https://monadscan.com/address/0x23b148d8f389c5821739381f1ff87bb7e1162566#code>`__
+        and `Monad K3 vault <https://monadscan.com/address/0x0143c3ef3a76ed825fd5201953f65b52acefd799#code>`__.
+        At the pinned aHYPER observation block, that vault points to
+        `strategy 0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D <https://monadscan.com/address/0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D#code>`__
+        and its verified ``OnChainNavStrategy`` target at
+        `0x9c2475eff6a7dae6c6b06c4d21fc596c94b39f44 <https://monadscan.com/address/0x9c2475eff6a7dae6c6b06c4d21fc596c94b39f44#code>`__.
+        At the pinned Hyperithm Delta Neutral observation block, vault
+        `0x7cd231120a60f500887444a9baf5e1bd753a5e59 <https://monadscan.com/address/0x7cd231120a60f500887444a9baf5e1bd753a5e59#code>`__
+        points to strategy
+        `0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3 <https://monadscan.com/address/0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3#code>`__,
+        whose verified ``OpenTermCompoundV1`` target is
+        `0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c <https://monadscan.com/address/0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c#code>`__.
+        Verified strategy implementations covering the deployed hook variants
+        include `AccountableYield <https://etherscan.io/address/0xc1671caac96a342d518c615606391015870f576c#code>`__,
+        `AccountableOpenTerm <https://etherscan.io/address/0x616eca2310eb1a0bd620afbf916314f3702dd3b6#code>`__
+        and its `legacy source variant <https://etherscan.io/address/0x831d06ce29df7aa3701bae5d75658ad590efe70f#code>`__,
+        `EarlyExitOpenTerm <https://etherscan.io/address/0x66d6c3f32676a31f1b2e14f6bf6da9fc8d8e819c#code>`__
+        and `AccountableOpenTermYuzuV1 <https://monadscan.com/address/0x12d64b686b67f2321bde649df69180af24027906#code>`__.
+        Deposits convert shares with floor rounding only after both amount
+        checks. The verified paths add no zero-share rejection floor.
 
         :param block_identifier:
             Block tag or number shared by both reads.
 
         :return:
             Human-readable denomination-token amount, or ``None`` when the
-            getter or denomination token is unavailable.
+            denomination token is unavailable.
+        :raises Web3Exception:
+            If a required contract read fails, so a metadata refresh can
+            preserve the previous observation.
+        :raises ExtraValueError:
+            If the fallback RPC provider reports a read failure.
         """
-        _, strategy_contract = self._fetch_strategy_contract(block_identifier)
-        vault_minimum = self._fetch_vault_minimum_raw(block_identifier)
-        strategy_minimum = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier)
+        vault_minimum, strategy_minimum = self._fetch_deposit_thresholds(block_identifier, raise_on_error=True)
         minimum_raw = self._effective_minimum_raw_deposit(vault_minimum, strategy_minimum)
         if minimum_raw is None or self.denomination_token is None:
             return None
@@ -697,7 +756,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             return None
         return self.share_token.convert_to_decimals(minimum_raw)
 
-    def fetch_accountable_fees(self, block_identifier: BlockIdentifier = "latest") -> AccountableFeeData:  # noqa: PLR0914
+    def fetch_accountable_fees(self, block_identifier: BlockIdentifier = "latest", *, include_deposit_minimum: bool = True) -> AccountableFeeData:  # noqa: PLR0914
         """Fetch every Accountable fee-manager term and the minimum deposit.
 
         The vault points to its strategy, and the strategy points to the fee
@@ -707,9 +766,12 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
 
         :param block_identifier:
             Block tag or number shared by all onchain reads.
+        :param include_deposit_minimum:
+            Include the deposit thresholds in the native snapshot. Fee-only
+            callers leave the deposit minimum to its own metadata refresh.
 
         :return:
-            Complete Accountable-native fee snapshot.
+            Accountable-native fee snapshot.
         """
         strategy_address, strategy_contract = self._fetch_strategy_contract(block_identifier)
         fee_manager_address = Web3.to_checksum_address(strategy_contract.functions.feeManager().call(block_identifier=block_identifier))
@@ -745,8 +807,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             manager_management_fee_split_raw = int(fee_manager.functions.managerSplit(strategy_address, False).call(block_identifier=block_identifier))
             protocol_management_fee_split_raw = int(fee_manager.functions.protocolSplit(strategy_address, False).call(block_identifier=block_identifier))
 
-        vault_minimum_deposit_raw = self._fetch_vault_minimum_raw(block_identifier)
-        strategy_minimum_deposit_raw = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier)
+        vault_minimum_deposit_raw = self._fetch_vault_minimum_raw(block_identifier) if include_deposit_minimum else None
+        strategy_minimum_deposit_raw = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier) if include_deposit_minimum else None
         minimum_deposit_raw = self._effective_minimum_raw_deposit(vault_minimum_deposit_raw, strategy_minimum_deposit_raw)
         minimum_deposit = None
         if minimum_deposit_raw is not None and self.underlying_token is not None:
@@ -782,7 +844,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             Investor-facing management and performance fees with zero LP
             deposit and withdrawal charges.
         """
-        return self.fetch_accountable_fees().as_generic_fee_data()
+        return self.fetch_accountable_fees(include_deposit_minimum=False).as_generic_fee_data()
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fetch the annualised onchain management fee.
@@ -796,7 +858,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         :return:
             Fractional management fee, such as ``0.01`` for 1%.
         """
-        return self.fetch_accountable_fees(block_identifier).management_fee
+        return self.fetch_accountable_fees(block_identifier, include_deposit_minimum=False).management_fee
 
     def get_performance_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fetch the onchain performance fee.
@@ -810,7 +872,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         :return:
             Fractional performance fee, such as ``0.20`` for 20%.
         """
-        return self.fetch_accountable_fees(block_identifier).performance_fee
+        return self.fetch_accountable_fees(block_identifier, include_deposit_minimum=False).performance_fee
 
     def get_deposit_fee(self, block_identifier: BlockIdentifier) -> float:  # noqa: PLR6301
         """Return zero because Accountable has no ERC-4626 LP deposit fee.
