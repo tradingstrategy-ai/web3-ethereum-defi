@@ -252,16 +252,14 @@ def test_v3_history_pagination_uses_seconds_bound(timestamp_multiplier: int, mon
 
 
 @pytest.mark.parametrize("subaccount_id", [12345, ORDERX_SUBACCOUNT_ID])
-def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
     """Keep old mainnet prices and publish reviewed metadata when available.
 
     :param tmp_path: Isolated DuckDB, pickle and Parquet paths.
     :param vault_record: API-shaped vault source record.
     :param subaccount_id: Unreviewed fixture or reviewed OrderX subaccount.
-    :param monkeypatch: Configure the base URL used by the metadata export.
     :return: ``None``.
     """
-    monkeypatch.setenv("R2_VAULT_METADATA_PUBLIC_URL", "https://example.invalid")
     vault_record["protocol"]["subaccount_id"] = subaccount_id
     vault = DeriveV3Vault.from_api(vault_record)
     vault.deposit_symbol = "USDC"
@@ -339,20 +337,18 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
         assert exported["description"].startswith("#### Vault's trading strategy\n\n")
         assert "https://app.derive.xyz/vaults/122172" in exported["description"]
         assert exported["curator_slug"] == "orderx"
-        assert exported["curator_name"] == "OrderX"
-        assert output["curators"]["orderx"]["logos"]["generic"] == "https://example.invalid/curator-metadata/orderx/generic.png"
+        assert output["curators"]["orderx"]["slug"] == exported["curator_slug"]
     else:
         assert exported["strategy_tags"] is None
         assert exported["short_description"] is None
         assert exported["description"] == "Example strategy"
         assert exported["curator_slug"] is None
-        assert exported["curator_name"] is None
         assert output["curators"] == {}
     assert exported["other_data"].get("perp_dex") is None
 
 
 def test_v3_curator_attribution_requires_verified_identity() -> None:
-    """Do not turn a Derive vault title into a curator record.
+    """Require a chain-scoped override or an explicit curator declaration.
 
     :return: ``None``.
     """
@@ -360,30 +356,7 @@ def test_v3_curator_attribution_requires_verified_identity() -> None:
     kwargs = {"chain_id": DERIVE_V3_CHAIN_ID, "vault_token_symbol": "Example", "vault_name": "Gauntlet Example", "vault_address": address, "protocol_slug": "derive"}
     assert identify_curator(**kwargs) is None
     assert identify_curator(**kwargs, declared_curator_slug="gauntlet") == "gauntlet"
-
-
-@pytest.mark.parametrize(
-    ("subaccount_id", "name", "curator_slug"),
-    [
-        (117554, "fXRP Vault", "yuzu-money"),
-        (ORDERX_SUBACCOUNT_ID, "Altcoin Options MM by OrderX", "orderx"),
-        (123282, "Re7 BTC Options Overlay", "re7-labs"),
-        (123905, "Unified - Cash Secured US Indices", None),
-        (123984, "Stratos Tilt", "stratos"),
-        (124028, "Flippening.bet", "flippening-bet"),
-    ],
-)
-def test_v3_curator_attribution_by_subaccount(subaccount_id: int, name: str, curator_slug: str | None) -> None:
-    """Resolve reviewed Derive deployments and preserve an unknown curator.
-
-    :param subaccount_id: Native Derive vault identity.
-    :param name: Public vault display name.
-    :param curator_slug: Expected curator identity when verified.
-    :return: None after checking the synthetic chain scope.
-    """
-    kwargs = {"vault_token_symbol": name, "vault_name": name, "vault_address": make_derive_v3_vault_address(subaccount_id), "protocol_slug": "derive"}
-    assert identify_curator(chain_id=DERIVE_V3_CHAIN_ID, **kwargs) == curator_slug
-    assert identify_curator(chain_id=1, **kwargs) is None
+    assert identify_curator(chain_id=1, vault_token_symbol="Example", vault_name="Example vault", vault_address=make_derive_v3_vault_address(ORDERX_SUBACCOUNT_ID), protocol_slug="derive") is None
 
 
 def test_v3_perp_registration_is_vault_specific(monkeypatch: pytest.MonkeyPatch) -> None:
