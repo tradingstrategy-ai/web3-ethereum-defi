@@ -252,14 +252,16 @@ def test_v3_history_pagination_uses_seconds_bound(timestamp_multiplier: int, mon
 
 
 @pytest.mark.parametrize("subaccount_id", [12345, ORDERX_SUBACCOUNT_ID])
-def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
     """Keep old mainnet prices and publish reviewed metadata when available.
 
     :param tmp_path: Isolated DuckDB, pickle and Parquet paths.
     :param vault_record: API-shaped vault source record.
     :param subaccount_id: Unreviewed fixture or reviewed OrderX subaccount.
+    :param monkeypatch: Configure the base URL used by the metadata export.
     :return: ``None``.
     """
+    monkeypatch.setenv("R2_VAULT_METADATA_PUBLIC_URL", "https://example.invalid")
     vault_record["protocol"]["subaccount_id"] = subaccount_id
     vault = DeriveV3Vault.from_api(vault_record)
     vault.deposit_symbol = "USDC"
@@ -338,7 +340,7 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
         assert "https://app.derive.xyz/vaults/122172" in exported["description"]
         assert exported["curator_slug"] == "orderx"
         assert exported["curator_name"] == "OrderX"
-        assert output["curators"]["orderx"]["logos"]["generic"].endswith("/orderx/generic.png")
+        assert output["curators"]["orderx"]["logos"]["generic"] == "https://example.invalid/curator-metadata/orderx/generic.png"
     else:
         assert exported["strategy_tags"] is None
         assert exported["short_description"] is None
