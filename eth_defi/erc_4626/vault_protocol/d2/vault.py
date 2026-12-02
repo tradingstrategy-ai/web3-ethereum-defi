@@ -1112,7 +1112,9 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
     def vault_contract(self) -> Contract:
         """Get vault deployment.
 
-        - Example impl https://arbiscan.io/address/0x350856A672e7bF7D7327c8a5e72Ac49833DBfB75#code
+        The stored ``VaultV1Whitelisted`` ABI is an exact match for the
+        verified direct Arbitrum deployment
+        `0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004 <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__.
         """
         return get_deployed_erc_4626_contract(
             self.web3,
@@ -1124,13 +1126,23 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
         return D2HistoricalReader(self, stateful)
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Report the absence of a minimum on the reviewed D2 Arbitrum vault.
+        """Report the absence of an amount floor on the reviewed D2 Arbitrum vault.
 
-        The `exact-match VaultV1Whitelisted source <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__
-        applies its funding window, allow-list and ``maxDeposit()`` cap before
-        forwarding to OpenZeppelin ``deposit()``. Its ``_deposit()`` hook
-        increments total deposits and the inherited hook sets no amount floor.
-        This result is scoped to the verified non-proxy deployment.
+        The exact-match, direct Arbitrum ``VaultV1Whitelisted`` source
+        (`Sourcify <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__)
+        and Base ``VaultV3`` source
+        (`Sourcify <https://sourcify.dev/server/v2/contract/8453/0x2406aacbdF8463176DeB285AdAa81768415B6c7E?fields=all>`__)
+        gate ``deposit()`` by funding phase, custody and sender eligibility,
+        then enforce ``assets <= maxDeposit(receiver)`` as an availability
+        cap. Both delegate to OpenZeppelin ERC-4626, whose share preview rounds
+        down. Their ``_deposit()`` hooks only forward the transfer/mint and
+        update ``totalDeposits``. Neither path rejects zero assets or zero
+        shares, burns first-deposit shares, or checks a minimum resulting
+        supply. This static zero is limited to the tested Arbitrum deployment.
+        The Base contract is a separate VaultV3 family not detected by this
+        adapter, and other D2 addresses remain unknown. Phase, custody and
+        sender-eligibility gates can reject transactions but do not impose an
+        amount floor for an admitted sender.
 
         :param block_identifier: State block for the reviewed deployment.
         :return: Zero in denomination units, or None outside the verified scope.

@@ -284,7 +284,7 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "Sentiment": VaultFeeMode.internalised_skimming,
     # infiniFi - fees are internalised via epoch-based reward distribution
     "infiniFi": None,
-    # Renalta - unverified contract, fee mode unknown
+    # Renalta - fee mode unknown
     "Renalta": None,
     # Avant - no explicit fees, yield distributed through rewards vesting
     "Avant": VaultFeeMode.feeless,

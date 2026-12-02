@@ -15,11 +15,21 @@ from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
 
-#: Verified, non-proxy Silo USDC Multistrategy vault on Arbitrum.
-_REVIEWED_MINIMUM_VAULT = HexAddress("0x8a1ef3066553275829d1c0f64ee8d5871d5ce9d3")
-
-#: First block containing the reviewed vault deployment.
-_REVIEWED_MINIMUM_VAULT_BLOCK = 274_846_141
+#: Creation blocks for reviewed, non-proxy Goat-classified vaults on Arbitrum.
+#: Sourcify verifies four Multistrategy deployments and five ReaperVaultERC4626
+#: deployments. The source families are documented by
+#: :meth:`GoatVault.fetch_minimum_deposit`.
+_REVIEWED_MINIMUM_DEPLOYMENT_BLOCKS: dict[HexAddress, int] = {
+    HexAddress("0x06b5f3dbf5f0483e533421cd7c48b28ea1cfed34"): 103_508_429,
+    HexAddress("0x0df2e3a0b5997adc69f8768e495fd98a4d00f134"): 290_179_302,
+    HexAddress("0x1364e70960e60a15ca5a9214c338149f298aacde"): 105_861_154,
+    HexAddress("0x253eb67fcdfe60d1751acccd6d5a1a1b62bafc89"): 103_508_051,
+    HexAddress("0x3782ba74e32021dd2e2a7ade5118e83440ee24e4"): 290_179_848,
+    HexAddress("0x3e9d19c8fdee09c7aeb9effeef74ccf5131bcf58"): 103_508_526,
+    HexAddress("0x84a1f97fd7585e93aefc97025feb0e3ef3b54f60"): 103_509_099,
+    HexAddress("0x8a1ef3066553275829d1c0f64ee8d5871d5ce9d3"): 274_846_141,
+    HexAddress("0xe1c410eefaebb052e17e0cb6f1c3197f35765aab"): 277_446_568,
+}
 
 
 class GoatVault(ERC4626Vault):
@@ -201,19 +211,50 @@ class GoatVault(ERC4626Vault):
         return False
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Report the absence of a vault-wide amount floor in the reviewed Goat vault.
+        """Report the absence of a vault-wide amount floor in reviewed Goat vaults.
 
-        The `exact-match Multistrategy source <https://sourcify.dev/server/v2/contract/42161/0x8a1eF3066553275829d1c0F64EE8D5871D5ce9d3?fields=all>`__
-        caps ``deposit()`` with ``maxDeposit()`` and forwards to ``_deposit()``.
-        That hook requires positive assets and allows all positive amounts
-        within the cap, with no separate lower bound or nonzero-share check.
+        The verified Multistrategy ``deposit()`` path caps the request with
+        ``maxDeposit()``, rounds ``previewDeposit()`` down, then calls
+        ``_deposit()``. The hook requires positive raw assets and permits a
+        zero-share result. The verified ReaperVaultERC4626 path delegates to
+        ``ReaperVaultV2._deposit()``, which also requires positive raw assets,
+        enforces the TVL cap, rounds share conversion down and mints the
+        resulting shares. Both paths accept the denomination
+        configured as their ERC-20 ``asset()`` / ``token``. Zero is independent
+        of that token's decimals. Pause, retirement, shutdown and cap checks can
+        disable deposits or limit their maximum, but do not establish a lower
+        amount threshold.
 
-        :param block_identifier: State block for the reviewed deployment.
+        Sourcify verifies each direct deployment against
+        ``src/infra/multistrategy/Multistrategy.sol`` or
+        ``ReaperVaultERC4626.sol``.
+
+        * `0x06b5f3dbf5f0483e533421cd7c48b28ea1cfed34 <https://sourcify.dev/server/v2/contract/42161/0x06b5f3dbf5f0483e533421cd7c48b28ea1cfed34?fields=all>`__
+        * `0x0df2e3a0b5997adc69f8768e495fd98a4d00f134 <https://sourcify.dev/server/v2/contract/42161/0x0df2e3a0b5997adc69f8768e495fd98a4d00f134?fields=all>`__
+        * `0x1364e70960e60a15ca5a9214c338149f298aacde <https://sourcify.dev/server/v2/contract/42161/0x1364e70960e60a15ca5a9214c338149f298aacde?fields=all>`__
+        * `0x253eb67fcdfe60d1751acccd6d5a1a1b62bafc89 <https://sourcify.dev/server/v2/contract/42161/0x253eb67fcdfe60d1751acccd6d5a1a1b62bafc89?fields=all>`__
+        * `0x3782ba74e32021dd2e2a7ade5118e83440ee24e4 <https://sourcify.dev/server/v2/contract/42161/0x3782ba74e32021dd2e2a7ade5118e83440ee24e4?fields=all>`__
+        * `0x3e9d19c8fdee09c7aeb9effeef74ccf5131bcf58 <https://sourcify.dev/server/v2/contract/42161/0x3e9d19c8fdee09c7aeb9effeef74ccf5131bcf58?fields=all>`__
+        * `0x84a1f97fd7585e93aefc97025feb0e3ef3b54f60 <https://sourcify.dev/server/v2/contract/42161/0x84a1f97fd7585e93aefc97025feb0e3ef3b54f60?fields=all>`__
+        * `0x8a1ef3066553275829d1c0f64ee8d5871d5ce9d3 <https://sourcify.dev/server/v2/contract/42161/0x8a1ef3066553275829d1c0f64ee8d5871d5ce9d3?fields=all>`__
+        * `0xe1c410eefaebb052e17e0cb6f1c3197f35765aab <https://sourcify.dev/server/v2/contract/42161/0xe1c410eefaebb052e17e0cb6f1c3197f35765aab?fields=all>`__
+
+        The deployment-block table scopes this source finding to Arbitrum
+        chain 42161 and the observed creation block of each address. Other
+        Goat-classified addresses return ``None`` until their own deployed
+        source is reviewed.
+
+        :param block_identifier: State block used to exclude pre-deployment history.
         :return: Zero denomination-token units, or None outside the verified scope.
         """
-        if self.chain_id != 42161 or self.vault_address.lower() != _REVIEWED_MINIMUM_VAULT:
+        if self.chain_id != 42161:
             return None
-        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_MINIMUM_VAULT_BLOCK):
+
+        deployment_block = _REVIEWED_MINIMUM_DEPLOYMENT_BLOCKS.get(HexAddress(self.vault_address.lower()))
+        if deployment_block is None:
+            return None
+
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < deployment_block):
             return None
         return Decimal(0)
 

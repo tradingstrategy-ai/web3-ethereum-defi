@@ -201,27 +201,36 @@ class ShiftVault(VaultBase):
         return get_deployed_contract(self.web3, "shift/ShiftVault.json", self.address)
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Read the minimum base-token amount accepted after a Shift request.
+        """Read the minimum base-token amount required for every Shift deposit.
 
-        The directly deployed Shift vaults
-        `ltPARA <https://sourcify.dev/server/v2/contract/8453/0xaf69bf9ea9e0166498c0502af5b5945980ed1e0e?fields=sources>`__,
-        `extUSD <https://sourcify.dev/server/v2/contract/8453/0x4ce3ec1b7b4ffb33a0b70c64a0560a3f341aa2e1?fields=sources>`__
-        and `ltLLP <https://sourcify.dev/server/v2/contract/42161/0x956bdd9c18b786b082fd50c52722d254f0cb6964?fields=sources>`__
-        check ``minDepositAmount()`` in ``deposit(uint256)`` before
-        transferring the submitted amount of base tokens.
+        The verified direct deployments
+        `ltPARA <https://basescan.org/address/0xaf69Bf9ea9E0166498c0502aF5B5945980Ed1E0E#code>`__,
+        `extUSD <https://basescan.org/address/0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1#code>`__
+        and
+        `ltLLP <https://arbiscan.io/address/0x956bdd9C18B786b082fd50C52722d254f0CB6964#code>`__
+        use the same deposit checks. The TVL feed approves each sender's
+        request and records a snapshot index. ``deposit(uint256)`` checks the
+        configured ``minDepositAmount()`` before transferring any tokens.
+        The accepted token receipt must also fit under the TVL cap and mint
+        positive shares using the sender's approved snapshot. That calculation
+        can raise the amount required from an individual sender.
 
-        :param block_identifier: Block at which the configuration is read.
-        :return: Base-token amount, or ``None`` outside the reviewed deployments.
+        :param block_identifier: Block for reading the deployed vault and its
+            deposit threshold.
+        :return: Positive minimum in base-token units, or ``None`` for an
+            unreviewed deployment or when the snapshot is the only amount rule.
         """
-        deployment = SHIFT_VAULT_PRODUCTS.get((self.chain_id, self.vault_address.lower()))
-        if deployment is None:
+        if (self.chain_id, self.vault_address.lower()) not in SHIFT_VAULT_PRODUCTS:
             return None
-        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < deployment.first_seen_at_block):
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
             return None
 
-        raw_minimum = self.shift_contract.functions.minDepositAmount().call(block_identifier=block_identifier)
-        token = self.denomination_token
-        return token.convert_to_decimals(raw_minimum) if token else None
+        raw_minimum = self.shift_contract.functions.minDepositAmount().call(block_identifier=block)
+        if raw_minimum == 0:
+            return None
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
 
     @cached_property
     def tvl_feed(self) -> Contract:

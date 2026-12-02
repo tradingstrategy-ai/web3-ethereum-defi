@@ -58,11 +58,22 @@ class AvantVault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read the amount needed to satisfy Avant's post-deposit share floor.
 
-        The `verified Avalanche savUSD source <https://snowtrace.io/address/0x06d47f3fb376649c3a9dafe069b3d6e35572219e#code>`__
-        requires ``_deposit()`` to mint nonzero shares. After minting,
-        ``_checkMinShares()`` requires the total supply to reach
-        ``MIN_SHARES`` (one full share). Invert the missing raw shares with
-        the ceiling-rounded ERC-4626 ``previewMint()`` at the same block.
+        The `verified Avalanche savUSD source response <https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0x06d47f3fb376649c3a9dafe069b3d6e35572219e>`__
+        identifies this address as a direct, non-proxy ``StakedAvUSDV2``
+        deployment. Its constructor fixes ``asset()`` to avUSD at
+        ``0x24de8771bc5ddb3362db529fc3358f2df3a0e346``. The
+        `verified avUSD source response <https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0x24de8771bc5ddb3362db529fc3358f2df3a0e346>`__
+        confirms the denomination token. Its ``contracts/StakedAvUSD.sol``
+        base overrides the inherited ERC-4626 ``_deposit()`` hook to reject
+        zero assets and shares, then calls ``_checkMinShares()`` after the
+        inherited asset transfer and share mint. Caller and receiver
+        soft-restriction roles can reject an otherwise valid amount
+        independently of this amount floor. Since zero shares are rejected,
+        every successful deposit leaves positive supply and must leave at
+        least ``MIN_SHARES`` (one full 18-decimal share). Calculate the larger
+        of the missing raw shares and one raw share, then use ceiling-rounded
+        ERC-4626 ``previewMint()`` at the same block. This also captures the
+        positive-share rule when existing supply already meets the threshold.
 
         :param block_identifier: Block at which both supply and mint rate are read.
         :return: Decimal avUSD amount, or None outside the reviewed deployment.

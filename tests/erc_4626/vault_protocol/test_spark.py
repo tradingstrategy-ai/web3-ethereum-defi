@@ -52,6 +52,7 @@ def test_spark(
     assert isinstance(vault, SparkVault)
     assert vault.get_protocol_name() == "Spark"
     assert vault.features == {ERC4626Feature.spark_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # Spark does not charge fees
     assert vault.get_management_fee("latest") == 0.0

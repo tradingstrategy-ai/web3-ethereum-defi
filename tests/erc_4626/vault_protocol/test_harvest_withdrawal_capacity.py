@@ -43,6 +43,7 @@ def test_harvest_cash_withdrawal_at_review_block(monkeypatch: pytest.MonkeyPatch
     """Pin the cash estimate and the actual holder's redemption boundary."""
     web3 = create_multi_provider_web3(read_json_rpc_url(8453))
     vault = create_vault_instance(web3, HARVEST_VAULT, features={ERC4626Feature.harvest_finance}, default_block_identifier=REVIEW_BLOCK)
+    assert vault.fetch_minimum_deposit(REVIEW_BLOCK) == Decimal(0)
     result = vault.fetch_withdrawal_capacity_limit(REVIEW_BLOCK)
 
     assert result.current_tvl == Decimal("1639494.876053")
@@ -87,6 +88,7 @@ def test_harvest_cash_withdrawal_at_review_block(monkeypatch: pytest.MonkeyPatch
         assert "could not be verified" in inconclusive.capacity_reason
 
     monkeypatch.setattr(web3.eth, "get_storage_at", Mock(return_value=bytes(32)))
+    assert vault.fetch_minimum_deposit(REVIEW_BLOCK) is None
     replacement = vault.fetch_withdrawal_capacity_limit(REVIEW_BLOCK)
     assert replacement.current_capacity is None
     assert replacement.capacity_warning is None

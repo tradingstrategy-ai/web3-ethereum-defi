@@ -291,8 +291,12 @@ documents SDK calls rather than the deployed implementation.
 
 The local `IVault.json` frontend ABI identifies the deposit and request entry
 points. Their amount checks require source for the deployed implementation.
-`T3trisVault` inherits the unknown result from
-`VaultBase.fetch_minimum_deposit()`.
+At Arbitrum block 529,317,156 and Robinhood block 127,799,974, all five
+reviewed vaults (Gami, First, Strada, Morini and Kingfisher) pointed to the
+same implementation. The runtime hash matched on both chains. Its compiler
+metadata [IPFS package](https://ipfs.io/ipfs/QmSP9YN4tRZ2qrYEFMgh5aSUsr7HUwdnqHfpPH37ff4A2u)
+was unavailable from the checked gateways. The `T3trisVault` reader returns
+`None` for this unresolved amount floor.
 
 ## Discovery and classification
 

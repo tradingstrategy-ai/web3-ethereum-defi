@@ -4,7 +4,7 @@ Atoma runs Arbitrum USDC vaults that seek delta-neutral yield from perpetual DEX
 funding-rate spreads. Users deposit USDC into an ERC-4626 vault share token and
 withdraw through an epoch-based request/claim flow.
 
-The verified AtomaVault implementation exposes fixed fee constants:
+The execution-reviewed AtomaVault implementation exposes fixed fee constants:
 
 - ``PERFORMANCE_FEE_BPS = 2000`` (20%)
 - ``WITHDRAWAL_FEE_BPS = 50`` (0.5%)
@@ -19,8 +19,9 @@ withdrawal fee.
 - App: https://app.atoma.fi/
 - AVS proxy: https://arbiscan.io/address/0xCC56410e1a136aF0eCEb7241c6aE394F4d8b581c
 - AVS2 proxy: https://arbiscan.io/address/0x1C788E14d8e5B446e3F71B5142e2edaBcAB36da1
-- Current implementation of both proxies: https://arbiscan.io/address/0x153b97751f8979deea74506ea6b0be3c59dbd527#code
-- Previous reviewed implementation: https://arbiscan.io/address/0x9161be115867c347adfb4c88a80e759920de86dc#code
+- Current implementation reported for both proxies by Sourcify: https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=sources
+- Fee-split implementation tested for execution at block 520900000: https://arbiscan.io/address/0x153b97751f8979deea74506ea6b0be3c59dbd527#code
+- Earlier execution-reviewed implementation: https://arbiscan.io/address/0x9161be115867c347adfb4c88a80e759920de86dc#code
 """
 
 import datetime
@@ -68,6 +69,18 @@ ATOMA_RECEIPT_INTERFACES: Final[dict[str, str]] = {
     ATOMA_IMPLEMENTATION: "atoma/AtomaVault.json",
     ATOMA_LEGACY_IMPLEMENTATION: "atoma/AtomaVaultLegacy.json",
 }
+#: Implementation verified for minimum-deposit reads on the two supported proxies.
+ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATION = "0x8c348fc2391b9544924e62f16230957054a22f1c"
+#: Implementations whose deployed deposit entry points were checked for the same amount floor.
+ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset(
+    (
+        ATOMA_IMPLEMENTATION,
+        ATOMA_FEE_SPLIT_IMPLEMENTATION,
+        ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION,
+        ATOMA_LEGACY_IMPLEMENTATION,
+        ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATION,
+    )
+)
 #: ERC-1967 implementation storage slot.
 IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
 
@@ -162,11 +175,11 @@ class AtomaVault(ERC4626Vault):
 
     @cached_property
     def vault_contract(self) -> Contract:
-        """Bind the current verified interface at the proxy address.
+        """Bind the stored fee-split interface at the proxy address.
 
-        The fee-split interface is a superset of the previous reviewed
-        interface. Execution methods independently verify the implementation;
-        a binding alone does not certify a future proxy upgrade.
+        The ABI is verified for ``ATOMA_FEE_SPLIT_IMPLEMENTATION`` and its
+        ``MIN_DEPOSIT()`` getter matches the newly observed implementation.
+        Execution methods verify the active implementation independently.
 
         :return: Bound Atoma contract.
         """
@@ -227,33 +240,51 @@ class AtomaVault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read Atoma's source-proven vault-wide deposit floor.
 
-        Every implementation recognised in ``ATOMA_RECEIPT_INTERFACES``
-        declares ``uint256 public constant MIN_DEPOSIT = 100e6`` and enforces
-        it in ``deposit()`` and ``mint()``. Fee-split versions also route
-        ``depositWithReferral()`` through ``deposit()``. This is separate from
-        the receiver admission check and the mutable ``maxTotalAssets`` cap.
-        The exact-match sources for ``src/AtomaVault.sol`` are:
+        The two supported Arbitrum proxies,
+        `AVS <https://sourcify.dev/server/v2/contract/42161/0xcc56410e1a136af0eceb7241c6ae394f4d8b581c?fields=proxyResolution>`_
+        and
+        `AVS2 <https://sourcify.dev/server/v2/contract/42161/0x1c788e14d8e5b446e3f71b5142e2edabcab36da1?fields=proxyResolution>`_,
+        currently resolve to `0x8c348fc2391b9544924e62f16230957054a22f1c
+        <https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=sources>`_.
+        This implementation declares ``uint256 public constant MIN_DEPOSIT =
+        100e6``. ``deposit()`` rejects smaller raw assets and ``mint()``
+        rejects when its upward-rounded ``previewMint(shares)`` is below the
+        same floor. The fee-split implementations also route
+        ``depositWithReferral()`` through ``deposit()``. The
+        ``_checkDepositor()`` hook in the current implementation is empty,
+        while pause state and ``maxTotalAssets`` can independently prevent a
+        deposit without increasing its amount floor. The delegated ERC-4626
+        deposit path rounds shares down but does not reject a zero-share mint,
+        so it introduces no rate-dependent floor. Exact-match sources for the
+        reviewed historical and current ``src/AtomaVault.sol`` implementations
+        are:
 
         * `0x027b459075f93537381f401874a8480f887228a1 <https://sourcify.dev/server/v2/contract/42161/0x027b459075f93537381f401874a8480f887228a1?fields=all>`_
         * `0x153b97751f8979deea74506ea6b0be3c59dbd527 <https://sourcify.dev/server/v2/contract/42161/0x153b97751f8979deea74506ea6b0be3c59dbd527?fields=all>`_
         * `0x9161be115867c347adfb4c88a80e759920de86dc <https://sourcify.dev/server/v2/contract/42161/0x9161be115867c347adfb4c88a80e759920de86dc?fields=all>`_
         * `0x9521b08303ae010e85e24fc15d5334a0e506641e <https://sourcify.dev/server/v2/contract/42161/0x9521b08303ae010e85e24fc15d5334a0e506641e?fields=all>`_
+        * `0x8c348fc2391b9544924e62f16230957054a22f1c <https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=all>`_
 
-        Read the complete ABI's generated ``MIN_DEPOSIT()`` view getter at the
-        requested state block and convert raw denomination units using the
-        token's decimals. Resolve ``"latest"`` once so the implementation slot
-        and getter use one block. Unknown implementations return ``None``;
-        their matching selector is not evidence that they retain this floor.
+        This is a read-only review of the minimum. The reader calls the
+        existing ABI's matching ``MIN_DEPOSIT()`` getter at the block used to
+        resolve the implementation and converts the amount to token units.
 
         :param block_identifier: State block for both implementation and getter reads.
         :return: Decimal denomination-token minimum, or ``None`` for an unknown implementation.
         """
+        if self.chain_id != 42161 or self.address.lower() not in ATOMA_VAULT_ADDRESSES:
+            return None
+        if self.web3.eth.chain_id != self.chain_id:
+            return None
         state_block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
         implementation = self.fetch_implementation(state_block)
-        if implementation not in ATOMA_RECEIPT_INTERFACES:
+        if implementation not in ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATIONS:
+            return None
+        denomination = self.denomination_token
+        if denomination is None or self.vault_contract.functions.asset().call(block_identifier=state_block) != denomination.address:
             return None
         raw_minimum = self.vault_contract.functions.MIN_DEPOSIT().call(block_identifier=state_block)
-        return self.denomination_token.convert_to_decimals(raw_minimum)
+        return denomination.convert_to_decimals(raw_minimum)
 
     def fetch_current_epoch(self, block_identifier: BlockIdentifier = "latest") -> int:
         """Read the active epoch from the contract's mutable schedule.

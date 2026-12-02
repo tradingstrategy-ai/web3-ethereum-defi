@@ -50,14 +50,36 @@ class InfiniFiVault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Report the absence of a minimum on the reviewed Ethereum siUSD vault.
 
-        The `verified StakedToken source <https://sourcify.dev/server/v2/contract/1/0xdbdc1ef57537e34680b898e1febd3d68c7389bcb?fields=all>`__
-        updates cached staking state in ``_deposit()`` before calling
-        OpenZeppelin's hook. Neither hook enforces a lower asset limit or a
-        nonzero-share check.
+        The `Sourcify-verified source bundle <https://sourcify.dev/server/v2/contract/1/0xdbdc1ef57537e34680b898e1febd3d68c7389bcb?fields=sources,compilation,proxyResolution>`__
+        identifies the direct ``src/tokens/StakedToken.sol:StakedToken``
+        deployment and includes its OpenZeppelin ERC-4626 v5.1.0 dependency.
+        The `protocol Ethereum address map
+        <https://github.com/InfiniFi-Labs/infinifi-protocol/blob/1473eb221324dcf77977d9a19a5c168ffdd508f5/deployment/configuration/addresses.1.json>`__
+        identifies it as ``STAKED_TOKEN`` and maps ``RECEIPT_TOKEN`` to
+        ``0x48f9e38f3070AD8945DFEae3FA70987722E3D89c``. The
+        `matching deployment script
+        <https://github.com/InfiniFi-Labs/infinifi-protocol/blob/1473eb221324dcf77977d9a19a5c168ffdd508f5/script/Deploy.s.sol#L64-L68>`__
+        creates the iUSD receipt token and passes it to ``StakedToken`` as its
+        ERC-4626 asset. The `creation transaction
+        <https://eth.blockscout.com/tx/0xd504fbdef3f518088c9ec6e69db47e58d7d2fd3975a2fe633345f18c0e8609ed>`__
+        originates from InfiniFi deployer
+        ``0xdecaDAc8778D088A30eE811b8Cc4eE72cED9Bf22``, calls the deterministic
+        CREATE2 factory ``0x4e59b44847b379578588920cA78FbF26c0B4956C``, and
+        creates the vault at block 22,540,416.
+
+        Inherited ``deposit()`` applies ``maxDeposit()``, then computes
+        ``previewDeposit()`` with floor rounding before calling InfiniFi's
+        ``_deposit()`` hook. The hook calls
+        ``YieldSharing(yieldSharing).getCachedStakedReceiptTokens()`` before
+        the inherited transfer and mint. The cache reads current holdings
+        independently of the deposit amount. The deposit path permits
+        rounded zero-share mints, so the amount floor is zero. Pause and
+        the configured yield-sharing contract affect deposit availability
+        separately.
 
         :param block_identifier: State block for the reviewed deployment.
         :return: Zero denomination-token units for the reviewed deployment, or
-            None for an unsupported chain or vault address.
+            None for another chain/address or a block before deployment.
         """
         if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_SIUSD:
             return None

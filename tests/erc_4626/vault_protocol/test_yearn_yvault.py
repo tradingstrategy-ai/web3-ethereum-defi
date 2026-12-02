@@ -10,7 +10,7 @@ from web3 import Web3
 import flaky
 
 from eth_defi.abi import ZERO_ADDRESS_STR
-from eth_defi.erc_4626.classification import create_vault_instance_autodetect
+from eth_defi.erc_4626.classification import create_vault_instance, create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.untangle.vault import UntangleVault
@@ -70,3 +70,16 @@ def test_yvault_usdce_symbol(
     # Yearn vaults don't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_deposit() is False
     assert vault.can_check_redeem() is False
+
+
+def test_yearn_v3_direct_deployment_minimum(web3: Web3) -> None:
+    """The direct Arbitrum deployment requires two raw USDC to mint one share."""
+    vault = create_vault_instance(
+        web3,
+        "0x6faf8b7ffee3306efcfc2ba9fec912b4d49834c1",
+        features={ERC4626Feature.yearn_v3_like},
+        default_block_identifier=ARBITRUM_MIDNIGHT_BLOCK,
+    )
+
+    assert isinstance(vault, YearnV3Vault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")

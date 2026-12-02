@@ -14,11 +14,13 @@ from eth_defi.erc_7540.vault import ERC7540Vault
 
 logger = logging.getLogger(__name__)
 
-#: Exact-match Arbitrum deployment whose deposit path is verified on Sourcify.
-UNTANGLE_VERIFIED_VAULT_ADDRESS = "0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9"
-
-#: Deployment block of the reviewed Arbitrum vault.
-UNTANGLE_VERIFIED_VAULT_BLOCK = 342_012_719
+#: Exact Untangle vault deployments whose direct deposit implementations are verified.
+UNTANGLE_VERIFIED_VAULT_DEPLOYMENTS: frozenset[tuple[int, str]] = frozenset(
+    {
+        (137, "0x3f48e00cfeba3e713db8bc3e28d634578c553e32"),
+        (42161, "0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9"),
+    }
+)
 
 
 @dataclass(slots=True)
@@ -63,25 +65,33 @@ class UntangleVault(ERC7540Vault):
         return False
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Return the proven vault-wide deposit floor for the verified deployment.
+        """Return zero for the two reviewed Untangle deployments.
 
-        The exact-match Arbitrum deployment inherits ``ERC4626.deposit()`` and
-        ``mint()``, which both reach the verified ``Vault._deposit()`` hook.
-        That hook validates ``lockDeposit`` and receiver authentication, then
-        accrues fees, transfers assets and mints shares; it has no amount floor.
-        See the `verified Vault and ERC4626 source <https://sourcify.dev/server/v2/contract/42161/0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9?fields=sources>`__.
+        The verified `Arbitrum vault
+        <https://sourcify.dev/server/v2/contract/42161/0x4a3f7dd63077cde8d7eff3c958eb69a3dd7d31a9?fields=sources>`__
+        and `Polygon vault
+        <https://polygonscan.com/address/0x3f48e00cfeba3e713db8bc3e28d634578c553e32#code>`__
+        inherit OpenZeppelin ERC-4626. Their direct ``_deposit()`` hooks
+        check the deposit lock and receiver eligibility, accrue fees, transfer
+        the denomination token to the treasury and mint the rounded shares.
+        Both allow zero share output. Fee accrual and valuation use the
+        fixed asset and apply independently of the deposit amount.
 
         :param block_identifier:
-            Block at which the observation is requested. The source-proven
-            result is constant for this exact deployment.
+            Block at which to check that the reviewed deployment has code.
         :return:
-            ``Decimal(0)`` for the verified deployment, or ``None`` for an
-            Untangle deployment whose deposit implementation is not established.
+            ``Decimal(0)`` for either reviewed deployment when it exists at
+            the requested block, or ``None`` for other addresses and blocks
+            before deployment. An RPC failure reading historical code
+            propagates to the caller.
         """
-        if self.chain_id != 42161 or self.vault_address.lower() != UNTANGLE_VERIFIED_VAULT_ADDRESS:
+        deployment = (self.chain_id, self.vault_address.lower())
+        if deployment not in UNTANGLE_VERIFIED_VAULT_DEPLOYMENTS:
             return None
-        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < UNTANGLE_VERIFIED_VAULT_BLOCK):
+
+        if block_identifier == "earliest" or not self.web3.eth.get_code(self.address, block_identifier=block_identifier):
             return None
+
         return Decimal(0)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:

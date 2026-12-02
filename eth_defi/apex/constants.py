@@ -141,7 +141,6 @@ APEX_OFFICIAL_VAULTS: tuple[ApexOfficialVault, ...] = (
             "negative yield.\n\n"
             "Key parameters published by ApeX:\n\n"
             "- Denominated in USDT\n"
-            "- Minimum deposit of 10 USDT\n"
             "- Total vault cap raised over time to around 20,000,000 USDT, with a per-user cap raised "
             "from 200,000 USDT up to around 1,000,000 USDT\n"
             "- Daily NAV update at 08:00 UTC; shares are issued at the next NAV after a deposit\n"

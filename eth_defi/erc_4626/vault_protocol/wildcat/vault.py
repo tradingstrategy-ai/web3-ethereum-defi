@@ -301,17 +301,27 @@ class WildcatMarket(VaultBase):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read the exact raw asset floor for a reviewed Wildcat V2 market.
 
-        `WildcatMarket._depositUpTo() <https://github.com/wildcat-finance/v2-protocol/blob/f5a2614/src/market/WildcatMarket.sol>`__
-        requires a positive scaled mint amount. The verified factory links a
-        hook instance to its template. The official
-        `OpenTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a2614/src/access/OpenTermHooks.sol>`__
-        and `FixedTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a2614/src/access/FixedTermHooks.sol>`__
-        compare the configured floor to the rounded asset value of the
-        scaled mint amount.
+        The deployed Ethereum `wmtUSDC market source record <https://sourcify.dev/server/v2/contract/1/0xc9499006a149c553d18171747ed19aa7c6dd19e2?fields=compilation,proxyResolution,sources>`__
+        identifies a direct ``WildcatMarket`` with a Sourcify ``match``.
+        Its source agrees with the reviewed V2
+        `WildcatMarket.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/market/WildcatMarket.sol>`__
+        commit. The official `Ethereum V2 deployment list <https://github.com/wildcat-finance/wildcat-docs/blob/main/technical-overview/contract-deployments.md>`__
+        identifies the deployed HooksFactory and its OpenTermHooks and
+        FixedTermHooks templates. The deployed `HooksFactory source record <https://sourcify.dev/server/v2/contract/1/0xdd7dd3b5076cf89440d05585ff56d246386207be?fields=compilation,proxyResolution,sources>`__
+        has a Sourcify ``match`` for the direct deployment. Its `versioned source <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/HooksFactory.sol>`__
+        maps each hook instance to its approved template.
 
-        Invert both half-up conversions from
-        `MathUtils.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a2614/src/libraries/MathUtils.sol>`__
-        to find the smallest submitted asset amount that clears those checks.
+        `_depositUpTo()` rejects a zero scaled mint. The official
+        `OpenTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/access/OpenTermHooks.sol>`__
+        and `FixedTermHooks <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/access/FixedTermHooks.sol>`__
+        compare their mutable ``minimumDeposit`` with the rounded asset value
+        of that mint when the packed deposit-hook flag is enabled.
+
+        Invert ``scaleAmount()`` and ``normalizeAmount()`` from
+        `MarketState.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/libraries/MarketState.sol>`__
+        and the half-up conversions in
+        `MathUtils.sol <https://github.com/wildcat-finance/v2-protocol/blob/f5a26146987926f4811b72a795d662813dedfe85/src/libraries/MathUtils.sol>`__
+        to find the smallest submitted asset amount that clears both checks.
         The cap and lender-eligibility checks apply independently.
 
         :param block_identifier: Block shared by the registry, hook and rate reads.

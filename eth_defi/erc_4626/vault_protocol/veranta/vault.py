@@ -10,12 +10,13 @@ limits. It is not a Gains epoch vault despite the shared ``depositCap`` probe.
 """
 
 import datetime
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.veranta.constants import IMPLEMENTATION_SLOT, VERANTA_CHAIN_ID, VERANTA_FEE_DENOMINATOR, VERANTA_PUBLIC_IMPLEMENTATIONS, VERANTA_REPORTED_WITHDRAWAL_FEE, VERANTA_VAULT_ADDRESS, VERANTA_VAULT_MANAGER_ADDRESS, VERANTA_ZERO_LP_FEE_IMPLEMENTATIONS
 from eth_defi.erc_4626.vault_protocol.veranta.deposit_redeem import VerantaDepositManager
@@ -89,6 +90,25 @@ class VerantaVault(ERC4626Vault):
         if "0x" + implementation[-20:].hex() not in VERANTA_PUBLIC_IMPLEMENTATIONS:
             raise NotImplementedError("Unreviewed Veranta implementation")
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return zero for the reviewed Tranche deposit path, otherwise unknown.
+
+        The `earlier Tranche implementation
+        <https://sourcify.dev/server/v2/contract/8453/0xc3769e440e3515ba374372837f76aafdc4fba26d?fields=sources>`__
+        and `later implementation
+        <https://sourcify.dev/server/v2/contract/8453/0xe79184763b27fa8bb0eb2d6af1f0123d43af0e89?fields=sources>`__
+        round ERC-4626 shares down and allow zero-share deposits. The
+        ``_deposit()`` hook checks the upper cap, and the deposit balancing
+        fee is zero in both reviewed versions.
+
+        :param block_identifier: Block used to resolve the proxy implementation.
+        :return: ``Decimal(0)`` for the reviewed Base deployment and implementations, otherwise ``None``.
+        """
+        if self.chain_id != VERANTA_CHAIN_ID or self.address.lower() != VERANTA_VAULT_ADDRESS:
+            return None
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+        return Decimal(0) if implementation in VERANTA_PUBLIC_IMPLEMENTATIONS else None
 
     def get_deposit_manager(self) -> VerantaDepositManager:
         """Return synchronous execution with exact redemption preflight.

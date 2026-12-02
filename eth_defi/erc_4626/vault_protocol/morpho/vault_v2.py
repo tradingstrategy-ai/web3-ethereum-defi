@@ -69,8 +69,21 @@ MANAGEMENT_FEE_SIGNATURE = Web3.keccak(text="managementFee()")[0:4]
 #: ABI return-word width for address getters
 ABI_ADDRESS_WORD_SIZE = 32
 
-#: Ethereum factory whose verified source creates immutable Vault V2 instances.
-ETHEREUM_VAULT_V2_FACTORY = HexAddress("0xA1D94F746dEfa1928926b84fB2596c06926C0405")
+#: Verified factories whose sources create direct Morpho Vault V2 instances.
+MORPHO_V2_MINIMUM_DEPOSIT_FACTORIES: dict[int, HexAddress] = {
+    1: HexAddress("0xA1D94F746dEfa1928926b84fB2596c06926C0405"),
+    10: HexAddress("0x6128b680b277Bf4Df80DFE9D8c55A498660870ef"),
+    56: HexAddress("0x29955201601630f686beAF47b0B03be7b86d160F"),
+    137: HexAddress("0xC11a53eE9B1eCc7a068D8e40F8F17926584F97Cf"),
+    143: HexAddress("0x8B2F922162FBb60A6a072cC784A2E4168fB0bb0c"),
+    999: HexAddress("0xD7217E5687FF1071356C780b5fe4803D9D967da7"),
+    4217: HexAddress("0x3DE400E3F79113194fa5AF6Ae5C474947E0C82Db"),
+    4326: HexAddress("0xf133FA5A78C398B31Cc4a180E6Ae84111D6DCF5B"),
+    4663: HexAddress("0x0FBad98595b0186dA120E41f77C102beb49f803c"),
+    8453: HexAddress("0x4501125508079A99ebBebCE205DeC9593C2b5857"),
+    42161: HexAddress("0x6b46fa3cc9EBF8aB230aBAc664E37F2966Bf7971"),
+    747474: HexAddress("0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1"),
+}
 
 
 #: Reviewed deployed adapter bytecode, including immutable parent/inner addresses.
@@ -269,36 +282,63 @@ class MorphoV2Vault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read whether this Morpho V2 deposit path has a vault-wide floor.
 
-        The verified Vault V2 ``deposit()`` entry point previews shares and
-        calls ``enter()``, which checks account gates, transfers the assets and
-        creates shares. When ``liquidityAdapter`` is zero, no configurable
-        adapter is called, so this path has no vault-wide minimum. A configured
-        adapter receives each deposit and can have route-specific rules that
-        the vault ABI cannot describe; retain ``None`` for that unresolved
-        route. This does not treat account gates or allocation capacity as a
-        minimum amount.
+        Morpho's `deployment registry <https://docs.morpho.org/developers/contracts/addresses/#morpho-vault-v2>`__
+        and exact verified factory source pages identify the reviewed routes:
+        `Ethereum <https://etherscan.io/address/0xA1D94F746dEfa1928926b84fB2596c06926C0405#code>`__,
+        `Optimism <https://optimistic.etherscan.io/address/0x6128b680b277Bf4Df80DFE9D8c55A498660870ef#code>`__,
+        `BNB Chain <https://bscscan.com/address/0x29955201601630f686beAF47b0B03be7b86d160F#code>`__,
+        `Polygon <https://polygonscan.com/address/0xC11a53eE9B1eCc7a068D8e40F8F17926584F97Cf#code>`__,
+        `Monad <https://monadscan.com/address/0x8B2F922162FBb60A6a072cC784A2E4168fB0bb0c#code>`__,
+        `HyperEVM <https://hyperevmscan.io/address/0xD7217E5687FF1071356C780b5fe4803D9D967da7#code>`__,
+        `MegaETH <https://mega.etherscan.io/address/0xf133FA5A78C398B31Cc4a180E6Ae84111D6DCF5B#code>`__,
+        `Robinhood Chain <https://robin.etherscan.io/address/0x0FBad98595b0186dA120E41f77C102beb49f803c#code>`__,
+        `Base <https://basescan.org/address/0x4501125508079A99ebBebCE205DeC9593C2b5857#code>`__,
+        `Arbitrum <https://arbiscan.io/address/0x6b46fa3cc9EBF8aB230aBAc664E37F2966Bf7971#code>`__
+        and `Katana <https://katanascan.com/address/0xFcb8b57e56787bB29e130Fca67f3c5a1232975D1#code>`__.
+        Their verified factory and ``VaultV2`` sources are direct deployments,
+        compiled with Solidity 0.8.28. ``createVaultV2()`` constructs the vault
+        without a proxy. The protocol registry also lists the Tempo factory at
+        `0x3DE4...82Db <https://explore.tempo.xyz/address/0x3DE400E3F79113194fa5AF6Ae5C474947E0C82Db?tab=contract>`__.
+        Its complete deployed runtime hash is
+        ``ba55eb73d42937607d7e3c77f68353c2517c4fad4df02f0c9bbd2e4248475503``,
+        identical to all eleven source-verified factories above.
 
-        Check membership in the reviewed Ethereum factory because an ABI
-        match alone cannot identify the implementation. See the factory's
-        `verified sources <https://sourcify.dev/server/v2/contract/1/0xA1D94F746dEfa1928926b84fB2596c06926C0405?fields=sources>`__,
-        including ``VaultV2Factory.createVaultV2()`` and
-        ``VaultV2.deposit()`` and ``VaultV2.enter()``.
+        ``deposit()`` accepts the vault's immutable ERC-4626 ``asset`` as its
+        denomination, rounds ``previewDeposit()`` shares down, then calls
+        ``enter()``. The receive-shares and send-assets gates check account
+        addresses, while ``createShares()`` permits zero shares. When
+        ``liquidityAdapter`` is zero, the path transfers assets and updates
+        supply without a vault-wide amount floor. A configured adapter is
+        called through ``allocateInternal()`` in the same transaction and may
+        impose route-specific acceptance rules, so this reader returns
+        ``None`` for that unreviewed route. Account gates and caps are not
+        amount floors.
+
+        The ABI-backed ``isVaultV2()`` membership check and active
+        ``liquidityAdapter()`` read use the same requested block. Unlisted
+        deployments remain unresolved. Morpho labels on Soneium and Hemi are
+        not factory deployments in the official registry.
 
         :param block_identifier: Block at which the route is inspected.
         :return: ``Decimal(0)`` for a verified deployment without a liquidity
             adapter, or ``None`` when the minimum is unresolved.
         """
-        if self.chain_id != 1:
+        factory_address = MORPHO_V2_MINIMUM_DEPOSIT_FACTORIES.get(self.chain_id)
+        if factory_address is None:
             return None
         block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
-        factory = get_deployed_contract(self.web3, "morpho/VaultV2Factory.json", ETHEREUM_VAULT_V2_FACTORY)
+        factory = get_deployed_contract(self.web3, "morpho/VaultV2Factory.json", factory_address)
         try:
             recognised = factory.functions.isVaultV2(self.address).call(block_identifier=block)
         except BadFunctionCallOutput:
             return None
         if not recognised:
             return None
-        return Decimal(0) if self._fetch_liquidity_adapter(block) == ZERO_ADDRESS_STR else None
+        try:
+            liquidity_adapter = self._fetch_liquidity_adapter(block)
+        except BadFunctionCallOutput:
+            return None
+        return Decimal(0) if liquidity_adapter == ZERO_ADDRESS_STR else None
 
     def is_whitelisted_deposit(self) -> bool:
         """Determine whether Morpho V2 has depositor gates configured.

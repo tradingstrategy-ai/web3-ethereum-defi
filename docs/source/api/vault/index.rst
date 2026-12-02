@@ -38,17 +38,19 @@ Minimum deposits
 
 :meth:`~eth_defi.vault.base.VaultBase.fetch_minimum_deposit` is the
 block-aware source for scanner metadata. Adapters should override it when
-they can establish a vault-wide minimum from protocol configuration.
-Read the supplied block and convert the raw amount using the denomination
-token's decimals. Return a ``Decimal`` in token units, ``None`` if unknown,
-or zero when the protocol confirms there is no minimum.
+the verified deposit path establishes a vault-wide minimum. Read the
+configuration and any share conversion at the supplied block. Convert the
+raw amount using the denomination token's decimals. Return a ``Decimal`` in
+token units, ``None`` if unknown, or zero when the only lower bound on
+amount is positivity or the deposit path has no lower bound.
 
 Vault JSON exposes the scanned amount as ``minimum_deposit`` and, when a
 manager is published, as ``deposit_manager.min_deposit``. Both fields use
 numbers in denomination-token units. A nested ``null`` means the amount
 is unknown. A ``null`` manager means the row has no published manager
-capability. The minimum applies across accounts. Account admission and
-available deposit capacity are separate checks.
+capability. The reported floor applies across accounts. An account-specific
+rule can require a higher amount. Account admission and available deposit
+capacity are separate checks.
 
 :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
 uses the vault accessor to read the current minimum. See

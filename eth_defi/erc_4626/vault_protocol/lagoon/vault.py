@@ -175,18 +175,83 @@ LAGOON_MODERN_VERSIONS: frozenset[LagoonVersion] = frozenset(
     }
 )
 
-#: Reviewed direct Opt-in Proxy implementations on Ethereum and Arbitrum.
+#: Verified v0.5.0 implementation shared by several supported chains.
 LAGOON_V050_MINIMUM_IMPLEMENTATION = "0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf"
+
+#: Verified v0.5.2 implementation observed on the Ethereum RockSolid proxy.
+LAGOON_V052_MINIMUM_IMPLEMENTATION = "0x8a051dd8f97b1725dc60f0f69cacc1d3e12ff92c"
+
+#: Verified v0.6.0 implementation shared by several supported chains.
 LAGOON_V060_MINIMUM_IMPLEMENTATION = "0x6c77c47fb8168e22976c3b0338cb1769c952249f"
 
-#: Reviewed Base beacon deployments.
-LAGOON_MINIMUM_DEPOSIT_BEACONS = frozenset({"0x652716fad571f04d26a3c8ffd9e593f17123ab20", "0x16648324d68b86e341051767e749f9f074714228"})
+#: Verified v0.2.0 implementation used by an Arbitrum beacon deployment.
+LAGOON_V020_MINIMUM_IMPLEMENTATION = "0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c"
 
-#: Reviewed active vault implementations by chain, including legacy Base versions.
+#: Reviewed beacon contracts by chain. Each has verified source identifying it
+#: as ``UpgradeableBeacon`` or Lagoon's ``BeaconProxyFactory`` subclass.
+LAGOON_MINIMUM_DEPOSIT_BEACONS = {
+    1: frozenset(
+        {
+            "0x707d622cda4b5459e7dcee8ba8e429f154f96a27",
+            "0x09c8803f7dc251f9faae5f56e3b91f8a6d0b70ee",
+        }
+    ),
+    8453: frozenset(
+        {
+            "0x16648324d68b86e341051767e749f9f074714228",
+            "0x652716fad571f04d26a3c8ffd9e593f17123ab20",
+            "0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b",
+            "0xee6a60be216058afd7a0643795b4f1e197c8b150",
+        }
+    ),
+    42161: frozenset(
+        {
+            "0x58a7729125aca9e5e9c687018e66bfdd5b2d4490",
+            "0xaba1a2e157dae248f8630ca550bd826725ff745c",
+        }
+    ),
+    43114: frozenset({"0x5e231c6d030a5c0f51fa7d0f891d3f50a928c685"}),
+}
+
+#: Verified active vault implementations by chain. Unknown and unverified
+#: implementations remain outside this map and therefore return ``None``.
 LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
-    1: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, LAGOON_V060_MINIMUM_IMPLEMENTATION}),
-    8453: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, "0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404", "0x45b6969152a186bafc524048f36a160fac096d50"}),
-    42161: frozenset({LAGOON_V050_MINIMUM_IMPLEMENTATION, LAGOON_V060_MINIMUM_IMPLEMENTATION}),
+    1: frozenset(
+        {
+            "0x23fbda54849e8904154c8f8436a59b95b1d397cb",  # v0.5.0
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V052_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    143: frozenset({"0x870dd43a868c35b036347c46042d97c7247eea15"}),
+    999: frozenset(
+        {
+            "0xc1d5f01a6491b97b94f3670aed4becb897293cf8",  # v0.5.0
+            "0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03",  # v0.6.0
+            "0x46940275d230fd2bb734fd1ced451b260b3bd7f8",  # v0.6.0
+        }
+    ),
+    8453: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            "0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404",  # legacy
+            "0x45b6969152a186bafc524048f36a160fac096d50",  # legacy
+            "0xd04deaba7fd06634764cbffe140011c69063ac77",  # v0.6.0
+        }
+    ),
+    9745: frozenset({"0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4"}),
+    42161: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+            "0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70",  # v0.6.0
+            "0x49f94bd0353a0782810b4f117e458a564f324679",  # legacy
+            LAGOON_V020_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    43114: frozenset({"0x33f65c8d025b5418c7f8dd248c2ec1d31881d465"}),
+    59144: frozenset({"0xa3c233c61436008e05edde6adb3f81a410fa80c2"}),
 }
 
 #: ERC-1967 slot pointing to a shared upgradeable beacon.
@@ -600,30 +665,54 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
             return LagoonVersion.v_0_5_0
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Report the absence of a deposit floor for reviewed Lagoon releases.
+        """Return zero for source-reviewed Lagoon routes with no minimum amount.
 
-        ``_requestDeposit()`` transfers and queues assets in the verified
-        `v0.5.0 implementation <https://sourcify.dev/server/v2/contract/1/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf?fields=sources>`__,
-        `v0.6.0 implementation <https://sourcify.dev/server/v2/contract/1/0x6C77c47FB8168E22976C3B0338CB1769c952249f?fields=sources>`__
-        and legacy Base implementations
-        `0xd51a… <https://basescan.org/address/0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404#code>`__
-        and `0x45b6… <https://sourcify.dev/server/v2/contract/8453/0x45b6969152a186bafc524048f36a160fac096d50?fields=sources>`__.
-        The newer ``syncDeposit()`` paths also have no lower amount check.
-        Resolve the effective implementation through the Opt-in Proxy slot
-        or a reviewed Base beacon at the observation block.
+        The reviewed ``requestDeposit()`` paths queue the denomination token.
+        For a wrapped-native denomination, the vault can wrap native value
+        before queueing it. Deposit permissions, pause, mode and the upper
+        cap apply independently of the amount floor. The reviewed
+        ``syncDeposit()`` paths accept zero output shares after rounding and
+        entry fees. The ``BelowMinimumAssets`` check applies to ``syncRedeem()``.
 
-        :param block_identifier: Block at which the implementation is read.
-        :return: Zero for a reviewed implementation, otherwise ``None``.
+        The verified implementations reviewed for the chain-specific map are
+        `Ethereum v0.5.0 <https://etherscan.io/address/0x23fbda54849e8904154c8f8436a59b95b1d397cb#code>`__,
+        `Ethereum v0.5.0 <https://etherscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.5.2 <https://sourcify.dev/server/v2/contract/1/0x8a051dD8f97b1725dC60f0F69Cacc1D3e12ff92c?fields=sources>`__,
+        `Ethereum v0.6.0 <https://etherscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `Monad v0.5.0 <https://monadscan.com/address/0x870dd43a868c35b036347c46042d97c7247eea15#code>`__,
+        `HyperEVM v0.5.0 <https://hyperevmscan.io/address/0xc1d5f01a6491b97b94f3670aed4becb897293cf8#code>`__ and
+        `v0.6.0 <https://hyperevmscan.io/address/0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03#code>`__ / `v0.6.0 <https://hyperevmscan.io/address/0x46940275d230fd2bb734fd1ced451b260b3bd7f8#code>`__,
+        `Base legacy <https://basescan.org/address/0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404#code>`__ / `legacy <https://basescan.org/address/0x45b6969152a186bafc524048f36a160fac096d50#code>`__,
+        `v0.5.0 <https://basescan.org/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__ and
+        `v0.6.0 <https://basescan.org/address/0xd04deaba7fd06634764cbffe140011c69063ac77#code>`__,
+        `Plasma v0.5.0 <https://plasmascan.to/address/0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4#code>`__,
+        `Arbitrum v0.2.0 <https://arbiscan.io/address/0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c#code>`__,
+        `v0.5.0 <https://arbiscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.6.0 <https://arbiscan.io/address/0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70#code>`__ / `v0.6.0 <https://arbiscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `legacy <https://arbiscan.io/address/0x49f94bd0353a0782810b4f117e458a564f324679#code>`__,
+        `Avalanche v0.5.0 <https://snowtrace.io/address/0x33f65c8d025b5418c7f8dd248c2ec1d31881d465#code>`__ and
+        `Linea v0.5.0 <https://lineascan.build/address/0xa3c233c61436008e05edde6adb3f81a410fa80c2#code>`__.
+        Resolve the direct ERC-1967 implementation or the active target of a
+        reviewed beacon at the observation block. The reviewed beacons use
+        `UpgradeableBeacon <https://etherscan.io/address/0x707d622cda4b5459e7dcee8ba8e429f154f96a27#code>`__
+        or Lagoon's derived
+        `BeaconProxyFactory <https://basescan.org/address/0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b#code>`__.
+        The Base v1 compatibility fixture uses an unverified implementation
+        and returns ``None``.
+
+        :param block_identifier: Block at which proxy and beacon state are read.
+        :return: Decimal zero for a reviewed implementation, otherwise ``None``.
         """
         reviewed = LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
-        if reviewed is None:
+        if reviewed is None or block_identifier == "earliest":
             return None
         block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
         implementation = fetch_eip1967_implementation(self.web3, self.address, block)
-        if implementation == ZERO_ADDRESS_STR and self.chain_id == 8453:
+        reviewed_beacons = LAGOON_MINIMUM_DEPOSIT_BEACONS.get(self.chain_id)
+        if implementation == ZERO_ADDRESS_STR and reviewed_beacons:
             slot = self.web3.eth.get_storage_at(self.address, LAGOON_BEACON_SLOT, block_identifier=block)
             beacon_address = "0x" + slot[-20:].hex()
-            if beacon_address in LAGOON_MINIMUM_DEPOSIT_BEACONS:
+            if beacon_address in reviewed_beacons:
                 beacon = get_deployed_contract(self.web3, "lagoon/UpgradeableBeacon.json", beacon_address)
                 implementation = beacon.functions.implementation().call(block_identifier=block).lower()
         return Decimal(0) if implementation in reviewed else None

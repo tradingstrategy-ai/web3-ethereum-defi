@@ -50,6 +50,7 @@ def test_thbill_adapter_blocks_unreviewed_public_flows() -> None:
     assert vault.fetch_redemption_closed_reason() == THEO_ITOKEN_RESTRICTED_FLOW_REASON
     assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager().get_min_deposit() is None
     reader = vault.get_historical_reader(stateful=True)
     assert isinstance(reader.reader_state, VaultReaderState)
 

@@ -1677,8 +1677,13 @@ class VaultBase(ABC):
         and identify the deployment or implementation covered. Read any
         configurable threshold or rate at ``block_identifier`` and use the
         denomination token's decimals to convert raw amounts.
-        Return ``None`` for an unresolved or account-dependent minimum. Return
-        ``Decimal(0)`` when the reviewed deposit path has no lower amount rule.
+        Include the share conversion floor when all deposits must mint
+        positive shares at a common rate. If the route enforces a positive
+        floor for every account and can increase it for individual accounts,
+        return the shared floor and document those separate checks. Return
+        ``None`` when the minimum is unresolved or depends entirely on the
+        account. Return ``Decimal(0)`` when the reviewed path has no additional
+        floor beyond requiring a positive raw asset amount.
 
         :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
         calls this accessor to obtain the latest amount. The scanner stores

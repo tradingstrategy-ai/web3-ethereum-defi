@@ -10,6 +10,7 @@ frontier DeFi strategies underwritten by the Hallmark risk methodology.
 
 import json
 import os
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 
@@ -68,6 +69,7 @@ def test_forgeyields(web3: Web3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # 3. Check protocol name and features
     assert vault.get_protocol_name() == "ForgeYields"
     assert ERC4626Feature.forgeyields_like in vault.features
+    assert vault.fetch_minimum_deposit(25_171_000) == Decimal("2e-6")
 
     # 4. Verify fee data
     assert vault.get_management_fee("latest") == 0.0
@@ -89,3 +91,17 @@ def test_forgeyields(web3: Web3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     # 7. Verify vault link
     assert vault.get_link() == "https://app.forgeyields.com/"
+
+
+@pytest.mark.parametrize(
+    ("address", "minimum"),
+    (
+        ("0x98cd770b4e9905b1263f0c9ae6cde34e1923508e", Decimal("2e-18")),  # WETH
+        ("0xedca8230366b9eaff06becdd1d261577836aa507", Decimal("2e-8")),  # WBTC
+    ),
+)
+def test_forgeyields_minimum_in_denomination_units(web3: Web3, address: str, minimum: Decimal) -> None:
+    """Convert the gateway's verified raw floor with each asset's decimals."""
+    vault = create_vault_instance_autodetect(web3, vault_address=address)
+    assert isinstance(vault, ForgeYieldsVault)
+    assert vault.fetch_minimum_deposit(25_171_000) == minimum

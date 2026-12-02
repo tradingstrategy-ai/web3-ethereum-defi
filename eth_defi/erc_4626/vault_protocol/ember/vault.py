@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 _REVIEWED_MINIMUM_IMPLEMENTATIONS = frozenset(
     {
         "0xab222201c5bd8a18dc6b340ba78a709589e01781",
+        "0x4ffdadba95318d5839308f03e931080ff3f54b7b",
+        "0xce420b5fa18472676fe0d6452ccbad3ea1473f71",
         "0xd0ac2cd802604702df874bc45aee88e8884b896d",
     }
 )
@@ -92,13 +94,44 @@ class EmberVault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read the smallest amount that can mint a nonzero Ember share.
 
-        The `current reviewed implementation <https://sourcify.dev/server/v2/contract/1/0xd0Ac2Cd802604702DF874Bc45AEE88E8884B896D?fields=all>`__
-        and `earlier reviewed implementation <https://sourcify.dev/server/v2/contract/1/0xab222201c5bd8a18dc6b340ba78a709589e01781?fields=all>`__
-        reject deposits in ``_deposit()`` if ``convertToShares(assets)``
-        rounds to zero. ``previewMint(1)`` uses the ceiling conversion in
-        ``_convertToAssets()``, yielding the assets needed for one raw share.
-        The `deployment records <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/deployments/mainnet-deployment.json>`__
-        tie this implementation to the Ethereum vault proxies.
+        The `v2.7.0 <https://sourcify.dev/server/v2/contract/1/0xd0Ac2Cd802604702DF874Bc45AEE88E8884B896D?fields=all>`__,
+        `v2.3.1 <https://sourcify.dev/server/v2/contract/1/0xab222201c5bd8a18dc6b340ba78a709589e01781?fields=all>`__,
+        `v2.2.0 <https://sourcify.dev/server/v2/contract/1/0x4ffDaDBa95318D5839308f03E931080Ff3f54B7B?fields=all>`__,
+        and `v1.1.1 <https://sourcify.dev/server/v2/contract/1/0xcE420B5Fa18472676Fe0d6452CcBAd3ea1473f71?fields=all>`__
+        implementations floor ``convertToShares(assets)`` and revert in
+        ``_deposit()`` when it returns zero. Their rate conversion rounds shares
+        down, while ``previewMint(1)`` uses ceiling-rounded
+        ``_convertToAssets()`` and returns the smallest denomination amount that
+        mints one raw share. ``_deposit()`` also requires positive assets. The
+        pinned `mainnet deployment record
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/deployments/mainnet-deployment.json>`__
+        maps the six registered catalogue proxies to v2.7.0. The registered
+        `Ember YN proxy <https://etherscan.io/address/0x821fc97196d47566b618d27515df2c5201cc4125#code>`__
+        and exact-match `Pharos Alpha proxy
+        <https://sourcify.dev/server/v2/contract/1/0xde88C15bbc9c4254a147a964f1FC937BAE12712e?fields=all>`__
+        resolve to v2.2.0. The `Ember ETH proxy
+        <https://sourcify.dev/server/v2/contract/1/0x7e1916fa3bb694d4e7a038771e8fe97222e775ca?fields=all>`__
+        resolves to v1.1.1. Sourcify has no YN record, so its verified Etherscan
+        proxy source is used for that mapping.
+
+        ``deposit()`` also checks account eligibility, pause state, blacklist,
+        sub-account status, and the optional parking-lot/validator route. Those
+        checks depend on the caller or vault state. The validator
+        ``validateDeposit(vault, depositor)`` receives the vault and depositor
+        addresses. ``maxTVL`` is
+        a separate upper-capacity check. The
+        `versioned vault source
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberVault.sol>`__
+        and `validator source
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberVaultValidator.sol>`__
+        show these checks. ``asset()`` is the accepted ERC-20 denomination.
+        Where configured, the `Ember deposit parking lot
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberDepositParkingLot.sol>`__
+        queues positive amounts and forwards each amount to ``deposit()``,
+        where the same vault checks apply.
+        The EIP-1967 implementation and ``previewMint(1)`` are both read at
+        ``block_identifier`` so an upgraded proxy is covered only when its
+        active implementation is reviewed.
 
         :param block_identifier: Block at which both implementation and rate are read.
         :return: Decimal denomination-token amount, or None for an unreviewed deployment

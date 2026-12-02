@@ -28,7 +28,7 @@ import logging
 from decimal import Decimal
 from typing import Iterable
 
-from eth_typing import BlockIdentifier, HexAddress
+from eth_typing import BlockIdentifier
 from web3 import Web3
 
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -46,11 +46,37 @@ from eth_defi.vault.base import (
 
 logger = logging.getLogger(__name__)
 
-#: The verified, directly deployed Gearbox GHO pool on Ethereum.
-_REVIEWED_GHO_POOL = HexAddress("0x4d56c9cba373ad39df69eb18f076b7348000ae09")
+#: Verified direct deployments whose deposit path requires a positive share amount.
+_GEARBOX_POSITIVE_SHARE_DEPLOYMENTS: frozenset[tuple[int, str]] = frozenset(
+    {
+        (1, "0xc155444481854c60e7a29f4150373f479988f32d"),
+        (1, "0xf0795c47fa58d00f5f77f4d5c01f31ee891e21b4"),
+        (143, "0x164a35f31e4e0f6c45d500962a6978d2cbd5a16b"),
+        (143, "0x6b343f7b797f1488aa48c49d540690f2b2c89751"),
+        (143, "0xc4173359087ce643235420b7bc610d9b0cf2b82d"),
+        (9745, "0x53e4e9b8766969c43895839cc9c673bb6bc8ac97"),
+        (9745, "0x76309a9a56309104518847bba321c261b7b4a43f"),
+        (9745, "0xb74760fd26400030620027dd29d19d74d514700e"),
+        (43111, "0x614eb485de3c6c49701b40806ac1b985ad6f0a2f"),
+    }
+)
 
-#: First block containing the reviewed GHO pool.
-_REVIEWED_GHO_POOL_BLOCK = 19_510_524
+#: Verified direct deployments whose source permits deposits that mint zero shares.
+_GEARBOX_ZERO_FLOOR_DEPLOYMENTS: frozenset[tuple[int, str]] = frozenset(
+    {
+        (1, "0x05a811275fe9b4de503b3311f51edf6a856d936e"),
+        (1, "0x0eecbdbf7331b8a50fcd0bf2c267bf47bd876054"),
+        (1, "0x31426271449f60d37cc5c9aef7bd12af3bdc7a94"),
+        (1, "0x4d56c9cba373ad39df69eb18f076b7348000ae09"),
+        (1, "0x8ef73f036feec873d0b2fd20892215df5b8bdd72"),
+        (1, "0xda00000035fef4082f78def6a8903bee419fbf8e"),
+        (1, "0xe7146f53dbcae9d6fa3555fe502648deb0b2f823"),
+        (1, "0xf5503d3d4bd254c2c17690eed523bcb2935db6de"),
+        (146, "0x6f6bda069fb05bab5e83b22fbdb54cbdf33f78ee"),
+        (42161, "0x890a69ef363c9c7bdd5e36eb95ceb569f63acbf6"),
+        (42161, "0xa76c604145d7394dec36c49af494c144ff327861"),
+    }
+)
 
 #: Minimal ABI for Gearbox PoolV3 functions not in standard ERC-4626
 GEARBOX_POOL_V3_ABI = [
@@ -194,21 +220,65 @@ class GearboxVault(ERC4626Vault):
         return False
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Report the absence of a minimum on the reviewed Ethereum Gearbox pool.
+        """Read the source-proven floor for exact Gearbox PoolV3 deployments.
 
-        The `exact-match PoolV3 source <https://sourcify.dev/server/v2/contract/1/0x4d56c9cba373ad39df69eb18f076b7348000ae09?fields=all>`__
-        calculates fee-adjusted assets in ``deposit()``. Its ``_deposit()``
-        transfers the assets, updates base interest and mints the calculated
-        shares. These functions impose no lower amount or nonzero-share check.
+        The `Ethereum GHO source <https://etherscan.io/address/0x4d56c9cba373ad39df69eb18f076b7348000ae09#code>`__,
+        `Loop USD source <https://etherscan.io/address/0x0eecbdbf7331b8a50fcd0bf2c267bf47bd876054#code>`__
+        and `PoolV3_USDT source <https://etherscan.io/address/0x05a811275fe9b4de503b3311f51edf6a856d936e#code>`__
+        allow zero shares in ``_deposit()``. The same behaviour is verified
+        for `Sonic PoolV3
+        <https://sonicscan.org/address/0x6f6bda069fb05bab5e83b22fbdb54cbdf33f78ee#code>`__
+        and `Arbitrum PoolV3
+        <https://arbiscan.io/address/0x890a69ef363c9c7bdd5e36eb95ceb569f63acbf6#code>`__.
+        The USDT wrapper uses ``USDT_Transfer`` for the underlying transfer
+        fee, which rounds down to zero for a single raw USDT unit. All of
+        these deployments report zero.
 
-        :param block_identifier: State block for the reviewed deployment.
-        :return: Zero denomination-token units, or None outside the verified scope.
+        The `Ethereum USDC source <https://etherscan.io/address/0xc155444481854c60e7a29f4150373f479988f32d#code>`__,
+        `Plasma PoolV3 source <https://plasmascan.to/address/0xb74760fd26400030620027dd29d19d74d514700e#code>`__,
+        `Monad PoolV3 source <https://monadscan.com/address/0x164a35f31e4e0f6c45d500962a6978d2cbd5a16b#code>`__
+        and `Hemi PoolV3 source <https://explorer.hemi.xyz/api/v2/smart-contracts/0x614eb485de3c6c49701b40806ac1b985ad6f0a2f>`__
+        require positive ``assetsReceived`` and positive shares. In these
+        implementations, ``deposit()`` converts the accepted ``asset()``
+        amount to shares with rounding down, while ``previewMint(1)`` applies
+        the inverse conversion with rounding up. The fee conversion hooks are
+        identity functions, so the latter is the exact raw-asset threshold
+        for one share in the pool's denomination token.
+
+        The two deployment sets contain verified direct contracts. Code
+        presence at the requested block excludes periods before deployment.
+        The Base catalogue entry returns ``None`` because its source is
+        unavailable. The pause, receiver, balance, allowance and interest
+        model checks apply independently of the amount floor.
+
+        :param block_identifier: State block for deployment and quote reads.
+        :return: Zero for a deployment with no amount floor, the dynamic
+            one-share quote where deposits reject zero shares, or None outside
+            verified scope.
         """
-        if self.chain_id != 1 or self.vault_address.lower() != _REVIEWED_GHO_POOL:
+        deployment = (self.chain_id, self.vault_address.lower())
+        is_positive_share = deployment in _GEARBOX_POSITIVE_SHARE_DEPLOYMENTS
+        if not is_positive_share and deployment not in _GEARBOX_ZERO_FLOOR_DEPLOYMENTS:
             return None
-        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_GHO_POOL_BLOCK):
+
+        if block_identifier == "earliest":
             return None
-        return Decimal(0)
+
+        # Pin the latest observation once, then use the same state for both
+        # deployment detection and the ERC-4626 quote.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+
+        if not is_positive_share:
+            return Decimal(0)
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+
+        return denomination.convert_to_decimals(max(1, raw_minimum))
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """No management fee for passive lenders."""

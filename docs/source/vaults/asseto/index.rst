@@ -32,6 +32,8 @@ settlements and must not be treated as immediately redeemable liquidity.
 The adapter carries ``review_needed``, an explicit unknown risk assessment and
 no certified deposit manager. Standard ERC-4626 transaction methods revert;
 the PreDeposit and RedeemQueue lifecycle requires a separate integration.
+The minimum deposit reader checks the configured PreDeposit request amount in
+ipUSD. Settlement can apply additional share conversion checks.
 The `published contract disclosures
 <https://ipusd.gitbook.io/ipusd-docs/technical-reference/contracts-roles-and-disclosures>`__
 differ from the observed governance configuration: at block 29979401 the delay

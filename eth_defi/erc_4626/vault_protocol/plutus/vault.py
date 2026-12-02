@@ -11,7 +11,7 @@ from requests.exceptions import RequestException
 from web3.contract import Contract
 from web3.exceptions import Web3Exception
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -48,6 +48,18 @@ PLUTUS_ASYNC_VAULT_ADDRESSES = frozenset(
 #: The EIP-1967 implementation changes from 0x64c976e0c35252740affda1c13bcec70283b3218
 #: to 0xf2b0b9cceaf4a58807168bbf99499c7093bb46d1 between blocks 482012154 and 482012155.
 PLUTUS_HEDGE_V2_BLOCK = 482_012_155
+
+#: Arbitrum Plutus proxies and the exact implementation versions reviewed for deposits.
+_PLUTUS_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
+    HexAddress("0x58bfc95a864e18e8f3041d2fcd3418f48393fe6a"): frozenset(
+        {
+            HexAddress("0x0f49730bc6ba3a3024d32131c1da7168d226e737"),
+            HexAddress("0x64c976e0c35252740affda1c13bcec70283b3218"),
+            HexAddress("0xf2b0b9cceaf4a58807168bbf99499c7093bb46d1"),
+        }
+    ),
+    HexAddress("0xf84eaa0685626f84fe17bc6c3c9eb2ac8a90d3c1"): frozenset({HexAddress("0x2d7d791d54ad044ab2017b43b42145bdef3f3c54")}),
+}
 
 
 class PlutusDepositManager(ERC4626DepositManager):
@@ -235,6 +247,28 @@ class PlutusVault(ERC4626Vault):
             ``True`` for the upgraded Hedge (``HedgeVaultV2``) deployment.
         """
         return self.chain_id == 42161 and self.address.lower() in PLUTUS_ASYNC_VAULT_ADDRESSES
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero for the reviewed Arbitrum Hedge deposit routes.
+
+        The `original HedgeVault <https://arbiscan.io/address/0x0f49730bc6ba3a3024d32131c1da7168d226e737#code>`__,
+        `intermediate HedgeVault <https://arbiscan.io/address/0x64c976e0c35252740affda1c13bcec70283b3218#code>`__,
+        `HedgeVaultV2 <https://arbiscan.io/address/0xf2b0b9cceaf4a58807168bbf99499c7093bb46d1#code>`__
+        and `Plutus Dolomite implementation <https://arbiscan.io/address/0x2d7d791d54ad044ab2017b43b42145bdef3f3c54#code>`__
+        check the global deposit pause before delegating to OpenZeppelin
+        ERC-4626. That path checks the upper cap, rounds shares down and
+        allows a mint of zero shares.
+
+        :param block_identifier: Block for verifying the active implementation.
+        :return: Zero for a reviewed implementation, or ``None`` for an unresolved route.
+        """
+        if self.chain_id != 42161:
+            return None
+        implementations = _PLUTUS_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.vault_address_checksumless)
+        if not implementations:
+            return None
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+        return Decimal(0) if implementation in implementations else None
 
     @cached_property
     def vault_contract(self) -> Contract:

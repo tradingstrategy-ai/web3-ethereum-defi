@@ -662,14 +662,41 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch Accountable's effective minimum deposit in token units.
 
-        The verified Accountable vault calls ``_checkMinAmount(assets)``
-        before delegating to ``strategy.onDeposit()``. A strategy such as
-        OpenTermCompoundV1 enforces its own configurable ``loan.minDeposit``.
-        Both checks apply to the same asset amount, so use the greatest
-        available threshold.
+        Each reviewed direct ``AccountableAsyncRedeemVault`` deployment checks
+        raw ``assets`` against ``MIN_AMOUNT_WEI`` before passing that unchanged
+        denomination amount to ``strategy.onDeposit()``. The verified vault
+        source fixes ``MIN_AMOUNT_WEI`` at 10,000 and rejects only values below
+        it. The configured strategy may impose a larger ``loan.minDeposit``.
+        Its ``onDeposit`` path passes the same raw assets to
+        ``_requireMinDepositAmount``, which also rejects only smaller values.
+        Therefore the scalar floor is the greatest available threshold. The
+        strategy loan terms can change, so both getters must be read at the
+        requested block. Account admission and capacity checks are separate.
 
-        See the `verified vault deposit path <https://sourcify.dev/server/v2/contract/143/0x1a5b77cef5e4b6f806aeac6f6ea9213a617dc7e3?fields=sources>`__
-        and the `verified Hyperithm strategy implementation <https://monadscan.com/address/0x647c9584072a4f1c96d5f82a7133af5642f39402#code>`__.
+        This evidence covers the 27 supported catalogue deployments observed
+        on Ethereum (1), Monad (143), Arbitrum One (42161), Avalanche (43114)
+        and Robinhood Chain (4663). Their exact vault sources fall into three
+        verified source variants. Examples are the `Ethereum vault <https://etherscan.io/address/0x05ed3da1deeaaa57c8e09986e95ac271572dcf89#code>`__,
+        `Monad aHYPER vault <https://monadscan.com/address/0x23b148d8f389c5821739381f1ff87bb7e1162566#code>`__
+        and `Monad K3 vault <https://monadscan.com/address/0x0143c3ef3a76ed825fd5201953f65b52acefd799#code>`__.
+        At the pinned aHYPER observation block, that vault points to
+        `strategy 0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D <https://monadscan.com/address/0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D#code>`__
+        and its verified ``OnChainNavStrategy`` target at
+        `0x9c2475eff6a7dae6c6b06c4d21fc596c94b39f44 <https://monadscan.com/address/0x9c2475eff6a7dae6c6b06c4d21fc596c94b39f44#code>`__.
+        At the pinned Hyperithm Delta Neutral observation block, vault
+        `0x7cd231120a60f500887444a9baf5e1bd753a5e59 <https://monadscan.com/address/0x7cd231120a60f500887444a9baf5e1bd753a5e59#code>`__
+        points to strategy
+        `0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3 <https://monadscan.com/address/0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3#code>`__,
+        whose verified ``OpenTermCompoundV1`` target is
+        `0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c <https://monadscan.com/address/0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c#code>`__.
+        Verified strategy implementations covering the deployed hook variants
+        include `AccountableYield <https://etherscan.io/address/0xc1671caac96a342d518c615606391015870f576c#code>`__,
+        `AccountableOpenTerm <https://etherscan.io/address/0x616eca2310eb1a0bd620afbf916314f3702dd3b6#code>`__
+        and its `legacy source variant <https://etherscan.io/address/0x831d06ce29df7aa3701bae5d75658ad590efe70f#code>`__,
+        `EarlyExitOpenTerm <https://etherscan.io/address/0x66d6c3f32676a31f1b2e14f6bf6da9fc8d8e819c#code>`__
+        and `AccountableOpenTermYuzuV1 <https://monadscan.com/address/0x12d64b686b67f2321bde649df69180af24027906#code>`__.
+        Deposits convert shares with floor rounding only after both amount
+        checks. The verified paths add no zero-share rejection floor.
 
         :param block_identifier:
             Block tag or number shared by both reads.

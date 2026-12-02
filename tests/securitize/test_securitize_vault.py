@@ -125,6 +125,7 @@ def test_buidl_autodetect_and_read_supply(web3: Web3) -> None:
     assert vault.fetch_nav(BUIDL_TEST_BLOCK) == BUIDL_EXPECTED_TOTAL_SUPPLY
     assert vault.fetch_denomination_token_address() is None
     assert vault.denomination_token is None
+    assert vault.fetch_minimum_deposit(BUIDL_TEST_BLOCK) is None
     assert vault.get_fee_data().management is None
     assert vault.get_flags() == {VaultFlag.tokenised_fund}
     assert "**Curator:** BlackRock / Securitize" in vault.get_notes()

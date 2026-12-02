@@ -120,6 +120,7 @@ def test_yield_basis_reviewed_addresses_route_only_on_ethereum(monkeypatch: pyte
         ERC4626Feature.share_price_equivalence,
     }
     assert vault.fetch_denomination_token_address.__doc__
+    assert vault.fetch_minimum_deposit(review.first_seen_at_block) is None
     assert vault.is_whitelisted_deposit() is False
     assert "permissionless" in vault.get_whitelist_notes().lower()
 

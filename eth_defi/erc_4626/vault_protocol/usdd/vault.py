@@ -22,13 +22,23 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
+from web3 import Web3
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+
+#: Verified SavingsUsdd runtimes, including their immutable deposit dependencies.
+_USDD_SAVINGS_CODE_HASHES: dict[tuple[int, HexAddress], bytes] = {
+    (1, HexAddress("0xc5d6a7b61d18afa11435a889557b068bb9f29930")): bytes.fromhex("dbe06e06c41bb904f8516c1a2e9fdcf65d494f68fcf56656c0ee90613a9da235"),
+    (1, HexAddress("0xf94f97677914d298844ec8fa590fab09ccc324d0")): bytes.fromhex("9ac97c97843c475b539e5c53801f72ef1295c8448d0bb87aa6586893276b5b34"),
+    (56, HexAddress("0x8ba9da757d1d66c58b1ae7e2ed6c04087348a82d")): bytes.fromhex("0d8ff161c9a0e0b9cd4c29fef7f7308e485469d4079b7fa088fd1423a59a2917"),
+}
 
 
 class USSDVault(ERC4626Vault):
@@ -42,6 +52,27 @@ class USSDVault(ERC4626Vault):
     - sUSDD Contract (Ethereum): https://etherscan.io/address/0xC5d6A7B61d18AfA11435a889557b068BB9f29930
     - sUSDD Contract (BNB Chain): https://bscscan.com/address/0x8bA9dA757d1D66c58b1ae7e2ED6c04087348A82d
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero for the three reviewed USDD savings contracts.
+
+        The verified `Ethereum sUSDD <https://sourcify.dev/server/v2/contract/1/0xc5d6a7b61d18afa11435a889557b068bb9f29930?fields=sources>`__,
+        `Ethereum SavingsUsdd <https://sourcify.dev/server/v2/contract/1/0xf94f97677914d298844ec8fa590fab09ccc324d0?fields=sources>`__
+        and `BNB Chain sUSDD <https://bscscan.com/address/0x8ba9da757d1d66c58b1ae7e2ed6c04087348a82d#code>`__
+        round down the savings-rate conversion and allow zero-share deposits.
+        The immutable `UsddJoin <https://sourcify.dev/server/v2/contract/1/0x983dfef6d71862d809e239845da5a959492f63b8?fields=sources>`__
+        burns the input amount, and `Pot <https://sourcify.dev/server/v2/contract/1/0xe789578252cc026ffb3413a1104ba223fdeca500?fields=sources>`__
+        checks that its rate state is current. The reviewed dependencies impose
+        no minimum amount.
+
+        :param block_identifier: Block for checking the direct vault bytecode.
+        :return: Zero USDD, or ``None`` for an unresolved deployment.
+        """
+        expected_hash = _USDD_SAVINGS_CODE_HASHES.get((self.chain_id, self.vault_address_checksumless))
+        if expected_hash is None:
+            return None
+        code = self.web3.eth.get_code(self.address, block_identifier=block_identifier)
+        return Decimal(0) if Web3.keccak(code) == expected_hash else None
 
     def has_custom_fees(self) -> bool:
         """Whether this vault has deposit/withdrawal fees.

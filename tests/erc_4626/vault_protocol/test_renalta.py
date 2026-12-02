@@ -1,6 +1,7 @@
 """Test Renalta vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -52,11 +53,11 @@ def test_renalta(
     assert vault.get_protocol_name() == "Renalta"
     assert vault.features == {ERC4626Feature.renalta_like}
 
-    # Fees are unknown due to unverified contract
+    # The adapter does not publish fee rates.
     assert vault.get_management_fee("latest") is None
     assert vault.get_performance_fee("latest") is None
 
-    # Risk level is dangerous due to unverified source code
+    # Preserve the adapter's existing technical risk rating.
     assert vault.get_risk() == VaultTechnicalRisk.dangerous
 
     # Check maxDeposit/maxRedeem with address(0)
@@ -67,3 +68,6 @@ def test_renalta(
 
     # Renalta doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(1) is None

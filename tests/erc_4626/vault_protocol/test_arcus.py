@@ -48,6 +48,7 @@ def test_arcus_hood_3x_long_vault(web3: Web3) -> None:
     vault = create_vault_instance_autodetect(web3, vault_address=ARCUS_HOOD_3X_LONG_VAULT)
 
     assert isinstance(vault, ArcusVault)
+    assert vault.fetch_minimum_deposit(ROBINHOOD_MIDNIGHT_BLOCK) is None
     assert ERC4626Feature.arcus_like in vault.features
     assert get_vault_protocol_name(vault.features) == "Arcus"
     assert vault.vault_contract.functions.name().call() == "HOOD (3x Long)"
@@ -82,6 +83,7 @@ def test_arcus_btc_3x_long_vault(web3: Web3) -> None:
     vault = create_vault_instance_autodetect(web3, vault_address=ARCUS_BTC_3X_LONG_VAULT)
 
     assert isinstance(vault, ArcusVault)
+    assert vault.fetch_minimum_deposit(ROBINHOOD_MIDNIGHT_BLOCK) is None
     assert vault.vault_contract.functions.name().call() == "BTC (3x Long)"
     assert vault.vault_contract.functions.symbol().call() == "pBTC3x"
     assert vault.vault_contract.functions.asset().call().lower() == "0x5fc5360d0400a0fd4f2af552add042d716f1d168"

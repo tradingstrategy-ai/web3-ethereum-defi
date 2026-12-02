@@ -38,6 +38,7 @@ def test_kiloex_hardcoded_vault_detection(chain_id: int, address: str, expected_
     )
     assert isinstance(vault, KiloExVault)
     assert vault.get_link() == expected_link
+    assert vault.fetch_minimum_deposit() is None
     assert vault.get_management_fee("latest") is None
     assert vault.get_performance_fee("latest") is None
     assert vault.get_estimated_lock_up() == datetime.timedelta(days=9)

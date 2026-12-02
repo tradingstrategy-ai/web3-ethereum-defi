@@ -51,13 +51,29 @@ UPSHIFT_BASIS_POINTS_DENOMINATOR = 10_000
 #: https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code
 UPSHIFT_PERFORMANCE_FEE_DENOMINATOR = 1_000_000
 
-#: Reviewed Ethereum TokenizedAccount implementations with a positive-share check.
-UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset(
-    {
-        "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
-        "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
-    }
-)
+#: Verified Upshift implementations whose standard ERC-4626 deposit rejects
+#: zero shares and whose ``previewMint`` is the upward-rounded inverse of the
+#: deposit conversion. The chain key is part of the identity because proxy
+#: implementation addresses are only meaningful within their chain.
+UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[int, frozenset[str]] = {
+    1: frozenset(
+        {
+            "0x0bf8399dc6967734c9e9bfec72cda07863b076d2",
+            "0x1175f223c088d3583ce76f6766778a848d1b8ae7",
+            "0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6",
+            "0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa",
+            "0x57243032c98d9f3e868509613dd796b5f28f6b94",
+            "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
+            "0x8e91d0c719d7d1c0e6cef764c2437744763f7283",
+            "0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13",
+            "0xc0026e559da7f2d4ee573616c09a8f721fa599bd",
+            "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
+        }
+    ),
+    56: frozenset({"0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2"}),
+    143: frozenset({"0xfd2f793c248dd673c830df610a95a045054de267"}),
+    43114: frozenset({"0x237f498c29bb8479a7b7252fcd7df2042f3beb4e"}),
+}
 
 
 class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
@@ -272,24 +288,53 @@ class UpshiftVault(ERC4626Vault):
         return data
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Read the one-share floor for the reviewed Upshift single-asset vaults.
+        """Read the rate-dependent one-share floor for reviewed Upshift routes.
 
-        `TokenizedAccount.deposit() <https://sourcify.dev/server/v2/contract/1/0x83AF2736AD2f59BA60F2da1493DE95730Bc0649d?fields=sources>`__
-        and the reviewed `custody variant <https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code>`__
-        reject positive asset amounts when the conversion yields zero shares.
-        ``previewMint(1)`` provides the upward-rounded conversion at the
-        same exchange rate. The multi-asset contracts can use external
-        conversion and receiver limit modules, which need their own review.
+        The verified ERC-4626 ``deposit(uint256,address)`` implementations
+        reject zero assets and revert when ``previewDeposit(assets)`` rounds
+        to zero shares. Their preview conversion rounds down, while
+        ``previewMint(1)`` rounds the inverse conversion up, so that ABI-backed
+        read gives the least raw denomination amount that mints at least one
+        share. This rule was verified for the listed TokenizedAccount
+        versions and the inherited LendingPoolv2/v3 ERC-4626 route.
+        The verified multi-asset
+        `TokenizedVault.deposit(address,uint256,address) <https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code>`__
+        checks sender and asset allow-lists and obtains shares through the
+        configured external asset converter. Its accepted ``assetIn`` can
+        differ from the payout denomination returned by ``asset()``, so that
+        route has no shared scalar denomination floor.
 
-        :param block_identifier: Block for the proxy and preview reads.
+        The verified Ethereum implementations are listed by address.
+
+        - `0x0bf8399d <https://sourcify.dev/server/v2/contract/1/0x0bf8399dc6967734c9e9bfec72cda07863b076d2?fields=sources>`__
+        - `0x1175f223 <https://sourcify.dev/server/v2/contract/1/0x1175f223c088d3583ce76f6766778a848d1b8ae7?fields=sources>`__
+        - `0x2b8f3005 <https://etherscan.io/address/0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6#code>`__
+        - `0x54d7e1f6 <https://etherscan.io/address/0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa#code>`__
+        - `0x57243032 <https://sourcify.dev/server/v2/contract/1/0x57243032c98d9f3e868509613dd796b5f28f6b94?fields=sources>`__
+        - `0x83af2736 <https://sourcify.dev/server/v2/contract/1/0x83af2736ad2f59ba60f2da1493de95730bc0649d?fields=sources>`__
+        - `0x8e91d0c7 <https://etherscan.io/address/0x8e91d0c719d7d1c0e6cef764c2437744763f7283#code>`__
+        - `0xa47e4dc2 <https://etherscan.io/address/0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13#code>`__
+        - `0xc0026e55 (LendingPoolv3) <https://sourcify.dev/server/v2/contract/1/0xc0026e559da7f2d4ee573616c09a8f721fa599bd?fields=sources>`__
+        - `0xf2cd14f0 <https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code>`__
+
+        Verified deployments also cover BNB Chain, Monad and Avalanche.
+
+        - `BNB 0xc689cc64 <https://sourcify.dev/server/v2/contract/56/0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2?fields=sources>`__
+        - `Monad 0xfd2f793c <https://monadscan.com/address/0xfd2f793c248dd673c830df610a95a045054de267#code>`__
+        - `Avalanche 0x237f498c (LendingPoolv2) <https://sourcify.dev/server/v2/contract/43114/0x237f498c29bb8479a7b7252fcd7df2042f3beb4e?fields=sources>`__
+
+        :param block_identifier: Block for the proxy implementation and
+            preview reads.
         :return: Decimal denomination-token amount, or ``None`` outside the
-            reviewed routes or when the rate yields no positive preview.
+            reviewed chain/implementation routes, for multi-asset vaults, or
+            when denomination metadata is unavailable.
         """
-        if self.chain_id != 1 or self.multi_asset_like:
+        reviewed = UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+        if reviewed is None or block_identifier == "earliest" or self.multi_asset_like:
             return None
         block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
         implementation = fetch_eip1967_implementation(self.web3, self.address, block)
-        if implementation not in UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS:
+        if implementation not in reviewed:
             return None
         raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
         token = self.denomination_token

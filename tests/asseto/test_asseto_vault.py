@@ -8,9 +8,11 @@ from collections.abc import Iterator
 from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from eth_typing import HexAddress
+from web3 import Web3
 
 from eth_defi.erc_4626 import discovery_base as discovery_base_module
 from eth_defi.erc_4626.classification import VaultFeatureProbe, create_vault_instance, identify_vault_features
@@ -149,6 +151,33 @@ def make_asseto_historical_reader(*, stateful: bool) -> tuple[AssetoVaultHistori
     state = DummyAssetoReaderState() if stateful else None
     reader.reader_state = state
     return reader, state
+
+
+def test_asseto_hashkey_minimum_uses_collateral_units(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Convert the AOABT manager's raw threshold at the requested block."""
+    product = ASSETO_AOABT_HASHKEY
+    block = 1_234_000
+    web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=HASHKEY_CHAIN_ID, get_code=Mock(return_value=b"\x01")))
+    vault = create_vault_instance(web3, product.token, features={ERC4626Feature.asseto_like})
+    assert isinstance(vault, AssetoVault)
+
+    collateral = Web3.to_checksum_address(product.collateral)
+    manager = Mock(address=Web3.to_checksum_address(product.manager))
+    manager.functions.collateral.return_value.call.return_value = collateral
+    manager.functions.rwa.return_value.call.return_value = vault.address
+    manager.functions.minimumDepositAmount.return_value.call.return_value = 12_340_000
+    monkeypatch.setattr(asseto_vault_module, "get_deployed_contract", Mock(return_value=manager))
+
+    token = DummyAssetoToken()
+    token.address = collateral
+    token.decimals = 6
+    token.contract = Mock()
+    token.contract.functions.decimals.return_value.call.return_value = 6
+    monkeypatch.setattr(vault, "fetch_denomination_token", Mock(return_value=token))
+
+    assert vault.fetch_minimum_deposit(block) == Decimal("12.34")
+    manager.functions.minimumDepositAmount.return_value.call.assert_called_once_with(block_identifier=block)
+    token.contract.functions.decimals.return_value.call.assert_called_once_with(block_identifier=block)
 
 
 def test_asseto_hardcoded_lead_is_added_to_discovery(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,6 +13,7 @@ https://etherscan.io/address/0x6ca8d390c37acc6883e96fa5283246fc39239741#code
 
 # ruff: noqa: ARG002, FBT001, FBT002, PLR0904, PLR0917, PLR6301
 
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_eip1967_implementation, get_abi_by_filename, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.rysk.historical import RyskPremiumHistoricalReader
 from eth_defi.erc_4626.vault_protocol.rysk.historical_context import get_rysk_historical_context_path
@@ -33,24 +35,88 @@ from eth_defi.vault.price_source import PriceSource
 
 RYSK_PREMIUM_BLOCKED_FLOW_REASON = "Rysk Premium subscriptions and redemptions settle asynchronously by epoch and are not supported by the generic vault transaction adapter"
 
-#: Minimal verified LiquidityPool interface used by the read-only adapter.
-#: Historical prices and discovery use event topics instead of this ABI.
-RYSK_POOL_ABI = [
-    {
-        "inputs": [],
-        "name": "collateralAsset",
-        "outputs": [{"internalType": "address", "name": "", "type": "address"}],
-        "stateMutability": "view",
-        "type": "function",
-    },
-    {
-        "inputs": [],
-        "name": "getTVL",
-        "outputs": [{"internalType": "uint256", "name": "", "type": "uint256"}],
-        "stateMutability": "view",
-        "type": "function",
-    },
-]
+#: Complete verified interface used by the Rysk read-only adapter.
+RYSK_POOL_ABI = get_abi_by_filename("rysk/LiquidityPool.json")
+
+
+@dataclass(slots=True, frozen=True)
+class RyskVerifiedMinimumDepositRoute:
+    """Record one deployed pool's verified delegate route."""
+
+    #: Expected LiquidityPool implementation in the pool's ERC-1967 slot.
+    pool_implementation: HexAddress
+    #: Protocol proxy selected by the pool implementation's ``protocol()`` getter.
+    protocol: HexAddress
+    #: Expected Protocol implementation in the Protocol proxy's ERC-1967 slot.
+    protocol_implementation: HexAddress
+    #: Accounting proxy selected by the Protocol proxy's ``accounting()`` getter.
+    accounting: HexAddress
+    #: Expected Accounting implementation in the Accounting proxy's ERC-1967 slot.
+    accounting_implementation: HexAddress
+
+
+#: Eight reviewed Rysk Premium deployments and their same-block proxy routes.
+#: Route observations were resolved at Ethereum block 26,540,675 and HyperEVM
+#: block 52,801,901. The two tested pool routes also match their pinned records.
+#: Unknown pools and changed module routes remain unreported until verified.
+RYSK_VERIFIED_MINIMUM_DEPOSIT_ROUTES: dict[tuple[int, str], RyskVerifiedMinimumDepositRoute] = {
+    (1, "0x7b258f15a5b981f97eca4794bdeedd3aa24ea423"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x01b47f96296996248f3cddffdf306faa485ce941"),
+        HexAddress("0x4e4129F49478Ebc07dd8565C2CEAB2555DFb278C"),
+        HexAddress("0x8b24363c40661f11eb9a3c6e9962e4fef87eac43"),
+        HexAddress("0x15A26909127b2708A82b91760F1d95b425111Fc2"),
+        HexAddress("0x694ecaa73e9333630ad04eac03931e96ad636be6"),
+    ),
+    (1, "0x06e6bc81c15a5d73fc35b79ff67ff57d258d77c8"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x65f923c857822964047914886326dea2af386569"),
+        HexAddress("0x467F7BaFEBF84bf4FC43A0E0191662e473499DBB"),
+        HexAddress("0xe9b66fad8b75a40b8f3cb2aaabb00cec742c02fb"),
+        HexAddress("0x6E1Fc76b448306039773708bc06d07eF7b051017"),
+        HexAddress("0x5b9989cb0e9e5ca79398b135c8b544add9192bd0"),
+    ),
+    (1, "0x1195826418541cb3e80a22ef5736a6794393c91a"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x6ca8d390c37acc6883e96fa5283246fc39239741"),
+        HexAddress("0x26d7f190f43983c7387acdA9c01842DC654d2D02"),
+        HexAddress("0x953fed60ecb9af43163f53877ab653253ee7c57d"),
+        HexAddress("0x1b400F5a4771e046a1310e5C521D2c3C60d3579b"),
+        HexAddress("0x81c54447018b12993460bc603d19087f49d5e27c"),
+    ),
+    (1, "0xce930ac025cc5675ec49cba71cc5ed0c7518c19a"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x874252df84a31f76d5840fda772b0c1ba56a1e3d"),
+        HexAddress("0x7f8D5B9fb6671D07Bea5B76e3CC5Be16bDD37925"),
+        HexAddress("0xd1ee594e67ef8e09903961d735ab7ad3009522f9"),
+        HexAddress("0x44C67882553532B20DF9A6A77507586dc073dA39"),
+        HexAddress("0x284ed022dfdf0eea23be02de9b163e8ba5ecf4d1"),
+    ),
+    (999, "0x0fe45639d2d4f8c3c999946a44c287fcff5fa541"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0xe5c6fbfe8c97c115e1863ce11ebede827cdb9955"),
+        HexAddress("0x529b3611f113b3F36907E007fb4b4a07d1ad5abf"),
+        HexAddress("0x2702a4b84e7c52301e4690c50f0113a989e90cd8"),
+        HexAddress("0x480a40995D17e89f5a49d81bE7c833B7F8714548"),
+        HexAddress("0x2743b5935fe26b7709e75789ab5000cc9842e5ca"),
+    ),
+    (999, "0xd1ee594e67ef8e09903961d735ab7ad3009522f9"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0xd94cac1d3320cfdc0e63987aa87678444200ac08"),
+        HexAddress("0x25bb8a5a39Be139ECb7e05F4116F36b89Dd2BC80"),
+        HexAddress("0xcdcccbc02fbfa2fa2062881136e3aa4e625d9d8c"),
+        HexAddress("0x874252DF84a31F76D5840fda772b0C1ba56a1E3d"),
+        HexAddress("0x7f8d5b9fb6671d07bea5b76e3cc5be16bdd37925"),
+    ),
+    (999, "0xa26801f689fbdf0ff96eff52077b958d1062ba85"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x7de4a33fc267bac823ac1b47b39d37f423d7850e"),
+        HexAddress("0x70BDd67b038024cC76c3849120cB641880A7ee8f"),
+        HexAddress("0x38afa293acd99b502bdcaed76c4f22656d8f22ae"),
+        HexAddress("0xFFd187aC0A5B8DDe67Ac19D0cA976C9F41277672"),
+        HexAddress("0xf968e2dd9b830afdda981762a4a2ac37ae94988e"),
+    ),
+    (999, "0xca5b1d5d204c6a69f91d643332f4d3a0cfb2bc50"): RyskVerifiedMinimumDepositRoute(
+        HexAddress("0x3326805ac261c693ab541aa022d7592d52b3caf4"),
+        HexAddress("0x3F241131445c829e5eF0527AD30a6480581e5617"),
+        HexAddress("0xf953ea2ab010cd27aee0dc2a4c24d3c759195f45"),
+        HexAddress("0xaFd4e57A8A0Cc1f9BFE1b1EE3D23A58fB563429C"),
+        HexAddress("0x271e8ba67fc4b4b1ab75e0054ea707da0f5b8034"),
+    ),
+}
 
 
 class RyskVault(VaultBase):
@@ -248,6 +314,50 @@ class RyskVault(VaultBase):
 
         message = "Rysk Premium getTVL() is collateral-only and is not full marked option-book NAV"
         raise NotImplementedError(message)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero for the reviewed Rysk Premium deposit routes.
+
+        The verified pool implementations for `Ethereum
+        <https://etherscan.io/address/0x6ca8d390c37acc6883e96fa5283246fc39239741#code>`__
+        and `HyperEVM
+        <https://hyperevmscan.io/address/0xe5c6fbfe8c97c115e1863ce11ebede827cdb9955#code>`__
+        reject zero amounts and record positive collateral amounts for later
+        epoch settlement. Their `Protocol
+        <https://etherscan.io/address/0x953fed60ecb9af43163f53877ab653253ee7c57d#code>`__
+        can change the active `Accounting module
+        <https://etherscan.io/address/0x81c54447018b12993460bc603d19087f49d5e27c#code>`__,
+        whose reviewed deposit code checks the upper collateral cap. Small
+        receipts can round to zero shares at settlement. Caller admission is
+        checked separately by the pool.
+
+        :param block_identifier: Block for checking the three deployed implementations and their route.
+        :return: Zero for a reviewed pool route, or ``None`` for an unresolved route.
+        """
+        route = RYSK_VERIFIED_MINIMUM_DEPOSIT_ROUTES.get((self.chain_id, self.address.lower()))
+        if route is None or block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        if fetch_eip1967_implementation(self.web3, self.address, block) != route.pool_implementation:
+            return None
+
+        protocol_address = self.pool_contract.functions.protocol().call(block_identifier=block)
+        if protocol_address.lower() != route.protocol.lower():
+            return None
+        if fetch_eip1967_implementation(self.web3, protocol_address, block) != route.protocol_implementation:
+            return None
+
+        protocol = get_deployed_contract(self.web3, "rysk/Protocol.json", protocol_address)
+        accounting_address = protocol.functions.accounting().call(block_identifier=block)
+        if accounting_address.lower() != route.accounting.lower():
+            return None
+        implementation = fetch_eip1967_implementation(self.web3, accounting_address, block)
+        return Decimal(0) if implementation == route.accounting_implementation else None
 
     def fetch_nav(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Reject an isolated NAV read outside final epoch accounting.

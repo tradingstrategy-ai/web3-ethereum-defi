@@ -12,6 +12,12 @@ from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 RETURN_FINANCE_USDC_VAULT = "0x8718266f35d05a36b9da0a80fde6c7f15e0a241d"
 RETURN_FINANCE_USDC_DEPLOYMENT_BLOCK = 97_992_174
 
+#: Reviewed Panoptic POPT-V1.1 USDC vault on Base.
+PANOPTIC_BASE_USDC_VAULT = "0xabbad7a755bdf9bbec357e2bdf4c02934a8d7a71"
+
+#: First Base block with the reviewed POPT-V1.1 clone's runtime code.
+PANOPTIC_BASE_USDC_DEPLOYMENT_BLOCK = 29_548_373
+
 
 class PanopticVault(ERC4626Vault):
     """Panoptic-compatible perpetual-option and Uniswap LP vault.
@@ -21,19 +27,39 @@ class PanopticVault(ERC4626Vault):
     """
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Report the absence of an amount floor for the reviewed Return Finance vault.
+        """Report no amount floor for the reviewed Panoptic and Return Finance vaults.
+
+        The `Base POPT-V1.1 vault <https://basescan.org/address/0xabbad7a755bdf9bbec357e2bdf4c02934a8d7a71#code>`__
+        is a minimal proxy to the exact-match verified
+        `CollateralTracker implementation <https://sourcify.dev/server/v2/contract/8453/0x00000000000308ea65edd5142b8189a17d2decfa?fields=sources,compilation,proxyResolution>`__.
+        Its ``deposit()`` caps assets at ``type(uint104).max`` and rounds the
+        share quote down. ``_mint()`` accepts zero shares, initialization
+        seeds virtual assets and shares, and the PoolManager callback makes
+        no transfer for a zero asset delta.
 
         `ReturnFinanceUSDCVault.deposit() <https://sourcify.dev/server/v2/contract/10/0x8718266f35d05a36b9da0a80fde6c7f15e0a241d?fields=sources>`__
         checks account admission and pause state before calling the inherited
         OpenZeppelin deposit. That path checks the upper deposit limit and
         creates shares without a lower amount check.
 
+        The `Return Finance Spark USDC implementation on Ethereum
+        <https://sourcify.dev/server/v2/contract/1/0x7c8b58478e993aa04354fc8634c0192afb487425?fields=sources>`__
+        swaps USDC for DAI through Uniswap V3 after deposit, then deposits
+        the result into sDAI. The pool state and configured slippage affect
+        deposit acceptance, leaving the amount floor unknown for this route.
+
         :param block_identifier: State block for the reviewed deployment.
-        :return: Zero for this Optimism vault after deployment, otherwise ``None``.
+        :return: Zero for the reviewed Base and Optimism vaults, otherwise
+            ``None``.
         """
-        if self.chain_id != 10 or self.vault_address.lower() != RETURN_FINANCE_USDC_VAULT:
+        address = self.vault_address.lower()
+        if self.chain_id == 8453 and address == PANOPTIC_BASE_USDC_VAULT:
+            deployment_block = PANOPTIC_BASE_USDC_DEPLOYMENT_BLOCK
+        elif self.chain_id == 10 and address == RETURN_FINANCE_USDC_VAULT:
+            deployment_block = RETURN_FINANCE_USDC_DEPLOYMENT_BLOCK
+        else:
             return None
-        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < RETURN_FINANCE_USDC_DEPLOYMENT_BLOCK):
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < deployment_block):
             return None
         return Decimal(0)
 

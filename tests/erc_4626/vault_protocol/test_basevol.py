@@ -1,19 +1,18 @@
 """Test BaseVol vault metadata."""
 
 import os
-from pathlib import Path
+from decimal import Decimal
 
+import flaky
 import pytest
 from web3 import Web3
-import flaky
 
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.basevol.vault import BaseVolVault
-from eth_defi.vault.base import VaultTechnicalRisk
-
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
+from eth_defi.vault.base import VaultTechnicalRisk
 
 JSON_RPC_BASE = os.environ.get("JSON_RPC_BASE")
 
@@ -36,10 +35,7 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 
 
 @flaky.flaky
-def test_basevol(
-    web3: Web3,
-    tmp_path: Path,
-):
+def test_basevol(web3: Web3) -> None:
     """Read BaseVol Genesis Vault metadata."""
 
     vault = create_vault_instance_autodetect(
@@ -56,3 +52,20 @@ def test_basevol(
     assert vault.get_link() == "https://basevol.com/"
     assert vault.name == "Genesis Vault"
     assert vault.denomination_token.symbol == "USDC"
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(1) is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "0x052E7d7FBb4Cf3BE81a4fFC182BcC0FD802417Ae",  # High Vol
+        "0xe34E510B1ef2e97911a646F120bD0dA2CA4ac0ff",  # 99 Over
+        "0x82b394c5d4eaC1b9755Eb33bF70AD6D08B2d59f4",  # 101 Under
+    ],
+)
+def test_basevol_request_floor(web3: Web3, address: str) -> None:
+    """Recognise each verified Diamond route at the canonical Base block."""
+    vault = create_vault_instance_autodetect(web3, vault_address=address)
+    assert isinstance(vault, BaseVolVault)
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(0)

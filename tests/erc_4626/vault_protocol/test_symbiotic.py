@@ -69,6 +69,8 @@ def test_symbiotic_vault_classification(web3: Web3) -> None:
     assert vault.features == {ERC4626Feature.symbiotic_like}
     assert vault.get_protocol_name() == "Symbiotic"
     assert vault.name == "Keyrock Flagship USDC"
+    minimum = vault.fetch_minimum_deposit(SYMBIOTIC_FORK_BLOCK)
+    assert minimum == 0
     assert vault.get_management_fee(SYMBIOTIC_FORK_BLOCK) == pytest.approx(0.01)
     assert vault.get_performance_fee(SYMBIOTIC_FORK_BLOCK) == pytest.approx(0.10)
     assert vault.get_estimated_lock_up() is None

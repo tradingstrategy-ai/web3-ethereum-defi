@@ -48,6 +48,7 @@ def test_llama_lend(
     assert isinstance(vault, LlamaLendVault)
     assert vault.name == "Llama Lend IBTC / crvUSD"
     assert vault.get_protocol_name() == "Llama Lend"
+    assert vault.deposit_manager.get_min_deposit() == Decimal(0)
     assert vault.get_management_fee("latest") == 0.00
     assert vault.get_performance_fee("latest") == 0.00
     assert vault.get_fee_mode() == VaultFeeMode.internalised_skimming

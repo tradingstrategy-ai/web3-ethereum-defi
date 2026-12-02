@@ -23,6 +23,7 @@ SUSDAI_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset(
     {
         "0xc0540184de0e42eab2b0a4fc35f4817041001e85",
         "0x23783ee86db1a05dfc6dc2f042606a92c97a374c",
+        "0xb4ff6d3a720b09c8529cb9bb3cf67e7bbc98d055",
     }
 )
 
@@ -64,11 +65,14 @@ class StakedUSDaiVault(ERC7540Vault):
         """Read the USDai amount that yields the first usable staking share.
 
         ``StakedUSDai._deposit()`` from the verified
-        `older implementation <https://sourcify.dev/server/v2/contract/42161/0xc0540184de0e42eab2b0a4fc35f4817041001e85?fields=sources>`__
-        and `redemption-window implementation <https://sourcify.dev/server/v2/contract/42161/0x23783ee86db1a05dfc6dc2f042606a92c97a374c?fields=sources>`__
-        rejects deposits that would mint zero shares. ``previewMint(1)``
-        rounds up at the deposit price and includes the initial locked
-        share allocation when it applies.
+        `older implementation <https://sourcify.dev/server/v2/contract/42161/0xc0540184de0e42eab2b0a4fc35f4817041001e85?fields=sources>`__,
+        `redemption-window implementation <https://sourcify.dev/server/v2/contract/42161/0x23783ee86db1a05dfc6dc2f042606a92c97a374c?fields=sources>`__
+        and `later implementation <https://sourcify.dev/server/v2/contract/42161/0xb4ff6d3a720b09c8529cb9bb3cf67e7bbc98d055?fields=sources>`__
+        requires positive shares. The protocol's
+        `Arbitrum deployment record <https://github.com/usdai-foundation/usdai-contracts/blob/2779b0c29350de09e46f25f3799f6bc4f14a6058/deployments/arbitrum.json>`__
+        identifies the proxy. The reader checks the active implementation at
+        the observation block. ``previewMint(1)`` rounds up at the deposit
+        price and includes any initial locked share allocation.
 
         :param block_identifier: Block for the proxy and preview reads.
         :return: Decimal USDai amount, or ``None`` outside the reviewed scope.

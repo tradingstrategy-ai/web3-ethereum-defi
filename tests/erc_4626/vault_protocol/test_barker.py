@@ -57,6 +57,7 @@ def test_barker_h1_vault_metadata(web3: Web3) -> None:
     vault = create_vault_instance_autodetect(web3, BARKER_H1_VAULT_ADDRESS)
 
     assert isinstance(vault, BarkerVault)
+    assert vault.fetch_minimum_deposit(BARKER_H1_FORK_BLOCK) is None
     assert vault.features == {ERC4626Feature.barker_like}
     assert vault.get_protocol_name() == "Barker"
     assert vault.name == "Barker H1 Vault"

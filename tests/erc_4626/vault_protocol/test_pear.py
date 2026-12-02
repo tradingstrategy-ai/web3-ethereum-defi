@@ -79,6 +79,7 @@ def test_pear_fee_scale_and_admission(anvil_fork_pool: AnvilForkPool) -> None:
     agent = create_vault_instance(web3, AGENT_PEAR, features=PEAR_FEATURES, default_block_identifier=PEAR_FORK_BLOCK)
     longevity = create_vault_instance(web3, LONGEVITY, features=PEAR_FEATURES)
     assert agent.get_protocol_name() == "Pear"
+    assert agent.fetch_minimum_deposit(PEAR_FORK_BLOCK) is None
     fees = agent.get_fee_data(PEAR_FORK_BLOCK)
     assert fees.fee_mode is VaultFeeMode.externalised
     assert agent.get_high_water_mark() is HighWaterMark.investor_level

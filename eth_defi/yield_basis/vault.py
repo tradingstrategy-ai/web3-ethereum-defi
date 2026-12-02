@@ -297,6 +297,25 @@ class YieldBasisVault(VaultBase):
 
         return fetch_erc20_details(self.web3, self.fetch_underlying_token_address(block_identifier), chain_id=self.chain_id, cache=self.token_cache, cause_diagnostics_message=f"YieldBasis underlying asset for {self.address}")
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no scalar minimum for the reviewed YieldBasis Earn markets.
+
+        ``LT.deposit()`` on the `reviewed Ethereum markets
+        <https://github.com/yield-basis/yb-core/blob/5082fa6c31c1ec3168a9d56f04131bf1716bd6a4/contracts/LT.vy>`__
+        accepts collateral alongside caller-selected crvUSD debt and a
+        minimum-share slippage limit. It requires the post-deposit supply
+        to reach ``MIN_SHARE_REMAINDER`` after liquidity and oracle updates.
+        ``preview_deposit()`` uses the existing Curve pool state and omits
+        the supply check. The adapter reports a synthetic USD denomination.
+        The deposit inputs and constraints do not define a floor in USD.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the route does not define a denomination-token amount.
+        """
+
+        del block_identifier
+        return None
+
     def fetch_denomination_token_address(self, block_identifier: BlockIdentifier = "latest") -> HexAddress | None:
         """Return no single ERC-20 for the generic USD denomination.
 

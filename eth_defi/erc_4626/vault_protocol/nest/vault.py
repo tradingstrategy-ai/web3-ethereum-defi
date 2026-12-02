@@ -15,12 +15,13 @@ ERC-7575 separate share-token support.
 # ruff: noqa: ARG002, PLR6301
 
 import datetime
+from decimal import Decimal
 from functools import cached_property
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.nest.offchain_metadata import NEST_ARC_CHAIN_ID, NEST_CURATOR_SLUG, NestVaultMetadata, fetch_nest_vault_metadata, select_nest_manager_name
 from eth_defi.erc_4626.vault_protocol.nest.tags import STRATEGY_TAGS
@@ -28,6 +29,15 @@ from eth_defi.types import Percent
 from eth_defi.vault.base import VaultHistoricalReader, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+
+#: Verified Nest entrypoints and the implementation active at the reviewed source block.
+NEST_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[tuple[int, HexAddress], HexAddress] = {
+    (43114, HexAddress("0xd258029cf5a177e3306e09fbea63424543a505c0")): HexAddress("0xe8f6261526a3c11d541b400bcb9e7cd4fa2aa03b"),
+    (8453, HexAddress("0x0342ee795e7864319fb8d48651b47febf1163c34")): HexAddress("0xe9aaf456e7ac44bda5a01285cd7ba8101fb998a2"),
+    (143, HexAddress("0xd258029cf5a177e3306e09fbea63424543a505c0")): HexAddress("0xfd4e0dd10cf92240c52493bda9578ec89021fa21"),
+    (4663, HexAddress("0x437157515e274e8b150a52d9d1fabcf701529b8f")): HexAddress("0x58846f4fefe8fbb36b41ce2733751f483846c860"),
+    (98866, HexAddress("0x0342ee795e7864319fb8d48651b47febf1163c34")): HexAddress("0xc10b1c9538a6b9ad8168ac36d22256ef59985acc"),
+}
 
 
 class NestVault(ERC4626Vault):
@@ -161,6 +171,47 @@ class NestVault(ERC4626Vault):
             Number of raw share units pending redemption.
         """
         return self.nest_vault_contract.functions.totalPendingShares().call(block_identifier=block_identifier)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the smallest positive denomination amount that mints a share.
+
+        ``NestVaultDepositLogic.executeDeposit()`` rejects positive amounts
+        that yield zero shares. ``previewMint(1)`` uses ceiling rounding in the
+        accountant-rate conversion and exactly inverts the floor-rounded
+        deposit fees through ``calculatePreFeeAmount()``. This gives the first
+        raw amount that passes the share check. Caller authorisation applies
+        separately.
+
+        The reader covers exact implementations with available source on
+        `Avalanche <https://snowtrace.io/address/0xe8f6261526a3c11d541b400bcb9e7cd4fa2aa03b#code>`__,
+        `Base <https://basescan.org/address/0xe9aaf456e7ac44bda5a01285cd7ba8101fb998a2#code>`__,
+        `Monad <https://monadscan.com/address/0xfd4e0dd10cf92240c52493bda9578ec89021fa21#code>`__,
+        `Robinhood <https://sourcify.dev/server/v2/contract/4663/0x58846f4fefe8fbb36b41ce2733751f483846c860?fields=compilation,sources>`__
+        and `Plume <https://explorer.plume.org/api/v2/smart-contracts/0xc10b1c9538a6b9ad8168ac36d22256ef59985acc>`__.
+        Both amount previews reverted with ``Paused()`` for the reviewed `World Chain route
+        <https://worldscan.org/address/0x77368a296a10bf91756ddb3e3a150a0880d30f9d#code>`__.
+
+        :param block_identifier: Block for the proxy and amount reads.
+        :return: Positive minimum in denomination-token units, or ``None`` for an unreviewed route or unavailable denomination.
+        """
+        expected_implementation = NEST_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get((self.chain_id, HexAddress(self.vault_address.lower())))
+        if expected_implementation is None or block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        if fetch_eip1967_implementation(self.web3, self.vault_address, block) != expected_implementation:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum > 0 else None
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent | None:
         """Report an unavailable management fee.

@@ -48,11 +48,47 @@ EULER_OP_MINT = 1 << 1
 EVK_MINIMUM_DEPOSIT_DEPLOYMENTS = {
     1: (
         "0x29A56a1b8214D9cF7c5561811750D5cBDb45CC8e",
-        "0x8ff1c814719096b61abf00bb46ead0c9a529dd7d",
+        "0x8Ff1C814719096b61aBf00Bb46EAd0c9A529Dd7D",
+    ),
+    56: (
+        "0x7F53E2755eB3c43824E162F7F6F087832B9C9Df6",
+        "0xB236413f1A8Fd4C5D5545ecAaC5e64fF686afe4e",
+    ),
+    143: (
+        "0xba4Dd672062dE8FeeDb665DD4410658864483f1E",
+        "0xef17750D3a162E28a302E266c474ff8989d60ECD",
+    ),
+    146: (
+        "0xF075cC8660B51D0b8a4474e3f47eDAC5fA034cFB",
+        "0x11f95aaa59F1AD89576c61E3C9Cd24DF1FdCF46f",
+    ),
+    999: (
+        "0xcF5552580fD364cdBBFcB5Ae345f75674c59273A",
+        "0x05de079A28386135E048369cdf0Bc4D326d5EBDF",
     ),
     8453: (
         "0x7f321498A801A191a93C840750ed637149dDf8D0",
-        "0x30a9a9654804f1e5b3291a86e83eded7cf281618",
+        "0x30a9A9654804F1e5b3291a86E83EdeD7cF281618",
+    ),
+    9745: (
+        "0x42388213C6F56D7E1477632b58Ae6Bba9adeEeA3",
+        "0x8346BeBaA0789Eb92CFfCC07033b8bF9f3eFdcAB",
+    ),
+    42161: (
+        "0x78Df1CF5bf06a7f27f2ACc580B934238C1b80D50",
+        "0x832fF4011A3164ea76ceA06A313EE0B6CD72ba96",
+    ),
+    43114: (
+        "0xaf4B4c18B17F6a2B32F6c398a3910bdCD7f26181",
+        "0x29E9b639e165d919FEcf02521F8A9dA0492D4f21",
+    ),
+    59144: (
+        "0x84711986Fd3BF0bFe4a8e6d7f4E22E67f7f27F04",
+        "0x58270C41552Bb2bef3Dc4e103b6f0c226032f007",
+    ),
+    80094: (
+        "0x5C13fb43ae9BAe8470f646ea647784534E9543AF",
+        "0x402598Ac4034D24f2cB37BDb0721A67365aD19BD",
     ),
 }
 
@@ -301,20 +337,35 @@ class EulerVault(ERC4626Vault):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read the amount that first yields a positive EVK share balance.
 
-        The verified `Ethereum Vault module <https://sourcify.dev/server/v2/contract/1/0xB4Ad4D9C02c01b01Cf586C16f01C58c73c7f0188?fields=sources>`__
-        and `Base Vault module <https://sourcify.dev/server/v2/contract/8453/0x1C376866039Aad238B3Ae977d28C02531B911f8A?fields=sources>`__
-        revert on a positive deposit that rounds down to zero shares.
-        Their ``previewMint(1)`` converts one raw share to assets and rounds
-        up using the same conversion as deposits.
+        The Euler-maintained `EVault deposit module at the Ethereum/Base source commit <https://github.com/euler-xyz/euler-vault-kit/blob/9e3c760e051f5d769f7c6edb9be30198a55117d4/src/EVault/modules/Vault.sol>`__
+        and `deposit module for the other reviewed chains <https://github.com/euler-xyz/euler-vault-kit/blob/422bf2447047d32aa9f4e5bab4be16ab3ea67ec2/src/EVault/modules/Vault.sol>`__
+        round shares down and revert with ``E_ZeroShares`` when a positive
+        deposit mints no shares. Their ``previewMint(1)`` path rounds the
+        inverse amount up, yielding the amount needed for one raw share in the
+        vault's denomination token.
 
-        `GenericFactory.getProxyConfig() <https://sourcify.dev/server/v2/contract/1/0x29a56a1b8214d9cf7c5561811750d5cbdb45cc8e?fields=sources>`__
-        identifies the effective dispatcher at the requested block, including
-        upgrades. An enabled custom deposit hook can add its own rules, so
-        its floor is unresolved.
+        Euler's `per-chain verification reports
+        <https://github.com/euler-xyz/euler-interfaces/tree/3ab308dda14dd57ccc340bcf55840f2c70760cfb/verify>`__
+        tie the reviewed factories, dispatchers and Vault modules to their
+        deployed bytecode. The factory's
+        ``getProxyConfig()`` returns the effective implementation for an
+        upgradeable proxy and the stored implementation for an immutable
+        proxy. The reviewed `Ethereum factory source <https://sourcify.dev/server/v2/contract/1/0x29a56a1b8214d9cf7c5561811750d5cbdb45cc8e?fields=sources>`__
+        and `Base factory source <https://sourcify.dev/server/v2/contract/8453/0x7f321498a801a191a93c840750ed637149ddf8d0?fields=sources>`__
+        confirm this lookup.
+
+        The `shared EVault hook path <https://github.com/euler-xyz/euler-vault-kit/blob/422bf2447047d32aa9f4e5bab4be16ab3ea67ec2/src/EVault/shared/Base.sol>`__
+        is called by ``deposit()`` through ``initOperation(OP_DEPOSIT, ...)``
+        before share conversion. With the deposit-hook bit set, a zero target
+        reverts with ``E_OperationDisabled``. A non-zero custom target receives
+        the deposit call and caller and can impose additional rules. An
+        enabled deposit hook therefore returns ``None``. Official factory
+        coverage is limited to the deployment table above.
 
         :param block_identifier: Block shared by the factory, hook and preview reads.
-        :return: Minimum in denomination tokens for the reviewed deposit route,
-            or ``None`` when its amount rule is unresolved.
+        :return: Dynamic floor in denomination-token units, or ``None`` for an
+            unreviewed route, active deposit hook, or unavailable denomination
+            metadata. Other RPC failures may propagate.
         """
         deployment = EVK_MINIMUM_DEPOSIT_DEPLOYMENTS.get(self.chain_id)
         if deployment is None:
@@ -327,12 +378,12 @@ class EulerVault(ERC4626Vault):
             _, implementation, _ = factory.functions.getProxyConfig(self.address).call(block_identifier=block)
         except BadFunctionCallOutput:
             return None
-        if implementation.lower() != reviewed_implementation:
+        if implementation.lower() != reviewed_implementation.lower():
             return None
 
         functions = get_deployed_contract(self.web3, "euler/EVault.json", self.address).functions
-        hook_target, hooked_ops = functions.hookConfig().call(block_identifier=block)
-        if hook_target.lower() != ZERO_ADDRESS_STR and hooked_ops & EULER_OP_DEPOSIT:
+        _, hooked_ops = functions.hookConfig().call(block_identifier=block)
+        if hooked_ops & EULER_OP_DEPOSIT:
             return None
 
         token = self.denomination_token
@@ -608,6 +659,24 @@ class EulerEarnVault(ERC4626Vault):
     - Integrator guide: https://docs.euler.finance/developers/euler-earn/integrator-guide/
     - Example vault: https://snowtrace.io/address/0xE1A62FDcC6666847d5EA752634E45e134B2F824B
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Leave EulerEarn's routed deposit floor unknown.
+
+        The `verified Avalanche EulerEarn deployment source <https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0xE1A62FDcC6666847d5EA752634E45e134B2F824B>`__
+        calculates and checks the shares minted by the metavault, then routes
+        assets through its configurable ``supplyQueue``. Each strategy is an
+        ERC-4626 deposit call. Failures are skipped and the transaction reverts
+        if the queue cannot place all remaining assets. Strategy-specific
+        rules therefore make the full accepted-amount boundary depend on the
+        configured queue and current strategy state, which the metavault's
+        share preview alone cannot reproduce.
+
+        :param block_identifier: Requested observation block.
+        :return: ``None`` because routed strategy acceptance is unresolved.
+        """
+        del block_identifier
+        return None
 
     def get_deposit_manager(self) -> EulerEarnDepositManager:
         """Use EulerEarn's bounded redemption rounding preflight."""

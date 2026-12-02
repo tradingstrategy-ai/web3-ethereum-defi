@@ -2,9 +2,10 @@
 
 # ruff: noqa: ARG002, PLR6301
 
+from decimal import Decimal
 from functools import cached_property
 
-from eth_typing import HexAddress
+from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.contract import Contract
 
@@ -21,13 +22,8 @@ from eth_defi.vault.fee import BROKEN_FEE_DATA, FeeData
 class OpenEdenVault(USYCVault):
     """Read TBILL supply and NAV from OpenEden's published price oracle.
 
-    The
-    `verified Ethereum TBILL vault implementation <https://sourcify.dev/server/v2/contract/1/0xc4545Bf80f935894CbE138D86b506923Dab7c048?fields=sources>`__
-    reads the current subscription thresholds from its fee manager. The
-    deposit path applies a separate floor to senders making their first
-    deposit, as described in the
-    `OpenEden subscription rules <https://docs.openeden.com/tbill/subscriptions>`__.
-    The vault-wide minimum therefore remains unknown.
+    :meth:`fetch_minimum_deposit` describes the account-specific
+    subscription checks.
     """
 
     def __init__(self, web3: Web3, spec: VaultSpec, **kwargs) -> None:
@@ -62,6 +58,26 @@ class OpenEdenVault(USYCVault):
         """
 
         return HexAddress(Web3.to_checksum_address(OPENEDEN_TBILL_DENOMINATION_TOKEN_ADDRESS))
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown vault-wide minimum for TBILL subscriptions.
+
+        The verified
+        `OpenEdenVaultV5 source <https://sourcify.dev/server/v2/contract/1/0xc4545Bf80f935894CbE138D86b506923Dab7c048?fields=sources>`__
+        reads ``getMinMaxDeposit()`` for each deposit and checks
+        ``getFirstDeposit()`` when the caller has never deposited. At
+        Ethereum block 26,540,458 the verified
+        `fee manager <https://etherscan.io/address/0x99c913b3cbddcfc7ed49ff19b00704286a4b3b6b#code>`__
+        required 100,000 USDC for first deposits and 1 USDC thereafter.
+        The vault checks these mutable amounts before fees and share
+        conversion. See the issuer's
+        `TBILL subscription rules <https://docs.openeden.com/tbill/subscriptions>`__.
+
+        :param block_identifier: Unused because the floor depends on the sender.
+        :return: ``None`` because first and later deposits have different floors.
+        """
+        del block_identifier
+        return None
 
     def fetch_denomination_token(self) -> TokenDetails:
         """Fetch OpenEden TBILL's USDC denomination metadata.

@@ -12,7 +12,7 @@ from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract, get_function_selector
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_erc1167_implementation, get_deployed_contract, get_function_selector
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -53,6 +53,16 @@ FEE_MANAGER_CALL_SIGNATURE = Web3.keccak(text="FEE_MANAGER()")[0:4]
 #: function getDepositFee() external view returns (uint256);
 #: FeeManager.sol
 DEPOSIT_FEE_CALL_SIGNATURE = Web3.keccak(text="getDepositFee()")[0:4]
+
+#: Ethereum restricted USDC clone and verified deposit route contracts.
+IPOR_RESTRICTED_USDC_VAULT: HexAddress = HexAddress("0x95b2ed8f821570f85fd0e3e6e7088c6296587088")
+IPOR_RESTRICTED_USDC_IMPLEMENTATION: HexAddress = HexAddress("0x967fe60231ea5133f2c6516a3a14ae341c115286")
+IPOR_RESTRICTED_USDC_BASE: HexAddress = HexAddress("0xc25bdd9099eb0dcd9ac1e7a566f4dfc0260043e7")
+IPOR_RESTRICTED_USDC_ASSET: HexAddress = HexAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+IPOR_RESTRICTED_USDC_FEE_ACCOUNT: HexAddress = HexAddress("0x833643119a4c1daaafa425cf861c8aeb3265f836")
+IPOR_RESTRICTED_USDC_FEE_MANAGER: HexAddress = HexAddress("0x12edd8d02d973769393c2e5e4e24f0d4513aabe1")
+#: Fixed-point denominator for a raw deposit fee rate.
+IPOR_DEPOSIT_FEE_SCALE = 10**18
 
 ABI_WORD_BYTES = 32
 ABI_ADDRESS_OFFSET_BYTES = 12
@@ -770,6 +780,68 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
 
         deposit_fee = int.from_bytes(data[:32], byteorder="big") / 10**18
         return deposit_fee
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Ethereum USDC vault.
+
+        The `restricted USDC clone <https://etherscan.io/address/0x95b2ed8f821570f85fd0e3e6e7088c6296587088#code>`__
+        uses verified `PlasmaVault <https://etherscan.io/address/0x967fe60231ea5133f2c6516a3a14ae341c115286#code>`__
+        and `PlasmaVaultBase <https://etherscan.io/address/0xc25bdd9099eb0dcd9ac1e7a566f4dfc0260043e7#code>`__.
+        Deposits require positive assets and positive net shares. The verified
+        `FeeAccount <https://etherscan.io/address/0x833643119a4c1daaafa425cf861c8aeb3265f836#code>`__
+        uses a `FeeManager <https://etherscan.io/address/0x12edd8d02d973769393c2e5e4e24f0d4513aabe1#code>`__
+        that rounds fee shares down. A rate below 100% leaves at least one
+        net share whenever gross shares are positive. ``previewMint(1)``
+        is then the upward-rounded asset cost of the first accepted raw share.
+
+        A deposit pre-hook or management fee mint can change the share rate
+        before the deposit. For example, the reviewed BDUSD vault uses a
+        `balance-updating hook <https://etherscan.io/address/0x0cf053385492fef81e538f849e1e5308befc1a5c#code>`__.
+        The reader measures the floor when those changes are absent and
+        no votes plugin can add a check during minting. IPOR's separate
+        AccessManager defines account admission.
+
+        :param block_identifier: Common block for route, fee and preview reads.
+        :return: Decimal USDC amount, or ``None`` for an unreviewed route.
+        """
+        if self.chain_id != 1 or self.vault_address_checksumless != IPOR_RESTRICTED_USDC_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_erc1167_implementation(self.web3, self.address, block) != IPOR_RESTRICTED_USDC_IMPLEMENTATION:
+            return None
+
+        vault = get_deployed_contract(self.web3, "ipor/PlasmaVault.json", self.address)
+        base = self.plasma_vault
+        if vault.functions.PLASMA_VAULT_BASE().call(block_identifier=block).lower() != IPOR_RESTRICTED_USDC_BASE:
+            return None
+        if vault.functions.PLASMA_VAULT_VOTES_PLUGIN().call(block_identifier=block) != ZERO_ADDRESS_STR:
+            return None
+        if vault.functions.asset().call(block_identifier=block).lower() != IPOR_RESTRICTED_USDC_ASSET:
+            return None
+
+        deposit_selector = self.get_deposit_function_selector()
+        if base.functions.getPreHookImplementation(deposit_selector).call(block_identifier=block) != ZERO_ADDRESS_STR:
+            return None
+        if base.functions.getManagementFeeData().call(block_identifier=block)[1] or vault.functions.getUnrealizedManagementFee().call(block_identifier=block):
+            return None
+
+        fee_account_address = base.functions.getPerformanceFeeData().call(block_identifier=block)[0]
+        if fee_account_address.lower() != IPOR_RESTRICTED_USDC_FEE_ACCOUNT:
+            return None
+        fee_account = get_deployed_contract(self.web3, "ipor/FeeAccount.json", fee_account_address)
+        fee_manager_address = fee_account.functions.FEE_MANAGER().call(block_identifier=block)
+        if fee_manager_address.lower() != IPOR_RESTRICTED_USDC_FEE_MANAGER:
+            return None
+        fee_manager = get_deployed_contract(self.web3, "ipor/FeeManager.json", fee_manager_address)
+        if fee_manager.functions.getDepositFee().call(block_identifier=block) >= IPOR_DEPOSIT_FEE_SCALE:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address.lower() != IPOR_RESTRICTED_USDC_ASSET:
+            return None
+        raw_minimum = vault.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum > 0 else None
 
     def get_redemption_delay(self) -> datetime.timedelta | None:
         """Get the redemption delay for the vault.

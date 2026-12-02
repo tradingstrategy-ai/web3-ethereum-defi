@@ -10,6 +10,10 @@ from eth_typing import HexAddress
 NOVA_MARKETS_CHAIN_ID = 42161
 #: Exact pool address published in Nova's contract documentation.
 NOVA_POOL_ADDRESS: HexAddress = "0x9ca80193712f372e2ff33a00127292884f6f8598"
+#: Implementation identified for the reviewed Nova pool proxy.
+NOVA_POOL_IMPLEMENTATION: HexAddress = "0xa17decd03257b84bf3724c0425268c02f344db33"
+#: Runtime hash matched to the reviewed Gains GToken executable source.
+NOVA_POOL_IMPLEMENTATION_RUNTIME_HASH = "0c471a563ecf2eca1efcf04f58b7daa873099b35b6973210932eaf445e1f0fcf"
 #: Official pool application, linked by the current Nova documentation.
 NOVA_POOL_APP = "https://app.nova.markets/earn/liquidity-pools"
 #: Exact contract identity and administrative permissions.

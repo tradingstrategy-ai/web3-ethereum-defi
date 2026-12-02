@@ -55,6 +55,7 @@ def test_foxify(
     assert vault.get_performance_fee("latest") is None
     assert vault.has_custom_fees() is False
     assert vault.get_risk() == VaultTechnicalRisk.dangerous
+    assert vault.fetch_minimum_deposit(SONIC_MIDNIGHT_BLOCK) is None
 
     # Check maxDeposit/maxRedeem with address(0)
     max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import flaky
 import pytest
+from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
@@ -102,6 +103,22 @@ def test_ember_minimum_deposit(web3: Web3) -> None:
     assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
     assert vault.vault_contract.functions.previewDeposit(1).call() == 0
     assert vault.vault_contract.functions.previewDeposit(2).call() == 1
+
+
+@pytest.mark.parametrize(
+    ("address", "minimum"),
+    [
+        (HexAddress("0x821fc97196d47566b618d27515df2c5201cc4125"), Decimal("0.000001")),
+        (HexAddress("0x7e1916fa3bb694d4e7a038771e8fe97222e775ca"), Decimal("0.000000000000000001")),
+    ],
+    ids=["yn-usdc-v2.2.0", "ember-weth-v1.1.1"],
+)
+def test_ember_minimum_deposit_earlier_releases(web3: Web3, address: HexAddress, minimum: Decimal) -> None:
+    """Report one raw asset for the reviewed USDC and WETH releases."""
+    vault = EmberVault(web3, VaultSpec(1, address))
+
+    assert vault.get_deposit_manager().get_min_deposit() == minimum
+    assert vault.vault_contract.functions.previewDeposit(1).call() == 1
 
 
 def test_ember_offchain_fetch(tmp_path: Path):

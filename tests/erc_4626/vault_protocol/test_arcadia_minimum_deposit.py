@@ -7,11 +7,13 @@ import pytest
 from eth_typing import HexAddress
 
 from eth_defi.erc_4626.vault_protocol.arcadia.vault import ArcadiaVault
+from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
-from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK, ROBINHOOD_MIDNIGHT_BLOCK
 from eth_defi.vault.base import VaultSpec
 
 JSON_RPC_BASE = os.environ.get("JSON_RPC_BASE")
+JSON_RPC_ROBINHOOD = os.environ.get("JSON_RPC_ROBINHOOD")
 
 
 @pytest.mark.skipif(not JSON_RPC_BASE, reason="JSON_RPC_BASE required")
@@ -30,3 +32,15 @@ def test_arcadia_minimum_deposit(anvil_fork_pool: AnvilForkPool, address: HexAdd
     vault = ArcadiaVault(web3, VaultSpec(8453, address))
 
     assert vault.get_deposit_manager().get_min_deposit() == expected
+
+
+@pytest.mark.skipif(not JSON_RPC_ROBINHOOD, reason="JSON_RPC_ROBINHOOD required")
+def test_arcadia_robinhood_usdg_minimum_deposit() -> None:
+    """Follow the verified USDG wrapper route from its deployment onward."""
+
+    block = 128_034_262
+    web3 = create_multi_provider_web3(JSON_RPC_ROBINHOOD)
+    vault = ArcadiaVault(web3, VaultSpec(4663, "0x490d997d69ed770cc510ff4a080416bb563b979b"), default_block_identifier=block)
+
+    assert vault.fetch_minimum_deposit(ROBINHOOD_MIDNIGHT_BLOCK) is None
+    assert vault.fetch_minimum_deposit(block) == Decimal("0.000002")

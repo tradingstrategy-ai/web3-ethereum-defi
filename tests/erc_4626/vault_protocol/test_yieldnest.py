@@ -138,6 +138,7 @@ def test_yieldnest_ynrwax_deposit_and_redemption_preflight(web3: Web3, yieldnest
 
     manager = vault.get_deposit_manager()
     assert isinstance(manager, YieldNestDepositManager)
+    assert manager.get_min_deposit() == Decimal(0)
     deposit_ticket = manager.create_deposit_request(owner=owner, amount=deposit_amount).broadcast(from_=owner)
     analysis = manager.analyse_deposit(deposit_ticket.tx_hash, deposit_ticket)
     assert analysis.denomination_amount == deposit_amount

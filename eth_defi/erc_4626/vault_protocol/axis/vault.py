@@ -16,17 +16,29 @@ implemented and certified on an Anvil fork.
 """
 
 import datetime
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier
 from web3.exceptions import Web3Exception
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_CHAIN_ID, AXIS_PLASMA_CHAIN_ID, AXIS_SHORT_DESCRIPTION
+from eth_defi.erc_4626.vault_protocol.axis.constants import (
+    AXIS_ETHEREUM_CHAIN_ID,
+    AXIS_ETHEREUM_STAKED_USDX_IMPLEMENTATION,
+    AXIS_ETHEREUM_STAKED_USDX_VAULT,
+    AXIS_PLASMA_CHAIN_ID,
+    AXIS_PLASMA_STAKED_USDX_VAULT,
+    AXIS_SHORT_DESCRIPTION,
+)
 from eth_defi.erc_4626.vault_protocol.axis.tags import STRATEGY_TAGS
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+
+#: Smallest post-deposit share supply allowed by the reviewed Plasma source.
+_AXIS_PLASMA_MINIMUM_SHARE_SUPPLY = 10**18
 
 #: ``cooldownDuration()`` selector shared by both reviewed Axis deployments.
 COOLDOWN_DURATION_SELECTOR = bytes.fromhex("35269315")
@@ -106,6 +118,56 @@ class AxisVault(ERC4626Vault):
         """
         del block_identifier
         return 0.0
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the source-proven Axis amount floor for a reviewed deployment.
+
+        Ethereum V2 rejects zero assets and shares. Its verified
+        ``_convertToShares`` uses floor rounding, while ``previewMint(1)`` is
+        the ceiling-rounded inverse. Clamp that quote to one raw USDx unit
+        because when accounted assets are zero the source returns zero from
+        ``previewMint`` but accepts positive deposits one-for-one. Plasma's
+        verified base contract additionally requires post-deposit supply of
+        at least ``1e18`` shares. Invert the missing shares through the same
+        block's ceiling-rounded ``previewMint``. These amount floors do not
+        represent pause, blacklist, caller or receiver admission checks.
+
+        The reader is limited to the exact registered contracts and verified
+        Ethereum implementation. It uses the shared ERC-4626 ABI for
+        ``previewMint`` and ``totalSupply`` and converts raw USDx units with
+        the denomination token. Ethereum source: `StakedUSDx V2 implementation
+        <https://etherscan.io/address/0x1d8191c20c06c5628f1a977bc6d6afe7dd541cf2#code>`__
+        behind the `Ethereum proxy
+        <https://etherscan.io/address/0xeb892628d1e58bc475a6dcb7f5dbc4f591632aa4#code>`__.
+        Plasma source: `verified direct StakedAxisUSDV2 deployment
+        <https://plasmascan.to/address/0x13a099765b34b3aafedb8698cf7fd418e7730012#code>`__.
+
+        :param block_identifier: Block at which code identity, supply and mint
+            conversion are read. ``latest`` is resolved once so all reads use
+            one observation block.
+        :return: Decimal USDx amount, or ``None`` for an unsupported address,
+            absent code, a changed Ethereum implementation or missing token
+            metadata.
+        """
+        is_ethereum_v2 = self.chain_id == AXIS_ETHEREUM_CHAIN_ID and self.vault_address.lower() == AXIS_ETHEREUM_STAKED_USDX_VAULT
+        is_plasma_v1 = self.chain_id == AXIS_PLASMA_CHAIN_ID and self.vault_address.lower() == AXIS_PLASMA_STAKED_USDX_VAULT
+        if not (is_ethereum_v2 or is_plasma_v1):
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+
+        if is_plasma_v1:
+            if not self.web3.eth.get_code(self.vault_address, block_identifier=block):
+                return None
+            return self._fetch_minimum_deposit_for_share_supply(_AXIS_PLASMA_MINIMUM_SHARE_SUPPLY, block)
+
+        if fetch_eip1967_implementation(self.web3, self.vault_address, block) != AXIS_ETHEREUM_STAKED_USDX_IMPLEMENTATION:
+            return None
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(max(1, raw_minimum))
 
     def fetch_cooldown_duration(self, block_identifier: BlockIdentifier | None = None) -> datetime.timedelta:
         """Read the deployment's configured default redemption cooldown.

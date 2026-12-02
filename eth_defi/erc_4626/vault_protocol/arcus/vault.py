@@ -1,5 +1,6 @@
 """Arcus pToken vault reader support."""
 
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
@@ -22,6 +23,24 @@ class ArcusVault(ERC4626Vault):
 
     See the `Arcus website <https://arcus.xyz/>`__ for product information.
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301
+        """Return the unknown amount floor for Robinhood Arcus pTokens.
+
+        The BTC and HOOD pTokens share a verified
+        `UpgradeableBeacon <https://robin.etherscan.io/address/0x33846348210a0cc0345f354d9de52b89ad473a76#code>`__.
+        Verified Solidity was unavailable for the observed
+        `historical implementation <https://robin.etherscan.io/address/0xaa4b74024149f2f1e4f76551515421b65bbdf90f#code>`__
+        and `later implementation <https://robin.etherscan.io/address/0x1815a37b6027ae8066720d873a508f25fc151ac5#code>`__.
+        The public `pToken API <https://api.vaults.arcus.xyz/v1/vaults>`__
+        describes products and fees. The amount checks and share conversion
+        of the deployed contracts remain unresolved.
+
+        :param block_identifier: Observation block for the shared accessor.
+        :return: ``None`` because the scalar minimum is unverified.
+        """
+        del block_identifier
+        return None
 
     def get_strategy_tags(self) -> set[StrategyTag]:
         """Return automatic strategy classifications for all Arcus pTokens.
