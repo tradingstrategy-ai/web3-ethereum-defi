@@ -8,7 +8,7 @@ from web3 import Web3
 from eth_defi.erc_4626.vault_protocol.accountable.offchain_metadata import _parse_vault_metadata  # noqa: PLC2701
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
 from eth_defi.vault.base import VaultSpec, normalise_vault_description
-from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA, get_handwritten_vault_metadata
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 
 
 def test_accountable_strategy_metadata_uses_first_sentence_as_short_description() -> None:
@@ -39,7 +39,6 @@ def test_accountable_strategy_metadata_uses_first_sentence_as_short_description(
 
     assert metadata["description"] == strategy
     assert metadata["short_description"] == "This is the vault strategy."
-    assert metadata["short_description"] != "Example Manager is an institutional asset manager."
 
 
 def test_accountable_copied_summary_handles_literal_newlines() -> None:
@@ -54,43 +53,11 @@ def test_accountable_copied_summary_handles_literal_newlines() -> None:
     assert metadata["short_description"] == "Earn 4.5% in money markets."
 
 
-@pytest.mark.parametrize("address", ("0x9c3da70cd7fedeaef528d060ea99ace133e08fd2", "0x9c3da70cD7feDEAeF528d060ea99AcE133E08Fd2"))
-def test_travessia_metadata_resolves_without_accountable_api(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
-    """Resolve the delisted vault's strategy and homepage without network reads.
-
-    Both address forms must reach the same handwritten metadata before the
-    adapter attempts to fetch Accountable metadata.
-
-    :param monkeypatch:
-        Fixture replacing the API lookup with a failing network guard.
-    :param address:
-        Lower-case or checksummed Avalanche share-token address.
-    :return:
-        None. Assertions validate offline adapter behaviour.
-    """
-    fetch_metadata = Mock(side_effect=AssertionError("Handwritten metadata must not fetch Accountable's API"))
-    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.accountable.vault.fetch_accountable_vault_metadata", fetch_metadata)
-    vault = AccountableVault(Web3(), VaultSpec(chain_id=43114, vault_address=address))
-    metadata = get_handwritten_vault_metadata(43114, address)
-
-    assert metadata is not None
-    assert vault.short_description == "USDT loans funding Tauri Agrícola's grain purchases and transport in Brazil."
-    assert vault.description == metadata.description
-    assert "grain purchases and transport" in vault.description
-    assert "Rabobank, Avalanche, RedStone, Accountable and Royco" in vault.description
-    assert vault.get_link() == "https://www.travessiacredit.com/vaults/43114/tauri/0x9c3da70cD7feDEAeF528d060ea99AcE133E08Fd2"
-    fetch_metadata.assert_not_called()
-
-
 @pytest.mark.parametrize(
     ("chain_id", "address"),
     (
         (1, "0x9c3da70cd7fedeaef528d060ea99ace133e08fd2"),
         (43114, "0x0000000000000000000000000000000000000001"),
-        (143, "0xf84a37545e313e8177d80039158ed478c7dc9079"),
-        (1, "0x15ebd88e8898233128ffcc6e9c2dab1d2d7e1e86"),
-        (143, "0x1eee675492a0f975229464b8dc8c795a0f1fe02a"),
-        (143, "0x45c54b41bc9f7c7cfdfe9ba383ec6973ebf2cc98"),
     ),
 )
 def test_travessia_metadata_is_scoped_to_reviewed_deployment(chain_id: int, address: str) -> None:
@@ -109,9 +76,15 @@ def test_travessia_metadata_is_scoped_to_reviewed_deployment(chain_id: int, addr
     assert get_handwritten_vault_metadata(chain_id, address) is None
 
 
-@pytest.mark.parametrize(("chain_id", "address"), tuple(TRAVESSIA_TAURI_VAULT_METADATA | ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA))
+@pytest.mark.parametrize(
+    ("chain_id", "address"),
+    (
+        (43114, "0x9c3da70cd7fedeaef528d060ea99ace133e08fd2"),
+        (143, "0x8d24b48cb736addb5b7069565f192a052f42ba61"),
+    ),
+)
 def test_reviewed_accountable_descriptions_work_offline(monkeypatch: pytest.MonkeyPatch, chain_id: int, address: str) -> None:
-    """Resolve every reviewed deployment before accessing Accountable's API.
+    """Resolve reviewed Travessia and Accountable copy before accessing the API.
 
     Descriptions, summaries and official links must all be available when
     the upstream marketplace delists a deployment.

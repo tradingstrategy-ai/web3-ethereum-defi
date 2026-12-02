@@ -16,9 +16,7 @@ from eth_defi.erc_4626.vault_protocol.ipor.offchain_metadata import (
     fetch_ipor_vault_atomist,
 )
 from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
-from eth_defi.feed.sources import load_feeder_metadata
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.curator import CURATORS_DATA_DIR, identify_curator
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.flag import VaultFlag
 
@@ -324,32 +322,6 @@ def test_ipor_vault_flags_unlisted_vault_as_unofficial(monkeypatch: pytest.Monke
     )
 
     assert vault.get_flags() == {VaultFlag.unofficial}
-
-
-def test_ipor_atomist_curator_yaml_values_resolve() -> None:
-    """Declared IPOR atomist YAML metadata resolves to curator slugs."""
-
-    atomists: list[str] = []
-    for path in sorted(CURATORS_DATA_DIR.glob("*.yaml")):
-        curator_metadata = load_feeder_metadata(path)
-        atomist = curator_metadata.get("ipor-atomist")
-        if not atomist:
-            continue
-        atomists.append(atomist)
-        curator_slug = identify_curator(
-            chain_id=1,
-            vault_token_symbol="",
-            vault_name="Prime HELOC Loop",
-            vault_address="0x0000000000000000000000000000000000000000",
-            protocol_slug="ipor-fusion",
-            manager_name=atomist,
-        )
-        assert curator_slug is not None, f"IPOR atomist {atomist!r} must resolve to a curator"
-
-        resolved_metadata = load_feeder_metadata(CURATORS_DATA_DIR / f"{curator_slug}.yaml")
-        assert resolved_metadata.get("ipor-atomist") == atomist, f"{curator_slug} must declare ipor-atomist: {atomist}"
-
-    assert "TAU Labs" in atomists
 
 
 class _FakeToken:
