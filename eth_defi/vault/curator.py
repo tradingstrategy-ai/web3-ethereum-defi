@@ -149,6 +149,7 @@ from typing import TypedDict
 
 from eth_typing import HexAddress
 
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.gains.metadata import lookup_gains_vault_metadata
 from eth_defi.erc_4626.vault_protocol.lagoon.constants import KAMUI_LAGOON_VAULTS
 from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID, PEAR_CURATORS
@@ -454,6 +455,10 @@ METADATA_ONLY_CURATOR_SLUGS: set[str] = {
     # Meridian Liquidity Provider, and its brand appears in unreviewed vault
     # names. Attribute only the reviewed Autopilot deployments.
     "neutral-trade",
+    # These brands are verified for specific Derive subaccounts.
+    "orderx",
+    "stratos",
+    "flippening-bet",
 }
 
 #: Protocol-specific curator metadata fields in curator YAML files.
@@ -476,6 +481,25 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
 #: matching.  Keys are ``(chain_id, lowercase_vault_address)``.
 CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     **{(PEAR_CHAIN_ID, address): curator for address, curator in PEAR_CURATORS.items()},
+    #: Yuzu Money identifies this subaccount in its XRP vault launch.
+    #: https://x.com/YuzuMoneyX/status/2127747619296366745
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-117554"): "yuzu-money",
+    #: Derive and OrderX identify OrderX as the altcoin options vault operator.
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    #: https://x.com/orderx/status/2127434768908275752
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-122172"): "orderx",
+    #: Re7 Labs names the BTC Options Overlay and Derive names its manager.
+    #: https://x.com/Re7Labs/status/2127788491031380289
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123282"): "re7-labs",
+    #: Stratos announced its Derive options vault, listed as Stratos Tilt.
+    #: https://x.com/stratos_cash/status/2127433155464556973
+    #: https://app.derive.xyz/vaults/123984
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123984"): "stratos",
+    #: The Flippening.bet team publishes its strategy and links this subaccount.
+    #: https://www.flippening.bet/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-124028"): "flippening-bet",
     #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
     #: product book links this exact chain/address, including earlier DeTrade branding.
     #: https://murmurr.xyz/

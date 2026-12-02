@@ -16,13 +16,18 @@ canonical-feeder-id: yuzu-money
 accountable-company: Yuzu Money
 upshift-strategist:
   - Yuzu Money
-short_description: Yuzu Money offers managed investment products for people who hold digital assets.
+short_description: Yuzu Money manages a vault that sells weekly XRP options and another that holds its dollar-linked token.
 long_description: |
-  Yuzu Money offers managed vaults and structured investment products for people who hold digital assets.
-  Its website says it serves wealth managers and accredited investors, with an emphasis on risk management and transparency.
-  Accountable lists Yuzu Money as the manager of its Yuzu Money vault.
+  Yuzu Money sells weekly XRP [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/).
+  Buyers pay for the right to buy or sell XRP at an agreed price, and the strategy aims to [pay that income in XRP](https://x.com/YuzuMoneyX/status/2127747619296366745).
+
+  Yuzu Money also manages a vault on [Accountable](https://yield.accountable.capital/) that invests in yzUSD, a token [designed to track the US dollar](https://yuzu-money.gitbook.io/yuzu-money/yuzu-alpha/yuzu-stablecoin-yzusd).
+  Yuzu can invest the assets behind the token in [US Treasury bills and loans secured by borrowers’ assets](https://yuzu-money.gitbook.io/yuzu-money/transparency/underlying-strategies).
+  The vault [holds the staked version of yzUSD](https://yield.accountable.capital/api/loan/512191476), which receives the share of income that [Yuzu allocates each week](https://yuzu-money.gitbook.io/yuzu-money/yuzu-alpha/staked-yzusd-syzusd).
 other-links:
-  - title: Accountable YieldApp - public Yuzu Money loan record naming Yuzu Money as the vault manager
+  - title: Yuzu Money’s strategy on Accountable
     url: https://yield.accountable.capital/api/loan/512191476
-  - title: Yuzu Money - official website describing its managed vaults and yield products
+  - title: Yuzu Money’s investment products
     url: https://yuzu.money/
+  - title: Yuzu Money announces its Derive XRP options vault
+    url: https://x.com/YuzuMoneyX/status/2127747619296366745

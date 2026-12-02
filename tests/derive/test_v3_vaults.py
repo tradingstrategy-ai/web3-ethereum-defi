@@ -336,13 +336,16 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
         assert exported["short_description"] == "The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move."
         assert exported["description"].startswith("#### Vault's trading strategy\n\n")
         assert "https://app.derive.xyz/vaults/122172" in exported["description"]
+        assert exported["curator_slug"] == "orderx"
+        assert exported["curator_name"] == "OrderX"
+        assert output["curators"]["orderx"]["logos"]["generic"].endswith("/orderx/generic.png")
     else:
         assert exported["strategy_tags"] is None
         assert exported["short_description"] is None
         assert exported["description"] == "Example strategy"
-    assert exported["curator_slug"] is None
-    assert exported["curator_name"] is None
-    assert output["curators"] == {}
+        assert exported["curator_slug"] is None
+        assert exported["curator_name"] is None
+        assert output["curators"] == {}
     assert exported["other_data"].get("perp_dex") is None
 
 
@@ -355,6 +358,30 @@ def test_v3_curator_attribution_requires_verified_identity() -> None:
     kwargs = {"chain_id": DERIVE_V3_CHAIN_ID, "vault_token_symbol": "Example", "vault_name": "Gauntlet Example", "vault_address": address, "protocol_slug": "derive"}
     assert identify_curator(**kwargs) is None
     assert identify_curator(**kwargs, declared_curator_slug="gauntlet") == "gauntlet"
+
+
+@pytest.mark.parametrize(
+    ("subaccount_id", "name", "curator_slug"),
+    [
+        (117554, "fXRP Vault", "yuzu-money"),
+        (ORDERX_SUBACCOUNT_ID, "Altcoin Options MM by OrderX", "orderx"),
+        (123282, "Re7 BTC Options Overlay", "re7-labs"),
+        (123905, "Unified - Cash Secured US Indices", None),
+        (123984, "Stratos Tilt", "stratos"),
+        (124028, "Flippening.bet", "flippening-bet"),
+    ],
+)
+def test_v3_curator_attribution_by_subaccount(subaccount_id: int, name: str, curator_slug: str | None) -> None:
+    """Resolve reviewed Derive deployments and preserve an unknown curator.
+
+    :param subaccount_id: Native Derive vault identity.
+    :param name: Public vault display name.
+    :param curator_slug: Expected curator identity when verified.
+    :return: None after checking the synthetic chain scope.
+    """
+    kwargs = {"vault_token_symbol": name, "vault_name": name, "vault_address": make_derive_v3_vault_address(subaccount_id), "protocol_slug": "derive"}
+    assert identify_curator(chain_id=DERIVE_V3_CHAIN_ID, **kwargs) == curator_slug
+    assert identify_curator(chain_id=1, **kwargs) is None
 
 
 def test_v3_perp_registration_is_vault_specific(monkeypatch: pytest.MonkeyPatch) -> None:

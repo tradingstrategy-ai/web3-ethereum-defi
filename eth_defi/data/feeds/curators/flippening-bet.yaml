@@ -1,0 +1,12 @@
+feeder-id: flippening-bet
+name: Flippening.bet
+role: curator
+website: https://www.flippening.bet/
+short_description: Flippening.bet sells weekly bitcoin options and uses the payments from buyers to buy more ether.
+long_description: |
+  Flippening.bet holds ether and sells weekly bitcoin call [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/).
+  Buyers pay upfront and receive a payout if bitcoin ends the week more than [2% above its price when the vault sold the calls](https://www.flippening.bet/).
+  The vault uses those payments to buy more ether, but if bitcoin rallies while ether stays flat, the vault can owe buyers more than it collected.
+other-links:
+  - title: How Flippening.bet sells bitcoin options
+    url: https://www.flippening.bet/
