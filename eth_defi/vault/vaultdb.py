@@ -184,9 +184,9 @@ class VaultRow(TypedDict):
 
     #: Source-proven minimum deposit in decimal denomination-token units.
     #:
-    #: ``0`` means the scanner verified that this vault has no minimum.
-    #: ``None`` means the adapter could not establish the value. Missing in a
-    #: legacy pickle also means ``None``.
+    #: Native collectors can supply the investor app's deposit floor.
+    #: ``0`` means a verified absence of a minimum. An unresolved amount or
+    #: a missing field in a legacy pickle is represented as ``None``.
     _minimum_deposit: NotRequired[Decimal | None]
 
     #: Naive UTC time of the last successful read of the 30-day metadata tier.

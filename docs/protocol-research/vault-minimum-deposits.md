@@ -14,6 +14,27 @@ checks and configured routes. An explicit rejection of deposits that mint
 zero shares can produce a rate-dependent floor. Account admission, available
 capacity and successful transaction execution have separate checks.
 
+## Native vault exports
+
+Native collectors supply `minimum_deposit` and `minimum_deposit_raw` in the same
+JSON as onchain vaults. Their verified investor app minimums use existing
+collector data. Migration 112 also fills known values for legacy catalogue rows
+from saved metadata, without additional API or RPC calls.
+
+The official app bundles were inspected on 2 December 2026. A zero TVL on a
+legacy Hyperliquid row can stand for missing data, so migration 112 skips those
+rows and the next native merge uses the new observation. The CoreWriter
+encoder's 5 USDC validation is a lower bound. The 10 USDC tier was verified in
+the investor app.
+
+| Protocol | Exported minimum | Source |
+|---|---|---|
+| Hyperliquid | 5 USDC, or 10 USDC when the saved TVL exceeds 100 million USD. Internal HLP child vaults and rows missing TVL export `null`. | [Official vault deposit form](https://app.hyperliquid.xyz/assets/VaultWithdrawModal-BSZuC2yf.js), [vault details API](https://hyperliquid.gitbook.io/Hyperliquid-docs/for-developers/api/info-endpoint) |
+| Lighter | The investor app requires 5 USDC on Ethereum and 5 USDG on Robinhood. LLP uses the same deposit form with a separate staking-based capacity check. The signed mint route calculates principal from pool value and share supply. | [Ethereum investor form](https://app.lighter.xyz/assets/public-pool-DioaCbQ5.js), [Robinhood investor form](https://robinhoodchain.lighter.xyz/assets/public-pool-k0_i_aSp.js), [public pool rules](https://docs.lighter.xyz/trading/public-pools), [L2 mint circuit](https://github.com/elliottech/lighter-prover/blob/f323a76b95004f6aa41b2a28af525036393c3537/circuit/src/transactions/l2_mint_shares.rs#L150-L228) |
+| GRVT | `null`. The vault facet requires a positive LP-token mint, which depends on strategy equity and supply. Published information on investment sizes leaves the exact USDT floor for each strategy unestablished. | [Vault facet](https://github.com/gravity-technologies/exchange-contract/blob/ba2bdc22b0b5e32cc10a170a8ee0a41b72ceef8b/contracts/exchange/facets/VaultFacet.sol#L197-L261), [Invest FAQ](https://grvt.io/exchange/strategies), [litepaper](https://help.grvt.io/en/articles/15942962-grvt-litepaper) |
+| Hibachi | `null`. The protocol allows vault-specific minima and omits the amounts from public vault information. | [Vault rules](https://docs.hibachi.xyz/hibachi-docs/vaults/how-vaults-work), [vault information](https://data-api.hibachi.xyz/vault/info) |
+| Derive | `null`. Requests use the configured deposit token and the shareholder schema leaves the amount floor unspecified. The shared dataset uses synthetic USD for accounting. | [Shareholder request](https://docs.derive.xyz/api-reference/vault-shareholders/privaterequest_vault_deposit), [vault creation](https://docs.derive.xyz/vaults/create-a-vault) |
+
 ## Verified coverage
 
 | Protocol | Result and verified scope | Implementation and source links |
@@ -152,10 +173,6 @@ capacity and successful transaction execution have separate checks.
 - CrystalClear exposes `minDeposit()`. The exact source for the shared
   HyperEVM implementation was unavailable for checking all the deposit
   validation branches. [CrystalClear vault reader](../../eth_defi/erc_4626/vault_protocol/crystalclear/vault.py)
-- Derive's native vaults settle shareholder requests through the operator.
-  The published request schema leaves the minimum unspecified. The 10,000 USD
-  funding requirement applies to creating a vault.
-  [Shareholder request](https://docs.derive.xyz/api-reference/vault-shareholders/privaterequest_vault_deposit), [vault creation](https://docs.derive.xyz/vaults/create-a-vault)
 - Fidelity FDIT is a supply-only share token. Its distributor applies a
   waivable initial subscription minimum offchain. The verified dispatcher
   exposes no asset-denominated deposit route.
@@ -167,19 +184,6 @@ capacity and successful transaction execution have separate checks.
   The fund applies minimum investment terms through its offchain
   subscription workflow.
   [Franklin fund reader](../../eth_defi/tokenised_fund/franklin/vault.py)
-- GRVT strategy rows come from the exchange API. Its published vault facet
-  requires a positive LP-token mint based on strategy equity and supply.
-  The API exposes no verified minimum for each mapped strategy ID.
-  [Vault facet](https://github.com/gravity-technologies/exchange-contract/blob/ba2bdc22b0b5e32cc10a170a8ee0a41b72ceef8b/contracts/exchange/facets/VaultFacet.sol#L197-L258), [invest API](https://api-docs.grvt.io/trading_api/)
-- Hibachi's native vaults accept USDT subscription requests through the
-  [vault deposit API](https://hibachi-docs.redocly.app/accountapi/vault/post_post_vault_deposit.md).
-  The public schema gives the quantity's units and leaves the minimum
-  unspecified. The SDK's 10 USDT funding example concerns exchange accounts.
-- Hyperliquid’s native HyperCore vault API exposes deposit availability and
-  capacity. Its published transfer schema leaves the amount floor
-  unspecified. The existing CoreWriter encoder applies a local 5 USDC
-  threshold based on the web interface.
-  [Vault transfer API](https://hyperliquid.gitbook.io/Hyperliquid-docs/for-developers/api/exchange-endpoint), [vault details API](https://hyperliquid.gitbook.io/Hyperliquid-docs/for-developers/api/info-endpoint)
 - KAIO CASHx applies investor-specific holdings and top-up checks in the
   active subscription modules. The share-token adapter has no denomination
   token for that route. [KAIO vault reader](../../eth_defi/tokenised_fund/kaio/vault.py)
@@ -190,12 +194,6 @@ capacity and successful transaction execution have separate checks.
   bytecodes. Available sources describe earlier audited code and the live
   proxy wrappers. Both matching deposit implementations remain unverified.
   [KiloEx vault reader](../../eth_defi/erc_4626/vault_protocol/kiloex/vault.py)
-- Lighter's published USDC pool mint circuit requires positive shares and
-  positive principal after rounding. The principal depends on the pool's
-  risk-adjusted portfolio value and share supply. The API does not expose
-  the exact values at a specified block or map the prover revision to
-  the Core and Robinhood deployments. Ethereum L1 custody funding has its
-  own deposit rules. [L2 mint circuit](https://github.com/elliottech/lighter-prover/blob/f323a76b95004f6aa41b2a28af525036393c3537/circuit/src/transactions/l2_mint_shares.rs#L150-L213)
 - The generic ERC-7540 reader has no deployment-independent floor.
   Implementations control deposit-request amounts and claim-share conversion.
   [ERC-7540 specification](https://eips.ethereum.org/EIPS/eip-7540)

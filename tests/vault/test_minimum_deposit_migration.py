@@ -12,8 +12,11 @@ from eth_defi import compat
 from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
+from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
+from eth_defi.lighter.constants import LIGHTER_ROBINHOOD
 from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
 from eth_defi.vault_protocols.repairs import vault_onboarding
@@ -23,7 +26,7 @@ SCRIPT_NAME = "112-vault-minimum-deposits.py"
 
 @pytest.mark.parametrize("failed_threshold", ["vault", "strategy"])
 def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_threshold: str) -> None:
-    """Preserve the previous observation when either Accountable threshold read fails."""
+    """Refresh native floors without RPC and preserve failed Accountable observations."""
     for name in ("VAULT_DB", "VAULT_DB_PATH"):
         monkeypatch.delenv(name, raising=False)
     data_dir = tmp_path / "data"
@@ -35,6 +38,9 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     known, unknown, failed_read, unrelated = (VaultSpec(42161, f"0x{i:040x}") for i in range(1, 5))
     other_chain = VaultSpec(1, known.vault_address)
+    hyperliquid = VaultSpec(HYPERCORE_CHAIN_ID, "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303")
+    hyperliquid_child = VaultSpec(HYPERCORE_CHAIN_ID, "0x9999999999999999999999999999999999999999")
+    lighter = VaultSpec(LIGHTER_ROBINHOOD.chain_id, LIGHTER_ROBINHOOD.format_pool_address(281474976710654))
     rows = {}
     timestamp = datetime.datetime(2026, 12, 1)
     checked_at = timestamp + datetime.timedelta(days=1)
@@ -44,8 +50,11 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         unknown: {ERC4626Feature.atoma_like},
         failed_read: {ERC4626Feature.accountable_like},
         other_chain: {ERC4626Feature.atoma_like},
+        hyperliquid: {ERC4626Feature.hypercore_native},
+        hyperliquid_child: {ERC4626Feature.hypercore_native},
+        lighter: {ERC4626Feature.lighter_native},
     }
-    for spec in (known, unknown, failed_read, unrelated, other_chain):
+    for spec in (known, unknown, failed_read, unrelated, other_chain, hyperliquid, hyperliquid_child, lighter):
         detection = ERC4262VaultDetection(
             chain=spec.chain_id,
             address=spec.vault_address,
@@ -57,6 +66,12 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             redeem_count=0,
         )
         rows[spec] = {"_detection_data": detection, "_minimum_deposit": Decimal(100), "Name": "Preserve"}
+    # Lighter also covers replacement of an existing amount.
+    for spec in (hyperliquid, hyperliquid_child):
+        del rows[spec]["_minimum_deposit"]
+    rows[hyperliquid]["NAV"] = Decimal(101_000_000)
+    rows[hyperliquid_child]["NAV"] = Decimal(50_000_000)
+    rows[hyperliquid_child]["_flags"] = {VaultFlag.subvault}
     rows[failed_read]["_slow_metadata_checked_at"] = timestamp
     path = data_dir / "vault-metadata-db.pickle"
     VaultDatabase(rows=rows, last_scanned_block={42161: 110}).write(path)
@@ -95,6 +110,8 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     runner.run_pending_migrations(dry_run=False, **options)
     rows[known]["_minimum_deposit"] = Decimal(0)
     rows[unknown]["_minimum_deposit"] = None
+    rows[hyperliquid]["_minimum_deposit"] = Decimal(10)
+    rows[lighter]["_minimum_deposit"] = Decimal(5)
     for spec in (known, unknown):
         rows[spec]["_slow_metadata_checked_at"] = checked_at
     assert VaultDatabase.read(path) == VaultDatabase(rows=rows, last_scanned_block={42161: 110})
@@ -107,8 +124,7 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     threshold_reads[failed_threshold].assert_called_with(block_identifier=120)
 
     report = runner.load_state(data_dir / "migration.json")[SCRIPT_NAME]["other_data"]
-    assert report["changed_rows"] == 2
-    assert report["updated_fields"] == 4
+    assert (report["inspected_rows"], report["changed_rows"], report["updated_fields"]) == (6, 4, 6)
     assert report["unresolved_specs"] == [unknown.as_string_id()]
     assert report["failed_specs"] == [failed_read.as_string_id()]
     assert runner.run_pending_migrations(dry_run=False, **options) == []

@@ -19,12 +19,15 @@ import pytest
 import zstandard as zstd
 from plotly.graph_objects import Figure
 
+from eth_defi.derive.v3_vault_data_export import create_derive_v3_vault_row
 from eth_defi.erc_4626 import scan as scan_module
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2_PROTOCOL_NAME, D2Vault, format_d2_vault_note
 from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_VAULT_ADDRESS, VERANTA_VAULT_MANAGER_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
+from eth_defi.grvt.vault_data_export import create_grvt_vault_row
+from eth_defi.hibachi.vault_data_export import create_hibachi_vault_row
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.lighter.constants import LIGHTER_ETHEREUM, LIGHTER_ROBINHOOD, LighterAPIConfig
@@ -1883,18 +1886,31 @@ def test_calculate_lifetime_metrics_exports_lighter_deployment_chain(
     assert exported["deployment_chain_id"] == expected_deployment_chain_id
     assert exported["deposit_permission"] == expected_whitelist["status"]
     assert exported["whitelist"] == expected_whitelist
+    assert exported["minimum_deposit"] == pytest.approx(5)
+    assert exported["minimum_deposit_raw"] == "5000000"
+    assert exported["deposit_manager"] is None
 
 
-def test_calculate_lifetime_metrics_exports_closed_hyperliquid_vault_as_whitelisted(price_df: pd.DataFrame) -> None:
-    """Carry Hyperliquid's closed public-deposit status through the JSON export."""
+@pytest.mark.parametrize(
+    ("tvl", "relationship_type", "expected_amount", "expected_raw"),
+    [
+        (100_000_000, "normal", 5, "5000000"),
+        (100_000_001, "parent", 10, "10000000"),
+        (100_000_001, "child", None, None),
+        (None, "normal", None, None),
+    ],
+)
+def test_calculate_lifetime_metrics_exports_hyperliquid_deposit_metadata(price_df: pd.DataFrame, tvl: float | None, relationship_type: str, expected_amount: int | None, expected_raw: str | None) -> None:
+    """Export Hyperliquid's amount floor independently of deposit availability."""
     source_vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     spec, vault_row = create_hyperliquid_vault_row(
         vault_address="0x1111111111111111111111111111111111111111",
         name="Closed Hyperliquid vault",
         description=None,
-        tvl=1_000_000.0,
+        tvl=tvl,
         create_time=None,
         is_closed=True,
+        relationship_type=relationship_type,
     )
     vault_prices = price_df.loc[price_df["id"] == source_vault_id].copy()
     vault_prices["id"] = spec.as_string_id()
@@ -1908,6 +1924,48 @@ def test_calculate_lifetime_metrics_exports_closed_hyperliquid_vault_as_whitelis
         "status": "whitelisted",
         "notes": "Vault is permanently closed. Native perp DEX compatibility status: public deposits are unavailable; this does not imply an approved-account deposit route.",
     }
+    if expected_amount is None:
+        assert exported["minimum_deposit"] is None
+    else:
+        assert exported["minimum_deposit"] == pytest.approx(expected_amount)
+    assert exported["minimum_deposit_raw"] == expected_raw
+    assert exported["deposit_manager"] is None
+
+
+def test_native_vaults_export_unresolved_deposit_minimums(price_df: pd.DataFrame) -> None:
+    """Keep the vault deposit amount null where the public metadata gives no floor."""
+    source_vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
+    prices = price_df.loc[price_df["id"] == source_vault_id]
+    native_rows = (
+        create_grvt_vault_row("VLT:test", 1, "GRVT strategy", None, 1_000_000.0, discoverable=True, status="active"),
+        create_hibachi_vault_row(1, "GAV", "Hibachi vault", None, 1_000_000.0),
+        create_derive_v3_vault_row(
+            {
+                "network": "mainnet",
+                "subaccount_id": 1,
+                "deposit_spot_asset": "0x1111111111111111111111111111111111111111",
+                "deposit_symbol": "WBTC",
+                "deposit_decimals": 8,
+                "observed_at": datetime.datetime.fromisoformat("2026-12-01"),
+                "whitelist_only": False,
+                "closed": False,
+                "management_fee_bps": 100,
+                "performance_fee_bps": 1_000,
+                "curator": "0x2222222222222222222222222222222222222222",
+                "name": "Derive strategy",
+                "description": None,
+                "total_shares": "1000",
+                "cooldown_sec": 86_400,
+            }
+        ),
+    )
+    for spec, row in native_rows:
+        assert row["_minimum_deposit"] is None
+        vault_prices = prices.assign(id=spec.as_string_id(), chain=spec.chain_id)
+        metrics = calculate_lifetime_metrics(vault_prices, {spec: row})
+        exported = export_lifetime_row(metrics.iloc[0])
+        assert exported["minimum_deposit"] is None
+        assert exported["minimum_deposit_raw"] is None
 
 
 @pytest.mark.parametrize(

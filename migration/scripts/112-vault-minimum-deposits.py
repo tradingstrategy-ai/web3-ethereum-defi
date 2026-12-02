@@ -3,6 +3,7 @@
 
 Purpose: Publish source-proven deposit floors for existing catalogue rows.
 Scope: Minimum deposits and their 30-day observation dates on reviewed rows.
+Includes known Hyperliquid and Lighter investor app minimums from saved metadata.
 Branch: feat/vault-protocol-minimum-deposits
 PR title: feat: expose source-proven minimum deposits across vault protocols
 PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841
@@ -47,8 +48,11 @@ from eth_defi.erc_4626.vault_protocol.yieldfi.vault import YIELDFI_MINIMUM_DEPOS
 from eth_defi.erc_4626.vault_protocol.yo.vault import YOUSD_MINIMUM_DEPOSIT_IMPLEMENTATIONS, YOUSD_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.yuzu_money.vault import YUZU_PROTECTION_POOL_SPEC
 from eth_defi.erc_4626.vault_protocol.zerolend.vault import ZEROLEND_ROYCO_USDC_SPEC
+from eth_defi.hyperliquid.vault_data_export import get_hyperliquid_vault_minimum_deposit
+from eth_defi.lighter.vault_data_export import LIGHTER_PUBLIC_POOL_MINIMUM_DEPOSIT
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.rpc_scan_state import is_contract_read_failure
 from eth_defi.vault_protocols.migration import MigrationContext
 from eth_defi.vault_protocols.repairs.vault_onboarding import create_chain_web3
@@ -189,7 +193,8 @@ def fetch_minimum(web3: Web3, detection: ERC4262VaultDetection, block: int) -> t
 def migrate(context: MigrationContext) -> None:
     """Stage successful minimum deposits and their 30-day observation dates.
 
-    The changed row count includes rows where only the observation date changed.
+    Native vaults reuse saved metadata and do not receive an RPC observation
+    date. The changed row count includes onchain rows where only that date changed.
 
     :param context: Numbered runner context owning preview and persistence.
     :raises ValueError: If a saved identity, configured chain or amount is invalid.
@@ -200,9 +205,20 @@ def migrate(context: MigrationContext) -> None:
 
     database = context.metadata()
     targets: dict[int, list[ERC4262VaultDetection]] = defaultdict(list)
+    native_minimums: dict[VaultSpec, Decimal | None] = {}
     for spec, row in database.rows.items():
         detection = row.get("_detection_data")
         if detection is None:
+            continue
+        is_hyperliquid = ERC4626Feature.hypercore_native in detection.features
+        if is_hyperliquid or ERC4626Feature.lighter_native in detection.features:
+            if detection.get_spec() != spec:
+                raise ValueError(f"Conflicting catalogue identity for {spec.as_string_id()}")
+            if is_hyperliquid:
+                # Legacy rows can store zero for a missing TVL observation.
+                native_minimums[spec] = get_hyperliquid_vault_minimum_deposit(row.get("NAV") or None, is_subvault=VaultFlag.subvault in (row.get("_flags") or ()))
+            else:
+                native_minimums[spec] = LIGHTER_PUBLIC_POOL_MINIMUM_DEPOSIT
             continue
         reviewed_features = REVIEWED_FEATURES | CHAIN_SPECIFIC_FEATURES.get(spec.chain_id, frozenset())
         aave_route = (spec.chain_id, spec.vault_address)
@@ -284,10 +300,16 @@ def migrate(context: MigrationContext) -> None:
             changed_amounts += 1
         row["_minimum_deposit"] = minimum
         row["_slow_metadata_checked_at"] = checked_at
+    native_changes = 0
+    for spec, minimum in native_minimums.items():
+        row = database.rows[spec]
+        if minimum is not None and row.get("_minimum_deposit") != minimum:
+            row["_minimum_deposit"] = minimum
+            native_changes += 1
     context.report(
-        inspected_rows=sum(map(len, targets.values())),
-        changed_rows=len(updates),
-        updated_fields=len(updates) + changed_amounts,
+        inspected_rows=sum(map(len, targets.values())) + len(native_minimums),
+        changed_rows=len(updates) + native_changes,
+        updated_fields=len(updates) + changed_amounts + native_changes,
         observed_blocks=blocks,
         unresolved_specs=unresolved,
         failed_specs=failed,

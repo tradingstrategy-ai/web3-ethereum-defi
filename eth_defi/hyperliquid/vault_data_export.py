@@ -37,6 +37,7 @@ from eth_typing import HexAddress
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID, HYPERLIQUID_DAILY_METRICS_DATABASE, HYPERLIQUID_HIGH_FREQ_METRICS_DATABASE, HYPERLIQUID_PROTOCOL_VAULT_LOCKUP, HYPERLIQUID_USER_VAULT_LOCKUP, HYPERLIQUID_VAULT_FEE_MODE, HYPERLIQUID_VAULT_PERFORMANCE_FEE
+from eth_defi.hyperliquid.core_writer import MINIMUM_VAULT_DEPOSIT
 from eth_defi.hyperliquid.daily_metrics import HyperliquidDailyMetricsDatabase
 from eth_defi.hyperliquid.high_freq_metrics import HyperliquidHighFreqMetricsDatabase
 from eth_defi.hyperliquid.permission import PERMISSION_FILENAME, export_permission_history, project_permission_prices
@@ -61,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 #: Existing import name for the shared conservative no-buy boundary.
 LEADER_FRACTION_WARNING_THRESHOLD = LEADER_FRACTION_NO_BUY_THRESHOLD
+
+#: The official investor form raises its minimum above this vault TVL in USD.
+_LARGE_VAULT_TVL_THRESHOLD = 100_000_000
 
 #: Last-known deposit reasons that mean public deposits were explicitly closed.
 _PUBLIC_DEPOSIT_CLOSED_REASONS = {
@@ -156,11 +160,31 @@ def _attach_relationship_type_from_metadata(
     return prices_df.merge(relationship_df, on="vault_address", how="left")
 
 
+def get_hyperliquid_vault_minimum_deposit(tvl: Decimal | None, *, is_subvault: bool) -> Decimal | None:
+    """Return the minimum for the Hyperliquid native vault deposit form.
+
+    The `official vault deposit form
+    <https://app.hyperliquid.xyz/assets/VaultWithdrawModal-BSZuC2yf.js>`__
+    uses 5 USDC and raises the minimum to 10 USDC once the vault's account
+    value exceeds 100 million USD. The saved TVL is a snapshot of that value
+    and can differ from the live account value near the threshold.
+
+    :param tvl: Last observed total vault value in USD.
+    :param is_subvault: Whether this is an internal HLP child vault.
+    :return: USDC amount, or ``None`` for child vaults and unavailable TVL.
+    """
+    if is_subvault or tvl is None or not tvl.is_finite():
+        return None
+    if tvl > _LARGE_VAULT_TVL_THRESHOLD:
+        return Decimal(10)
+    return Decimal(MINIMUM_VAULT_DEPOSIT).scaleb(-6)
+
+
 def create_hyperliquid_vault_row(
     vault_address: HexAddress,
     name: str,
     description: str | None,
-    tvl: float,
+    tvl: float | None,
     create_time: datetime.datetime | None,
     follower_count: int | None = None,
     is_closed: bool | None = None,
@@ -188,6 +212,8 @@ def create_hyperliquid_vault_row(
     a qualification note; it does not assert that selected accounts can still
     deposit. For HLP parent vaults, the integration treats ``allow_deposits`` as
     non-authoritative and preserves its existing public classification.
+    The amount floor comes from
+    :py:func:`~eth_defi.hyperliquid.vault_data_export.get_hyperliquid_vault_minimum_deposit`.
 
     :param vault_address:
         Vault hex address (will be lowercased).
@@ -196,7 +222,7 @@ def create_hyperliquid_vault_row(
     :param description:
         Vault description text.
     :param tvl:
-        Current TVL in USD.
+        Current TVL in USD, if available.
     :param create_time:
         Vault creation timestamp.
     :param follower_count:
@@ -267,13 +293,14 @@ def create_hyperliquid_vault_row(
     # Reviewed address/chain overrides supersede immutable provider launch copy.
     handwritten_metadata = get_handwritten_vault_metadata(chain_id, address)
 
+    nav = Decimal(str(tvl)) if tvl is not None else None
     row: VaultRow = {
         "Symbol": (name or "")[:10],
         "Name": name or "",
         "Address": address,
         "Denomination": "USDC",
         "Share token": (name or "")[:10],
-        "NAV": Decimal(str(tvl)),
+        "NAV": nav if nav is not None else Decimal(0),
         "Shares": Decimal("0"),
         "Protocol": "Hyperliquid",
         "Link": f"https://app.hyperliquid.xyz/vaults/{address}",
@@ -285,6 +312,7 @@ def create_hyperliquid_vault_row(
         "Features": "",
         "_detection_data": detection,
         "_denomination_token": {"address": "0x2000000000000000000000000000000000000000", "symbol": "USDC", "decimals": 6},
+        "_minimum_deposit": get_hyperliquid_vault_minimum_deposit(nav, is_subvault=relationship_type == "child"),
         "_share_token": None,
         "_fees": fee_data,
         "_flags": flags,
@@ -640,7 +668,7 @@ def merge_into_vault_database(
             vault_address=row["vault_address"],
             name=row["name"],
             description=row.get("description"),
-            tvl=row.get("tvl", 0.0) or 0.0,
+            tvl=row.get("tvl"),
             create_time=row.get("create_time"),
             follower_count=row.get("follower_count"),
             is_closed=_normalise_optional_bool(row.get("is_closed")),

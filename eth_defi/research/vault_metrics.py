@@ -533,7 +533,8 @@ class VaultMetricsRecord(TypedDict, total=False):
     #:
     #: Also available as ``deposit_manager.min_deposit`` when the manager is published.
     #:
-    #: ``0`` means the scanner verified that this vault has no minimum.
+    #: Native vault rows can report the floor for the protocol's investor app.
+    #: ``0`` means a verified absence of a minimum.
     #: ``None`` means the value is unavailable.
     minimum_deposit: float | None
 
@@ -3495,8 +3496,8 @@ def _calculate_vault_record_from_arrays(
     protocol_slug = vault_metadata["protocol_slug"]
     risk_numeric = risk.value if isinstance(risk, VaultTechnicalRisk) else None
 
-    # Scanner observations use denomination-token units for deposits and
-    # vault-share units for redemptions. Legacy rows may lack either field.
+    # Scanner and native observations use denomination-token units for deposits
+    # and vault-share units for redemptions. Legacy rows may lack either field.
     minimum_deposit = vault_metadata.get("_minimum_deposit")
     minimum_redemption = vault_metadata.get("_minimum_redemption")
     denomination_token_data = vault_metadata.get("_denomination_token")
@@ -4264,6 +4265,7 @@ def calculate_lifetime_metrics(
     ``minimum_deposit_raw`` when the denomination decimals and minimum are
     available. A verified absence of a minimum is represented by zero, which
     is exact at any decimal scale. ``None`` means the limit is unavailable.
+    Native collectors may supply the amount for the protocol's investor app.
 
     :param df:
         Cleaned price DataFrame conforming to
