@@ -4,6 +4,9 @@ The manager reads the latest value through the vault adapter. The scanner
 reads the same accessor at its observation block. Amounts use the
 denomination token's units. Zero records a source-proven absence of a
 vault-wide floor. An unknown result is published as `null`.
+JSON also exposes `minimum_deposit_raw` and `deposit_manager.min_deposit_raw`
+as exact smallest-unit integer strings. Positive amounts require recorded
+token decimals.
 
 The review follows the deployed deposit entry point, including inherited
 checks and configured routes. An explicit rejection of deposits that mint

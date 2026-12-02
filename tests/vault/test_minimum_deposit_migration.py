@@ -6,10 +6,12 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from web3.exceptions import ContractLogicError
+from web3.exceptions import BadFunctionCallOutput
 
 from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
+from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
+from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -18,8 +20,9 @@ from eth_defi.vault_protocols.repairs import vault_onboarding
 SCRIPT_NAME = "112-vault-minimum-deposits.py"
 
 
-def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Distinguish confirmed zero, unresolved rules and failed reads in preview and apply."""
+@pytest.mark.parametrize("failed_threshold", ["vault", "strategy"])
+def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_threshold: str) -> None:
+    """Preserve the previous observation when either Accountable threshold read fails."""
     for name in ("VAULT_DB", "VAULT_DB_PATH"):
         monkeypatch.delenv(name, raising=False)
     data_dir = tmp_path / "data"
@@ -33,13 +36,19 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     other_chain = VaultSpec(1, known.vault_address)
     rows = {}
     timestamp = datetime.datetime(2026, 12, 1)
+    features_by_spec = {
+        known: {ERC4626Feature.atoma_like},
+        unknown: {ERC4626Feature.atoma_like},
+        failed_read: {ERC4626Feature.accountable_like},
+        other_chain: {ERC4626Feature.atoma_like},
+    }
     for spec in (known, unknown, failed_read, unrelated, other_chain):
         detection = ERC4262VaultDetection(
             chain=spec.chain_id,
             address=spec.vault_address,
             first_seen_at_block=100,
             first_seen_at=timestamp,
-            features={ERC4626Feature.atoma_like} if spec != unrelated else set(),
+            features=features_by_spec.get(spec, set()),
             updated_at=timestamp,
             deposit_count=3,
             redeem_count=0,
@@ -58,8 +67,18 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     known_vault.fetch_minimum_deposit.return_value = Decimal(0)
     unknown_vault = Mock()
     unknown_vault.fetch_minimum_deposit.return_value = None
-    failed_vault = Mock()
-    failed_vault.fetch_minimum_deposit.side_effect = ContractLogicError("execution reverted")
+    failed_vault = AccountableVault(web3, failed_read, default_block_identifier=120)
+    vault_contract = Mock()
+    strategy_contract = Mock()
+    vault_threshold = vault_contract.functions.MIN_AMOUNT_WEI.return_value.call
+    strategy_threshold = strategy_contract.functions.loan.return_value.call
+    vault_threshold.return_value = 10_000
+    strategy_threshold.return_value = (100_000_000,)
+    threshold_reads = {"vault": vault_threshold, "strategy": strategy_threshold}
+    threshold_reads[failed_threshold].side_effect = BadFunctionCallOutput("Unavailable threshold")
+    failed_vault.__dict__["vault_contract"] = vault_contract
+    failed_vault.__dict__["denomination_token"] = TokenDetails(contract=Mock(), decimals=6)
+    monkeypatch.setattr(failed_vault, "_fetch_strategy_contract", Mock(return_value=(failed_read.vault_address, strategy_contract)))
     vaults = {known.vault_address: known_vault, unknown.vault_address: unknown_vault, failed_read.vault_address: failed_vault}
     create_vault_instance = Mock(side_effect=lambda _web3, address, **_kwargs: vaults[address])
     monkeypatch.setattr(classification, "create_vault_instance", create_vault_instance)
@@ -75,9 +94,11 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert VaultDatabase.read(path) == VaultDatabase(rows=rows, last_scanned_block={42161: 110})
     assert create_chain_web3.call_count == 2
     create_chain_web3.assert_called_with(42161)
-    for vault in (known_vault, unknown_vault, failed_vault):
+    for vault in (known_vault, unknown_vault):
         assert vault.fetch_minimum_deposit.call_count == 2
         vault.fetch_minimum_deposit.assert_called_with(120)
+    assert threshold_reads[failed_threshold].call_count == 2
+    threshold_reads[failed_threshold].assert_called_with(block_identifier=120)
 
     report = runner.load_state(data_dir / "migration.json")[SCRIPT_NAME]["other_data"]
     assert report["changed_rows"] == 2

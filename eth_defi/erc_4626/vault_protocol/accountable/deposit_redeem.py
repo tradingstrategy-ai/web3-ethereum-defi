@@ -321,8 +321,11 @@ class AccountableDepositManager(ERC4626DepositManager):
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
             raise ValueError("Accountable deposit amount must be positive")
-        minimum = self.vault.fetch_minimum_deposit()
-        minimum_raw = self.vault.denomination_token.convert_to_raw(minimum) if minimum is not None else 0
+        # A known threshold can reject an undersized request even when a
+        # legacy strategy exposes no loan terms. The contract still checks
+        # all applicable thresholds when executing the deposit.
+        vault_minimum, strategy_minimum = self.vault._fetch_deposit_thresholds("latest", raise_on_error=False)
+        minimum_raw = max(vault_minimum or 0, strategy_minimum or 0)
         if raw_amount < minimum_raw:
             raise VaultFlowUnavailable(
                 f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}",

@@ -126,7 +126,8 @@ class AccountableFeeData:
 
     #: Effective ERC-20 base-unit minimum accepted by ``deposit()``.
     #:
-    #: This is the maximum of the vault and strategy thresholds when present.
+    #: This is the maximum of the two thresholds, or ``None`` when either
+    #: threshold is unavailable.
     minimum_deposit_raw: int | None
 
     #: Human-readable minimum deposit in denomination-token units, if exposed.
@@ -585,7 +586,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             return metadata.get("company_name")
         return None
 
-    def _fetch_vault_minimum_raw(self, block_identifier: BlockIdentifier) -> int | None:
+    def _fetch_vault_minimum_raw(self, block_identifier: BlockIdentifier, *, raise_on_error: bool = False) -> int | None:
         """Fetch Accountable's context-sensitive vault-level dust threshold.
 
         The verified vault compares ``MIN_AMOUNT_WEI()`` directly with raw
@@ -596,6 +597,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
 
         :param block_identifier:
             Block tag or number at which to read the minimum.
+        :param raise_on_error:
+            Propagate read errors when the complete deposit floor is required.
 
         :return:
             Raw threshold, or ``None`` when the getter is unsupported.
@@ -603,6 +606,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         try:
             return int(self.vault_contract.functions.MIN_AMOUNT_WEI().call(block_identifier=block_identifier))
         except (BadFunctionCallOutput, ContractLogicError, ExtraValueError):
+            if raise_on_error:
+                raise
             return None
 
     def _fetch_strategy_contract(self, block_identifier: BlockIdentifier) -> tuple[HexAddress, Contract]:
@@ -624,13 +629,15 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         return strategy_address, strategy_contract
 
     @staticmethod
-    def _fetch_strategy_minimum_raw_deposit(strategy_contract: Contract, block_identifier: BlockIdentifier) -> int | None:
+    def _fetch_strategy_minimum_raw_deposit(strategy_contract: Contract, block_identifier: BlockIdentifier, *, raise_on_error: bool = False) -> int | None:
         """Fetch ``loan.minDeposit`` from an Accountable strategy.
 
         :param strategy_contract:
             Accountable strategy bound to the read ABI.
         :param block_identifier:
             Block tag or number at which to read the minimum.
+        :param raise_on_error:
+            Propagate read errors when the complete deposit floor is required.
 
         :return:
             Strategy-configured base units, or ``None`` when unsupported.
@@ -639,14 +646,30 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             loan = strategy_contract.functions.loan().call(block_identifier=block_identifier)
             return int(loan[0])
         except (BadFunctionCallOutput, ContractLogicError, ExtraValueError):
+            if raise_on_error:
+                raise
             return None
+
+    def _fetch_deposit_thresholds(self, block_identifier: BlockIdentifier, *, raise_on_error: bool) -> tuple[int | None, int | None]:
+        """Read the vault and strategy deposit thresholds at one block.
+
+        :param block_identifier: Observation block or tag.
+        :param raise_on_error: Propagate threshold read failures.
+        :return: Vault and strategy thresholds in raw denomination-token units.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        _, strategy_contract = self._fetch_strategy_contract(block)
+        return (
+            self._fetch_vault_minimum_raw(block, raise_on_error=raise_on_error),
+            self._fetch_strategy_minimum_raw_deposit(strategy_contract, block, raise_on_error=raise_on_error),
+        )
 
     @staticmethod
     def _effective_minimum_raw_deposit(vault_minimum: int | None, strategy_minimum: int | None) -> int | None:
         """Combine vault and strategy deposit thresholds.
 
-        Both checks can reject the same ERC-4626 deposit, so the effective
-        minimum is the greatest available value.
+        Both checks can reject the same ERC-4626 deposit. A single observed
+        threshold can therefore understate the actual minimum.
 
         :param vault_minimum:
             Vault-level dust threshold.
@@ -654,10 +677,11 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             Strategy loan-term threshold.
 
         :return:
-            Greatest configured threshold, or ``None`` when neither exists.
+            Greatest configured threshold, or ``None`` when either is unavailable.
         """
-        available_minimums = tuple(value for value in (vault_minimum, strategy_minimum) if value is not None)
-        return max(available_minimums) if available_minimums else None
+        if vault_minimum is None or strategy_minimum is None:
+            return None
+        return max(vault_minimum, strategy_minimum)
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch Accountable's effective minimum deposit in token units.
@@ -669,7 +693,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         it. The configured strategy may impose a larger ``loan.minDeposit``.
         Its ``onDeposit`` path passes the same raw assets to
         ``_requireMinDepositAmount``, which also rejects only smaller values.
-        Therefore the scalar floor is the greatest available threshold. The
+        Therefore the scalar floor is the greater of both thresholds. The
         strategy loan terms can change, so both getters must be read at the
         requested block. Account admission and capacity checks are separate.
 
@@ -703,12 +727,14 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
 
         :return:
             Human-readable denomination-token amount, or ``None`` when the
-            getter or denomination token is unavailable.
+            denomination token is unavailable.
+        :raises Web3Exception:
+            If a required contract read fails, so a metadata refresh can
+            preserve the previous observation.
+        :raises ExtraValueError:
+            If the fallback RPC provider reports a read failure.
         """
-        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
-        _, strategy_contract = self._fetch_strategy_contract(block)
-        vault_minimum = self._fetch_vault_minimum_raw(block)
-        strategy_minimum = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block)
+        vault_minimum, strategy_minimum = self._fetch_deposit_thresholds(block_identifier, raise_on_error=True)
         minimum_raw = self._effective_minimum_raw_deposit(vault_minimum, strategy_minimum)
         if minimum_raw is None or self.denomination_token is None:
             return None

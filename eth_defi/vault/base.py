@@ -1689,7 +1689,10 @@ class VaultBase(ABC):
         calls this accessor to obtain the latest amount. The scanner stores
         the result as ``_minimum_deposit``. The JSON export publishes it as
         ``minimum_deposit`` and includes ``deposit_manager.min_deposit`` when
-        deposit capability metadata is available. See
+        deposit capability metadata is available. ``minimum_deposit_raw`` and
+        ``deposit_manager.min_deposit_raw`` carry the exact denomination-token
+        amount as a smallest-unit integer string. Positive amounts require
+        recorded token decimals. See
         :meth:`~eth_defi.erc_4626.vault_protocol.atoma.vault.AtomaVault.fetch_minimum_deposit`
         for an example and
         :meth:`~eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem.AtomaDepositManager.get_min_deposit`

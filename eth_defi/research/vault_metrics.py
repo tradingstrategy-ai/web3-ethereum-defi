@@ -529,13 +529,18 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: value must NOT be defaulted to 18 (see ``denomination_token_address``).
     denomination_decimals: int | None
 
-    #: Minimum deposit in decimal denomination-token units.
+    #: Minimum deposit in decimal denomination-token units for display.
     #:
     #: Also available as ``deposit_manager.min_deposit`` when the manager is published.
     #:
     #: ``0`` means the scanner verified that this vault has no minimum.
     #: ``None`` means the value is unavailable.
     minimum_deposit: float | None
+
+    #: Exact minimum in the denomination token's smallest units as a decimal integer string.
+    #: Also available as ``deposit_manager.min_deposit_raw`` when a manager is published.
+    #: ``"0"`` means no minimum. ``None`` means the exact amount is unavailable.
+    minimum_deposit_raw: str | None
 
     #: Minimum redemption in decimal vault-share units.
     #:
@@ -549,6 +554,8 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: ``min_deposit`` comes from the scanner's ``_minimum_deposit`` observation.
     #: It is a JSON number in denomination-token units, zero for a confirmed
     #: absence of a minimum, or ``null`` when unknown.
+    #: ``min_deposit_raw`` is its exact smallest-unit integer as a string,
+    #: or ``null`` when the exact amount is unavailable.
     #:
     #: Current availability and account eligibility require separate checks.
     deposit_manager: dict | None
@@ -3205,6 +3212,32 @@ def _latest_vault_poll_frequency_from_values(values: np.ndarray | None) -> str |
     return None
 
 
+def _format_raw_minimum_deposit(amount: Decimal | int | None, decimals: int | None) -> str | None:
+    """Encode the minimum deposit as an exact ERC-20 integer string.
+
+    Scale the original observation before the JSON display field loses
+    precision. Integer division checks that the amount is a whole number of
+    raw units without applying the active Decimal context.
+
+    :param amount: Scanned minimum in denomination-token units.
+    :param decimals: ERC-20 denomination token decimals from scanner metadata.
+    :return: Unsigned decimal integer string, or ``None`` if the exact amount
+        is unavailable or cannot be represented as raw units.
+    """
+    if not (type(amount) is int or isinstance(amount, Decimal) and amount.is_finite()):
+        return None
+    if amount < 0:
+        return None
+    if amount == 0:
+        return "0"
+    if type(decimals) is not int or not 0 <= decimals <= 255:
+        return None
+
+    numerator, denominator = amount.as_integer_ratio()
+    raw, remainder = divmod(numerator * 10**decimals, denominator)
+    return str(raw) if remainder == 0 and raw.bit_length() <= 256 else None
+
+
 def calculate_vault_record(
     prices_df: pd.DataFrame,
     vault_metadata_rows: dict[VaultSpec, VaultRow],
@@ -3466,6 +3499,14 @@ def _calculate_vault_record_from_arrays(
     # vault-share units for redemptions. Legacy rows may lack either field.
     minimum_deposit = vault_metadata.get("_minimum_deposit")
     minimum_redemption = vault_metadata.get("_minimum_redemption")
+    denomination_token_data = vault_metadata.get("_denomination_token")
+    if isinstance(denomination_token_data, dict):
+        denomination_token_address = denomination_token_data.get("address")
+        denomination_token_decimals = denomination_token_data.get("decimals")
+    else:
+        denomination_token_address = None
+        denomination_token_decimals = None
+    minimum_deposit_raw = _format_raw_minimum_deposit(minimum_deposit, denomination_token_decimals)
 
     stored_deposit_manager = vault_metadata.get("_deposit_manager")
     deposit_permission = vault_metadata.get("_deposit_permission", VaultDepositPermission.unknown.value)
@@ -3489,6 +3530,7 @@ def _calculate_vault_record_from_arrays(
         deposit_manager = dict(stored_deposit_manager)
         deposit_manager["deposit_permission"] = deposit_permission
         deposit_manager["min_deposit"] = minimum_deposit
+        deposit_manager["min_deposit_raw"] = minimum_deposit_raw
 
     # Compact per-vault Core3 risk summary for the vault's protocol.
     # Core3 data is per-protocol, so all vaults of the same protocol share
@@ -3729,7 +3771,7 @@ def _calculate_vault_record_from_arrays(
 
     features = sorted([f.name for f in detection.features])
 
-    # Token addresses and decimals.
+    # Share token address and decimals.
     #
     # The decimals come from on-chain ERC-20 metadata captured during the
     # scan (TokenDetails.export()). They MUST be carried through to the JSON
@@ -3747,14 +3789,6 @@ def _calculate_vault_record_from_arrays(
     # Most ERC-4626 vaults are also the share token (ERC-20) contract.
     if not share_token_address:
         share_token_address = vault_metadata.get("Address") or detection.address
-
-    denomination_token_data = vault_metadata.get("_denomination_token")
-    if isinstance(denomination_token_data, dict):
-        denomination_token_address = denomination_token_data.get("address")
-        denomination_token_decimals = denomination_token_data.get("decimals")
-    else:
-        denomination_token_address = None
-        denomination_token_decimals = None
 
     if stablecoin_rate_feeder is None:
         stablecoin_rate_feeder = StablecoinRateFeeder()
@@ -4046,6 +4080,7 @@ def _calculate_vault_record_from_arrays(
             "denomination_token_address": denomination_token_address,
             "denomination_decimals": denomination_token_decimals,
             "minimum_deposit": minimum_deposit,
+            "minimum_deposit_raw": minimum_deposit_raw,
             "minimum_redemption": minimum_redemption,
             "lifetime_return": lifetime_return,
             "lifetime_return_net": lifetime_return_net,
@@ -4224,9 +4259,11 @@ def calculate_lifetime_metrics(
     currency rate fields.
 
     Each output row exports ``minimum_deposit`` in denomination-token units and
-    ``minimum_redemption`` in vault-share units. ``None`` means the scanner did
-    not establish the relevant protocol limit, while ``0`` means it established
-    that the vault has no minimum for that action.
+    ``minimum_redemption`` in vault-share units. It also exposes the exact
+    smallest-unit deposit amount as an integer string in
+    ``minimum_deposit_raw`` when the denomination decimals and minimum are
+    available. A verified absence of a minimum is represented by zero, which
+    is exact at any decimal scale. ``None`` means the limit is unavailable.
 
     :param df:
         Cleaned price DataFrame conforming to
@@ -4853,6 +4890,7 @@ def format_lifetime_table(df: pd.DataFrame, add_index: bool = False, add_address
     # for the human-readable table.
     _del("share_token_decimals")
     _del("denomination_decimals")
+    _del("minimum_deposit_raw")
 
     _del("link")
 

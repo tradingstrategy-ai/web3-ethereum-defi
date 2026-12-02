@@ -1731,7 +1731,7 @@ def test_calculate_lifetime_metrics_exports_deposit_permission(
 
     metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
 
-    assert metrics.iloc[0]["deposit_manager"] == stored_manager | {"deposit_permission": "whitelisted", "min_deposit": None}
+    assert metrics.iloc[0]["deposit_manager"] == stored_manager | {"deposit_permission": "whitelisted", "min_deposit": None, "min_deposit_raw": None}
     assert metrics.iloc[0]["deposit_permission"] == "whitelisted"
     assert metrics.iloc[0]["whitelist"] == {
         "status": "whitelisted",
@@ -1801,6 +1801,7 @@ def test_calculate_lifetime_metrics_exports_permission_for_refusing_manager(
         "can_redeem": False,
         "deposit_permission": "whitelisted",
         "min_deposit": None,
+        "min_deposit_raw": None,
     }
     assert metrics.iloc[0]["deposit_permission"] == "whitelisted"
     assert metrics.iloc[0]["whitelist"] == {"status": "whitelisted", "notes": None}
@@ -1817,12 +1818,14 @@ def test_calculate_lifetime_metrics_preserves_null_deposit_manager(
     vault_row["_deposit_manager"] = None
     vault_row["_deposit_permission"] = "permissionless"
     vault_row["_minimum_deposit"] = Decimal("12.5")
+    vault_row["_denomination_token"] = (vault_row.get("_denomination_token") or {}) | {"decimals": 6}
 
     metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
 
     exported = export_lifetime_row(metrics.iloc[0])
     assert exported["deposit_manager"] is None
     assert exported["minimum_deposit"] == pytest.approx(12.5)
+    assert exported["minimum_deposit_raw"] == "12500000"
     assert exported["deposit_permission"] == "permissionless"
     assert exported["whitelist"] == {"status": "permissionless", "notes": None}
 
@@ -2683,23 +2686,34 @@ def test_calculate_lifetime_metrics_exports_strategy_tags_to_json(
 
 
 @pytest.mark.parametrize(
-    ("minimum_deposit", "minimum_redemption", "expected_deposit", "expected_redemption"),
-    [(Decimal("12.5"), Decimal(0), 12.5, 0.0), (Decimal(0), None, 0.0, None), (None, None, None, None)],
+    ("minimum_deposit", "decimals", "expected_raw", "minimum_redemption", "expected_deposit", "expected_redemption"),
+    [
+        (Decimal("12.5"), 6, "12500000", Decimal(0), 12.5, 0.0),
+        (Decimal(0), 6, "0", None, 0.0, None),
+        (Decimal(0), None, "0", None, 0.0, None),
+        (None, 6, None, None, None, None),
+        (Decimal("1123.000000000000000001"), 18, "1123000000000000000001", None, 1123.0, None),
+        (Decimal("12.5"), None, None, None, 12.5, None),
+        (Decimal("0.0000001"), 6, None, None, 1e-7, None),
+    ],
 )
 def test_calculate_lifetime_metrics_exports_vault_minimums(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
     minimum_deposit: Decimal | None,
+    decimals: int | None,
+    expected_raw: str | None,
     minimum_redemption: Decimal | None,
     expected_deposit: float | None,
     expected_redemption: float | None,
 ) -> None:
-    """Preserve known, zero and missing minimums in both JSON field paths."""
+    """Export exact raw amounts even when the JSON display number rounds."""
     vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     spec = VaultSpec.parse_string(vault_id)
     vault_row = dict(vault_db.rows[spec])
     stored_manager = {"can_deposit": True, "can_redeem": True, "deposit_flow": "synchronous", "redemption_flow": "synchronous"}
     vault_row["_deposit_manager"] = stored_manager
+    vault_row["_denomination_token"] = (vault_row.get("_denomination_token") or {}) | {"decimals": decimals}
     vault_row.pop("_minimum_deposit", None)
     vault_row.pop("_minimum_redemption", None)
     if minimum_deposit is not None:
@@ -2716,9 +2730,12 @@ def test_calculate_lifetime_metrics_exports_vault_minimums(
     assert row["minimum_redemption"] == minimum_redemption
     assert row["deposit_manager"]["min_deposit"] == minimum_deposit
     assert exported["minimum_deposit"] == pytest.approx(expected_deposit)
+    assert exported["minimum_deposit_raw"] == expected_raw
     assert exported["minimum_redemption"] == pytest.approx(expected_redemption)
     assert exported["deposit_manager"]["min_deposit"] == pytest.approx(expected_deposit)
+    assert exported["deposit_manager"]["min_deposit_raw"] == expected_raw
     assert "min_deposit" not in stored_manager
+    assert "min_deposit_raw" not in stored_manager
 
 
 def test_export_lifetime_row_nat_serialization():
@@ -3304,6 +3321,6 @@ def test_shift_metrics_export_classification_and_quote_age(vault_db: VaultDataba
     assert "tokenised_fund" not in exported["flags"]
     assert exported["deposit_permission"] == "permissionless"
     assert exported["whitelist"] == {"status": "permissionless", "notes": ShiftVault.whitelist_notes}
-    assert exported["deposit_manager"] == {"can_deposit": False, "can_redeem": False, "deposit_permission": "permissionless", "min_deposit": None}
+    assert exported["deposit_manager"] == {"can_deposit": False, "can_redeem": False, "deposit_permission": "permissionless", "min_deposit": None, "min_deposit_raw": None}
     assert exported["deposit_closed_reason"] is None
     assert exported["redemption_closed_reason"] is None

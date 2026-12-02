@@ -45,12 +45,20 @@ token units, ``None`` if unknown, or zero when the only lower bound on
 amount is positivity or the deposit path has no lower bound.
 
 Vault JSON exposes the scanned amount as ``minimum_deposit`` and, when a
-manager is published, as ``deposit_manager.min_deposit``. Both fields use
-numbers in denomination-token units. A nested ``null`` means the amount
-is unknown. A ``null`` manager means the row has no published manager
-capability. The reported floor applies across accounts. An account-specific
-rule can require a higher amount. Account admission and available deposit
-capacity are separate checks.
+manager is published, as ``deposit_manager.min_deposit``. These JSON numbers
+use denomination-token units and may round during serialisation.
+Use ``minimum_deposit_raw`` or ``deposit_manager.min_deposit_raw`` when sizing
+a transaction. These fields contain the exact amount in the denomination
+token's smallest units as a decimal integer string, for example
+``"100000000"`` for 100 USDC with six decimals. A value of ``"0"`` means the
+vault has no minimum, even when token decimals are unavailable. A value of
+``null`` means the exact minimum is unavailable. A positive amount requires
+recorded token decimals.
+
+A ``null`` manager means the row has no published manager capability. The
+reported floor applies across accounts. An account-specific rule can require
+a higher amount. Account admission and available deposit capacity are separate
+checks.
 
 :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
 uses the vault accessor to read the current minimum. See
