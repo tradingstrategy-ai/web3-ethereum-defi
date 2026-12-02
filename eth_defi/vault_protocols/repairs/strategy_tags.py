@@ -30,7 +30,7 @@ from eth_defi.erc_4626.vault_protocol.atoma.tags import STRATEGY_TAGS as ATOMA_S
 from eth_defi.erc_4626.vault_protocol.autopool.tags import STRATEGY_TAGS as AUTOPOOL_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.axis.tags import STRATEGY_TAGS as AXIS_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.centrifuge.tags import STRATEGY_TAGS as CENTRIFUGE_STRATEGY_TAGS
-from eth_defi.erc_4626.vault_protocol.ember.tags import STRATEGY_TAGS as EMBER_STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
 from eth_defi.erc_4626.vault_protocol.ethena.tags import STRATEGY_TAGS as ETHENA_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.euler.tags import get_strategy_tags as get_euler_strategy_tags
 from eth_defi.erc_4626.vault_protocol.fluid.tags import STRATEGY_TAGS as FLUID_STRATEGY_TAGS
@@ -230,7 +230,6 @@ EVM_STRATEGY_TAG_RESOLVERS: dict[ERC4626Feature, StrategyTagResolver] = {
     ERC4626Feature.veranta_like: partial(lookup_strategy_tags, VERANTA_STRATEGY_TAGS),
     ERC4626Feature.tori_like: partial(lookup_strategy_tags, TORI_STRATEGY_TAGS),
     ERC4626Feature.autopool_like: partial(lookup_strategy_tags, AUTOPOOL_STRATEGY_TAGS),
-    ERC4626Feature.ember_like: partial(lookup_strategy_tags, EMBER_STRATEGY_TAGS),
     ERC4626Feature.fluid_like: partial(lookup_strategy_tags, FLUID_STRATEGY_TAGS),
     ERC4626Feature.forty_acres_like: partial(lookup_strategy_tags, FORTY_ACRES_STRATEGY_TAGS),
     ERC4626Feature.plutus_like: partial(lookup_strategy_tags, PLUTUS_STRATEGY_TAGS),
@@ -270,7 +269,6 @@ REVIEWED_ADDRESS_STRATEGY_FEATURES: frozenset[ERC4626Feature] = frozenset(
     {
         ERC4626Feature.veranta_like,
         ERC4626Feature.autopool_like,
-        ERC4626Feature.ember_like,
         ERC4626Feature.fluid_like,
         ERC4626Feature.forty_acres_like,
         ERC4626Feature.plutus_like,
@@ -450,6 +448,12 @@ def resolve_strategy_tags(spec: VaultSpec, row: VaultRow) -> tuple[set[StrategyT
         if accountable_tags is None and curator_tags is None:
             return None
         return (accountable_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
+
+    if evm_feature == ERC4626Feature.ember_like:
+        ember_tags = get_ember_strategy_tags(spec.chain_id, spec.vault_address)
+        if ember_tags is None and curator_tags is None:
+            return None
+        return (ember_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
 
     if evm_feature == ERC4626Feature.pear_like:
         pear_tags = get_pear_strategy_tags(spec.chain_id, spec.vault_address)

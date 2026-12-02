@@ -1,21 +1,12 @@
 name: Ember
 slug: ember
-short_description: |
-  Investment platform and infrastructure for launching, accessing, and distributing financial products through crypto capital markets.
+short_description: Ember lets investors buy shares in vaults that pool deposits for strategies such as lending and arbitrage.
 long_description: |
-  Ember is the investment platform and infrastructure for launching, accessing,
-  and distributing traditional and onchain financial products through crypto capital markets.
-  The protocol enables issuers to tokenise and distribute products while providing investors
-  access to yield-bearing vaults through a unified interface.
+  Investors deposit assets into a vault and receive [shares in its portfolio](https://learn.ember.so/ember-protocol/core-concepts). Each manager chooses how to invest the deposits. For example, some vaults fund loans while others trade price differences between markets.
 
-  Ember vaults operate on Ethereum and Sui. They follow ERC-4626 principles but use custom events:
-  VaultDeposit instead of the standard Deposit event, and RequestRedeemed/RequestProcessed instead
-  of the standard Withdraw event. Withdrawals go through a pending queue with typical T+4 settlement.
+  The value of each share depends on how the investments perform. To withdraw, investors submit their shares for redemption. The time it takes to receive the assets varies by vault.
 fee_description: |
-  Ember curators set their own management fee (annualised % of AUM, accrued continuously)
-  and performance fee (% of positive performance, collected monthly). Both fees are
-  internalised in the vault share price — there are no separate deductions on deposit
-  or withdrawal. Fee parameters are not readable on-chain but are displayed in the vault UI.
+  Managers set their own fees. A management fee is based on the value of the assets under management, and a performance fee is a share of investment gains. Both are [reflected in the vault share price](https://learn.ember.so/ember-protocol/core-concepts). Some vaults also charge a redemption fee when investors withdraw.
 links:
   homepage: https://ember.so/
   app: https://ember.so/earn
@@ -23,7 +14,7 @@ links:
   github: https://github.com/ember-protocol/Ember-Vaults-EVM
   documentation: https://learn.ember.so/
   defillama: https://defillama.com/protocol/ember
-  audits: https://ember.so/documents/ember_protocol_audit.pdf
+  audits: https://osec.io/audits/
   fees: https://learn.ember.so/ember-protocol/core-concepts
   trading_strategy: https://tradingstrategy.ai/vaults/protocols/ember
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/ember/index.html

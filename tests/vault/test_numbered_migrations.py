@@ -88,6 +88,9 @@ VALUATION_TARGETS = runpy.run_path(str(Path(__file__).parents[2] / "migration/sc
 #: Existing Lagoon and Morpho deployments required by the Sigma Labs backfill.
 SIGMA_BACKFILL_SPECS = {target.as_spec() for target in runpy.run_path(str(Path(__file__).parents[2] / "migration/scripts/104-sigma-labs-price-backfill.py"))["TARGETS"]}
 
+#: The seven previously unidentified vaults refreshed by migration 114.
+EMBER_RECLASSIFICATION_SPECS = runpy.run_path(str(Path(__file__).parents[2] / "migration/scripts/114-ember-vault-classification.py"))["TARGETS"]
+
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_reviewed_valuation_refresh(tmp_path: Path, dry_run: bool) -> None:
@@ -322,6 +325,10 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         morpho = spec.vault_address == "0x6b833881a9f083ad2ccacf8c10abc0dc151cbf32"
         feature = ERC4626Feature.morpho_v2_like if morpho else ERC4626Feature.lagoon_like
         rows[spec] = {"Protocol": "Morpho" if morpho else "Lagoon Finance", "_detection_data": detection(spec, feature)}
+    for spec in EMBER_RECLASSIFICATION_SPECS:
+        rows[spec] = {"Protocol": "<unknown>", "_detection_data": detection(spec, ERC4626Feature.broken)}
+    zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
+    rows[zodiac].update(_description="Previously published description.", _strategy_tags={StrategyTag.podcast_available})
     VaultDatabase(rows=rows, last_scanned_block={1: 12345, 42161: 67890}).write(tmp_path / "vault-metadata-db.pickle")
     return tmp_path
 
@@ -363,6 +370,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     # tests cover provider reads. Supply one known minimum for batch composition.
     onboarding_providers: dict[int, SimpleNamespace] = {}
     classify_vault = classification.create_vault_instance
+    detect_features = classification.detect_vault_features
     minimum_deposit_vault = Mock(spec=VaultBase)
     minimum_deposit_vault.fetch_minimum_deposit.return_value = Decimal("12.5")
 
@@ -378,6 +386,14 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
 
     monkeypatch.setattr(vault_onboarding, "create_chain_web3", create_onboarding_web3)
     monkeypatch.setattr(classification, "create_vault_instance", classify_batch_vault)
+
+    def detect_batch_features(web3: Web3, address: HexAddress, **kwargs: object) -> set[ERC4626Feature]:
+        """Return the reviewed Ember classification on the fixture chains."""
+        if VaultSpec(web3.eth.chain_id, address) in EMBER_RECLASSIFICATION_SPECS:
+            return {ERC4626Feature.ember_like}
+        return detect_features(web3, address, **kwargs)
+
+    monkeypatch.setattr(classification, "detect_vault_features", detect_batch_features)
 
     def build_onboarded_vault(_web3: object, target: vault_onboarding.VaultOnboardingTarget, _block: int) -> dict:
         """Return the reviewed catalogue rows required by the onboarding migrations."""
@@ -412,15 +428,17 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     connect = multi_provider.create_multi_provider_web3
     scan_record = vault_scan.create_vault_scan_record
 
-    def rebuild_buoy(web3: object, detection: ERC4262VaultDetection, block: int, token_cache: object) -> dict:
-        """Supply the Buoy catalogue fixture while routing other adapters normally."""
+    def rebuild_batch_row(web3: object, detection: ERC4262VaultDetection, block: int | str, token_cache: object, **kwargs: object) -> dict:
+        """Supply Buoy and Ember observations while routing other adapters normally."""
         if web3 is buoy_provider:
             return {"Protocol": "Buoy", "Name": "Buoy fixture", "_denomination_token": {"symbol": "USDC"}, "_detection_data": detection}
-        return scan_record(web3, detection, block, token_cache)
+        if detection.get_spec() in EMBER_RECLASSIFICATION_SPECS:
+            return {"Protocol": "Ember", "Name": "Ember fixture", "_detection_data": detection}
+        return scan_record(web3, detection, block, token_cache, **kwargs)
 
     monkeypatch.setattr(provider_env, "read_json_rpc_url", lambda chain: "buoy-fixture" if chain == 999 else read_rpc_url(chain))
     monkeypatch.setattr(multi_provider, "create_multi_provider_web3", lambda url, *args, **kwargs: buoy_provider if url == "buoy-fixture" else connect(url, *args, **kwargs))
-    monkeypatch.setattr(vault_scan, "create_vault_scan_record", rebuild_buoy)
+    monkeypatch.setattr(vault_scan, "create_vault_scan_record", rebuild_batch_row)
     monkeypatch.setattr(BuoyVault, "fetch_accounting", lambda *_args: SimpleNamespace(nav_timestamp=1, supply=100))
     path = batch_database / "vault-metadata-db.pickle"
     # Migration 018 validates the price file even when no reviewed vault has rows.
@@ -499,7 +517,12 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     applied = path.read_bytes()
     # No reviewed Wildcat market is registered by the batch's lead cursor at block 12,345
     buoy_specs = {VaultSpec(999, address) for address, _, _ in BUOY_REVIEWED_LEADS}
-    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS
+    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS)
+    assert all(database.rows[spec]["Protocol"] == "Ember" and database.rows[spec]["_detection_data"].features == {ERC4626Feature.ember_like} for spec in EMBER_RECLASSIFICATION_SPECS)
+    zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
+    assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() == zodiac} == {(109_915_307, 112_802_140)}
+    assert database.rows[zodiac]["_strategy_tags"] == {StrategyTag.rwa, StrategyTag.rwa_credit, StrategyTag.rwa_lending, StrategyTag.podcast_available}
+    assert database.rows[zodiac]["_description"] == "Previously published description."
     assert set(database.leads) == {LLAMA_LEND_WSTGBP, SHIFT_DEFI_LIQUID_USDC} | buoy_specs
     assert database.rows[SHIFT_DEFI_LIQUID_USDC]["protocol_slug"] == "shift-defi"
     assert all(database.rows[spec]["Protocol"] == "Buoy" for spec in buoy_specs)
@@ -520,7 +543,7 @@ def test_nova_reader_retains_existing_cursor() -> None:
     assert reader.reader_state.last_block == 518876926
 
 
-@pytest.mark.parametrize("number,target", [(1, FT), (2, NOVA), (7, WRAPPED), (40, K3_CLUSTER), (105, PEAPODS_USDC_METAVAULT), *((36, spec) for spec in PEAPODS_USDC)])
+@pytest.mark.parametrize("number,target", [(1, FT), (2, NOVA), (7, WRAPPED), (40, K3_CLUSTER), (105, PEAPODS_USDC_METAVAULT), (114, EMBER_RECLASSIFICATION_SPECS[0]), *((36, spec) for spec in PEAPODS_USDC)])
 def test_missing_required_single_target_fails(batch_database: Path, tmp_path: Path, number: int, target: VaultSpec) -> None:
     """Absent reviewed targets remain pending instead of being marked complete."""
     path = batch_database / "vault-metadata-db.pickle"
@@ -734,7 +757,8 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
     unspecified = VaultSpec(1, "0x0000000000000000000000000000000000000001")
     web3 = Web3()
     for spec, _, adapter, feature in targets:
-        assert adapter(web3, spec, features={feature}).get_strategy_tags() == looping_tags
+        expected = looping_tags | {StrategyTag.arbitrage, StrategyTag.carry_trade, StrategyTag.lending, StrategyTag.multistrategy} if feature == ERC4626Feature.ember_like else looping_tags
+        assert adapter(web3, spec, features={feature}).get_strategy_tags() == expected
         assert adapter(web3, unspecified, features={feature}).get_strategy_tags() is None
 
     rows = {spec: {"Protocol": protocol, "_detection_data": detection(spec, feature), "_strategy_tags": None, "_notes": "Preserve this note"} for spec, protocol, _, feature in targets}

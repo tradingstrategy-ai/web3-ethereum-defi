@@ -484,10 +484,9 @@ nohup kimi -m kimi-code/k3-max --add-dir /path/to/frontend -p "$(cat prompt.txt)
 
 ## Cross-agent review patterns
 
-For a completed feature, bug fix or maintained content change, run
-[clean-up-for-pr](../skills/clean-up-for-pr/SKILL.md). The skill owns the
-cleanup checklist and requested reviewer models: Codex uses Claude CLI with
-Opus 5.5; Claude uses Codex CLI with GPT 6.1 sol. Resolve and smoke-test the
+Use the checklist in [clean-up-for-pr](../skills/clean-up-for-pr/SKILL.md) when
+the user explicitly invokes it. Codex uses Claude CLI with Opus 5.5.
+Claude uses Codex CLI with GPT 6.1 sol. Resolve and smoke-test the
 exact requested model; generic `opus` examples and older model observations in
 this document do not override that selection. The invocation, tool access,
 streaming, timeout and result-validation guidance here still applies.

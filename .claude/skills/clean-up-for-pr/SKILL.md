@@ -1,17 +1,15 @@
 ---
 name: clean-up-for-pr
-description: Clean up a completed feature, bug fix or maintained content change before PR handoff. Simplify the patch, correct code and prose, apply the required writing style guide, update agent and Sphinx documentation, check AGENTS.md conformance, and obtain an independent cross-agent review.
+description: On explicit user invocation, clean up a completed change before PR handoff. Simplify the patch, correct code and prose, check the writing style and repository instructions, update documentation, and obtain an independent review.
+disable-model-invocation: true
 ---
 
 # Clean up for PR
 
-Use this after implementation and focused checks, before reporting the work as
-ready for review. It applies to code, documentation, skills and manually
-maintained descriptions, notes and metadata. Run it once for the completed
-change, rather than after every nested skill or individual file edit.
-When reached from a skill invoked by another skill, leave cleanup to the
-outermost task after all its implementation is complete. A child skill returns
-its result to its caller without starting a separate cleanup or review.
+Run this skill only when the user explicitly invokes it, after implementation
+and focused checks. It applies to code, documentation, skills and manually
+maintained descriptions, notes and metadata. The outermost task runs it once
+for the completed change.
 
 Keep the user's intended behaviour and scope. Inspect nearby code where it
 helps simplify or verify the change; avoid an unrelated repository-wide

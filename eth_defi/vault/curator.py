@@ -679,6 +679,25 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     #: Ember Earn (1), reviewed 2026-10-21.
     #: https://vaults.api.sui-prod.bluefin.io/api/v2/vaults?chain=ethereum
     (1, "0x9be9294722f8aad37b11a9792be2c782182cafa2"): "ember",
+    #: Ember hLEND. Hilbert Finance originates, underwrites and manages the loans.
+    #: https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x9f00c771253fb8d231c08b8d57390a989d48c938"): "hilbert-finance",
+    (8453, "0xf93a8e3a5dc9ffef0d091c3539b0cfc753947637"): "hilbert-finance",
+    #: Zodiac Treasury Plus. Ember lists Epoch Digital, whose investment team runs TreasuryPlus.
+    #: https://epoch.credit/news/epoch-new-%5B
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x518d3fb6804b2be9641f5712cff8c0f2b5f86afc"): "epoch-digital-credit",
+    (143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"): "epoch-digital-credit",
+    #: Ember Tulipa Multi-Asset RWA. The catalogue names Tulipa Capital as manager.
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"): "tulipa-capital",
+    (1672, "0xbae9272f71db2dc9d053e3c6c4840df65ae6aec5"): "tulipa-capital",
+    #: Ember Pharos Alpha. Axil identifies pAlpha as a vault using its risk framework.
+    #: https://www.axil.pro/
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xc3aacb558afb635307b66fdb405188138576fc4c"): "axil",
+    (1672, "0xe47e9ba4ea2320a6ed87246d02fd5c38485ed7d1"): "axil",
     #: Fluid USD Coin (1), reviewed 2026-10-21.
     #: https://api.fluid.instadapp.io/v2/lending/1/tokens
     (1, "0x9fb7b4477576fe5b32be4c1843afb1e55f251b33"): "fluid",

@@ -1073,3 +1073,17 @@ def test_identify_veranta_protocol_curator() -> None:
     assert identify_curator(VERANTA_CHAIN_ID, "avUSDC", "Unbranded Wrapper", "0x" + "11" * 20, "morpho", manager_name="Veranta") is None
     vault = VerantaVault(None, VaultSpec(VERANTA_CHAIN_ID, VERANTA_VAULT_ADDRESS))
     assert vault.get_strategy_tags() == {StrategyTag.liquidity_provider, StrategyTag.market_making, StrategyTag.perpetual_futures}
+
+
+def test_identify_ember_curators_by_deployment() -> None:
+    """Resolve reviewed products even with stale or unbranded catalogue names."""
+    hilbert = "0x9f00c771253fb8d231c08b8d57390a989d48c938"
+    zodiac = "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"
+    tulipa = "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"
+    pharos = "0xc3aacb558afb635307b66fdb405188138576fc4c"
+
+    assert identify_curator(1, "", "Unbranded vault", hilbert, "ember") == "hilbert-finance"
+    assert identify_curator(143, "eTPLUS", "Zodiac Treasury Plus", zodiac.upper(), "ember", declared_curator_slug="epoch-rwa") == "epoch-digital-credit"
+    assert identify_curator(42161, "", "Unbranded vault", zodiac, "ember") is None
+    assert identify_curator(1, "tulPRWA", "Ember TulipaPRWA", tulipa, "ember") == "tulipa-capital"
+    assert identify_curator(1, "pALPHA", "Ember Pharos Alpha", pharos, "ember") == "axil"
