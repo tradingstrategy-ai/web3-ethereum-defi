@@ -5,7 +5,7 @@ Purpose: Reclassify vaults discovered before Ember contract detection was availa
 Scope: Five Ethereum vaults, one Arbitrum vault and one Monad vault.
 Branch: investigate-ember-vault-mapping
 PR title: feat: detect Ember vault contracts across EVM chains
-PR: Not opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845
 Preserves: Existing prices, leads, scan cursors, reader state, saved strategy
     tags, existing copy when the catalogue has none, and unrelated rows.
 Expected: Refresh all seven targets with the Ember adapter.

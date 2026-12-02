@@ -8,7 +8,7 @@ Scope: Seven exact vaults on Ethereum, Arbitrum and Monad. Each range starts at
     the 23 November 2026 scanner snapshot.
 Branch: investigate-ember-vault-mapping
 PR title: feat: detect Ember vault contracts across EVM chains
-PR: Not opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845
 Preserves: Metadata, scheduled reader state, prices outside the reviewed ranges
     and all prices for other vaults.
 Expected: Restore funded observations for each readable range. Monad recovery

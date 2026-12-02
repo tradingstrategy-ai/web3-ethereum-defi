@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Detect Ember vaults across EVM chains and restore catalogue data and early price history for seven reviewed deployments (2026-12-02).
+- feat: Detect Ember vaults across EVM chains and restore catalogue data and early price history for seven reviewed deployments (2026-12-02, [#1845](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845)).
 
 - feat: Identify the curators of five Derive mainnet vaults in catalogue exports (2026-12-02, [#1843](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1843)).
 

@@ -5,7 +5,7 @@ Purpose: Publish documented strategy classifications for Ember deployments.
 Scope: Existing Ember catalogue rows with a reviewed chain and vault address.
 Branch: investigate-ember-vault-mapping
 PR title: feat: detect Ember vault contracts across EVM chains
-PR: Not opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845
 Preserves: Existing strategy tags, unreviewed rows, other metadata, prices,
     vault leads and reader state.
 Expected: Only _strategy_tags can change. Vaults discovered later use the
