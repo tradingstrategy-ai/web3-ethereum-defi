@@ -336,18 +336,19 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
         assert exported["short_description"] == "The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move."
         assert exported["description"].startswith("#### Vault's trading strategy\n\n")
         assert "https://app.derive.xyz/vaults/122172" in exported["description"]
+        assert exported["curator_slug"] == "orderx"
+        assert output["curators"]["orderx"]["slug"] == exported["curator_slug"]
     else:
         assert exported["strategy_tags"] is None
         assert exported["short_description"] is None
         assert exported["description"] == "Example strategy"
-    assert exported["curator_slug"] is None
-    assert exported["curator_name"] is None
-    assert output["curators"] == {}
+        assert exported["curator_slug"] is None
+        assert output["curators"] == {}
     assert exported["other_data"].get("perp_dex") is None
 
 
 def test_v3_curator_attribution_requires_verified_identity() -> None:
-    """Do not turn a Derive vault title into a curator record.
+    """Require a chain-scoped override or an explicit curator declaration.
 
     :return: ``None``.
     """
@@ -355,6 +356,7 @@ def test_v3_curator_attribution_requires_verified_identity() -> None:
     kwargs = {"chain_id": DERIVE_V3_CHAIN_ID, "vault_token_symbol": "Example", "vault_name": "Gauntlet Example", "vault_address": address, "protocol_slug": "derive"}
     assert identify_curator(**kwargs) is None
     assert identify_curator(**kwargs, declared_curator_slug="gauntlet") == "gauntlet"
+    assert identify_curator(chain_id=1, vault_token_symbol="Example", vault_name="Example vault", vault_address=make_derive_v3_vault_address(ORDERX_SUBACCOUNT_ID), protocol_slug="derive") is None
 
 
 def test_v3_perp_registration_is_vault_specific(monkeypatch: pytest.MonkeyPatch) -> None:

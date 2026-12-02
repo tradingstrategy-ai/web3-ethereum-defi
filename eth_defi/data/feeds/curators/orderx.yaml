@@ -1,0 +1,17 @@
+feeder-id: orderx
+name: OrderX
+role: curator
+website: https://orderx.com/
+# The official homepage links both social profiles.
+twitter: orderx
+linkedin: orderxtrading
+short_description: OrderX builds trading software and uses it to quote buy and sell prices for crypto options on Derive.
+long_description: |
+  [OrderX](https://orderx.com/) builds software for trading [options](https://tradingstrategy.ai/glossary/options), contracts that give buyers the right to buy or sell an asset at an agreed price.
+  In OrderX’s vault on [Derive](https://www.derive.xyz/), the software [sets buy and sell prices](https://insights.derive.xyz/options-vaults-are-back/) for options on tokens other than bitcoin using live estimates of how much their prices may move.
+  It also automatically adjusts other positions to limit how much a move in the token price affects the vault.
+other-links:
+  - title: OrderX launches its options strategy on Derive
+    url: https://x.com/orderx/status/2127434768908275752
+  - title: How OrderX prices options on Derive
+    url: https://insights.derive.xyz/options-vaults-are-back/
