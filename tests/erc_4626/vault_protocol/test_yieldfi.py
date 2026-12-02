@@ -1,7 +1,7 @@
 """Test YieldFi vault metadata"""
 
 import os
-from pathlib import Path
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -27,10 +27,7 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 
 @flaky.flaky
 @pytest.mark.xdist_group("fork:ethereum:24181767")
-def test_yieldfi(
-    web3: Web3,
-    tmp_path: Path,
-):
+def test_yieldfi(web3: Web3) -> None:
     """Read YieldFi vyUSD vault metadata"""
 
     vault = create_vault_instance_autodetect(
@@ -41,6 +38,7 @@ def test_yieldfi(
     assert isinstance(vault, YieldFiVault)
     assert vault.get_protocol_name() == "YieldFi"
     assert ERC4626Feature.yieldfi_like in vault.features
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.497195")
 
     # Fee data - YieldFi has configurable fees but currently set to 0
     assert vault.get_management_fee("latest") == 0.0
@@ -59,7 +57,7 @@ def test_yieldfi(
 @pytest.mark.xdist_group("fork:ethereum:24181767")
 def test_yieldfi_yusd_ethereum(
     web3: Web3,
-):
+) -> None:
     """Read YieldFi yUSD vault metadata on Ethereum"""
 
     vault = create_vault_instance_autodetect(
@@ -70,6 +68,7 @@ def test_yieldfi_yusd_ethereum(
     assert isinstance(vault, YieldFiVault)
     assert vault.get_protocol_name() == "YieldFi"
     assert ERC4626Feature.yieldfi_like in vault.features
+    assert vault.fetch_minimum_deposit(24_181_767) == Decimal("1e-18")
 
     # Fee data - YieldFi has configurable fees but currently set to 0
     assert vault.get_management_fee("latest") == 0.0
@@ -88,7 +87,7 @@ def test_yieldfi_yusd_ethereum(
 @pytest.mark.xdist_group("fork:ethereum:24181767")
 def test_yieldfi_yusd_ethereum_2(
     web3: Web3,
-):
+) -> None:
     """Read YieldFi yUSD vault metadata on Ethereum (0x19ebd191)"""
 
     vault = create_vault_instance_autodetect(
@@ -99,6 +98,7 @@ def test_yieldfi_yusd_ethereum_2(
     assert isinstance(vault, YieldFiVault)
     assert vault.get_protocol_name() == "YieldFi"
     assert ERC4626Feature.yieldfi_like in vault.features
+    assert vault.fetch_minimum_deposit(24_181_767) == Decimal("0.497195")
 
     # Fee data - YieldFi has configurable fees but currently set to 0
     assert vault.get_management_fee("latest") == 0.0
@@ -162,7 +162,7 @@ def web3_base(anvil_fork_pool: AnvilForkPool) -> Web3:
 @pytest.mark.xdist_group("fork:base:41186545")
 def test_yieldfi_base(
     web3_base: Web3,
-):
+) -> None:
     """Read YieldFi vyUSD vault metadata on Base"""
 
     vault = create_vault_instance_autodetect(
@@ -173,6 +173,7 @@ def test_yieldfi_base(
     assert isinstance(vault, YieldFiVault)
     assert vault.get_protocol_name() == "YieldFi"
     assert ERC4626Feature.yieldfi_like in vault.features
+    assert vault.fetch_minimum_deposit(41_186_545) == Decimal("0.498911")
 
     # Fee data - YieldFi has configurable fees but currently set to 0
     assert vault.get_management_fee("latest") == 0.0

@@ -8,6 +8,7 @@ or the original contract deployment. Missing legacy provenance is explicit.
 | Filename | Source | Fetched at (UTC) | Reason to fetch |
 | --- | --- | --- | --- |
 | `EVault.json` | [Complete verified ABI](https://sourcify.dev/server/v2/contract/8453/0x30a9A9654804F1e5b3291a86E83EdeD7cF281618?fields=abi,proxyResolution,compilation); chain 8453, `0x30a9A9654804F1e5b3291a86E83EdeD7cF281618` | 2026-11-16T19:30:52.704626+00:00 | Read EVK cash and the full vault interface for withdrawal-capacity assessment; includes all 170 verified ABI entries. |
+| `GenericFactory.json` | [Complete verified ABI](https://sourcify.dev/server/v2/contract/1/0x29a56a1b8214d9cf7c5561811750d5cbdb45cc8e?fields=all) for the directly deployed Ethereum Euler Vault Kit factory. The reviewed Base factory has the same `getProxyConfig()` interface. | 2026-12-01 | Resolve each vault's implementation at the requested block before checking its deposit minimum. |
 | `EulerEarn.json` | [Original repository import](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/43651845225d6491685722d2852510a05a2e76f7/eth_defi/abi/euler/EulerEarn.json); original verification/download endpoint unrecorded | Unrecorded (legacy import) | Existing EulerEarn vault and fee integration; retained unchanged, separate from EVK cash measurement. |
 
 ## EVault deployment and implementation

@@ -14,12 +14,21 @@ liquid staking (frxETH/sfrxETH), and lending markets (Fraxlend).
 
 import datetime
 import logging
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.frax.constants import FRAX_STAKING_VAULT_METADATA_BY_CHAIN, FRAXLEND_FEE_PRECISION, FRAXLEND_MAX_PROTOCOL_FEE_RAW, FRAXLEND_NOTES, FRAXLEND_SHORT_DESCRIPTION
+from eth_defi.erc_4626.vault_protocol.frax.constants import (
+    FRAX_SFRAX_MINIMUM_DEPOSIT_VAULTS_BY_CHAIN,
+    FRAX_STAKING_VAULT_METADATA_BY_CHAIN,
+    FRAXLEND_FEE_PRECISION,
+    FRAXLEND_MAX_PROTOCOL_FEE_RAW,
+    FRAXLEND_MINIMUM_DEPOSIT_ZERO_VAULTS_BY_CHAIN,
+    FRAXLEND_NOTES,
+    FRAXLEND_SHORT_DESCRIPTION,
+)
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 from eth_defi.vault.fee import VaultFeeMode
@@ -140,6 +149,28 @@ class FraxlendPairVault(FraxVault):
     while inheriting the legacy Fraxlend behaviour from :class:`FraxVault`.
     """
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the minimum for the three reviewed Fraxlend lending pairs.
+
+        The verified direct pairs on Ethereum `0x0601…0c6e
+        <https://sourcify.dev/server/v2/contract/1/0x0601b72bef2b3f09e9f48b7d60a8d7d2d3800c6e?fields=sources>`__,
+        `0xee84…fb52
+        <https://sourcify.dev/server/v2/contract/1/0xee847a804b67f4887c9e8fe559a2da4278defb52?fields=sources>`__
+        and on Arbitrum `0x9168…ef08
+        <https://sourcify.dev/server/v2/contract/42161/0x9168ac3a83a31bd85c93f4429a84c05db2caef08?fields=sources>`__
+        accept the lending asset and mint the floor-rounded fToken share
+        amount, including zero. The deposit limit only caps capacity.
+
+        :param block_identifier: Block to check for the vault deployment.
+        :return: Zero for a reviewed deployed pair, otherwise ``None``.
+        """
+        reviewed_addresses = FRAXLEND_MINIMUM_DEPOSIT_ZERO_VAULTS_BY_CHAIN.get(self.chain_id, frozenset())
+        if self.address.lower() not in reviewed_addresses:
+            return None
+        if not self.web3.eth.get_code(self.address, block_identifier=block_identifier):
+            return None
+        return Decimal(0)
+
     @property
     def short_description(self) -> str:
         """Return a concise explanation of the Fraxlend lender product.
@@ -186,6 +217,40 @@ class FraxStakingVault(FraxVault):
     - Verified sFRAX contract: https://etherscan.io/address/0xa663b02cf0a4b149d2ad41910cb81e23e1c41c32#code
     - Verified sfrxUSD implementation: https://eth.blockscout.com/address/0xAad4A1D92053a62cE7a787641d8b4E5883e96700?tab=contract
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed sFRAX vaults.
+
+        The `legacy sFRAX
+        <https://sourcify.dev/server/v2/contract/1/0x03cb4438d015b9646d666316b617a694410c216d?fields=sources>`__
+        and `canonical sFRAX
+        <https://sourcify.dev/server/v2/contract/1/0xa663b02cf0a4b149d2ad41910cb81e23e1c41c32?fields=sources>`__
+        use Solmate ERC-4626, which rejects zero-share deposits. Their
+        total-assets view accounts for the pending rewards distributed at the
+        start of a deposit, so ``previewMint(1)`` gives the rounded-up FRAX
+        amount for one raw share at that block.
+
+        The reviewed `sfrxUSD implementation
+        <https://sourcify.dev/server/v2/contract/1/0xaad4a1d92053a62ce7a787641d8b4e5883e96700?fields=sources>`__
+        disables standard deposits and mints. The `published Ethereum route
+        <https://docs.frax.com/frxusd/stake-and-unstake-quickstart-ethereum>`__
+        uses a cross-chain quote and supplies no direct vault floor here.
+
+        :param block_identifier: Block for deployment and share-rate reads.
+        :return: Decimal FRAX, or ``None`` for an unresolved route or rate.
+        """
+        reviewed_addresses = FRAX_SFRAX_MINIMUM_DEPOSIT_VAULTS_BY_CHAIN.get(self.chain_id, frozenset())
+        if self.address.lower() not in reviewed_addresses:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum else None
 
     @property
     def short_description(self) -> str:

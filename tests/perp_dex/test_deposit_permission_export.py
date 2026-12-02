@@ -264,8 +264,8 @@ def test_hyperliquid_missing_public_status_exports_unknown() -> None:
     assert row["_whitelist_notes"] is None
 
 
-def test_hyperliquid_merge_keeps_nan_public_status_unknown(tmp_path: Path) -> None:
-    """Nullable Pandas source flags remain unknown at the metadata merge boundary.
+def test_hyperliquid_merge_keeps_missing_deposit_metadata_unknown(tmp_path: Path) -> None:
+    """Missing source flags and TVL stay unknown at the metadata merge boundary.
 
     :param tmp_path:
         Temporary location for the merged metadata pickle.
@@ -277,7 +277,7 @@ def test_hyperliquid_merge_keeps_nan_public_status_unknown(tmp_path: Path) -> No
                     "vault_address": "0x7777777777777777777777777777777777777777",
                     "name": "Incomplete Hyperliquid vault",
                     "description": None,
-                    "tvl": 1_000_000.0,
+                    "tvl": float("nan"),
                     "create_time": FIRST_SEEN,
                     "follower_count": None,
                     "is_closed": float("nan"),
@@ -295,6 +295,8 @@ def test_hyperliquid_merge_keeps_nan_public_status_unknown(tmp_path: Path) -> No
     assert row["_deposit_permission"] == VaultDepositPermission.unknown.value
     assert row["_deposit_closed_reason"] is None
     assert row["_hyperliquid_deposits_open"] is None
+    assert row["NAV"] == 0
+    assert row["_minimum_deposit"] is None
 
 
 def test_unknown_apex_status_exports_unknown() -> None:

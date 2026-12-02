@@ -51,6 +51,7 @@ def test_dolomite_usdc(
     )
 
     assert isinstance(vault, DolomiteVault)
+    assert vault.get_deposit_manager().get_min_deposit() is None
     assert vault.get_protocol_name() == "Dolomite"
     assert vault.features == {ERC4626Feature.dolomite_like}
 

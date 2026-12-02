@@ -1,0 +1,1263 @@
+[
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "archController_",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "_sanctionsSentinel",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "_marketInitCodeStorage",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "_marketInitCodeHash",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "AssetBlacklisted",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "CallerNotArchControllerOwner",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "DeploymentFailed",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "FeeMismatch",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "HooksInstanceAlreadyExists",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "HooksInstanceNotFound",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "HooksTemplateAlreadyExists",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "HooksTemplateNotAvailable",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "HooksTemplateNotFound",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "InvalidFeeConfiguration",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "MarketAlreadyExists",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "NameOrSymbolTooLong",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "NoReentrantCalls",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "NotApprovedBorrower",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "SaltDoesNotContainSender",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "SetProtocolFeeBipsFailed",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "SphereXOperatorRequired",
+    "type": "error",
+    "inputs": []
+  },
+  {
+    "name": "ChangedSpherexEngineAddress",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "oldEngineAddress",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "newEngineAddress",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "ChangedSpherexOperator",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "oldSphereXAdmin",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "newSphereXAdmin",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "HooksInstanceDeployed",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "HooksTemplateAdded",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "indexed": false,
+        "internalType": "string"
+      },
+      {
+        "name": "feeRecipient",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint80",
+        "indexed": false,
+        "internalType": "uint80"
+      },
+      {
+        "name": "protocolFeeBips",
+        "type": "uint16",
+        "indexed": false,
+        "internalType": "uint16"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "HooksTemplateDisabled",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "HooksTemplateFeesUpdated",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "feeRecipient",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint80",
+        "indexed": false,
+        "internalType": "uint80"
+      },
+      {
+        "name": "protocolFeeBips",
+        "type": "uint16",
+        "indexed": false,
+        "internalType": "uint16"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "MarketDeployed",
+    "type": "event",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "market",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "indexed": false,
+        "internalType": "string"
+      },
+      {
+        "name": "symbol",
+        "type": "string",
+        "indexed": false,
+        "internalType": "string"
+      },
+      {
+        "name": "asset",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "maxTotalSupply",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "annualInterestBips",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "delinquencyFeeBips",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "withdrawalBatchDuration",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "reserveRatioBips",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "delinquencyGracePeriod",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "hooks",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "HooksConfig"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "name": "addHooksTemplate",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "feeRecipient",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint80",
+        "internalType": "uint80"
+      },
+      {
+        "name": "protocolFeeBips",
+        "type": "uint16",
+        "internalType": "uint16"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "archController",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "changeSphereXEngine",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "newSphereXEngine",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "computeMarketAddress",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "deployHooksInstance",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "constructorArgs",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "deployMarket",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "parameters",
+        "type": "tuple",
+        "components": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "namePrefix",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "symbolPrefix",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "maxTotalSupply",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "annualInterestBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyFeeBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "withdrawalBatchDuration",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "reserveRatioBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyGracePeriod",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "hooks",
+            "type": "uint256",
+            "internalType": "HooksConfig"
+          }
+        ],
+        "internalType": "struct DeployMarketInputs"
+      },
+      {
+        "name": "hooksData",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "market",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "deployMarketAndHooks",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "hooksTemplateArgs",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "parameters",
+        "type": "tuple",
+        "components": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "namePrefix",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "symbolPrefix",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "maxTotalSupply",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "annualInterestBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyFeeBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "withdrawalBatchDuration",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "reserveRatioBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyGracePeriod",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "hooks",
+            "type": "uint256",
+            "internalType": "HooksConfig"
+          }
+        ],
+        "internalType": "struct DeployMarketInputs"
+      },
+      {
+        "name": "hooksData",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "market",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "disableHooksTemplate",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "getHooksInstancesCountForBorrower",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "borrower",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksInstancesForBorrower",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "borrower",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksTemplateDetails",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "components": [
+          {
+            "name": "originationFeeAsset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "originationFeeAmount",
+            "type": "uint80",
+            "internalType": "uint80"
+          },
+          {
+            "name": "protocolFeeBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "exists",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "index",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "feeRecipient",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "internalType": "string"
+          }
+        ],
+        "internalType": "struct HooksTemplate"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksTemplateForInstance",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksTemplates",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksTemplates",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "start",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "end",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "arr",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getHooksTemplatesCount",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketParameters",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "parameters",
+        "type": "tuple",
+        "components": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "decimals",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "packedNameWord0",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "packedNameWord1",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "packedSymbolWord0",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "packedSymbolWord1",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "borrower",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "feeRecipient",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "sentinel",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "maxTotalSupply",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "protocolFeeBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "annualInterestBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyFeeBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "withdrawalBatchDuration",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "reserveRatioBips",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "delinquencyGracePeriod",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "archController",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "sphereXEngine",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "hooks",
+            "type": "uint256",
+            "internalType": "HooksConfig"
+          }
+        ],
+        "internalType": "struct MarketParameters"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksInstance",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksInstance",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "start",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "end",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "arr",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksInstanceCount",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksTemplate",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksTemplate",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "start",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "end",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "arr",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "getMarketsForHooksTemplateCount",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "isHooksInstance",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksInstance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "isHooksTemplate",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "marketInitCodeHash",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "marketInitCodeStorage",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "name",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "name": "pushProtocolFeeBipsUpdates",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "pushProtocolFeeBipsUpdates",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "marketStartIndex",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "marketEndIndex",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "registerWithArchController",
+    "type": "function",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "name": "sanctionsSentinel",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "sphereXEngine",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "sphereXOperator",
+    "type": "function",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "name": "updateHooksTemplateFees",
+    "type": "function",
+    "inputs": [
+      {
+        "name": "hooksTemplate",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "feeRecipient",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAsset",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "originationFeeAmount",
+        "type": "uint80",
+        "internalType": "uint80"
+      },
+      {
+        "name": "protocolFeeBips",
+        "type": "uint16",
+        "internalType": "uint16"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  }
+]

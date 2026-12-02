@@ -310,6 +310,26 @@ class SpikoVault(TokenisedFundVault):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no onchain denomination-token minimum for reviewed products.
+
+        The verified token implementations for
+        `Ethereum USTBL <https://sourcify.dev/server/v2/contract/1/0x15EA0EC460a0E6847EC0AA8D50A84B3A51B95f74?fields=sources>`__
+        and `Arbitrum EUTBL <https://sourcify.dev/server/v2/contract/42161/0xa0769f7A8fC65e47dE93797b4e21C073c117Fc80?fields=sources>`__
+        expose issuer-controlled share minting. The deployed minters on
+        `Ethereum <https://sourcify.dev/server/v2/contract/1/0xD4F4fb505b8c3c3cF3C39947246B2CaFa10fE043?fields=sources>`__
+        and `Arbitrum <https://sourcify.dev/server/v2/contract/42161/0xaEad1f7C9B189816cB845363D142cfCF339084c2?fields=sources>`__
+        require positive share amounts and route issuance over a daily cap
+        to pending approval. This adapter has no denomination-asset deposit
+        route. The `fund prospectus <https://cdn.spiko.finance/legal_docs/EN/Prospectus_Spiko_SICAV_EN.pdf#page=5>`__
+        specifies minimum subscriptions in the issuer's dealing currencies.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because there is no onchain denomination-asset deposit route.
+        """
+        del block_identifier
+        return None
+
     def convert_raw_share_price(self, raw_price: int) -> Decimal:
         """Convert oracle units to the issuer's NAV currency per token.
 

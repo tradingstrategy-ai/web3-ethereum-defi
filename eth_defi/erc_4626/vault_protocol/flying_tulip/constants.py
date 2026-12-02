@@ -59,6 +59,44 @@ FLYING_TULIP_SSFTUSD_BY_CHAIN: dict[int, HexAddress] = {
     1: to_checksum_address("0x232128844e5af56fd4b3f8bf97e08ab477282ab5"),
 }
 
+#: Verified UUPS implementation active for each reviewed sftUSD proxy at the
+#: fixed blocks used for source review. ``fetch_minimum_deposit()`` checks the
+#: implementation slot at its read block.
+FLYING_TULIP_SFTUSD_IMPLEMENTATION_BY_CHAIN: dict[int, HexAddress] = {
+    1: to_checksum_address("0xEa95e4636BaDc00881f8f73A0623B0fe8627B6da"),
+    56: to_checksum_address("0x1a5531176cb0055104bb3802eaa5087452d311cf"),
+    146: to_checksum_address("0x5AEe4b34Df62790581e2f2C31468DDFd7020e841"),
+}
+
+#: Verified UUPS implementation active for the reviewed Ethereum ssftUSD
+#: proxy. This implementation is not deployed for the other registered chains.
+FLYING_TULIP_SSFTUSD_IMPLEMENTATION_BY_CHAIN: dict[int, HexAddress] = {
+    1: to_checksum_address("0xD940d531b983557884B31fD915A1Df97bebe6e09"),
+}
+
+#: Source-verified, non-proxy ftYieldWrapperV2 addresses called by the reviewed
+#: sftUSD and ssftUSD vaults.
+FLYING_TULIP_YIELD_WRAPPER_BY_CHAIN: dict[int, HexAddress] = {
+    1: to_checksum_address("0xB44a9C40EFc05Eb014EfFEac3CBed6A31F8cB87f"),
+    56: to_checksum_address("0xbDBdeE14aaa5ff7b5E58F07DfEab4af1e915aa0F"),
+    146: to_checksum_address("0x9acdCE593888E52EC7CF70e3D22F0CF50682CD0b"),
+}
+
+#: Circuit-breaker proxies configured in the reviewed wrappers.
+FLYING_TULIP_CIRCUIT_BREAKER_BY_CHAIN: dict[int, HexAddress] = {
+    1: to_checksum_address("0xCB210509F5AE2b3843B7Fb8Bb90bAFF9cE4f7355"),
+    56: to_checksum_address("0xCB2C0168Bf3440f5f342eD685dFdFd06a4607Edc"),
+    146: to_checksum_address("0xCB2C0168Bf3440f5f342eD685dFdFd06a4607Edc"),
+}
+
+#: Source-reviewed circuit-breaker implementations active at the fixed review
+#: blocks. ``fetch_minimum_deposit()`` checks this proxy slot at its read block.
+FLYING_TULIP_CIRCUIT_BREAKER_IMPLEMENTATION_BY_CHAIN: dict[int, HexAddress] = {
+    1: to_checksum_address("0x70312a3e8b94a8023b2e0afe193b1939978cde3d"),
+    56: to_checksum_address("0x8e0fa0076e67b105ad4645522d73ecd801beff12"),
+    146: to_checksum_address("0x8e0fa0076e67b105ad4645522d73ecd801beff12"),
+}
+
 #: Concise public summary of the auto-compounding staking product.
 FLYING_TULIP_SSFTUSD_SHORT_DESCRIPTION = "Flying Tulip's ssftUSD vault automatically reinvests ftUSD rewards from the protocol's lending and other strategy income."
 

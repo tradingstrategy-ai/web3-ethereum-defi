@@ -181,6 +181,26 @@ class OndoVault(TokenisedFundVault):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown denomination-token floor for USDY and OUSG.
+
+        The verified Ethereum
+        `USDY instant manager <https://sourcify.dev/server/v2/contract/1/0xa42613c243b67bf6194ac327795b926b4b491f15?fields=sources,compilation>`__
+        and `OUSG instant manager <https://sourcify.dev/server/v2/contract/1/0x93358db73b6cd4b98d89c8f5f230e81a95c2643a?fields=sources,compilation>`__
+        convert the selected payment token's raw units to USD before applying
+        ``minimumDepositUSD()``. At block 26,540,455 the managers reported
+        USD 1 for USDY and USD 5,000 for OUSG. Oracle prices and token decimals
+        determine each input-token amount. The USD wire route is an issuer
+        subscription, and the adapter's synthetic USD is used for valuation.
+
+        :param block_identifier: Unused because the adapter has no single
+            denomination token for the accepted payment routes.
+        :return: ``None`` because the quoted USD thresholds do not give a common
+            input amount in one token.
+        """
+        del block_identifier
+        return None
+
     def fetch_oracle_call(self) -> ContractFunction:
         """Construct the canonical NAV call for the registered product."""
 

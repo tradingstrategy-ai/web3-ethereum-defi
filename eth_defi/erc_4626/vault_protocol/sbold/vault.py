@@ -24,13 +24,20 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: The verified non-proxy sBOLD deployment on Ethereum.
+_REVIEWED_SBOLD_VAULT = HexAddress("0x50bd66d59911f5e086ec87ae43c811e0d059dd11")
+
+#: First block containing the verified deployment.
+_REVIEWED_SBOLD_VAULT_DEPLOYMENT_BLOCK = 22_639_160
 
 
 class SBOLDVault(ERC4626Vault):
@@ -57,6 +64,37 @@ class SBOLDVault(ERC4626Vault):
     - Twitter: https://x.com/k3_capital
     - Contract: https://etherscan.io/address/0x50bd66d59911f5e086ec87ae43c811e0d059dd11
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero as the source-verified amount floor for this deployment.
+
+        Sourcify's exact deployed `sBold source <https://sourcify.dev/server/v2/contract/1/0x50Bd66D59911F5e086Ec87aE43C811e0D059DD11?fields=abi,proxyResolution,compilation,sources>`__
+        shows that ``deposit()`` checks only the upper bound from ``maxDeposit``
+        before applying its configurable fee and a share preview rounded down.
+        Blockscout records its creation in this `deployment transaction <https://eth.blockscout.com/tx/0x2114b05e398449ece856153630272ecad906228e4640118e6f24cd0c395b4dc5>`__
+        at block 22639160.
+        Inherited OpenZeppelin ``_deposit()`` transfers the assets and mints the
+        previewed shares without requiring either to be positive. The verified
+        `BOLD asset source <https://sourcify.dev/server/v2/contract/1/0x6440f144b7e50d6a8439336510312d2f54beb01d?fields=compilation,sources>`__
+        accepts a zero-value ERC-20 transfer. sBOLD's ``SpLogic`` rounds each
+        configured pool allocation down and skips zero allocations. Each exact
+        deployed pool source (`wstETH <https://sourcify.dev/server/v2/contract/1/0x5721cbbd64fc7ae3ef44a0a3f9a790a9264cf9bf?fields=compilation,sources>`__,
+        `rETH <https://sourcify.dev/server/v2/contract/1/0x9502b7c397e9aa22fe9db7ef7daf21cd2aebe56b?fields=compilation,sources>`__,
+        and `WETH <https://sourcify.dev/server/v2/contract/1/0xd442e41019b7f5c4dd78f50dc03726c446148695?fields=compilation,sources>`__)
+        requires a positive routed top-up. Fee and share rounding can yield zero
+        shares for small inputs but do not establish a rejected amount range.
+        Pausing, collateral health, and oracle checks can make deposits
+        unavailable independently of amount.
+
+        :param block_identifier: Block of the requested metadata observation.
+        :return: Zero in BOLD units for the reviewed deployment at or after
+            creation, or ``None`` for another deployment or an earlier block.
+        """
+        if self.chain_id != 1 or self.address.lower() != _REVIEWED_SBOLD_VAULT:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_SBOLD_VAULT_DEPLOYMENT_BLOCK):
+            return None
+        return Decimal(0)
 
     def has_custom_fees(self) -> bool:
         """Whether this vault has deposit/withdrawal fees.

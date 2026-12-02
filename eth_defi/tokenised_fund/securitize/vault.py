@@ -502,6 +502,25 @@ class SecuritizeVault(TokenisedFundVault):
         message = "Securitize DSToken flow accounting is not implemented"
         raise NotImplementedError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return unknown for Securitize's offchain subscription amount.
+
+        The `Ethereum BUIDL proxy
+        <https://sourcify.dev/server/v2/contract/1/0x7712c34205737192402172409a8f7ccef8aa2aec?fields=sources>`__
+        delegates to the verified `DSToken target
+        <https://sourcify.dev/server/v2/contract/1/0x603bb6909be14f83282e03632280d91be7fb83b2?fields=sources>`__.
+        It routes ``issueTokens()`` through issuer-gated
+        ``issueTokensWithMultipleLocks()``. ``TokenLibrary.issueTokensCustom()``
+        rejects zero raw share amounts and delegates eligibility to the
+        configured compliance service. The amount is denominated in shares.
+        The adapter has no denomination-token deposit route for these funds.
+
+        :param block_identifier: Observation block, unused for share-token issuance.
+        :return: ``None`` because the denomination-token deposit minimum is unknown.
+        """
+        del block_identifier
+        return None
+
     def fetch_deposit_closed_reason(self) -> str | None:
         """Return why public subscriptions are unavailable.
 

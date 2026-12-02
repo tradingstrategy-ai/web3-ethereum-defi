@@ -23,6 +23,7 @@ from eth_defi.vault.base import TradingUniverse, VaultBase, VaultDepositManager,
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.lower_case_dict import LowercaseDict
 from eth_defi.vault.price_source import PriceSource
+from eth_defi.wstgbp.constants import WSTGBP
 from eth_defi.wstgbp.historical import WSTGBPVaultHistoricalReader
 
 WSTGBP_HOMEPAGE = "https://wstgbp.com"
@@ -277,6 +278,28 @@ class WSTGBPVault(VaultBase):
             cache=self.token_cache,
             cause_diagnostics_message=f"Wren Staked tGBP denomination token for vault {self.address}",
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the wstGBP mint dust threshold for the verified Ethereum deployment.
+
+        `MaseerOne.mint() <https://sourcify.dev/server/v2/contract/1/0x57c3571f10767e49c9d7b60feb6c67804783b7ae?fields=sources>`__
+        rejects amounts below the current price to mint one unit, exposed as
+        ``mintcost()``. See the `wstGBP mint guide <https://docs.wstgbp.com/guides/mint-redeem>`__
+        for how this threshold applies to subscriptions.
+
+        :param block_identifier: Block at which to read the mint threshold.
+        :return: Minimum tGBP amount, or ``None`` outside the verified deployment.
+        """
+        if self.chain_id != WSTGBP.chain_id or self.address.lower() != WSTGBP.vault.lower():
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < WSTGBP.first_seen_at_block):
+            return None
+
+        raw_minimum = self.wstgbp_contract.functions.mintcost().call(block_identifier=block_identifier)
+        denomination = self.denomination_token
+        if denomination is None or raw_minimum <= 0:
+            return None
+        return denomination.convert_to_decimals(raw_minimum)
 
     def get_share_price_source(self) -> PriceSource:
         """Return the Wren Staked tGBP NAV source classification.

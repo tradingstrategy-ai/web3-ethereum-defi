@@ -68,6 +68,19 @@ def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) ->
         assert vault.fetch_receipt_contract(block)[1] == implementation
 
 
+@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
+def test_atoma_upgraded_minimum_deposit_reader(address: HexAddress) -> None:
+    """Read the floor on the upgraded vault while its execution review is pending."""
+
+    block = 529_403_969
+    web3 = create_multi_provider_web3(JSON_RPC_ARBITRUM)
+    vault = AtomaVault(web3, VaultSpec(42161, address))
+
+    assert vault.fetch_minimum_deposit(block) == Decimal(100)
+    with pytest.raises(VaultFlowUnavailable, match="Unreviewed"):
+        vault.check_execution_version(block)
+
+
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="HYPERSYNC_API_KEY required for real indexed requests")
 def test_atoma_live_request_and_claim_discovery() -> None:
     """Bounded real indexed reads recover request evidence and a completed claim."""

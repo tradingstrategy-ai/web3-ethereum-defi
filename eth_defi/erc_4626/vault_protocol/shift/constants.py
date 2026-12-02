@@ -48,7 +48,7 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=8453,
         vault_address="0xaf69bf9ea9e0166498c0502af5b5945980ed1e0e",
         product_name="Shift ltPARA",
-        # First Base block with deployed proxy bytecode, found using an
+        # First Base block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=35_705_986,
         first_seen_at=datetime.datetime(2025, 9, 18, 13, 15, 19, tzinfo=datetime.UTC).replace(tzinfo=None),
@@ -57,7 +57,7 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=8453,
         vault_address="0x4ce3ec1b7b4ffb33a0b70c64a0560a3f341aa2e1",
         product_name="Shift extUSD",
-        # First Base block with deployed proxy bytecode, found using an
+        # First Base block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=38_936_930,
         first_seen_at=datetime.datetime(2025, 12, 2, 8, 13, 27, tzinfo=datetime.UTC).replace(tzinfo=None),
@@ -66,7 +66,7 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=42161,
         vault_address="0x956bdd9c18b786b082fd50c52722d254f0cb6964",
         product_name="Shift ltLLP",
-        # First Arbitrum block with deployed proxy bytecode, found using an
+        # First Arbitrum block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=434_181_142,
         first_seen_at=datetime.datetime(2026, 2, 20, 19, 0, 51, tzinfo=datetime.UTC).replace(tzinfo=None),

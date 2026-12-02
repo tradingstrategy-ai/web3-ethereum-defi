@@ -161,6 +161,7 @@ def test_wstgbp_scan_record(web3: Web3) -> None:
     assert record["Protocol"] == "wstGBP"
     assert record["Symbol"] == "wstGBP"
     assert record["Denomination"] == "tGBP"
+    assert record["_minimum_deposit"] == Decimal("1.005372972418361109")
     assert record["Share token"] == "wstGBP"
     assert record["NAV"] == WSTGBP_EXPECTED_TOTAL_ASSETS
     assert record["Shares"] == WSTGBP_EXPECTED_TOTAL_SUPPLY

@@ -101,6 +101,7 @@ def test_ondo_vault_blocks_generic_transactions() -> None:
     assert vault.fetch_redemption_closed_reason() == ONDO_RESTRICTED_FLOW_REASON
     assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.deposit_manager.get_min_deposit() is None
     assert isinstance(vault.get_historical_reader(stateful=False), OndoVaultHistoricalReader)
     assert vault.get_flags() == {VaultFlag.tokenised_fund}
     assert vault.short_description == ONDO_USDY_ETHEREUM.short_description

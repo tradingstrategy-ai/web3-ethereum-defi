@@ -55,6 +55,10 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
 
     The USD denomination describes NAV and historical share prices. The
     accepted deposit token is separately retained in ``_derive_deposit_asset``.
+    The `shareholder deposit request specification
+    <https://docs.derive.xyz/api-reference/vault-shareholders/privaterequest_vault_deposit>`__
+    leaves the minimum amount unspecified. Requests use the configured deposit
+    token, so the minimum in the synthetic USD denomination is unknown.
     Completed fee settlements dilute shares and affect later sampled prices.
     The historical series does not simulate fees accrued since the last
     settlement.
@@ -132,6 +136,7 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
         # A synthetic USD unit gives the shared rate feeder a fixed 1:1 USD
         # conversion. The actual deposit token remains separate below.
         "_denomination_token": {"address": None, "symbol": "USD", "decimals": None},
+        "_minimum_deposit": None,
         "_derive_deposit_asset": deposit_asset,
         "_derive_curator": curator,
         "_share_token": None,

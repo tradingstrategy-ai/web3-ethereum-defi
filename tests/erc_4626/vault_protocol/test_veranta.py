@@ -146,6 +146,7 @@ def test_veranta_metadata(vault: VerantaVault, fork_block: int) -> None:
     assert vault.name == "Avantis USDC Vault"
     assert vault.symbol == "avUSDC"
     assert vault.denomination_token.address.lower() == "0x833589fcd6edb6e08f4c7c32d4f71b54bdA02913".lower()
+    assert vault.fetch_minimum_deposit(fork_block) == Decimal(0)
     fees = vault.get_fee_data(fork_block)
     assert fees.fee_mode is VaultFeeMode.externalised
     assert fees.withdraw == pytest.approx(0.005)

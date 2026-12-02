@@ -5,13 +5,16 @@
 
 import datetime
 import os
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from web3 import Web3
+from web3.exceptions import ContractLogicError
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS, _get_hardcoded_protocol_features, create_vault_instance, create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import create_vault_scan_record
@@ -19,7 +22,10 @@ from eth_defi.erc_4626.vault import ERC4626HistoricalReader
 from eth_defi.erc_4626.vault_protocol.frankencoin.constants import FRANKENCOIN_SHARES_ADDRESS, FRANKENCOIN_SHARES_DEPLOYMENT_BLOCK, FRANKENCOIN_SHARES_DEPLOYMENT_TIME, FRANKENCOIN_ZCHF_ADDRESS
 from eth_defi.erc_4626.vault_protocol.frankencoin.shares import FrankencoinSharesVault
 from eth_defi.event_reader.multicall_batcher import MultiprocessMulticallReader
+from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
 from eth_defi.token import TokenDiskCache
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.curator import get_curator_name, identify_curator, is_protocol_curator
@@ -34,19 +40,24 @@ pytestmark = pytest.mark.xdist_group("fork:ethereum:frankencoin-shares")
 
 
 @pytest.fixture(scope="module")
-def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
-    """Read FCS at a fixed post-deployment shared fork.
-
-    The canonical Ethereum midnight predates FCS. Read-only tests share this
-    exceptional block; no per-test mutations or private Anvil launches occur.
-
-    :param anvil_fork_pool: Session-owned fork pool.
-    :return: Ethereum fork with reviewed FCS state.
-    """
+def fcs_fork(anvil_fork_pool: AnvilForkPool) -> tuple[Web3, AnvilLaunch]:
+    """Share the fixed post-deployment fork across FCS tests."""
     rpc_url = os.environ.get("JSON_RPC_ETHEREUM")
     if rpc_url is None:
         pytest.skip("JSON_RPC_ETHEREUM needed")
-    return anvil_fork_pool.get_web3(rpc_url, FCS_FORK_BLOCK)
+    return anvil_fork_pool.get_web3_with_launch(rpc_url, FCS_FORK_BLOCK)
+
+
+@pytest.fixture(scope="module")
+def web3(fcs_fork: tuple[Web3, AnvilLaunch]) -> Web3:
+    """Connect to the shared FCS fork."""
+    return fcs_fork[0]
+
+
+@pytest.fixture
+def fcs_snapshot(fcs_fork: tuple[Web3, AnvilLaunch]) -> Iterator[None]:
+    """Restore the reserve and depositor balances after a test mutates them."""
+    yield from evm_snapshot_revert(fcs_fork[1], strict=True)
 
 
 def test_fcs_hardcoded_classification_and_curator() -> None:
@@ -145,6 +156,7 @@ def test_fcs_accounting_on_fork(web3: Web3) -> None:
     assert vault.denomination_token.address.lower() == FRANKENCOIN_ZCHF_ADDRESS
     assert vault.share_token.symbol == "FCS"
     assert vault.share_token.decimals == 18
+    assert vault.fetch_minimum_deposit(FCS_FORK_BLOCK) == Decimal(0)
     assert vault.fetch_total_assets(FCS_FORK_BLOCK) == Decimal("1383499.536765172204801324")
     assert vault.fetch_total_supply(FCS_FORK_BLOCK) == Decimal("3267.850967014514304151")
     assert vault.fetch_share_price(FCS_FORK_BLOCK) == Decimal("1270.100335722281423071")
@@ -166,6 +178,31 @@ def test_fcs_accounting_on_fork(web3: Web3) -> None:
     assert observation.share_price == Decimal("1270.100335722281423071")
     assert observation.total_assets == Decimal("1383499.536765172204801324")
     assert observation.total_supply == Decimal("3267.850967014514304151")
+
+
+def test_fcs_minimum_deposit_with_reserve_deficit(web3: Web3, fcs_snapshot: None) -> None:
+    """Include a reserve deficit in the minimum even when equity reports zero."""
+    assert fcs_snapshot is None
+    vault = create_vault_instance_autodetect(web3, FRANKENCOIN_SHARES_ADDRESS)
+    assert isinstance(vault, FrankencoinSharesVault)
+
+    zchf = get_deployed_contract(web3, "frankencoin/Frankencoin.json", FRANKENCOIN_ZCHF_ADDRESS)
+    reserve = zchf.functions.reserve().call()
+    raw_reserved = zchf.functions.minterReserve().call()
+    raw_deficit = vault.denomination_token.convert_to_raw(Decimal(123))
+    assert raw_reserved > raw_deficit
+    fund_erc20_on_anvil(web3, zchf.address, reserve, raw_reserved - raw_deficit)
+    assert zchf.functions.equity().call() == 0
+    assert vault.fetch_minimum_deposit() == Decimal(1123)
+
+    raw_floor = vault.denomination_token.convert_to_raw(Decimal(1123))
+    depositor = web3.eth.accounts[0]
+    fund_erc20_on_anvil(web3, zchf.address, depositor, raw_floor)
+    approval = zchf.functions.approve(vault.address, raw_floor).transact({"from": depositor})
+    assert web3.eth.wait_for_transaction_receipt(approval)["status"] == 1
+    with pytest.raises((ContractLogicError, ExtraValueError), match="insuf equity"):
+        vault.vault_contract.functions.deposit(raw_floor - 1, depositor).call({"from": depositor})
+    assert vault.vault_contract.functions.deposit(raw_floor, depositor).call({"from": depositor}) > 0
 
 
 def test_fcs_scan_record_on_fork(web3: Web3, tmp_path: Path) -> None:
@@ -190,6 +227,7 @@ def test_fcs_scan_record_on_fork(web3: Web3, tmp_path: Path) -> None:
     assert row["_strategy_tags"] == {StrategyTag.protocol_equity, StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.podcast_available}
     assert row["NAV"] == Decimal("1383499.536765172204801324")
     assert row["_deposit_manager"] is None
+    assert row["_minimum_deposit"] == Decimal(0)
     assert row["_lockup"] is None
     assert "voting power" in row["_redemption_closed_reason"]
     assert row["_share_price_type"] == "bonding_curve_reference"

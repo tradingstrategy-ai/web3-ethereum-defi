@@ -24,6 +24,11 @@ class ERC7540Vault(ERC4626Vault):
     manager behaviour. Protocol-specific admission rules and settlement
     drivers belong in adapter subclasses.
 
+    The standard leaves amount validation to each implementation.
+    :meth:`~eth_defi.vault.base.VaultBase.fetch_minimum_deposit` returns
+    ``None`` for an unreviewed deployment. Override it when the verified
+    request path establishes a denomination-token floor.
+
     See the canonical `ERC-7540 specification
     <https://eips.ethereum.org/EIPS/eip-7540>`__.
     """

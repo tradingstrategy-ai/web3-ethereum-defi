@@ -296,6 +296,23 @@ class EnzymeBlueVault(VaultBase):
         message = "Enzyme Blue deposit and redemption flows are not implemented"
         raise RuntimeError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no vault-wide amount for the reviewed Blue deposit handlers.
+
+        The verified `ComptrollerLib implementation
+        <https://sourcify.dev/server/v2/contract/1/0x03F7f3B8Da875881206655D8099B9DACf721f1EF?fields=sources>`__
+        rounds share conversion down, applies the enabled fee and policy
+        hooks, and checks the caller's minimum share output. The configurable
+        `MinMaxInvestmentPolicy <https://sourcify.dev/server/v2/contract/1/0xebdadfc929c357d12281118828aea556db5be30c?fields=sources>`__
+        exposes its own per-fund limit. The limit alone does not determine the
+        amount that survives share rounding and the other active hooks.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the accepted amount depends on fee and policy hooks.
+        """
+        del block_identifier
+        return None
+
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:
         """Return the GAV and supply historical reader.
 

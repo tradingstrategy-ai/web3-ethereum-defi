@@ -1,6 +1,7 @@
 """Test Frax vault metadata"""
 
 import os
+from decimal import Decimal
 from unittest.mock import Mock
 
 import flaky
@@ -68,6 +69,7 @@ def test_frax(
     assert vault.get_fee_mode() == VaultFeeMode.internalised_minting
     assert vault.has_custom_fees() is False
     assert vault.get_risk() == VaultTechnicalRisk.low
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
     assert vault.short_description == "Earn interest by lending assets to an isolated Fraxlend borrowing market."
     assert "lenders can absorb bad debt" in vault.get_notes()
     assert "Fraxlend technical documentation" in vault.get_notes()
@@ -99,6 +101,7 @@ def test_frax_fraxlend_pair_is_detected_without_hardcoded_address(
     assert vault.get_protocol_name() == "Frax"
     assert vault.features == {ERC4626Feature.frax_like}
     assert vault.get_performance_fee(24_331_904) == EXPECTED_TEN_PERCENT_FEE
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
 
 
 def test_frax_fraxlend_fee_decoder_supports_zero() -> None:
@@ -119,22 +122,25 @@ def test_frax_fraxlend_fee_decoder_supports_zero() -> None:
 
 
 @pytest.mark.parametrize(
-    ("vault_address", "expected_short_description", "expected_note_fragment"),
+    ("vault_address", "expected_short_description", "expected_note_fragment", "minimum_deposit"),
     (
         (
             "0x03cb4438d015b9646d666316b617a694410c216d",
             "Legacy sFRAX vault that distributed Frax protocol yield to staked FRAX.",
             "Legacy sFRAX deployment",
+            Decimal("2e-18"),
         ),
         (
             "0xa663b02cf0a4b149d2ad41910cb81e23e1c41c32",
             "Stake FRAX to receive weekly Frax protocol yield through sFRAX.",
             "IORB benchmark rate",
+            Decimal("2e-18"),
         ),
         (
             "0xcf62f905562626cfcdd2261162a51fd02fc9c5b6",
             "Stake frxUSD in Frax's benchmark-strategy savings vault to earn automatically compounded yield.",
             "Benchmark Yield Strategy",
+            None,
         ),
     ),
 )
@@ -144,6 +150,7 @@ def test_frax_staking_vaults_use_their_own_reader(
     vault_address: HexAddress,
     expected_short_description: str,
     expected_note_fragment: str,
+    minimum_deposit: Decimal | None,
 ) -> None:
     """Route reviewed sFRAX and sfrxUSD deployments to the staking reader."""
 
@@ -161,3 +168,4 @@ def test_frax_staking_vaults_use_their_own_reader(
     assert vault.short_description == expected_short_description
     assert expected_note_fragment in vault.get_notes()
     assert vault.get_notes() != vault.short_description
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == minimum_deposit

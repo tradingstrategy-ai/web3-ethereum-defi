@@ -23,16 +23,17 @@ import datetime
 import enum
 import logging
 from collections.abc import Iterable
+from decimal import Decimal
 from functools import cached_property
 
 import eth_abi
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from requests.exceptions import RequestException
 from web3 import Web3
 from web3.contract.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -90,6 +91,35 @@ def fetch_gains_epoch_parameters(feed: Contract, block_identifier: BlockIdentifi
 #: both chain and address through ``lookup_gains_vault_metadata()``.
 GTRADE_VAULT_ADDRESSES: set[str] = {address for _, address in REVIEWED_GAINS_VAULTS}
 GTRADE_VAULT_LINK_MATRIX: dict[str, str] = {address: metadata.app_url or f"https://routescan.io/address/{address}" for (_, address), metadata in REVIEWED_GAINS_VAULTS.items()}
+
+#: Official gTrade proxies and the GToken implementations reviewed for the
+#: minimum-deposit rule. Check the implementation at the requested block.
+GTRADE_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[tuple[int, str], str] = {
+    (137, "0x91993f2101cc758d0deb7279d41e880f7defe827"): "0xc9f972fc319fd7321a4a89462181a2f3162a5a00",
+    (137, "0x1544e1ff1a6f6bdbfb901622c12bb352a43464fb"): "0xc9f972fc319fd7321a4a89462181a2f3162a5a00",
+    (137, "0x29019fe2e72e8d4d2118e8d0318bef389ffe2c81"): "0xc9f972fc319fd7321a4a89462181a2f3162a5a00",
+    (42161, "0xd85e038593d7a098614721eae955ec2022b9b91b"): "0xeb754588eff264793bb80be65866d11bc8d6cbdd",
+    (42161, "0x5977a9682d7af81d347cfc338c61692163a2784c"): "0xeb754588eff264793bb80be65866d11bc8d6cbdd",
+    (42161, "0xd3443ee1e91af28e5fb858fbd0d72a63ba8046e0"): "0xeb754588eff264793bb80be65866d11bc8d6cbdd",
+    (42161, "0x4beef1113f968326905224d2ca272f3032a9a9f4"): "0xeb754588eff264793bb80be65866d11bc8d6cbdd",
+    (8453, "0xad20523a7dc37babc1cc74897e4977232b3d02e5"): "0x9be87673fd2129f47b8a8e914d50b27ebbf95ed6",
+    (8453, "0xb7cb7cb7c3cd96e251c9bf8800b9631134bbadc6"): "0x496bfda33238adf534034ed859d8c12afee8906c",
+    (4326, "0x46344456f130e9dcdea7f98cdb0e02fb9f4ab72d"): "0x6fa09bdb4cb3a57e892128c0a1b26cbaa5f48ec7",
+}
+
+
+#: Arbitrum Ostium OLP proxy with reviewed deposit routes.
+_OSTIUM_VAULT_ADDRESS = HexAddress("0x20d419a8e12c45f88fda7c5760bb6923cee27f98")
+
+#: Verified versions of the Ostium vault's direct and queued deposit routes.
+_OSTIUM_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x738873f37b4b4bebe3545a277a27cdac77db99cd"),
+        HexAddress("0x7912cf084eb45e7d2a2c10dda3e98136d12043fb"),
+        HexAddress("0xd2619e2012a120504e043f61c8acb3ede2472bf7"),
+        HexAddress("0xacff332d0d8c34162be6bbabf7d676fea7cd0f3e"),
+    }
+)
 
 
 class OstiumVersion(enum.Enum):
@@ -405,6 +435,37 @@ class GainsVault(ERC4626Vault):  # noqa: PLR0904 - shared vault adapter interfac
             Markdown note, or ``None`` when this deployment has no maintained note.
         """
         return super().get_notes() or format_gains_vault_note(self.chain_id, self.address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return zero for supported gTrade proxies with a reviewed GToken implementation.
+
+        The reviewed GToken ``deposit()`` rejects raw zero and uses
+        ``maxDeposit()`` for remaining capacity. It rounds ``previewDeposit()``
+        down, and ``scaleVariables()`` and the inherited ``_deposit()`` permit a
+        zero-share result when deposits are open. There is no positive asset floor.
+
+        Verified implementations are
+        `Arbitrum GToken <https://sourcify.dev/server/v2/contract/42161/0xeb754588efF264793bb80Be65866D11Bc8d6CBdD?fields=sources>`__,
+        `Polygon GToken <https://sourcify.dev/server/v2/contract/137/0xC9f972fc319FD7321A4A89462181a2F3162a5A00?fields=sources>`__,
+        `Base gUSDC <https://sourcify.dev/server/v2/contract/8453/0x9Be87673fd2129f47B8A8e914d50b27ebbf95ED6?fields=sources>`__,
+        `Base gBTCUSD <https://sourcify.dev/server/v2/contract/8453/0x496BFdA33238adF534034eD859D8C12aFEE8906C?fields=sources>`__ and
+        `MegaETH gUSDm <https://megaeth.blockscout.com/api/v2/smart-contracts/0x6fa09bdb4cb3a57e892128c0a1b26cbaa5f48ec7>`__.
+        The implementation slot is checked at the requested block so a
+        proxy upgraded to unreviewed logic does not inherit the result.
+
+        :param block_identifier: Block at which to check the proxy implementation.
+        :return: ``Decimal(0)`` for a mapped proxy running its reviewed GToken
+            implementation, or ``None`` for an unreviewed proxy or implementation.
+        """
+        implementation = GTRADE_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get((self.chain_id, self.address.lower()))
+        if implementation is None:
+            return None
+
+        current_implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+        if current_implementation != implementation:
+            return None
+
+        return Decimal(0)
 
     @cached_property
     def vault_contract(self) -> Contract:
@@ -737,6 +798,52 @@ class DominationFinanceVault(GainsVault):
     - Vault contract: https://basescan.org/address/0xA194082Aabb75Dd1Ca9Dc1BA573A5528BeB8c2Fb
     """
 
+    #: The reviewed native-USDC deployment on Base.
+    _VAULT = VaultSpec(8453, "0xa194082aabb75dd1ca9dc1ba573a5528beb8c2fb")
+
+    #: Earlier implementation that accepts deposits which round to zero shares.
+    _LEGACY_IMPLEMENTATION = HexAddress("0xe2c590d6da2e0db4ed999a2c5d7d42d90392b219")
+
+    #: Later implementation that requires a positive share amount.
+    _POSITIVE_SHARES_IMPLEMENTATION = HexAddress("0x4a8babc6284db3d23bb7ef038906c69ecbf2c7ab")
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the USDC floor for the reviewed DomFi direct deposit route.
+
+        The `earlier implementation
+        <https://basescan.org/address/0xe2c590d6da2e0db4ed999a2c5d7d42d90392b219#code>`__
+        requires positive assets and allows deposits that round to zero shares.
+        The `later implementation
+        <https://basescan.org/address/0x4a8babc6284db3d23bb7ef038906c69ecbf2c7ab#code>`__
+        rejects zero shares in ``_deposit``. Its floor-rounded share conversion
+        has the ceiling-rounded inverse ``previewMint(1)``. Both versions
+        require a nonzero share price. This is the plain ERC-4626 deposit route
+        used by :py:class:`~eth_defi.erc_4626.vault_protocol.gains.deposit_redeem.GainsDepositManager`.
+
+        :param block_identifier: Block for the proxy and conversion reads.
+        :return: Decimal native USDC, zero when only positivity is required,
+            or ``None`` for an unresolved route or a zero share price.
+        """
+        if self.spec != self._VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in {self._LEGACY_IMPLEMENTATION, self._POSITIVE_SHARES_IMPLEMENTATION}:
+            return None
+
+        functions = self.vault_contract.functions
+        if not functions.shareToAssetsPrice().call(block_identifier=block):
+            return None
+        if implementation == self._LEGACY_IMPLEMENTATION:
+            return Decimal(0)
+
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+        raw_minimum = functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum)
+
     @property
     def name(self) -> str:
         return ERC4626Vault.name.fget(self)
@@ -789,6 +896,27 @@ class OstiumVault(GainsVault):
             ``False`` because both supported Ostium versions are permissionless.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the amount floor for the reviewed Arbitrum Ostium vault.
+
+        The `legacy implementation <https://sourcify.dev/server/v2/contract/42161/0x738873f37b4b4bebe3545a277a27cdac77db99cd?fields=sources>`__
+        rejects zero assets and allows the inherited deposit hook to mint
+        zero shares after rounding. The V1.5 request route in the
+        `first <https://sourcify.dev/server/v2/contract/42161/0x7912cf084eb45e7d2a2c10dda3e98136d12043fb?fields=sources>`__,
+        `second <https://sourcify.dev/server/v2/contract/42161/0xd2619e2012a120504e043f61c8acb3ede2472bf7?fields=sources>`__
+        and `third reviewed implementation <https://sourcify.dev/server/v2/contract/42161/0xacff332d0d8c34162be6bbabf7d676fea7cd0f3e?fields=sources>`__
+        also requires only a positive request amount. Settlement controls
+        allocation and claims. The verified routes have no positive amount
+        floor beyond that raw-unit check.
+
+        :param block_identifier: Block at which to check the proxy implementation.
+        :return: Zero for reviewed versions, or ``None`` for an unresolved route.
+        """
+        if self.chain_id != 42161 or self.address.lower() != _OSTIUM_VAULT_ADDRESS:
+            return None
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+        return Decimal(0) if implementation in _OSTIUM_MINIMUM_DEPOSIT_IMPLEMENTATIONS else None
 
     @cached_property
     def version(self) -> OstiumVersion:

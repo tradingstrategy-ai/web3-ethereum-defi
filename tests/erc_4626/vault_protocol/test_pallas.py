@@ -1,6 +1,7 @@
 """Pallas vault characterisation tests."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.discovery_base import DEFAULT_HARDCODED_VAULT_LEAD_SOURCES
 from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT, PALLAS_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.pallas.vault import PallasVault
+from eth_defi.provider.env import read_json_rpc_url
+from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import HYPERLIQUID_MIDNIGHT_BLOCK
 from eth_defi.vault.fee import VaultFeeMode
@@ -92,6 +95,7 @@ def test_pallas_basis_trading_hip_3(web3: Web3) -> None:
     assert vault.name == "Pallas Vault Share"
     assert vault.symbol == "PALLAS"
     assert vault.denomination_token.symbol == "USD₮0"
+    assert vault.fetch_minimum_deposit(HYPERLIQUID_MIDNIGHT_BLOCK) == Decimal(50)
     assert vault.get_management_fee(HYPERLIQUID_MIDNIGHT_BLOCK) == pytest.approx(0.0145)
     assert vault.get_performance_fee(HYPERLIQUID_MIDNIGHT_BLOCK) == pytest.approx(0.17)
     assert vault.get_fee_mode() is VaultFeeMode.internalised_minting
@@ -112,3 +116,14 @@ def test_pallas_hardcoded_leads_are_enabled_for_default_discovery() -> None:
     """
 
     assert ("Pallas", PALLAS_HARDCODED_LEADS) in DEFAULT_HARDCODED_VAULT_LEAD_SOURCES
+
+
+@pytest.mark.skipif(JSON_RPC_HYPERLIQUID is None, reason="JSON_RPC_HYPERLIQUID archive provider needed")
+def test_pallas_directional_vault_minimum_deposit() -> None:
+    """Read the reviewed Directional request floor after its deployment."""
+    web3 = create_multi_provider_web3(read_json_rpc_url(HYPERLIQUID_CHAIN_ID))
+    vault = create_vault_instance_autodetect(web3, PALLAS_DIRECTIONAL_VOLATILITY_VAULT)
+
+    assert isinstance(vault, PallasVault)
+    assert vault.fetch_minimum_deposit(HYPERLIQUID_MIDNIGHT_BLOCK) is None
+    assert vault.fetch_minimum_deposit(52_799_144) == Decimal(50)

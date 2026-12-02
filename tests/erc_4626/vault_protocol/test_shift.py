@@ -43,6 +43,7 @@ def test_shift_extusd_vault_reads_public_tvl_feed(web3: Web3) -> None:
     assert vault.name == "Shift Extended Basis USD"
     assert vault.symbol == "extUSD"
     assert vault.denomination_token.symbol == "USDC"
+    assert vault.fetch_minimum_deposit(BASE_MIDNIGHT_BLOCK) == Decimal(150)
     assert vault.fetch_share_price() == Decimal("1.026897")
     assert vault.fetch_total_supply() == Decimal("268424.523928582999214656")
     assert vault.fetch_total_assets() == Decimal("275644.410752")

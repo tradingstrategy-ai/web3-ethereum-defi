@@ -6,6 +6,7 @@ prompted the current scanner compatibility change.
 """
 
 import os
+from decimal import Decimal
 
 import pytest
 from eth_typing import HexAddress
@@ -55,8 +56,18 @@ def test_lagoon_v060_version_detection(web3: Web3) -> None:
     assert vault.name == "9Summits Flagship EURC"
     assert vault.symbol == "9SEURC"
     assert vault.denomination_token.symbol == "EURC"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # The canonical v0.6 contract uses ``isAllowed(address)``. This deployment
     # is in the default-open access mode at the fixed block.
     assert vault.is_account_whitelisted(ZERO_ADDRESS_STR) is True
     assert vault.is_whitelisted_deposit() is False
+
+
+def test_lagoon_minimum_deposit_uses_reviewed_implementation(web3: Web3) -> None:
+    """Report zero for the deployed v0.5.0 route and unknown for an unreviewed route."""
+    reviewed = LagoonVault(web3, VaultSpec(1, "0x23b27310451f2754de34d9c04aa24e8be367124a"))
+    unreviewed = LagoonVault(web3, VaultSpec(1, "0x91393f69a308844a1b4830de1a57fb489c9d88ce"))
+
+    assert reviewed.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
+    assert unreviewed.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) is None

@@ -1,6 +1,7 @@
 """Test Ethena vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -51,6 +52,7 @@ def test_ethena(
     assert isinstance(vault, EthenaVault)
     assert vault.get_protocol_name() == "Ethena"
     assert vault.features == {ERC4626Feature.ethena_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("2e-18")
 
     # Ethena does not charge fees
     assert vault.get_management_fee("latest") == 0.0

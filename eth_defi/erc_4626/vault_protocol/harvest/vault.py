@@ -2,11 +2,13 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -18,6 +20,16 @@ logger = logging.getLogger(__name__)
 
 #: Reviewed Base Harvest deployment that lends through the 40 Acres USDC pool.
 HARVEST_FORTY_ACRES_VAULT = (8453, "0xc777031d50f632083be7080e51e390709062263e")
+#: Verified USDC denomination for the reviewed Base route.
+_HARVEST_FORTY_ACRES_ASSET: HexAddress = HexAddress("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
+#: VaultV2InKind implementation verified for the reviewed Base proxy.
+_HARVEST_FORTY_ACRES_IMPLEMENTATION: HexAddress = HexAddress("0xc74ba1db3140380757d1ea21dac8c8c790c184e8")
+#: Active 40 Acres strategy proxy.
+_HARVEST_FORTY_ACRES_STRATEGY: HexAddress = HexAddress("0x1d59868d7767d703929393bdab313302840f533c")
+#: Verified 40 Acres strategy implementation for the reviewed Base route.
+_HARVEST_FORTY_ACRES_STRATEGY_IMPLEMENTATION: HexAddress = HexAddress("0xf9de4e53e87cc73e4f3be9f3cdca23cfb1ed1770")
+#: 40 Acres pool used by the reviewed strategy.
+_HARVEST_FORTY_ACRES_POOL: HexAddress = HexAddress("0xb99b6df96d4d5448cc0a5b3e0ef7896df9507cf5")
 
 
 class HarvestVault(ERC4626Vault):
@@ -85,6 +97,62 @@ class HarvestVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return zero for the reviewed Base USDC deposit route.
+
+        The verified
+        `VaultV2InKind implementation <https://sourcify.dev/server/v2/contract/8453/0xc74Ba1db3140380757d1Ea21daC8C8C790c184e8?fields=sources,compilation>`__
+        synchronises the strategy before depositing. It requires positive raw
+        assets and rounds the share amount down. The bundled token contract
+        permits a zero-share mint. When in-kind redemptions are enabled,
+        the verified
+        `40 Acres strategy <https://sourcify.dev/server/v2/contract/8453/0xF9dE4E53e87cc73e4F3be9f3CdcA23CFb1ed1770?fields=sources,compilation>`__
+        accrues fees and refreshes the cached balance in ``syncBalance()``.
+        Check both implementations, the denomination and the strategy route
+        at the requested block. Enabling ``investOnDeposit()`` delegates
+        additional checks to ``invest()`` and ``doHardWork()``.
+
+        The reviewed
+        `Arbitrum vault implementation <https://arbiscan.io/address/0x22f6283bb51115db22a9ae7c98b8fedba1a850de#code>`__
+        was paused at block 487,039,644. Its
+        `Silo strategy <https://arbiscan.io/address/0x573a918f255e751054f7751975d0577cb82f947b#code>`__
+        uses a 100-raw-unit threshold to skip part of its investment work.
+        Deposit acceptance on that route depends on the delegated state.
+
+        :param block_identifier: Block at which to check the route.
+        :return: Zero in USDC units for the reviewed Base route with
+            invest-on-deposit disabled, or ``None`` if the floor is unknown.
+        """
+        if (self.chain_id, self.address.lower()) != HARVEST_FORTY_ACRES_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != _HARVEST_FORTY_ACRES_IMPLEMENTATION:
+            return None
+
+        vault = get_deployed_contract(self.web3, "harvest/VaultV2InKind.json", self.address)
+        if vault.functions.asset().call(block_identifier=block).lower() != _HARVEST_FORTY_ACRES_ASSET:
+            return None
+        if vault.functions.underlying().call(block_identifier=block).lower() != _HARVEST_FORTY_ACRES_ASSET:
+            return None
+        if vault.functions.investOnDeposit().call(block_identifier=block):
+            return None
+
+        strategy_address = vault.functions.strategy().call(block_identifier=block)
+        if strategy_address.lower() != _HARVEST_FORTY_ACRES_STRATEGY:
+            return None
+        strategy = get_deployed_contract(self.web3, "harvest/FortyAcresLendStrategy.json", strategy_address)
+        if fetch_eip1967_implementation(self.web3, strategy_address, block) != _HARVEST_FORTY_ACRES_STRATEGY_IMPLEMENTATION:
+            return None
+        if strategy.functions.vault().call(block_identifier=block).lower() != self.address.lower():
+            return None
+        if strategy.functions.underlying().call(block_identifier=block).lower() != _HARVEST_FORTY_ACRES_ASSET:
+            return None
+        if strategy.functions.eulerVault().call(block_identifier=block).lower() != _HARVEST_FORTY_ACRES_POOL:
+            return None
+
+        return Decimal(0)
 
     def fetch_strategy(self) -> Contract:
         """Fetch the strategy contract used by this vault.

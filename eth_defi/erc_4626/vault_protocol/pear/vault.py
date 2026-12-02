@@ -48,6 +48,22 @@ class PearVault(ERC4626Vault):
     #: The cost basis used at redemption belongs to the individual investor.
     high_water_mark = HighWaterMark.investor_level
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown amount for the reviewed Pear deposit routes.
+
+        The four HyperEVM vaults use a shared beacon. The observed early
+        `implementation <https://hyperevmscan.io/address/0x5dccdcfda7d5f1ee87ab6788d251cb2628bcc33b#code>`__
+        and `later implementation <https://hyperevmscan.io/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69#code>`__
+        have no accessible verified Solidity. The `Shieldify Vault V2 review <https://github.com/shieldify-security/audits-portfolio/blob/main/reports/PearProtocol-Vault-V2-Upgrade-Security-Review.pdf>`__
+        refers to a 10 USDC amount for its audited revision. The match to
+        either deployed implementation remains unconfirmed.
+
+        :param block_identifier: Unused because the deployed rule is unresolved.
+        :return: ``None`` for the reviewed deposit routes.
+        """
+        del block_identifier
+        return None
+
     @cached_property
     def _reviewed_metadata(self) -> HandwrittenVaultMetadata | None:
         return get_handwritten_vault_metadata(self.chain_id, self.address)

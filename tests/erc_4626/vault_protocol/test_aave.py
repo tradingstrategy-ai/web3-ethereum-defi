@@ -1,14 +1,7 @@
-"""Test Aave (v4) Tokenization Spoke vault detection and metadata.
-
-This test:
-
-1. Forks Ethereum mainnet at a fixed block
-2. Autodetects the Aave v4 ``CORE_USDC`` Tokenization Spoke as an :py:class:`AaveVault`
-3. Asserts protocol classification, share/denomination tokens and ERC-4626 read values
-"""
+"""Test Aave V3 wrapper and V4 Tokenization Spoke metadata."""
 
 import os
-from pathlib import Path
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -18,13 +11,10 @@ from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.aave.vault import AaveVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
-
-pytestmark = [
-    pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run these tests"),
-    pytest.mark.xdist_group("fork:ethereum:25354000"),
-]
+JSON_RPC_BASE = os.environ.get("JSON_RPC_BASE")
 
 #: Aave v4 CORE_USDC Tokenization Spoke on Ethereum mainnet
 #: https://etherscan.io/address/0x531E90a2376902DE8915789Fcc1075e3B0c153E7
@@ -38,10 +28,9 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 
 
 @flaky.flaky
-def test_aave(
-    web3: Web3,
-    tmp_path: Path,
-):
+@pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run this test")
+@pytest.mark.xdist_group("fork:ethereum:25354000")
+def test_aave(web3: Web3) -> None:
     """Read Aave (v4) Tokenization Spoke vault metadata.
 
     1. Autodetect the CORE_USDC spoke
@@ -75,3 +64,16 @@ def test_aave(
     # 3. Fixed-block ERC-4626 reads (absolute values at the pinned fork block)
     assert float(vault.fetch_share_price(25_354_000)) == pytest.approx(1.0074095943073379)
     assert float(vault.fetch_total_assets(25_354_000)) == pytest.approx(68.088438)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
+
+
+@pytest.mark.skipif(JSON_RPC_BASE is None, reason="JSON_RPC_BASE needed to run this test")
+@pytest.mark.xdist_group("fork:base:midnight")
+def test_aave_v3_wrapper_minimum_deposit(anvil_fork_pool: AnvilForkPool) -> None:
+    """Publish the floor once the wrapper and reserve can both mint shares."""
+
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_BASE, BASE_MIDNIGHT_BLOCK)
+    vault = create_vault_instance_autodetect(web3, vault_address="0x0fa3c7bbc28aae2391effc853b33a77e24db65d8")
+
+    assert isinstance(vault, AaveVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")

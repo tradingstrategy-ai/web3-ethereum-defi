@@ -177,6 +177,24 @@ class TheoITokenVault(TokenisedFundVault):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no scalar amount floor for the reviewed thBILL implementation.
+
+        The verified `thBILL IToken implementation
+        <https://etherscan.io/address/0x325478a069b0dbbdfbee909fa3741f84259ba519#code>`__
+        accepts a basket and checks the resulting share supply. At both
+        reviewed blocks, USDC was the accounting unit and the configured
+        `TToken <https://etherscan.io/address/0x82b840b6edf77f90c92a70b99f0b5d50e7967330#code>`__
+        was the sole accepted deposit asset. The adapter exposes no scalar
+        denomination token for this basket.
+
+        :param block_identifier: Observation block, unused for basket deposits.
+        :return: ``None`` because the denomination-token deposit minimum is unknown.
+        """
+
+        del block_identifier
+        return None
+
     def fetch_share_price(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Reject a synthetic scalar NAV.
 

@@ -178,6 +178,24 @@ class SygnumVault(TokenisedFundVault):
         """
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no vault-wide onchain minimum for the reviewed FILQ tokens.
+
+        Both FILQ share classes use the verified `SygToken implementation
+        <https://sourcify.dev/server/v2/contract/1/0x7030fe438be6ed196b8886616bbf5a245c267339?fields=sources>`__.
+        Its issuance entry point mints FILQ shares to approved recipients and
+        delegates caller authorisation to `SygFactory
+        <https://sourcify.dev/server/v2/contract/1/0x11b2af61c6433e898f8a24138fc58318ce543aff?fields=sources>`__.
+        The adapter has no denomination-token deposit route. The
+        `issuer's eBanking subscription terms <https://www.sygnum.com/filq/>`__
+        specify a USD 100,000 minimum initial investment.
+
+        :param block_identifier: Observation block, unused for share-token issuance.
+        :return: ``None`` because the denomination-token deposit minimum is unknown.
+        """
+        del block_identifier
+        return None
+
     def fetch_total_supply(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Read outstanding FILQ shares.
 

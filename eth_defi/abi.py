@@ -22,7 +22,7 @@ from typing import Any, Optional, Sequence, Type, Union
 
 import eth_abi
 from eth_abi import decode
-from eth_typing import HexAddress, HexStr
+from eth_typing import BlockIdentifier, HexAddress, HexStr
 from eth_utils import encode_hex, function_abi_to_4byte_selector
 from eth_utils.abi import event_abi_to_log_topic
 from hexbytes import HexBytes
@@ -55,6 +55,43 @@ ZERO_ADDRESS_BYTES = bytes.fromhex(ZERO_ADDRESS_STR[2:])
 #: Used by Gnosis Safe in linked lists
 #: https://github.com/safe-global/safe-smart-account/pull/993
 ONE_ADDRESS_STR = "0x0000000000000000000000000000000000000001"
+
+#: Slot defined by ERC-1967 for a direct implementation address.
+EIP1967_IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
+
+#: Runtime bytecode surrounding the implementation address in an ERC-1167 clone.
+ERC1167_RUNTIME_PREFIX = bytes.fromhex("363d3d373d3d3d363d73")
+ERC1167_RUNTIME_SUFFIX = bytes.fromhex("5af43d82803e903d91602b57fd5bf3")
+
+
+def fetch_eip1967_implementation(web3: Web3, address: HexAddress, block_identifier: BlockIdentifier = "latest") -> HexAddress:
+    """Read the direct implementation slot of an ERC-1967 proxy.
+
+    :param web3: RPC connection for the proxy's chain.
+    :param address: Deployed proxy address.
+    :param block_identifier: Block at which to read the proxy storage.
+    :return: Lowercase implementation address, or the zero address for an empty
+        slot. Beacon and custom proxy layouts require their own reader.
+    """
+    slot = web3.eth.get_storage_at(Web3.to_checksum_address(address), EIP1967_IMPLEMENTATION_SLOT, block_identifier=block_identifier)
+    return HexAddress("0x" + slot[-20:].hex())
+
+
+def fetch_erc1167_implementation(web3: Web3, address: HexAddress, block_identifier: BlockIdentifier = "latest") -> HexAddress | None:
+    """Read the fixed target encoded in a standard ERC-1167 minimal proxy.
+
+    Check the full template from `ERC-1167 <https://eips.ethereum.org/EIPS/eip-1167>`__.
+    Deployments with different runtime code require separate verification.
+
+    :param web3: RPC connection for the proxy's chain.
+    :param address: Deployed contract address.
+    :param block_identifier: State block for the bytecode read.
+    :return: Lowercase implementation address if the runtime matches.
+    """
+    code = web3.eth.get_code(Web3.to_checksum_address(address), block_identifier=block_identifier)
+    if len(code) == 45 and code.startswith(ERC1167_RUNTIME_PREFIX) and code.endswith(ERC1167_RUNTIME_SUFFIX):
+        return HexAddress("0x" + code[10:30].hex())
+    return None
 
 
 @lru_cache(maxsize=_CACHE_SIZE)

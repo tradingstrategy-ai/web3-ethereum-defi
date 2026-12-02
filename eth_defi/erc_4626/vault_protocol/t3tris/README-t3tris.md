@@ -270,6 +270,34 @@ assets, bytes permit2Data)`. The earlier Markdown interface docs also differed
 from the deployed ABI. Do not generate integration code from either without
 checking the live app ABI and onchain transactions.
 
+## Minimum deposit research
+
+The T3tris deposit floor remains unknown. At Arbitrum block 529,268,606,
+the First USDC vault `0x98e43a491a464f0886bc5e57207c340bbed0d01f` resolved
+through its EIP-1967 implementation slot to
+`0x0000000000ac46824e664881581f0e105bb5e492`. Sourcify
+returned no match for [the deployed vault](https://sourcify.dev/server/v2/contract/42161/0x98e43a491a464f0886bc5e57207c340bbed0d01f?fields=abi%2CproxyResolution%2Ccompilation)
+or [its implementation](https://sourcify.dev/server/v2/contract/42161/0x0000000000ac46824e664881581f0e105bb5e492?fields=abi%2CproxyResolution%2Ccompilation).
+The [Arbiscan code page](https://arbiscan.io/address/0x98e43a491a464f0886bc5e57207c340bbed0d01f#code)
+was inaccessible to the public fetch used for this check (HTTP 403).
+
+The [Arbitrum Foundation report](https://forum.arbitrum.foundation/t/final-report-t3tris-finance-zero-fee-permissionless-vault-infrastructure/31527)
+links T3tris' `v0-contracts` repository, but that
+[repository URL](https://github.com/t3tris-finance/v0-contracts) currently
+returns 404. T3tris' [public GitHub repository listing](https://api.github.com/orgs/t3tris-finance/repos?per_page=100)
+does not list a Solidity vault repository. The official
+[on-chain reference](https://docs.t3tris.finance/developers/onchain-reference/)
+documents SDK calls rather than the deployed implementation.
+
+The local `IVault.json` frontend ABI identifies the deposit and request entry
+points. Their amount checks require source for the deployed implementation.
+At Arbitrum block 529,317,156 and Robinhood block 127,799,974, all five
+reviewed vaults (Gami, First, Strada, Morini and Kingfisher) pointed to the
+same implementation. The runtime hash matched on both chains. Its compiler
+metadata [IPFS package](https://ipfs.io/ipfs/QmSP9YN4tRZ2qrYEFMgh5aSUsr7HUwdnqHfpPH37ff4A2u)
+was unavailable from the checked gateways. The `T3trisVault` reader returns
+`None` for this unresolved amount floor.
+
 ## Discovery and classification
 
 The scanner discovers T3tris vaults from vault-local `DepositRequest`,

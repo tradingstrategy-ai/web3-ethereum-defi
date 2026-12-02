@@ -27,13 +27,28 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
+from web3 import Web3
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Verified StakedUSDX address on Ethereum, BNB Chain and Arbitrum.
+_STAKED_USDX_ADDRESS = HexAddress("0x7788a3538c5fc7f9c7c8a74eac4c898fc8d87d92")
+
+#: Chain-specific deployed bytecode, including immutable staking dependencies.
+_STAKED_USDX_CODE_HASHES = {
+    1: bytes.fromhex("ecdf147a29df47a61dc916e68d5cc540dc9b3f825c213c647fd0d12a439cce6a"),
+    56: bytes.fromhex("462b9e510bbff1f852fae88bc59eaa4840398c76bde05e7ca17e15cc447e6f61"),
+    42161: bytes.fromhex("a97f12cf94d9b50d5b9a0e8066e681e173d187f9942241af354115c797a33fae"),
+}
+
+#: Minimum raw share supply enforced after deposits when supply is non-zero.
+_MINIMUM_RAW_SHARE_SUPPLY = 10**18
 
 
 class USDXMoneyVault(ERC4626Vault):
@@ -55,6 +70,37 @@ class USDXMoneyVault(ERC4626Vault):
     - Twitter: https://x.com/StablesLabs
     - Contract: https://bscscan.com/address/0x7788a3538c5fc7f9c7c8a74eac4c898fc8d87d92
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Fetch the USDX amount required to pass the verified StakedUSDX deposit hook.
+
+        The verified StakedUSDX deployments on
+        `Ethereum <https://etherscan.io/address/0x7788a3538c5fc7f9c7c8a74eac4c898fc8d87d92#code>`__,
+        `BNB Chain <https://bscscan.com/address/0x7788a3538c5fc7f9c7c8a74eac4c898fc8d87d92#code>`__
+        and `Arbitrum <https://arbiscan.io/address/0x7788a3538c5fc7f9c7c8a74eac4c898fc8d87d92#code>`__
+        reject zero-share deposits and require a resulting supply of one
+        sUSDX (``10**18`` raw shares). The shared ERC-4626 helper reads the
+        ceiling-rounded USDX cost of the missing shares, or one raw share
+        once the supply floor is met. Caller and receiver restrictions
+        apply separately.
+
+        :param block_identifier: Block for the supply and preview reads.
+        :return: Dynamic USDX deposit floor, or ``None`` outside the verified
+            StakedUSDX deployments or when denomination-token metadata is absent.
+        """
+        expected_hash = _STAKED_USDX_CODE_HASHES.get(self.chain_id)
+        if expected_hash is None or self.vault_address_checksumless != _STAKED_USDX_ADDRESS or block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        runtime = self.web3.eth.get_code(self.address, block_identifier=block)
+        if Web3.keccak(runtime) != expected_hash:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(_MINIMUM_RAW_SHARE_SUPPLY, block)
 
     def has_custom_fees(self) -> bool:
         """Whether this vault has deposit/withdrawal fees.

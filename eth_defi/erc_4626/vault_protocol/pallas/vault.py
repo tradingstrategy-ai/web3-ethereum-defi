@@ -14,12 +14,15 @@ manager is therefore not exposed for these vaults.
 - `Current Basis implementation <https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17>`__
 """
 
+from decimal import Decimal
+
 from eth_typing import HexAddress
 from web3 import Web3
 from web3.types import BlockIdentifier
 
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_VAULT_LINKS
+from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT, PALLAS_VAULT_LINKS
 from eth_defi.types import Percent
 
 #: Pallas stores management and performance fees in basis points.
@@ -33,6 +36,12 @@ PALLAS_MANAGEMENT_FEE_SELECTOR = bytes(Web3.keccak(text="managementFeeBps()")[0:
 
 #: Selector for ``performanceFeeBps()`` from the verified Pallas implementation.
 PALLAS_PERFORMANCE_FEE_SELECTOR = bytes(Web3.keccak(text="performanceFeeBps()")[0:4])
+
+#: Verified ERC-1967 implementation for each supported Pallas proxy.
+PALLAS_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[str, HexAddress] = {
+    PALLAS_BASIS_TRADING_HIP_3_VAULT.lower(): HexAddress("0xe324e4a5c9f8ea9db2f957702d4bb164de3caf17"),
+    PALLAS_DIRECTIONAL_VOLATILITY_VAULT.lower(): HexAddress("0x14fbcfd4279e326ada2a0c682e77e9d686bc310b"),
+}
 
 
 def fetch_pallas_fee(
@@ -86,6 +95,54 @@ class PallasVault(ERC4626Vault):
     vault. The contract accrues them by minting shares to the fee recipient;
     application-level premium rebates are separate from these configured rates.
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the configurable request floor for reviewed Pallas proxies.
+
+        The verified `Basis implementation <https://hyperevmscan.io/address/0xe324e4a5c9f8ea9db2f957702d4bb164de3caf17#code>`__
+        and `Directional implementation <https://hyperevmscan.io/address/0x14fbcfd4279e326ada2a0c682e77e9d686bc310b#code>`__
+        both reject ``assets == 0`` and ``assets < minimumDeposit`` in
+        ``requestDeposit(uint256)``. Their `Basis proxy <https://hyperevmscan.io/address/0x9b3aa83bd833123437d4efa656e7121b7f317899#code>`__
+        and `Directional proxy <https://hyperevmscan.io/address/0xa642188e1345aee1809f6db5431464b079978c68#code>`__
+        use ERC-1967 implementation slots. The getter is read at the requested
+        block because an admin can change it with ``setMinimumDeposit()``.
+        The same source transfers ``depositTokenAddress`` and returns it from
+        ``asset()``, so the raw threshold is converted using that denomination.
+        The implementation check leaves other deployments and future upgrades
+        unknown. NFT admission, pending requests and the pause flag are
+        separate acceptance checks.
+
+        :param block_identifier: Common block for implementation, threshold
+            and denomination reads.
+        :return: Minimum in denomination-token units, or ``None`` outside the
+            reviewed proxies and implementations or when the token relationship
+            cannot be confirmed.
+        """
+        if self.chain_id != HYPERLIQUID_CHAIN_ID:
+            return None
+
+        expected_implementation = PALLAS_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.vault_address.lower())
+        if expected_implementation is None:
+            return None
+
+        # Pin "latest" once so proxy identity and mutable settings describe one state.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation != expected_implementation:
+            return None
+
+        functions = get_deployed_contract(self.web3, "pallas/ERC7540NonCustodialTradingVaultUpgradeable.json", self.address).functions
+        raw_minimum = functions.minimumDeposit().call(block_identifier=block)
+        deposit_token_address = functions.depositTokenAddress().call(block_identifier=block)
+        asset_address = functions.asset().call(block_identifier=block)
+        denomination = self.denomination_token
+
+        if deposit_token_address.lower() != asset_address.lower():
+            return None
+        if denomination is None or denomination.address.lower() != deposit_token_address.lower():
+            return None
+
+        return denomination.convert_to_decimals(raw_minimum)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Read the vault's annual management fee from ``managementFeeBps()``.

@@ -242,6 +242,23 @@ class RoycoVault(ERC4626Vault):
         """
         return False
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Leave the amount floor unresolved for the reviewed Royco WrappedVaults.
+
+        The Ethereum `WrappedVaultFactory <https://sourcify.dev/server/v2/contract/1/0x75e502644284edf34421f9c355d75db79e343bca?fields=sources,compilation,proxyResolution>`__
+        creates clones around a configured implementation and passes a
+        per-wrapper underlying ERC-4626 vault into ``initialize``. The verified
+        `WrappedVault implementation <https://sourcify.dev/server/v2/contract/1/0x3c44c20377e252567d283dc7746d1bea67eb3e66?fields=sources,compilation,proxyResolution>`__
+        forwards ``deposit(assets, receiver)`` to that underlying vault. Any
+        amount floor therefore belongs to the individual underlying vault.
+        Royco has no common scalar amount that this adapter can report.
+
+        :param block_identifier: Ignored because no wrapper-wide amount is available.
+        :return: ``None`` because the underlying vault determines the amount floor.
+        """
+        del block_identifier
+        return None
+
     @cached_property
     def royco_metadata(self) -> RoycoOffchainVaultMetadata | None:
         """Offchain metadata from Royco's first-party API.
@@ -336,6 +353,30 @@ class RoycoTrancheVault(RoycoVault):
         :raise NotImplementedError: WrappedVault policy does not cover tranches.
         """
         raise NotImplementedError("Royco tranche admission has not been reviewed")
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Leave the amount floor unresolved for the reviewed tranche routes.
+
+        The verified Ethereum
+        `senior implementation <https://sourcify.dev/server/v2/contract/1/0xcdfDf88F406e6fE16a3c010AB038120ecCe99101?fields=sources,compilation,proxyResolution>`__
+        and
+        `junior implementation <https://sourcify.dev/server/v2/contract/1/0x905e349803E464f79463d8aC13b60685B64d5826?fields=sources,compilation,proxyResolution>`__
+        are resolved from the tested
+        `senior proxy <https://sourcify.dev/server/v2/contract/1/0x1ba515a409dd702105415cdaae439059aa0b402a?fields=sources,compilation,proxyResolution>`__
+        and
+        `junior proxy <https://sourcify.dev/server/v2/contract/1/0x059bc7aa5000a26aae2601cfbf060653adf8fd91?fields=sources,compilation,proxyResolution>`__.
+        Their ``deposit`` methods accept tranche-unit assets, transfer them to
+        the configured kernel, then reject zero allocated NAV or zero shares.
+        Share conversion rounds down. The contracts also apply ``restricted`` caller
+        authorization and invoke a kernel balance-update hook while minting.
+        ``previewDeposit`` cannot account for those caller-specific checks, so
+        it does not establish a common acceptance boundary.
+
+        :param block_identifier: Ignored because the acceptance boundary is caller- and kernel-dependent.
+        :return: ``None`` because no sender-independent amount floor is proven.
+        """
+        del block_identifier
+        return None
 
     @cached_property
     def vault_contract(self) -> Contract:

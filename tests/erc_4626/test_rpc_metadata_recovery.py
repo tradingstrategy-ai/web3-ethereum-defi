@@ -54,15 +54,28 @@ def test_pending_metadata_resumes_candidates_without_event_scan(tmp_path: Path, 
     database = VaultDatabase()
     database.update_leads_and_rows(1, 123, leads, {})
     old_detection = ERC4262VaultDetection(chain=1, address=addresses[0], features=set(), updated_at=first_seen, first_seen_at_block=1, first_seen_at=first_seen, deposit_count=100, redeem_count=0)
-    database.rows[old_detection.get_spec()] = {"Name": "old", "_detection_data": old_detection, "_available_liquidity": Decimal(100), "_utilisation": Decimal("0.5")}
+    database.rows[old_detection.get_spec()] = {
+        "Name": "old",
+        "_detection_data": old_detection,
+        "_available_liquidity": Decimal(100),
+        "_utilisation": Decimal("0.5"),
+        "_minimum_deposit": Decimal(50),
+        "_slow_metadata_checked_at": first_seen,
+    }
     database.write(path)
     pending_path = tmp_path / "rpc-pending-metadata-1.json"
-    save_rpc_scan_state(pending_path, {address: {"next_attempt_at": first_seen.isoformat(), "features": []} for address in addresses})
+    save_rpc_scan_state(pending_path, {address: {"next_attempt_at": first_seen.isoformat(), "features": [], "force_slow_metadata_refresh": address == addresses[0]} for address in addresses})
     save_rpc_scan_state(tmp_path / "rpc-metadata-1.json", {addresses[0]: {"features": []}})
     seen = []
 
     def candidate(factory, detection, block, **kwargs):
         seen.append(detection.address)
+        if detection.address == addresses[0]:
+            assert kwargs["slow_metadata_cache"]["_minimum_deposit"] == Decimal(50)
+            assert kwargs["force_slow_metadata_refresh"] is True
+        else:
+            assert kwargs["slow_metadata_cache"] == {}
+            assert kwargs["force_slow_metadata_refresh"] is False
         return {"Name": "successful" if detection.address == addresses[0] else "<broken: UnsupportedVaultVersion>", "_detection_data": detection, "_rpc_failure_category": "unsupported", "_lending_fields_unavailable": ["_available_liquidity", "_utilisation"]}
 
     monkeypatch.setattr(lead_scan_core, "fetch_vault_scan_record_in_worker", candidate)
@@ -104,7 +117,7 @@ def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repa
     database = VaultDatabase()
     database.update_leads_and_rows(1, 123, {detection.address: lead}, {})
     if not missing_row:
-        database.rows[detection.get_spec()] = {"Name": "Existing", "First seen": now, "_detection_data": detection}
+        database.rows[detection.get_spec()] = {"Name": "Existing", "First seen": now, "_detection_data": detection, "_minimum_deposit": Decimal(50), "_slow_metadata_checked_at": now}
     database.write(path)
     monkeypatch.setattr(lead_scan_core, "native_datetime_utc_now", lambda: now)
     metadata_path = tmp_path / "rpc-metadata-1.json"
@@ -145,11 +158,13 @@ def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repa
         :return: Minimal serialisable row for persistence and table preparation.
         """
         seen.append((candidate.address, block))
+        assert kwargs["slow_metadata_cache"].get("_minimum_deposit") == (None if missing_row else Decimal(50))
+        assert kwargs["force_slow_metadata_refresh"] is force_classification_refresh
         return {"Name": "Recovered", "First seen": now, "_detection_data": candidate}
 
     monkeypatch.setattr(lead_scan_core, "fetch_vault_scan_record_in_worker", fetch_candidate)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=125), provider=object())
-    lead_scan_core.scan_leads("https://rpc.example", path, max_workers=1, end_block=125, web3=web3, printer=lambda message: None, force_classification_refresh=force_classification_refresh)
+    lead_scan_core.scan_leads("https://rpc.example", path, max_workers=1, web3=web3, printer=lambda message: None, force_classification_refresh=force_classification_refresh)
     refreshed = missing_row or force_classification_refresh
     assert seen == ([(detection.address, 125)] if refreshed else [])
     restored = VaultDatabase.read(path)

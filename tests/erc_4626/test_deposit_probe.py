@@ -235,6 +235,12 @@ def test_morpho_readers_keep_callable_manager_without_lifecycle_certification() 
         assert isinstance(vault.get_deposit_manager(), ERC4626DepositManager)
 
 
+def test_generic_deposit_manager_has_unknown_minimum() -> None:
+    """The ERC-4626 interface cannot establish a vault's deposit floor."""
+    vault = ERC4626Vault(SimpleNamespace(), VaultSpec(1, "0x0000000000000000000000000000000000000001"))
+    assert vault.get_deposit_manager().get_min_deposit() is None
+
+
 def test_max_deposit_guidance_is_reported_without_deciding_generic_support() -> None:
     """A zero ERC-4626 response remains guidance, not a closed-vault result."""
 

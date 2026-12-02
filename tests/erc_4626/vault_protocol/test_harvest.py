@@ -53,3 +53,4 @@ def test_harvest(web3: Web3) -> None:
     assert ftoken.name == "Varlamore USDC Growth"
 
     assert vault.can_check_redeem() is False
+    assert vault.deposit_manager.get_min_deposit() is None

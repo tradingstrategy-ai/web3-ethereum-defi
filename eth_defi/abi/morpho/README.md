@@ -3,7 +3,9 @@
 | File | Contract | Source | Fetched |
 |---|---|---|---|
 | `IVaultV2.json` | Morpho Vault V2 interface | Existing interface used by `eth_defi.erc_4626.vault_protocol.morpho.vault_v2` | — |
+| `VaultV2Factory.json` | Ethereum Morpho Vault V2 factory, directly deployed | [Verified Sourcify contract](https://sourcify.dev/server/v2/contract/1/0xA1D94F746dEfa1928926b84fB2596c06926C0405?fields=all). Full ABI for `isVaultV2()` membership checks before reporting a deposit minimum. | 2026-12-01T21:01:51Z |
 | `MetaMorpho.json` | MetaMorpho V1.1 vault (`MetaMorphoV1_1`), not a proxy | Verified source of [King RSS USDC Vault on Base](https://basescan.org/address/0xf80c0529bd94c773844e459853cd91b9263dd525#code) (`0xf80c0529bd94c773844e459853cd91b9263dd525`), compiler v0.8.26, via the Etherscan v2 API | 2026-09-26 |
+| `MetaMorphoV1_1Factory.json` | Ethereum MetaMorpho V1.1 factory, directly deployed | [Verified Sourcify contract](https://sourcify.dev/server/v2/contract/1/0x1897A8997241C1cD4bD0698647e4EB7213535c24?fields=all). Full ABI for `isMetaMorpho()` membership checks, with the same getter on reviewed V1.0 factories. | 2026-12-01 |
 | `MorphoBlue.json` | Morpho Blue singleton (`Morpho`), not a proxy | Verified source of [Morpho Blue on Base](https://basescan.org/address/0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb#code) (`0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` on Base and Ethereum; other chains have their own deployment, which a MetaMorpho vault returns from `MORPHO()`), compiler v0.8.19, via the Etherscan v2 API | 2026-09-26 |
 
 `MetaMorpho.json` and `MorphoBlue.json` are used by

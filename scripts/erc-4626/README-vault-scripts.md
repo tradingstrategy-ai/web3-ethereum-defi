@@ -651,7 +651,7 @@ poetry run python scripts/erc-4626/scan-vaults-all-chains.py
 | `SCAN_CYCLES` | Optional. Per-item cycle intervals, e.g. `Ethereum=8h,Base=8h,Arbitrum=8h,Lighter Ethereum=4h,Lighter Robinhood=4h,GRVT=4h,Hypercore=4h,Hibachi=4h,ApeX=4h,Derive V3=24h,Core3=24h`. Legacy `Lighter=4h` applies to both Lighter deployments. |
 | `DEFAULT_CYCLE` | Optional. Default cycle for items not in `SCAN_CYCLES`. Default: `24h`. |
 | `MAX_CYCLES` | Optional. Exit after N cycles (for testing). Default: 0 (unlimited). |
-| `LEAD_DISCOVERY_STATE_TIMEOUT` | Optional. Lead-discovery cache lifetime. A matching per-chain JSON state skips the incremental lead scan and metadata refresh until it expires. An expiry resumes from the saved cursor and refreshes all vault metadata. Default: `7d`. |
+| `LEAD_DISCOVERY_STATE_TIMEOUT` | Optional. Lead-discovery cache lifetime. A matching per-chain JSON state skips the incremental lead scan until it expires. An expiry resumes from the saved cursor and refreshes due vault metadata. Default: `7d`. |
 | `FORCE_LEAD_DISCOVERY` | Optional. Bypass a valid lead-discovery cache for this invocation. In looped mode, it makes all configured EVM chains due in the next tick, then resets. It resumes from saved cursors while refreshing all vault classifications and metadata; replacement state is written only after persistence succeeds. Default: false. |
 | `SCAN_HYPERCORE` | Optional. Enable Hyperliquid native vault scanning. Default: false. |
 | `SCAN_GRVT` | Optional. Enable GRVT native vault scanning. Default: false. |
@@ -1128,6 +1128,14 @@ require them. Missing catalogue rows are rebuilt even if a metadata sidecar
 still marks them fresh. The cache can therefore delay
 a new lead by up to the configured timeout, but it never resets price Parquet
 or reader-state data.
+
+Minimum deposits use a separate 30-day metadata tier in the existing vault
+catalogue. A live metadata rebuild reuses these fields until 30 days have
+elapsed since the last successful read. The first rebuild at or after expiry
+refreshes them. A failed read retains the previous value so the next rebuild
+can retry. Classification or denomination changes trigger a fresh read.
+`FORCE_LEAD_DISCOVERY=true` bypasses the deadline. A failed forced read
+clears the date so the next rebuild retries.
 
 The initial discovery for a chain requires HyperSync. The scanner refuses a
 genesis-to-head JSON-RPC event read rather than putting uncontrolled load on an

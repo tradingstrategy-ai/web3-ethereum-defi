@@ -25,9 +25,11 @@ The smart contracts are developed by Mainstreet Labs.
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 
@@ -41,6 +43,20 @@ MAINSTREET_VAULT_NAMES: dict[str, str] = {
     # Ethereum Staked msUSD vault
     "0x890a5122aa1da30fec4286de7904ff808f0bd74a": "Staked msUSD",
 }
+
+#: Supported Ethereum UUPS proxy whose reviewed implementation checks minimum share supply.
+MAINSTREET_ETHEREUM_VAULT: HexAddress = "0x890a5122aa1da30fec4286de7904ff808f0bd74a"
+
+#: Reviewed StakedmsUSD implementations of the Ethereum UUPS proxy.
+_MAINSTREET_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x843e3a09675e5fa00951c55727f8b0f2076c0d2c"),
+        HexAddress("0x0baaf967c108d7b89b1f44a43e59b74f6c9eb5fe"),
+    }
+)
+
+#: Both verified implementations enforce this minimum total share supply.
+_MAINSTREET_MINIMUM_SHARE_SUPPLY = 10**18
 
 
 class MainstreetVault(ERC4626Vault):
@@ -78,6 +94,33 @@ class MainstreetVault(ERC4626Vault):
         smart contract level.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the Ethereum Staked msUSD amount floor from its share-supply rule.
+
+        The verified `historical implementation <https://etherscan.io/address/0x843e3a09675e5fa00951c55727f8b0f2076c0d2c#code>`__
+        and `current implementation <https://etherscan.io/address/0x0baaf967c108d7b89b1f44a43e59b74f6c9eb5fe#code>`__
+        reject zero assets and shares in ``_deposit()`` and require the
+        resulting supply to reach their constant ``MIN_SHARES`` of 1e18.
+        Ceiling-rounded ``previewMint()`` gives the assets needed for the
+        missing shares, or for one raw share when supply already qualifies.
+
+        The UUPS implementation slot, total supply and mint quote are read
+        at the same block. The legacy Sonic implementation remains
+        unresolved. See the `Sonic proxy <https://sonicscan.org/address/0xc7990369da608c2f4903715e3bd22f2970536c29#code>`__.
+
+        :param block_identifier: Block to read the implementation, supply and mint cost.
+        :return: Decimal msUSD amount for a reviewed implementation, otherwise None.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != MAINSTREET_ETHEREUM_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in _MAINSTREET_IMPLEMENTATIONS:
+            return None
+
+        return self._fetch_minimum_deposit_for_share_supply(_MAINSTREET_MINIMUM_SHARE_SUPPLY, block)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get the current management fee as a percent.

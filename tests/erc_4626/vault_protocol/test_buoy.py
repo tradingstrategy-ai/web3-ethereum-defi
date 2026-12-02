@@ -179,6 +179,7 @@ def test_buoy_real_registry_and_published_accounting(live_web3: Web3, tmp_path: 
     assert record["Protocol"] == "Buoy"
     assert record["_nav_timestamp"] == row.nav_timestamp
     assert record["_deposit_manager"] is None
+    assert record["_minimum_deposit"] == Decimal(1)
     assert record["_description"] is None
     assert record["_deposit_permission"] == "permissionless"
     assert record["_fees"].fee_mode == VaultFeeMode.internalised_minting
@@ -196,6 +197,7 @@ def test_buoy_real_registry_and_published_accounting(live_web3: Web3, tmp_path: 
     monkeypatch.setattr(vault_metrics, "native_datetime_utc_now", lambda: timestamp)
     metrics = calculate_lifetime_metrics(prices, {vault.get_spec(): record}).iloc[0]
     exported = export_lifetime_row(metrics)
+    assert exported["minimum_deposit"] == 1
     expected_gross = {"fee_mode": "internalised_minting", "management": 0.0, "performance": 0.1, "deposit": 0.0, "withdraw": 0.0, "protocol": 0.0}
     assert exported["gross_fees"] == expected_gross
     assert exported["net_fees"] == expected_gross | {"performance": 0.0}

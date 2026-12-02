@@ -9,7 +9,7 @@ Brink is a DeFi protocol providing yield-bearing vaults on Mantle and other chai
 """
 
 import os
-from pathlib import Path
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -36,10 +36,7 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 
 
 @flaky.flaky
-def test_brink_vault(
-    web3: Web3,
-    tmp_path: Path,
-):
+def test_brink_vault(web3: Web3) -> None:
     """Read Brink vault metadata.
 
     https://mantlescan.xyz/address/0xE12EED61E7cC36E4CF3304B8220b433f1fD6e254
@@ -53,6 +50,8 @@ def test_brink_vault(
     assert isinstance(vault, BrinkVault)
     assert vault.features == {ERC4626Feature.brink_like}
     assert vault.get_protocol_name() == "Brink"
+    assert vault.fetch_minimum_deposit(90_059_927) == Decimal("12e-18")
+    assert vault.fetch_minimum_deposit(1) is None
 
     # Brink vaults don't expose explicit fee getters on-chain
     assert vault.get_management_fee("latest") is None
@@ -67,3 +66,12 @@ def test_brink_vault(
     assert max_deposit >= 0
     assert max_redeem >= 0
     assert vault.can_check_redeem() is False
+
+
+def test_brink_frozen_lendle_reserve(anvil_fork_pool: AnvilForkPool) -> None:
+    """The later route reports no minimum while its sole reserve is frozen."""
+    block = 104_025_495
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_MANTLE, block)
+    vault = create_vault_instance_autodetect(web3, "0xE12EED61E7cC36E4CF3304B8220b433f1fD6e254")
+    assert isinstance(vault, BrinkVault)
+    assert vault.fetch_minimum_deposit(block) is None
