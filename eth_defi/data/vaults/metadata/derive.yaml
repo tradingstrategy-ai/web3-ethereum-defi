@@ -1,13 +1,14 @@
 name: Derive
 slug: derive
-short_description: |
-  Native managed vaults on the Derive v3 exchange.
+short_description: Derive is an onchain options exchange that also offers perpetual futures and spot trading.
 long_description: |
-  [Derive v3 native vaults](https://docs.derive.xyz/vaults/create-a-vault)
-  are managed exchange subaccounts with shares.
-  Curators choose strategies and settle depositor requests. Vault strategies
-  may include derivatives, spot trading and lending. Historical vault share
-  prices and NAV are reported in USD.
+  [Derive](https://www.derive.xyz/) is an onchain exchange focused on **[options](https://tradingstrategy.ai/glossary/options)** on assets such as bitcoin and ether.
+  An option pays out to its buyer if the asset's price at expiry is above or below an agreed price, depending on the type of option.
+  The exchange also offers [perpetual futures and spot markets](https://docs.derive.xyz/trading/instrument-names), where spot trades exchange the assets directly.
+
+  Each [vault](https://docs.derive.xyz/vaults/create-a-vault) is a Derive trading account run by a curator, and depositors receive shares in it.
+  The curator chooses how to trade or lend the pooled assets and processes deposits and withdrawals.
+  Derive reports each vault's share price and net value in US dollars.
 fee_description: |
   Each vault configures [management and performance fees](https://docs.derive.xyz/vaults/fees)
   in basis points.
