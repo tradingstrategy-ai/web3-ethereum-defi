@@ -36,6 +36,7 @@ from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, fetch_eip1967_implementation, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_VERIFIED_OPERATOR_SITES
 from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot, is_lagoon_private_vault_allowlisted
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
@@ -835,16 +836,21 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         names = (name for curator in metadata.get("curators", []) if (name := (curator.get("name") or "").strip()))
         return ", ".join(names) or None
 
+    def _get_verified_operator_site(self) -> str | None:
+        """Return the reviewed website for this exact chain and address."""
+        return LAGOON_VERIFIED_OPERATOR_SITES.get((self.chain_id, HexAddress(self.vault_address.lower())))
+
     def get_flags(self) -> set[VaultFlag]:
         """Get vault flags, auto-flagging vaults missing from Lagoon's frontend.
 
         - Unlisted or unconfirmed deployments are flagged as ``unofficial``
         - Reviewed private deployments can bypass this dynamic flag through an
           explicit chain-address allowlist
+        - Independently verified operator sites also satisfy the identity check
         - Manual flags from :py:data:`~eth_defi.vault.flag.VAULT_FLAGS_AND_NOTES` take precedence
         """
         flags = super().get_flags()
-        if flags:
+        if flags or self._get_verified_operator_site():
             return flags
         if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
             return flags
@@ -857,12 +863,15 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
 
         - Returns manual notes from the vault flags if set
         - Reviewed private deployments return their description or private note
+        - Independently verified deployments return their description
         - Unlisted or unconfirmed catalogue membership receives a distinct note
         - Otherwise falls back to the full description from Lagoon's offchain metadata
         """
         manual_notes = super().get_notes()
         if manual_notes:
             return manual_notes
+        if self._get_verified_operator_site():
+            return self.description
         if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
             return self.description or PRIVATE_LAGOON_VAULT_NOTE
         membership = self.lagoon_metadata_snapshot.listed
@@ -1594,7 +1603,7 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         return super().fetch_deposit_closed_reason()
 
     def get_link(self, referral: str | None = None) -> str:  # noqa: ARG002 - Signature follows the shared vault API.
-        return f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
+        return self._get_verified_operator_site() or f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
 
 
 class LagoonFlowManager(VaultFlowManager):

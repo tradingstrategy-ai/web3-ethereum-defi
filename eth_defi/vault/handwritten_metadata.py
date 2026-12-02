@@ -1256,8 +1256,24 @@ The vault’s mandate covers [consumer credit](https://vaults.api.prod.ember.so/
     ),
 }
 
+#: Operator-published strategy for BTC DCA - Regime Vault on Base.
+REGIME_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (8453, HexAddress("0x87b433543660001cf64ad50afc51cc2a27e73e1d")): HandwrittenVaultMetadata(
+        name="BTC DCA - Regime Vault",
+        short_description="The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave.",
+        description="""#### Vault's trading strategy
+
+[Regime Vault's strategy](https://regimevault.com/strategy) allocates USDC deposits between cbBTC, a token representing bitcoin on Base, and USDC. Returns in USDC depend on how much bitcoin the vault holds as its price changes and on the interest earned by supplying idle USDC to [Aave V3 on Base](https://app.aave.com/markets/?marketName=proto_base_v3).
+
+Each week, a private model analyses Bitcoin onchain data, including network valuation and holders' cost basis, to set the target bitcoin exposure. The vault tends to buy more when the model signals low valuations and reduce exposure when it signals that the market is overheated. The operators approve each rebalance, and swaps between cbBTC and USDC go through [CoW Swap](https://cow.fi/).
+""",
+        link="https://regimevault.com",
+    ),
+}
+
 #: Ordered by lookup precedence for deployments covered by multiple catalogues.
 _HANDWRITTEN_CATALOGUES = (
+    REGIME_VAULT_METADATA,
     EMBER_VAULT_METADATA,
     DERIVE_V3_VAULT_METADATA,
     SIGMA_LABS_VAULT_METADATA,
