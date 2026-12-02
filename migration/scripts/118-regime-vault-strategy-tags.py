@@ -4,8 +4,8 @@
 Purpose: Publish the reviewed strategy classification for Regime Vault.
 Scope: Only the strategy tags of the exact Base deployment.
 Branch: review-rvdca-vault-blacklist-flag
-PR title: fix: recognise and describe Regime Vault
-PR: Not opened.
+PR title: fix: verify and describe Regime Vault
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1846
 Preserves: Other metadata, prices, leads and scanner state.
 Expected: At most one updated metadata row. Safe to retry.
 

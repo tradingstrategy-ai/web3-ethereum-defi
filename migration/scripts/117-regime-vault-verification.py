@@ -4,8 +4,8 @@
 Purpose: Use the verified operator website for BTC DCA - Regime Vault.
 Scope: One existing Base Lagoon vault, limited to its link, flags, notes and descriptions.
 Branch: review-rvdca-vault-blacklist-flag
-PR title: fix: recognise the verified Regime Vault website
-PR: Not opened.
+PR title: fix: verify and describe Regime Vault
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1846
 Preserves: Other flags, custom notes, prices, leads and scanner state.
 Expected: At most one updated metadata row. Safe to retry.
 
