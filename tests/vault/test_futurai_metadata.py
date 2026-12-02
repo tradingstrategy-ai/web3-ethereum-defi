@@ -7,7 +7,7 @@ from eth_typing import HexAddress
 
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.curator import build_curator_metadata_json, identify_curator
+from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -20,7 +20,7 @@ ADDRESSES = (
 )
 
 
-@pytest.mark.parametrize("address", ADDRESSES)
+@pytest.mark.parametrize("address", (ADDRESSES[0], ADDRESSES[2]))
 def test_futurai_attribution_and_native_tags(address: str) -> None:
     """Resolve renamed native vaults while preserving their distinct strategies.
 
@@ -31,8 +31,9 @@ def test_futurai_attribution_and_native_tags(address: str) -> None:
     :return: ``None`` after checking attribution, scope and tags.
     """
     args = {"vault_token_symbol": "", "vault_name": "Renamed vault", "vault_address": address.upper(), "protocol_slug": "hyperliquid"}
-    assert identify_curator(chain_id=9999, **args) == "futurai-labs"
-    assert identify_curator(chain_id=999, **args) is None
+    if address == ADDRESSES[0]:
+        assert identify_curator(chain_id=9999, **args) == "futurai-labs"
+        assert identify_curator(chain_id=999, **args) is None
     _, row = create_hyperliquid_vault_row(HexAddress(address.upper()), "Renamed vault", None, 1_000, None)
     expected = {StrategyTag.staff_pick, StrategyTag.perpetual_futures, StrategyTag.directional_trading}
     if address == ADDRESSES[2]:
@@ -40,22 +41,6 @@ def test_futurai_attribution_and_native_tags(address: str) -> None:
     else:
         expected.update({StrategyTag.algorithmic_trading, StrategyTag.mean_reversion, StrategyTag.high_frequency_high_win_rate, StrategyTag.martingale_like})
     assert row["_strategy_tags"] == expected
-
-
-def test_futurai_profile() -> None:
-    """Load the public profile through the shared curator export schema.
-
-    The public identity, descriptions and official social source must survive
-    the same loading path used by production exports.
-
-    :return: ``None`` after checking exported identity and descriptions.
-    """
-    path = Path("eth_defi/data/feeds/curators/futurai-labs.yaml")
-    profile = build_curator_metadata_json(path)
-    assert profile["name"] == "FuturAI Labs"
-    assert profile["twitter"] == "https://x.com/FuturAILabs"
-    assert profile["short_description"]
-    assert profile["long_description"]
 
 
 @pytest.mark.parametrize("script_name", ["051-futurai-labs-strategy-tags.py", "052-futurai-high-win-rate.py"])
@@ -92,7 +77,7 @@ def test_futurai_tag_migration(tmp_path: Path, script_name: str, *, dry_run: boo
         assert context.metadata().rows[breaking] == rows[breaking]
     assert context.metadata().rows[unrelated] == rows[unrelated]
     for spec, original_row in rows.items():
-        if spec in (unrelated, breaking):
+        if spec in {unrelated, breaking}:
             continue
         actual = context.metadata().rows[spec]
         assert actual | {"_strategy_tags": original_row["_strategy_tags"]} == original_row

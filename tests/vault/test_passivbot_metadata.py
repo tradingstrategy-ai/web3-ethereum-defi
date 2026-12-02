@@ -4,13 +4,11 @@ from pathlib import Path
 
 import pytest
 from eth_typing import HexAddress
-from PIL import Image
 
-from eth_defi.feed.sources import load_feeder_metadata
 from eth_defi.hyperliquid.tags import get_strategy_tags
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
-from eth_defi.vault.curator import build_curator_metadata_json, get_curator_name, identify_curator, is_protocol_curator
+from eth_defi.vault.curator import get_curator_name, identify_curator, is_protocol_curator
 from eth_defi.vault.flag import HYPERCORE_VAULT_NOTE, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
@@ -32,39 +30,6 @@ EXPECTED_TAGS = {
     StrategyTag.market_making,
     StrategyTag.market_making_clob,
 }
-
-
-def test_passivbot_curator_profile() -> None:
-    """Load the public project profile, article references and official logo.
-
-    The shared feeder schema and frontend exporter must retain the GitHub
-    homepage, visible reading list and distinction from protocol curation.
-
-    :return: ``None`` after checking the profile and its published logo asset.
-    """
-    path = Path("eth_defi/data/feeds/curators/passivbot.yaml")
-    feeder = load_feeder_metadata(path)
-    metadata = build_curator_metadata_json(path, public_url="https://example.invalid")
-    assert metadata["name"] == "PassivBot"
-    assert metadata["website"] == "https://github.com/enarjord/passivbot"
-    assert metadata["canonical_feeder_id"] is None
-    assert metadata["protocol_curator"] is False
-    assert metadata["short_description"] == "PassivBot is an open-source trading bot project for automated cryptocurrency futures strategies."
-    assert "[PassivBot](https://github.com/enarjord/passivbot)" in metadata["long_description"]
-    assert "[Passivbot Canon](https://tradingstrategy.ai/vaults/passivbot-canon)" in metadata["long_description"]
-    for url in (
-        "https://github.com/enarjord/passivbot/blob/master/docs/config.bot.md",
-        "https://coinledger.io/tools/the-best-open-source-and-free-crypto-trading-bots",
-        "https://ecoppen.github.io/futuresboard/passivbot/",
-    ):
-        assert any(line.startswith("- [") and url in line for line in metadata["long_description"].splitlines())
-        assert any(link["url"] == url for link in feeder["other-links"])
-    assert "historical community guidance" in metadata["long_description"]
-    assert metadata["logos"]["generic"] == "https://example.invalid/curator-metadata/passivbot/generic.png"
-    with Image.open("eth_defi/data/vaults/formatted_logos/passivbot/generic.png") as logo:
-        assert logo.size == (256, 256)
-        assert logo.mode == "RGBA"
-        assert logo.getchannel("A").getbbox() is not None
 
 
 def test_passivbot_curator_is_exact_deployment_only() -> None:

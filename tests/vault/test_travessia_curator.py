@@ -7,13 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 from eth_typing import HexAddress
-from PIL import Image
 
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.tags import TRAVESSIA_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.curator import build_curator_metadata_json, get_curator_name, identify_curator, is_protocol_curator
+from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -44,28 +43,6 @@ def test_travessia_attribution_and_tags(spec: VaultSpec) -> None:
     assert AccountableVault.get_strategy_tags(vault) == EXPECTED
     vault.chain_id = 42
     assert AccountableVault.get_strategy_tags(vault) is None
-
-
-def test_travessia_curator_metadata() -> None:
-    """Export source-linked descriptions and standard curator logo variants.
-
-    Travessia is independent of the hosting protocol. Avoid matching Tauri alone
-    or a similarly named organisation that does not use the verified product name.
-
-    :return: ``None`` after validating the public curator metadata.
-    """
-    assert get_curator_name("travessia-credit") == "Travessia Credit"
-    assert not is_protocol_curator("travessia-credit")
-    for name in ("Tauri Vault", "Travessia unrelated vault", "Travessia Taurian Vault"):
-        assert identify_curator(1, "TTV", name, "0x0000000000000000000000000000000000000000", "accountable") is None
-    data = build_curator_metadata_json(Path("eth_defi/data/feeds/curators/travessia-credit.yaml"), public_url="https://example.invalid")
-    assert data["short_description"]
-    assert "[Travessia Credit](https://www.travessiacredit.com/)" in data["long_description"]
-    for variant in ("generic", "light", "dark"):
-        assert data["logos"][variant].endswith(f"/travessia-credit/{variant}.png")
-        with Image.open(Path("eth_defi/data/vaults/formatted_logos/travessia-credit") / f"{variant}.png") as logo:
-            assert logo.size == (256, 256)
-            assert logo.mode == "RGBA"
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

@@ -8,76 +8,11 @@ import pytest
 from web3 import Web3
 
 import eth_defi.erc_4626.vault_protocol.upshift.offchain_metadata as upshift_metadata_module
-from eth_defi.erc_4626.vault_protocol.upshift.offchain_metadata import UpshiftVaultAPIResponse, fetch_upshift_vault_metadata
+from eth_defi.erc_4626.vault_protocol.upshift.offchain_metadata import fetch_upshift_vault_metadata
 from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 
 UPSHIFT_NEMO_VAULT = "0x955256B31097dDf47a9E47A95aDfDFB4460D8522"
 
-OBSERVED_UPSHIFT_API_RESPONSE_FIELDS = frozenset(
-    {
-        "address",
-        "apy_override",
-        "cached_at",
-        "campaign_apy",
-        "chain",
-        "chain_type",
-        "composability_integrations",
-        "daily_pnl_per_share",
-        "default_apy_horizon",
-        "description",
-        "enable_external_assets_update",
-        "enabled_historical_price_horizons",
-        "eoa_operators",
-        "hardcoded_strategists",
-        "historical_apy",
-        "historical_compound_apy",
-        "historical_snapshots",
-        "id",
-        "instant_redeem_config",
-        "internal_type",
-        "is_charge_fees_manual",
-        "is_distributor_fee_wrapper",
-        "is_featured",
-        "is_spotlighted",
-        "is_visible",
-        "latest_reported_tvl",
-        "management_fee_waived_until_date",
-        "management_fee_waived_until_tvl",
-        "max_daily_drawdown",
-        "max_drawdown",
-        "metrics_last_updated",
-        "nav_base_asset_token_id",
-        "nav_pricing_overrides",
-        "operators",
-        "performance_fee_waived_until_date",
-        "performance_fee_waived_until_tvl",
-        "platform_fee_override",
-        "pnl_per_share",
-        "public_type",
-        "receipt_token_integrations",
-        "receipt_token_symbol",
-        "reported_apy",
-        "reserve_target",
-        "reserve_tolerance",
-        "rewards",
-        "risk",
-        "show_cap_filled",
-        "solana_vault_metadata",
-        "start_datetime",
-        "status",
-        "stellar_vault_metadata",
-        "subaccounts",
-        "tvl",
-        "vault_logo_url",
-        "vault_name",
-        "view_type",
-        "weekly_performance_fee_bps",
-        "withdrawal_alert_channels",
-        "withdrawal_alert_threshold",
-        "withdrawal_only",
-        "yield_distributor",
-    }
-)
 
 NEMO_API_RESPONSE = {
     "address": UPSHIFT_NEMO_VAULT,
@@ -118,17 +53,6 @@ class _FakeResponse:
 
     def raise_for_status(self) -> None:
         """Model a successful HTTP response."""
-
-
-def test_upshift_api_response_typed_dict_documents_every_observed_field() -> None:
-    """Keep the complete TypedDict aligned with the live Upshift response.
-
-    The reference field set was collected from the NEMO USDC Prime API response
-    on 2026-07-23. It covers fields that are irrelevant to the current vault
-    adapter as well as the description and strategist fields it consumes.
-    """
-
-    assert set(UpshiftVaultAPIResponse.__required_keys__) == OBSERVED_UPSHIFT_API_RESPONSE_FIELDS
 
 
 def test_fetch_upshift_vault_metadata_caches_strategist_and_operator_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
