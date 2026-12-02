@@ -45,7 +45,7 @@ from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
 from eth_defi.vault import post_processing
 from eth_defi.vault.base import VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
-from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_notes
+from eth_defi.vault.flag import BAD_FLAGS, MISSING_IN_PROTOCOL_FRONTEND, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, ALPHAPING_IPOR_VAULT_METADATA, ALPHAPING_VAULT_METADATA, NEUTRAL_AUTOPILOT_NOTE, NEUTRAL_AUTOPILOT_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -828,3 +828,46 @@ def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
     assert "https://app.derive.xyz/vaults/123282" in row["_description"]
     assert row["_notes"] == "Original notes"
     assert updated[unreviewed] == rows[unreviewed]
+
+
+def test_regime_vault_metadata_migrations(tmp_path: Path) -> None:
+    """Preview and apply the reviewed metadata for this exact deployment."""
+    reviewed = VaultSpec(8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d")
+    other_chain = VaultSpec(1, reviewed.vault_address)
+    rows = {
+        spec: {
+            "Protocol": "Lagoon Finance",
+            "Link": f"https://app.lagoon.finance/vault/{spec.chain_id}/{spec.vault_address}",
+            "_flags": {VaultFlag.unofficial, VaultFlag.illiquid},
+            "_notes": MISSING_IN_PROTOCOL_FRONTEND,
+            "_description": "Reviewed operator strategy.",
+            "_detection_data": detection(spec, ERC4626Feature.lagoon_like),
+            "_strategy_tags": {StrategyTag.algorithmic_trading, StrategyTag.directional_trading, StrategyTag.lending, StrategyTag.multistrategy},
+        }
+        for spec in (reviewed, other_chain)
+    }
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    names = ["117-regime-vault-verification.py", "118-regime-vault-strategy-tags.py"]
+    migrations = {spec.name: spec for spec in runner.discover_migrations()}
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    for name in names:
+        (scripts_dir / name).write_bytes(migrations[name].source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == names
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == names
+    updated = VaultDatabase.read(path).rows
+    row = updated[reviewed]
+    assert row["Link"] == "https://regimevault.com"
+    assert row["_flags"] == {VaultFlag.illiquid}
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert row["_short_description"] == "The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave."
+    assert row["_notes"] == row["_description"]
+    assert row["_strategy_tags"] == rows[reviewed]["_strategy_tags"] | {StrategyTag.btc_only, StrategyTag.discretionary_trading}
+    assert updated[other_chain] == rows[other_chain]

@@ -1546,12 +1546,15 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     (8453, "0x7dd04fa502c1ae6dc81762bea2177aa38398ecee"): {StrategyTag.directional_trading, StrategyTag.lending, StrategyTag.multistrategy},
     #: Vault: BTC DCA - Regime Vault (chain 8453).
     #: Added: 2026-11-10.
-    #: Decision material: A proprietary onchain-data model selects weekly cbBTC exposure; humans approve
-    #: execution and idle USDC earns Aave V3 lending yield.
+    #: Reviewed: 2026-12-02.
+    #: Decision material: A private model sets weekly directional bitcoin exposure, and
+    #: the operators must approve each rebalance before execution. cbBTC is the only
+    #: traded risk asset, and the separate USDC allocation earns Aave V3 lending yield.
     #: Sources:
-    #: - https://app.lagoon.finance/api/vault?chainId=8453&address=0x87b433543660001cf64ad50afc51cc2a27e73e1d
+    #: - https://regimevault.com/
     #: - https://regimevault.com/strategy
-    (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d"): {StrategyTag.algorithmic_trading, StrategyTag.directional_trading, StrategyTag.lending, StrategyTag.multistrategy},
+    #: - https://app.lagoon.finance/vault/8453/0x87b433543660001cf64ad50afc51cc2a27e73e1d
+    (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d"): {StrategyTag.algorithmic_trading, StrategyTag.btc_only, StrategyTag.directional_trading, StrategyTag.discretionary_trading, StrategyTag.lending, StrategyTag.multistrategy},
     #: Vault: MSA - Portefeuille Défensif (chain 8453).
     #: Added: 2026-11-10.
     #: Decision material: The MSA portfolio actively reallocates BTC, ETH and selected volatile assets,
