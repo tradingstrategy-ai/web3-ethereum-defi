@@ -20,6 +20,9 @@ from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 
+#: Reviewed mainnet subaccount used to exercise maintained export metadata.
+ORDERX_SUBACCOUNT_ID = 122172
+
 
 @pytest.fixture
 def vault_record() -> dict:
@@ -248,13 +251,16 @@ def test_v3_history_pagination_uses_seconds_bound(timestamp_multiplier: int, mon
         client.close()
 
 
-def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
-    """Keep old mainnet prices and exclude testnet metadata and prices.
+@pytest.mark.parametrize("subaccount_id", [12345, ORDERX_SUBACCOUNT_ID])
+def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+    """Keep old mainnet prices and publish reviewed metadata when available.
 
     :param tmp_path: Isolated DuckDB, pickle and Parquet paths.
     :param vault_record: API-shaped vault source record.
+    :param subaccount_id: Unreviewed fixture or reviewed OrderX subaccount.
     :return: ``None``.
     """
+    vault_record["protocol"]["subaccount_id"] = subaccount_id
     vault = DeriveV3Vault.from_api(vault_record)
     vault.deposit_symbol = "USDC"
     vault.deposit_decimals = 6
@@ -325,7 +331,15 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
     exported = next(item for item in output["vaults"] if item["address"] == spec.vault_address)
     assert exported["other_data"]["derive"]["deposit_asset"]["symbol"] == "USDC"
     assert exported["other_data"]["derive"]["curator"] == vault.curator
-    assert exported["strategy_tags"] is None
+    if subaccount_id == ORDERX_SUBACCOUNT_ID:
+        assert set(exported["strategy_tags"]) == {"options", "market_making", "algorithmic_trading"}
+        assert exported["short_description"] == "The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move."
+        assert exported["description"].startswith("#### Vault's trading strategy\n\n")
+        assert "https://app.derive.xyz/vaults/122172" in exported["description"]
+    else:
+        assert exported["strategy_tags"] is None
+        assert exported["short_description"] is None
+        assert exported["description"] == "Example strategy"
     assert exported["curator_slug"] is None
     assert exported["curator_name"] is None
     assert output["curators"] == {}

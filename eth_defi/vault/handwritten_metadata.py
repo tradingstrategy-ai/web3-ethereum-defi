@@ -1128,8 +1128,74 @@ SIGMA_LABS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMe
 }
 
 
+#: Derive v3 mainnet descriptions, keyed by synthetic chain and subaccount.
+#: Trading Strategy detail URLs returned 404 when reviewed on 2026-12-02.
+DERIVE_V3_VAULT_METADATA: Final[dict[tuple[int, str], HandwrittenVaultMetadata]] = {
+    (9993, "derive-v3-vault-117554"): HandwrittenVaultMetadata(
+        name="fXRP Vault",
+        short_description="The vault seeks income on XRP holdings by selling weekly XRP put options and covered calls.",
+        description="""#### Vault's trading strategy
+
+The vault holds **fXRP**, a token backed by XRP, and seeks income by selling weekly XRP [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). Yuzu Money sells [puts sized at **5% of the vault's net asset value**](https://app.derive.xyz/vaults/117554), with exercise prices below XRP's price when the options are sold.
+
+If a put is exercised, the vault takes on XRP exposure and sells covered calls against the extra exposure. The calls collect further premiums in exchange for giving up gains above the agreed price, while a fall in XRP can reduce the value of the vault's holdings by more than the premiums earned. The published strategy leaves the rule for choosing exercise prices unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-122172"): HandwrittenVaultMetadata(
+        name="Altcoin Options MM by OrderX",
+        short_description="The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move.",
+        description="""#### Vault's trading strategy
+
+The vault seeks trading income by [quoting buy and sell prices](https://app.derive.xyz/vaults/122172) for altcoin [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). OrderX's software sets those prices using live estimates of how much each token might move across different exercise prices and expiry dates.
+
+After an option trade, the [software adjusts the hedge](https://x.com/DeriveXYZ/status/2127432395175735674) as the token price moves to reduce the vault's exposure to small price changes. Rapid price moves and changes in expected volatility can still produce losses. Derive's public strategy description leaves the hedge instruments unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123282"): HandwrittenVaultMetadata(
+        name="Re7 BTC Options Overlay",
+        short_description="The vault holds wrapped bitcoin and seeks additional income by selling short-dated bitcoin calls and puts.",
+        description="""#### Vault's trading strategy
+
+The vault holds **wrapped bitcoin (WBTC)** and Re7 sells bitcoin [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/) with [**4 to 10 days** to expiry](https://app.derive.xyz/vaults/123282). Depositors retain exposure to bitcoin's price and receive the net result of selling both calls and puts.
+
+The vault collects premiums upfront and may owe a payout at expiry. A call can give up some of the gains from rising bitcoin prices, while a put can deepen losses in a sell-off. The public strategy description gives the expiry range and leaves the choice of exercise prices unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123905"): HandwrittenVaultMetadata(
+        name="Unified - Cash Secured US Indices",
+        short_description="The vault earns premiums by selling cash-secured weekly put options on two US equity indices.",
+        description="""#### Vault's trading strategy
+
+The vault sells **cash-secured puts**, [options](https://tradingstrategy.ai/glossary/options) backed by funds set aside for potential payouts, on the US500 and US100 equity index markets on [Derive](https://www.derive.xyz/). The vault [holds the options to their Friday expiry](https://app.derive.xyz/vaults/123905) and then sells a new set for the following week.
+
+The vault owes a payout if an index finishes below the option's exercise price. The published strategy leaves the choice of exercise price unspecified, and a sharp fall in either index can cost more than the premiums collected.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123984"): HandwrittenVaultMetadata(
+        name="Stratos Tilt",
+        short_description="The vault sells weekly options for income and seeks exposure to rising ether and bitcoin prices.",
+        description="""#### Vault's trading strategy
+
+The vault seeks gains from **rising ether and bitcoin prices** and earns premiums from weekly [options](https://tradingstrategy.ai/glossary/options) sold on [Derive](https://www.derive.xyz/). Stratos follows price trends and can take [up to 50% long exposure to each asset](https://app.derive.xyz/vaults/123984) when its price trends higher. The published strategy leaves the trend signal unspecified.
+
+The vault sells puts backed by funds set aside for potential payouts and sells covered calls against its holdings. A price decline can cause losses on the puts, while a sharp rise can limit the vault's gains through payouts on the calls.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-124028"): HandwrittenVaultMetadata(
+        name="Flippening.bet",
+        short_description="The vault holds ether and uses premiums from selling weekly bitcoin calls to buy more ether.",
+        description="""#### Vault's trading strategy
+
+The vault holds ether and sells weekly bitcoin call [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). The vault sets each call's exercise price [**2% above bitcoin's price**](https://www.flippening.bet/) at the time of sale and sizes the calls to match the dollar value of the ether backing them.
+
+The vault uses premiums to buy more ether. A large bitcoin rally can lead to payouts that exceed the premiums, especially if ether fails to rise alongside it.""",
+        link="",
+    ),
+}
+
 #: Ordered by lookup precedence for deployments covered by multiple catalogues.
 _HANDWRITTEN_CATALOGUES = (
+    DERIVE_V3_VAULT_METADATA,
     SIGMA_LABS_VAULT_METADATA,
     LAGOON_CURATOR_VAULT_METADATA,
     K3_VAULT_METADATA,

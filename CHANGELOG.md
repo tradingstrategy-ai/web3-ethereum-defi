@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02).
+
 - feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
 
 - feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).

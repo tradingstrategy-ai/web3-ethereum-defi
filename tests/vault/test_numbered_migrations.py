@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from web3 import Web3
 
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address
 from eth_defi.erc_4626 import scan as vault_scan
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.arcadia import offchain_metadata as arcadia
@@ -37,9 +38,8 @@ from eth_defi.hypersync import utils as hypersync_utils
 from eth_defi.lighter import tags as lighter_tags
 from eth_defi.neutral_trade import metrics as neutral_trade_metrics
 from eth_defi.neutral_trade.api import parse_vault
-from eth_defi.provider import broken_provider
+from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
-from eth_defi.provider import multi_provider
 from eth_defi.vault import post_processing
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_notes
@@ -740,3 +740,45 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
         assert updated[spec] == rows[spec] | {"_strategy_tags": (rows[spec]["_strategy_tags"] or set()) | looping_tags}
     assert updated[other_chain] == rows[other_chain]
     assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
+
+
+def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
+    """Preview and apply the scoped Derive metadata refresh through discovery.
+
+    :param tmp_path: Isolated migration inventory and metadata database.
+    :return: None after verifying the stored descriptions and strategy tags.
+    """
+    reviewed = VaultSpec(DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address(123282))
+    unreviewed = VaultSpec(DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address(12345))
+    rows = {
+        spec: {
+            "Protocol": "Derive",
+            "_detection_data": detection(spec, ERC4626Feature.derive_v3_native),
+            "_strategy_tags": None,
+            "_description": "Original description",
+            "_notes": "Original notes",
+        }
+        for spec in (reviewed, unreviewed)
+    }
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "112-derive-vault-metadata.py")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / migration.name).write_bytes(migration.source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    updated = VaultDatabase.read(path).rows
+    row = updated[reviewed]
+    assert row["_strategy_tags"] == {StrategyTag.options, StrategyTag.btc_only, StrategyTag.negative_convexity}
+    assert row["_short_description"] == "The vault holds wrapped bitcoin and seeks additional income by selling short-dated bitcoin calls and puts."
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert "https://app.derive.xyz/vaults/123282" in row["_description"]
+    assert row["_notes"] == "Original notes"
+    assert updated[unreviewed] == rows[unreviewed]
