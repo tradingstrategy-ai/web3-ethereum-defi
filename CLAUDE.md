@@ -4,7 +4,7 @@
 
 - Before invoking an external agent CLI (Claude, Codex, Grok, Kimi or an equivalent wrapper), read and follow [agent CLI instructions](.claude/docs/agent-tricks-and-troubleshooting.md) in the current session.
 - When the user names a skill or the task matches a directory in [.claude/skills](.claude/skills), read its `SKILL.md` first. Use its scripts, templates and checklists. Open additional references as needed.
-- After a feature, bug fix or maintained content change, run [clean-up-for-pr](.claude/skills/clean-up-for-pr/SKILL.md) once before review handoff. Delegated reviewers must not start another cleanup review.
+- Run [clean-up-for-pr](.claude/skills/clean-up-for-pr/SKILL.md) only when the user explicitly invokes it.
 - Use the [repository guide](.claude/docs/README.md) to find component READMEs, runbooks and research. If a web fetch returns HTTP 403, retry in Chrome when the browser integration is available.
 
 ## Writing and documentation

@@ -19,7 +19,6 @@ Use existing error output and source inspection to fix documentation issues.
 3. Check the edited sources and their references. Run focused Python checks
    when API code changed. Do not run Sphinx, `make html` or documentation build
    wrappers locally.
-4. Finish with [clean-up-for-pr](../clean-up-for-pr/SKILL.md) at the outermost
-   task's review handoff. Report the fixes and any build result that still needs
-   CI confirmation. Open or update a PR only when the user requested it.
+4. Report the fixes and any build result that still needs CI confirmation.
+   Open or update a PR only when the user requested it.
 

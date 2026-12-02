@@ -64,7 +64,7 @@ from eth_defi.derive.v3_constants import DERIVE_V3_MAINNET_DATABASE
 from eth_defi.derive.v3_vault_data_export import merge_into_vault_database as derive_merge_vault_db
 from eth_defi.derive.v3_vault_metrics import DeriveV3VaultDatabase, scan_derive_v3_vaults
 from eth_defi.derive.v3_vaults import DeriveV3VaultClient
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS, create_vault_instance
+from eth_defi.erc_4626.classification import create_vault_instance, is_hardcoded_vault
 from eth_defi.erc_4626.core import MIN_PRICE_SCAN_DEPOSIT_COUNT, ERC4262VaultDetection, ERC4626Feature, passes_price_scan_activity_filter
 from eth_defi.erc_4626.lead_discovery_state import (
     DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
@@ -1129,7 +1129,7 @@ def scan_prices_for_chain(
             if previously_qualified:
                 low_activity_qualified_addresses.add(detection.address.lower())
 
-            active = detection.address.lower() in HARDCODED_PROTOCOLS or passes_price_scan_activity_filter(detection, MIN_PRICE_SCAN_DEPOSIT_COUNT)
+            active = is_hardcoded_vault(detection.address, detection.chain) or passes_price_scan_activity_filter(detection, MIN_PRICE_SCAN_DEPOSIT_COUNT)
             if not active and not live_freshness:
                 continue
 

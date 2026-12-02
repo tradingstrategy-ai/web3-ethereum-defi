@@ -28,7 +28,7 @@ from tqdm_loggable.auto import tqdm
 from eth_defi.chain import get_chain_name
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.vault_protocol import Core3ExportRecord, Core3VaultSection, build_core3_vault_section
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS
+from eth_defi.erc_4626.classification import is_hardcoded_vault
 from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_MIN_TVL_USD
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
@@ -4538,6 +4538,7 @@ SPECIAL_VAULT_PROTOCOL_SLUGS = {"neutral-trade", "grvt", "hyperliquid", "lighter
 def is_special_vault(
     protocol_slug: str,
     vault_address: str,
+    chain_id: int | None = None,
 ) -> bool:
     """Check if a vault is a special vault that may not have deposit/redeem event data.
 
@@ -4550,14 +4551,13 @@ def is_special_vault(
     :param vault_address:
         Vault contract address
 
+    :param chain_id:
+        EVM chain ID when available for chain-scoped exemptions.
+
     :return:
         True if this vault should bypass the minimum event count filter
     """
-    if protocol_slug in SPECIAL_VAULT_PROTOCOL_SLUGS:
-        return True
-    if vault_address.lower() in HARDCODED_PROTOCOLS:
-        return True
-    return False
+    return protocol_slug in SPECIAL_VAULT_PROTOCOL_SLUGS or is_hardcoded_vault(vault_address, chain_id)
 
 
 def clean_lifetime_metrics(
@@ -4614,7 +4614,7 @@ def clean_lifetime_metrics(
     # Special vaults (GRVT, Hyperliquid, hardcoded protocols) are exempt
     # because we do not necessarily have onchain deposit/redeem event data for them.
     special_mask = lifetime_data_df.apply(
-        lambda row: is_special_vault(row["protocol_slug"], row["address"]),
+        lambda row: is_special_vault(row["protocol_slug"], row["address"], row.get("chain_id")),
         axis=1,
     )
     broken_mask = (lifetime_data_df["event_count"] < min_events) & ~special_mask

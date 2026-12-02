@@ -6,9 +6,9 @@ and distributing traditional and onchain financial products through crypto capit
 - `Homepage <https://ember.so/>`__
 - `Documentation <https://learn.ember.so/>`__
 - `Example vault on Etherscan <https://etherscan.io/address/0xf3190a3ecc109f88e7947b849b281918c798a0c4>`__
-- `Audit report <https://ember.so/documents/ember_protocol_audit.pdf>`__
-- Operates on Ethereum and Sui
-- Uses ``protocolConfig()`` returning ``IEmberProtocolConfig`` for protocol identification
+- `Protocol security documentation <https://learn.ember.so/ember-protocol/security>`__
+- This adapter covers Ember's EVM vaults
+- Discovery identifies Ember's redemption queue with ``getPendingWithdrawalsLength()``
 - Uses custom ``VaultDeposit`` event instead of standard ERC-4626 ``Deposit``
 - Uses ``RequestRedeemed``/``RequestProcessed`` events instead of standard ``Withdraw``
 - `Fee structure <https://learn.ember.so/ember-protocol/core-concepts>`__
@@ -36,9 +36,10 @@ from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
     EmberVaultMetadata,
     fetch_ember_vault_metadata,
 )
-from eth_defi.erc_4626.vault_protocol.ember.tags import STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
-from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
 
@@ -74,13 +75,13 @@ class EmberVault(ERC4626Vault):
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained classifications for this reviewed deployment.
 
-        Only source-backed address entries are classified; an unreviewed
+        Only source-backed chain and address entries are classified; an unreviewed
         deployment retains the explicit missing-information result.
 
         :return:
             A fresh set of strategy tags, or ``None`` when information is missing.
         """
-        return lookup_strategy_tags(STRATEGY_TAGS, self.vault_address)
+        return get_ember_strategy_tags(self.spec.chain_id, self.vault_address)
 
     @cached_property
     def vault_contract(self) -> Contract:
@@ -157,14 +158,18 @@ class EmberVault(ERC4626Vault):
 
     @property
     def description(self) -> str | None:
-        """Full vault strategy description from Ember's offchain metadata."""
+        """Return the reviewed strategy description or Ember's catalogue text."""
+        if reviewed := get_handwritten_vault_metadata(self.chain_id, self.address):
+            return reviewed.description
         if self.ember_metadata:
             return self.ember_metadata.get("description")
         return None
 
     @property
     def short_description(self) -> str | None:
-        """Strategy type from Ember's offchain metadata (e.g. "Stablecoin Strategy")."""
+        """Return the reviewed listing summary or Ember's strategy label."""
+        if reviewed := get_handwritten_vault_metadata(self.chain_id, self.address):
+            return reviewed.short_description
         if self.ember_metadata:
             return self.ember_metadata.get("strategy")
         return None

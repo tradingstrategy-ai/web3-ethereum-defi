@@ -71,9 +71,6 @@ Run ruff to make sure Python code is formatted.
 
 ## 4. Open PR
 
-Finish with [clean-up-for-pr](../clean-up-for-pr/SKILL.md) at the outermost
-task's review handoff.
-
 - Open a pull request.
 - This is not a feature pull request - no need to add changelog entry
 - Prefix the pull request "notes" instead of "feat"

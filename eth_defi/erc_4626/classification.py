@@ -9,6 +9,7 @@ import hashlib
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import eth_abi
@@ -17,7 +18,7 @@ from eth_typing import HexAddress
 from web3 import Web3
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, get_contract, get_deployed_contract
 from eth_defi.erc_4626.core import RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.constants import ARCUS_BRIDGE_VAULT, ARCUS_CHAIN_ID
@@ -398,6 +399,45 @@ YIELD_BASIS_HARDCODED_PROTOCOLS: dict[str, set[ERC4626Feature]] = {
 }
 
 
+#: Legacy Ember address fallbacks, to be phased out as contract detection takes over.
+#: Each address is scoped to its deployment chain because other chains can reuse it.
+EMBER_LEGACY_VAULTS: dict[HexAddress, int] = {
+    HexAddress("0xf3190a3ecc109f88e7947b849b281918c798a0c4"): 1,  # EmberVault
+    HexAddress("0x373152feef81cc59502da2c8de877b3d5ae2e342"): 1,  # Ember UDL (eUDL)
+    HexAddress("0x0b9342c15143e8f54a83f887c280a922f4c48771"): 1,  # Polymarket Vault
+    HexAddress("0x821fc97196d47566b618d27515df2c5201cc4125"): 1,  # Ember YN (eYN)
+    HexAddress("0xde88c15bbc9c4254a147a964f1fc937bae12712e"): 1,  # Pharos Alpha Vault (pALPHA)
+    HexAddress("0xb920ed46dec7455d0caf52b357d9a9f55b4daeca"): 1,  # Metaversal USD (metaUSD)
+    HexAddress("0x7e1916fa3bb694d4e7a038771e8fe97222e775ca"): 1,  # Ember ETH (etETH)
+    HexAddress("0x9be9294722f8aad37b11a9792be2c782182cafa2"): 1,  # Ember Earn (eEARN)
+    HexAddress("0x2b13311fd553e74b421d4ccc96e348f71e179dcf"): 1,  # Ember Apollo ACRED (eACRED)
+    HexAddress("0x953972ea0c1703c58f09fb6fd2477fdcf0fee074"): 1,  # Ember Y10K (eY10K)
+    HexAddress("0xbc5d3722376d44f3bc316c6ea61c9bd553be8cbe"): 1,  # Bitwise Premium+
+    HexAddress("0x1e739418366065f39ff42dde878004fe1e6c3982"): 1,  # Bitwise Basis Arbitrage
+    HexAddress("0x18e2e2de82de517a14d48d6da8ed3fc5ffc06227"): 42161,  # Bitget Bitwise Basis Arbitrage
+    HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"): 1,  # Ember TulipaPRWA
+    HexAddress("0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"): 143,  # Ember Zodiac Treasury Plus
+    HexAddress("0x9f00c771253fb8d231c08b8d57390a989d48c938"): 1,  # Ember Hilbert
+    HexAddress("0xc3aacb558afb635307b66fdb405188138576fc4c"): 1,  # Ember Pharos Alpha
+}
+
+
+def is_hardcoded_vault(address: HexAddress | str, chain_id: int | None = None) -> bool:
+    """Check whether a vault has a hardcoded entry for activity filtering.
+
+    The legacy Ember exemptions follow the deployment's chain, so a reused
+    address on another chain must pass the usual activity checks.
+
+    :param address: Vault contract address.
+    :param chain_id: EVM chain ID, required for the Ember exemptions.
+    :return: Whether the vault can bypass the minimum activity check.
+    """
+    address = address.lower()
+    if address in EMBER_LEGACY_VAULTS:
+        return chain_id == EMBER_LEGACY_VAULTS[address]
+    return address in HARDCODED_PROTOCOLS
+
+
 def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | None = None) -> set[ERC4626Feature] | None:
     """Return hardcoded protocol features for a vault address.
 
@@ -408,7 +448,7 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
     :param address:
         Vault address.
     :param chain_id:
-        Optional EVM chain id.
+        Optional EVM chain id. Ember's legacy fallback requires an exact chain.
     :return:
         Hardcoded feature set, if any.
     """
@@ -545,6 +585,8 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
         if normalised_address in SHIFT_HARDCODED_PROTOCOLS:
             return None
 
+    if normalised_address in EMBER_LEGACY_VAULTS:
+        return {ERC4626Feature.ember_like} if chain_id == EMBER_LEGACY_VAULTS[normalised_address] else None
     return HARDCODED_PROTOCOLS.get(normalised_address)
 
 
@@ -754,6 +796,10 @@ def create_probe_calls(
     double_address = eth_abi.encode(["address", "address"], [ZERO_ADDRESS_STR, ZERO_ADDRESS_STR])
     zero_address_payload = eth_abi.encode(["address"], [ZERO_ADDRESS_STR])
 
+    # Encode the no-argument ABI call once, then use each lead as its target.
+    ember_vault = get_contract(Web3(), "ember/EmberVault.json")
+    ember_queue_probe = EncodedCall.from_contract_call(ember_vault.functions.getPendingWithdrawalsLength())
+
     # TODO: Might be bit slowish here, but we are not perf intensive
     for address in addresses:
         # ====================
@@ -786,6 +832,8 @@ def create_probe_calls(
             data=convert_to_shares_payload,
             extra_data=None,
         )
+
+        yield replace(ember_queue_probe, address=address, extra_data=None)
 
         if chain_id == PEAR_CHAIN_ID:
             # Explorer verification does not provide a Pear implementation ABI.
@@ -1562,6 +1610,23 @@ def _is_abi_encoded_boolean(result: EncodedCallResult) -> bool:
     return result.success and len(result.result) == ABI_ENCODED_ADDRESS_LENGTH and int.from_bytes(result.result, byteorder="big") in {0, 1}
 
 
+def _has_ember_vault_interface(calls: dict[str, EncodedCallResult]) -> bool:
+    """Identify an Ember vault from its redemption queue and ERC-4626 interface.
+
+    The queue getter is specific to the Ember interface among the bundled ABIs.
+    Reuse the generic probes to check share conversion and reject permissive
+    fallbacks. An empty queue is a valid result.
+
+    :param calls: Probe replies keyed by function name.
+    :return: Whether the replies identify the Ember vault interface.
+    """
+    queue = calls.get("getPendingWithdrawalsLength")
+    shares = calls.get("convertToShares")
+    if queue is None or shares is None:
+        return False
+    return queue.success and shares.success and len(queue.result) == len(shares.result) == ABI_ENCODED_UINT256_LENGTH and not calls["EVM IS BROKEN SHIT"].success
+
+
 def identify_vault_features(
     address: HexAddress,
     calls: dict[str, EncodedCallResult],
@@ -1574,8 +1639,15 @@ def identify_vault_features(
         Call name -> result
     """
 
-    # Shortcut for single vault protocols
+    # Keep explicit assignments for other protocols ahead of interface detection.
+    # Ember addresses are only a fallback when its own probes do not match.
     hardcoded_features = _get_hardcoded_protocol_features(address, chain_id=chain_id)
+    if hardcoded_features is not None and ERC4626Feature.ember_like not in hardcoded_features:
+        return hardcoded_features
+
+    if _has_ember_vault_interface(calls):
+        return {ERC4626Feature.ember_like}
+
     if hardcoded_features is not None:
         return hardcoded_features
 
@@ -2241,7 +2313,7 @@ def detect_vault_features(
     chain_id = web3.eth.chain_id
 
     hardcoded_flags = _get_hardcoded_protocol_features(address, chain_id=chain_id)
-    if hardcoded_flags:
+    if hardcoded_flags and ERC4626Feature.ember_like not in hardcoded_flags:
         features = hardcoded_flags
         logger.debug("Using hardcoded vault features for %s: %s", address, features)
         return hardcoded_flags
@@ -3290,36 +3362,9 @@ HARDCODED_PROTOCOLS = {
     # Domination Finance - dfUSDC vault on Base
     # https://basescan.org/address/0xA194082Aabb75Dd1Ca9Dc1BA573A5528BeB8c2Fb
     "0xa194082aabb75dd1ca9dc1ba573a5528beb8c2fb": {ERC4626Feature.domination_finance_like},
-    # Ember Protocol - EmberVault on Ethereum
-    # https://etherscan.io/address/0xf3190a3ecc109f88e7947b849b281918c798a0c4
-    "0xf3190a3ecc109f88e7947b849b281918c798a0c4": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember UDL (eUDL) on Ethereum
-    # https://etherscan.io/address/0x373152feef81cc59502da2c8de877b3d5ae2e342
-    "0x373152feef81cc59502da2c8de877b3d5ae2e342": {ERC4626Feature.ember_like},
-    # Ember Protocol - Polymarket Vault on Ethereum
-    # https://etherscan.io/address/0x0b9342c15143e8f54a83f887c280a922f4c48771
-    "0x0b9342c15143e8f54a83f887c280a922f4c48771": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember YN (eYN) on Ethereum
-    # https://etherscan.io/address/0x821fc97196d47566b618d27515df2c5201cc4125
-    "0x821fc97196d47566b618d27515df2c5201cc4125": {ERC4626Feature.ember_like},
-    # Ember Protocol - Pharos Alpha Vault (pALPHA) on Ethereum
-    # https://etherscan.io/address/0xde88c15bbc9c4254a147a964f1fc937bae12712e
-    "0xde88c15bbc9c4254a147a964f1fc937bae12712e": {ERC4626Feature.ember_like},
-    # Ember Protocol - Metaversal USD (metaUSD) on Ethereum
-    # https://etherscan.io/address/0xb920ed46dec7455d0caf52b357d9a9f55b4daeca
-    "0xb920ed46dec7455d0caf52b357d9a9f55b4daeca": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember ETH (etETH) on Ethereum
-    # https://etherscan.io/address/0x7e1916fa3bb694d4e7a038771e8fe97222e775ca
-    "0x7e1916fa3bb694d4e7a038771e8fe97222e775ca": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Earn (eEARN) on Ethereum
-    # https://etherscan.io/address/0x9be9294722f8aad37b11a9792be2c782182cafa2
-    "0x9be9294722f8aad37b11a9792be2c782182cafa2": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Apollo ACRED (eACRED) on Ethereum
-    # https://etherscan.io/address/0x2b13311fd553e74b421d4ccc96e348f71e179dcf
-    "0x2b13311fd553e74b421d4ccc96e348f71e179dcf": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Y10K (eY10K) on Ethereum
-    # https://etherscan.io/address/0x953972ea0C1703c58F09FB6fD2477Fdcf0FEe074
-    "0x953972ea0c1703c58f09fb6fd2477fdcf0fee074": {ERC4626Feature.ember_like},
+    # Keep legacy entries visible in this address-only index. Use
+    # is_hardcoded_vault() for chain-aware activity exemptions.
+    **{address: {ERC4626Feature.ember_like} for address in EMBER_LEGACY_VAULTS},
     # Inverse Finance - sDOLA vault on Ethereum
     # https://etherscan.io/address/0xb45ad160634c528Cc3D2926d9807104FA3157305
     "0xb45ad160634c528cc3d2926d9807104fa3157305": {ERC4626Feature.inverse_finance_like},

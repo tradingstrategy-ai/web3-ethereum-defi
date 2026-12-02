@@ -1193,8 +1193,72 @@ The vault uses premiums to buy more ether. A large bitcoin rally can lead to pay
     ),
 }
 
+#: Ember deployments with reviewed strategy descriptions. The separate Ethereum
+#: Bitwise Basis Arbitrage deployment has no verified investment mandate.
+EMBER_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (1, HexAddress("0xbc5d3722376d44f3bc316c6ea61c9bd553be8cbe")): HandwrittenVaultMetadata(
+        name="Bitwise Premium+",
+        short_description="The vault uses deposits and borrowed money to invest in credit selected by Bitwise.",
+        description="""#### Vault's trading strategy
+
+The vault borrows to increase the amount it can invest in credit. Bitwise [selects investments and recommends transactions](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum), and Ember oversees execution. The return depends on what the credit investments earn after borrowing costs.
+
+Borrowing to invest is called [leverage](https://tradingstrategy.ai/glossary/leverage). It also increases losses if the investments fall in value. The published mandate does not name the lending platforms.""",
+        link="https://tradingstrategy.ai/vaults/bitwise-premium",
+    ),
+    (42161, HexAddress("0x18e2e2de82de517a14d48d6da8ed3fc5ffc06227")): HandwrittenVaultMetadata(
+        name="Bitget Bitwise Basis Arbitrage",
+        short_description="The vault pairs offsetting trades in crypto and equity markets to earn funding payments and capture price differences.",
+        description="""#### Vault's trading strategy
+
+The vault takes [offsetting positions](https://vaults.api.prod.ember.so/api/v2/vaults?chain=arbitrum) to limit its exposure to rising or falling markets. It aims to earn periodic payments between traders, which depend on the [funding rate](https://tradingstrategy.ai/glossary/funding-rate), and to profit when prices for related positions converge.
+
+Bitwise advises on the strategy. Positions change as funding rates and price differences change. The mandate does not name the exchanges used for either leg.""",
+        link="https://tradingstrategy.ai/vaults/bitget-bitwise-basis-arbitrage",
+    ),
+    (1, HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26")): HandwrittenVaultMetadata(
+        name="Ember TulipaPRWA",
+        short_description="Tulipa spreads deposits across real estate investments and adjusts the vault share price as those investments earn income.",
+        description="""#### Vault's trading strategy
+
+Tulipa allocates deposits across a portfolio of [real estate strategies](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum). It uses a target return to price vault shares initially, then adjusts the price as the investments earn income. The mandate does not identify individual properties or specify how much income comes from rents or lending.
+
+**Withdrawals can take longer when more capital is invested.** Tulipa targets 45 days and allows for up to 60 days during periods of high utilisation.""",
+        link="https://tradingstrategy.ai/vaults/ember-tulipaprwa",
+    ),
+    (143, HexAddress("0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")): HandwrittenVaultMetadata(
+        name="Ember Zodiac Treasury Plus",
+        short_description="The vault invests in short-term bank and payment processing receivables and insured trade invoices through the TreasuryPlus fund.",
+        description="""#### Vault's trading strategy
+
+The vault buys [Zodiac’s token representing an interest in TreasuryPlus](https://vaults.api.prod.ember.so/api/v2/vaults?chain=monad). The fund earns income from short-term payments due on bank transactions, payments handled by processors and insured trade invoices.
+
+Epoch Digital Credit’s [investment team manages the fund](https://epoch.credit/news/epoch-new-%5B). Investors depend on the underlying payments being collected. Insurance applies to the trade invoices and its protection depends on the policy terms.""",
+        link="https://tradingstrategy.ai/vaults/ember-zodiac-treasury-plus-2",
+    ),
+    (1, HexAddress("0x9f00c771253fb8d231c08b8d57390a989d48c938")): HandwrittenVaultMetadata(
+        name="Ember Hilbert",
+        short_description="The vault earns interest on loans to borrowers who pledge digital assets worth more than they borrow.",
+        description="""#### Vault's trading strategy
+
+Deposits fund loans secured by digital assets. Hilbert Finance’s [lending team assesses each borrower and sets the loan terms](https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk). Borrowers pay interest and pledge assets worth more than the loan.
+
+Independent custodians hold the pledged assets, known as [collateral](https://tradingstrategy.ai/glossary/collateral). A sharp fall in their value can leave too little to repay depositors if a borrower defaults. Depositors must complete Hilbert’s eligibility checks.""",
+        link="https://tradingstrategy.ai/vaults/ember-hilbert",
+    ),
+    (1, HexAddress("0xc3aacb558afb635307b66fdb405188138576fc4c")): HandwrittenVaultMetadata(
+        name="Ember Pharos Alpha",
+        short_description="Pharos Alpha seeks income from asset-backed investments in consumer credit.",
+        description="""#### Vault's trading strategy
+
+The vault’s mandate covers [consumer credit](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum). It targets fixed and variable returns using [Axil’s risk framework](https://www.axil.pro/). The mandate does not identify the lenders, the assets securing the credit or who bears the first loss if borrowers miss payments.""",
+        link="https://tradingstrategy.ai/vaults/ember-pharos-alpha",
+    ),
+}
+
 #: Ordered by lookup precedence for deployments covered by multiple catalogues.
 _HANDWRITTEN_CATALOGUES = (
+    EMBER_VAULT_METADATA,
     DERIVE_V3_VAULT_METADATA,
     SIGMA_LABS_VAULT_METADATA,
     LAGOON_CURATOR_VAULT_METADATA,
