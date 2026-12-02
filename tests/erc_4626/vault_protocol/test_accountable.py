@@ -360,6 +360,10 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3, monkeypatch: pyt
     assert fees.minimum_deposit_raw is None
     assert fees.minimum_deposit is None
 
+    loan.reset_mock()
+    assert vault.get_fee_data().management == fees.management_fee
+    loan.assert_not_called()
+
     with pytest.raises(VaultFlowUnavailable, match="below minimum") as exc_info:
         manager.create_deposit_request(
             owner=web3.eth.accounts[1],

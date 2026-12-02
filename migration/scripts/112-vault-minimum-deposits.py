@@ -2,7 +2,7 @@
 """Refresh the reviewed vault deposit minimums in scanner metadata.
 
 Purpose: Publish source-proven deposit floors for existing catalogue rows.
-Scope: Rows with the reviewed detection features and the _minimum_deposit field.
+Scope: Minimum deposits and their 30-day observation dates on reviewed rows.
 Branch: feat/vault-protocol-minimum-deposits
 PR title: feat: expose source-proven minimum deposits across vault protocols
 PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841
@@ -24,6 +24,7 @@ from tqdm_loggable.auto import tqdm
 from web3 import Web3
 from web3.exceptions import Web3Exception
 
+from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault import ARBITRUM_MAAT_PUBLIC_VAULT, ARBITRUM_STATIC_ATOKEN_VAULT, ETHEREUM_PEAPODS_FRAXLEND_PAIR, RESERVE_VLRSR_VAULT_ADDRESS, SATOSHI_VAULT_ADDRESS, SATOSHI_VAULT_CHAIN_IDS
@@ -186,7 +187,9 @@ def fetch_minimum(web3: Web3, detection: ERC4262VaultDetection, block: int) -> t
 
 
 def migrate(context: MigrationContext) -> None:
-    """Stage successful observations and commit only the reviewed metadata field.
+    """Stage successful minimum deposits and their 30-day observation dates.
+
+    The changed row count includes rows where only the observation date changed.
 
     :param context: Numbered runner context owning preview and persistence.
     :raises ValueError: If a saved identity, configured chain or amount is invalid.
@@ -254,6 +257,7 @@ def migrate(context: MigrationContext) -> None:
     unresolved: list[str] = []
     failed: list[str] = []
     blocks: dict[int, int] = {}
+    checked_at = native_datetime_utc_now()
     for chain_id, detections in sorted(targets.items()):
         web3 = create_chain_web3(chain_id)
         if web3.eth.chain_id != chain_id:
@@ -271,15 +275,19 @@ def migrate(context: MigrationContext) -> None:
                 unresolved.append(spec.as_string_id())
             elif not isinstance(minimum, Decimal) or not minimum.is_finite() or minimum < 0:
                 raise ValueError(f"Invalid minimum deposit for {spec.as_string_id()}: {minimum!r}")
-            if database.rows[spec].get("_minimum_deposit") != minimum:
-                updates[spec] = minimum
+            updates[spec] = minimum
 
+    changed_amounts = 0
     for spec, minimum in updates.items():
-        database.rows[spec]["_minimum_deposit"] = minimum
+        row = database.rows[spec]
+        if "_minimum_deposit" not in row or row["_minimum_deposit"] != minimum:
+            changed_amounts += 1
+        row["_minimum_deposit"] = minimum
+        row["_slow_metadata_checked_at"] = checked_at
     context.report(
         inspected_rows=sum(map(len, targets.values())),
         changed_rows=len(updates),
-        updated_fields=len(updates),
+        updated_fields=len(updates) + changed_amounts,
         observed_blocks=blocks,
         unresolved_specs=unresolved,
         failed_specs=failed,

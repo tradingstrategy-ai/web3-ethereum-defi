@@ -189,6 +189,10 @@ class VaultRow(TypedDict):
     #: legacy pickle also means ``None``.
     _minimum_deposit: NotRequired[Decimal | None]
 
+    #: Naive UTC time of the last successful read of the 30-day metadata tier.
+    #: The scanner keeps this date when it reuses a saved minimum deposit.
+    _slow_metadata_checked_at: NotRequired[datetime.datetime]
+
     #: Source-proven minimum redemption in decimal vault-share units.
     #:
     #: ``0`` means the scanner verified that this vault has no minimum.

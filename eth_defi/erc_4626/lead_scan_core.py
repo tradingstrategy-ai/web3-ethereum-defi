@@ -376,7 +376,11 @@ def scan_leads(
             previous["_detection_data"] = detection
 
     for detection in vault_detections:
-        pending[detection.address.lower()] = {**pending.get(detection.address.lower(), {}), "next_attempt_at": now.isoformat(), "features": sorted(feature.name for feature in detection.features)}
+        address = detection.address.lower()
+        entry = pending.get(address, {})
+        pending[address] = {**entry, "next_attempt_at": now.isoformat(), "features": sorted(feature.name for feature in detection.features)}
+        if current_state and force_metadata_refresh:
+            pending[address]["force_slow_metadata_refresh"] = True
     # Publish the retry queue before any raw-input or adapter RPC. If a batch
     # fails, the cache-hit path can resume these exact candidates without asking
     # Hypersync to rediscover the already committed event range.
@@ -389,7 +393,19 @@ def scan_leads(
     finally:
         token_cache.close()
     rows = []
-    for row in tqdm(worker_processor(delayed(fetch_vault_scan_record_in_worker)(web3factory, d, end_block, metadata_snapshot=snapshots.get(d.address.lower()), current_state=current_state) for d in vault_detections), total=len(vault_detections), desc=desc):
+    work = (
+        delayed(fetch_vault_scan_record_in_worker)(
+            web3factory,
+            detection,
+            end_block,
+            metadata_snapshot=snapshots.get(detection.address.lower()),
+            current_state=current_state,
+            slow_metadata_cache=existing_db.rows.get(detection.get_spec(), {}),
+            force_slow_metadata_refresh=pending[detection.address.lower()].get("force_slow_metadata_refresh", False),
+        )
+        for detection in vault_detections
+    )
+    for row in tqdm(worker_processor(work), total=len(vault_detections), desc=desc):
         detection = row["_detection_data"]
         address = detection.address.lower()
         broken = str(row.get("Name", "")).startswith("<broken")
@@ -569,7 +585,18 @@ def resume_pending_vault_metadata(web3: Web3, json_rpc_urls: str, vault_db_file:
     metadata_path = vault_db_file.parent / f"rpc-metadata-{chain_id}.json"
     metadata_entries = load_rpc_scan_state(metadata_path)
     classifier_version = create_vault_classifier_signature()
-    rows = Parallel(n_jobs=max_workers, backend="threading", return_as="generator")(delayed(fetch_vault_scan_record_in_worker)(factory, detection, block, metadata_snapshot=snapshots.get(detection.address.lower()), current_state=True) for detection in detections)
+    rows = Parallel(n_jobs=max_workers, backend="threading", return_as="generator")(
+        delayed(fetch_vault_scan_record_in_worker)(
+            factory,
+            detection,
+            block,
+            metadata_snapshot=snapshots.get(detection.address.lower()),
+            current_state=True,
+            slow_metadata_cache=database.rows.get(detection.get_spec(), {}),
+            force_slow_metadata_refresh=due[detection.address.lower()].get("force_slow_metadata_refresh", False),
+        )
+        for detection in detections
+    )
     for index, row in enumerate(tqdm(rows, total=len(detections), desc="Resuming candidate metadata"), 1):
         address = row["_detection_data"].address.lower()
         if str(row.get("Name", "")).startswith("<broken"):

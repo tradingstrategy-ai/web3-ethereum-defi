@@ -1,8 +1,9 @@
 # Vault minimum deposit source review
 
-The manager reads the latest value through the vault adapter. The scanner
-reads the same accessor at its observation block. Amounts use the
-denomination token's units. Zero records a source-proven absence of a
+The manager reads the latest value through the vault adapter. The scanner's
+30-day metadata tier reads the same accessor at its observation block when
+the minimum is due. Amounts use the denomination token's units.
+Zero records a source-proven absence of a
 vault-wide floor. An unknown result is published as `null`.
 JSON also exposes `minimum_deposit_raw` and `deposit_manager.min_deposit_raw`
 as exact smallest-unit integer strings. Positive amounts require recorded
@@ -286,6 +287,7 @@ Use the [numbered migration runbook](../../.claude/docs/migration-scripts.md#pro
 to preview and apply [migration 112](../../migration/scripts/112-vault-minimum-deposits.py)
 with scanner writers stopped. The migration reads one block per chain and
 updates the saved minimum for successful reads, including verified zeroes.
+A successful read also starts the 30-day cache lifetime.
 A completed read can clear a stale minimum when that route is unresolved.
 Failed reads preserve the saved observation. Resume normal JSON publication
 after applying the migration.

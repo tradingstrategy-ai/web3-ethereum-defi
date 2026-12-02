@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from web3.exceptions import BadFunctionCallOutput
 
+from eth_defi import compat
 from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
@@ -36,6 +37,8 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     other_chain = VaultSpec(1, known.vault_address)
     rows = {}
     timestamp = datetime.datetime(2026, 12, 1)
+    checked_at = timestamp + datetime.timedelta(days=1)
+    monkeypatch.setattr(compat, "native_datetime_utc_now", lambda: checked_at)
     features_by_spec = {
         known: {ERC4626Feature.atoma_like},
         unknown: {ERC4626Feature.atoma_like},
@@ -54,6 +57,7 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             redeem_count=0,
         )
         rows[spec] = {"_detection_data": detection, "_minimum_deposit": Decimal(100), "Name": "Preserve"}
+    rows[failed_read]["_slow_metadata_checked_at"] = timestamp
     path = data_dir / "vault-metadata-db.pickle"
     VaultDatabase(rows=rows, last_scanned_block={42161: 110}).write(path)
     original = path.read_bytes()
@@ -91,6 +95,8 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     runner.run_pending_migrations(dry_run=False, **options)
     rows[known]["_minimum_deposit"] = Decimal(0)
     rows[unknown]["_minimum_deposit"] = None
+    for spec in (known, unknown):
+        rows[spec]["_slow_metadata_checked_at"] = checked_at
     assert VaultDatabase.read(path) == VaultDatabase(rows=rows, last_scanned_block={42161: 110})
     assert create_chain_web3.call_count == 2
     create_chain_web3.assert_called_with(42161)
@@ -102,6 +108,7 @@ def test_minimum_deposit_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     report = runner.load_state(data_dir / "migration.json")[SCRIPT_NAME]["other_data"]
     assert report["changed_rows"] == 2
+    assert report["updated_fields"] == 4
     assert report["unresolved_specs"] == [unknown.as_string_id()]
     assert report["failed_specs"] == [failed_read.as_string_id()]
     assert runner.run_pending_migrations(dry_run=False, **options) == []

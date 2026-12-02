@@ -13,6 +13,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, MismatchedABI, Web3Exception, Web3RPCError, Web3ValueError
 from web3.types import BlockIdentifier
 
+from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import get_vault_protocol_name, is_lending_protocol, uses_hyperevm_latest_nav
 from eth_defi.erc_4626.discovery_base import ERC4262VaultDetection
@@ -32,11 +33,16 @@ from eth_defi.vault.fee import BROKEN_FEE_DATA, FeeData
 from eth_defi.vault.podcast_tags import add_podcast_available_tag
 from eth_defi.vault.rpc_batch import is_metadata_snapshot_compatible
 from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure, is_contract_read_failure
+from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
 
 OptionalVaultRead = TypeVar("OptionalVaultRead")
 ACTIVITY_STATUS_MIN_NAV = Decimal("5000")
+
+#: Lifetime of successful observations in the 30-day metadata tier.
+SLOW_METADATA_REFRESH_INTERVAL = datetime.timedelta(days=30)
+
 OPTIONAL_READ_EXCEPTIONS = (AttributeError, NotImplementedError, ValueError)
 BEST_EFFORT_READ_EXCEPTIONS = (
     *OPTIONAL_READ_EXCEPTIONS,
@@ -377,12 +383,49 @@ def _normalise_scan_note(notes: str | None, description: str | None, short_descr
     return notes
 
 
+def _fetch_slow_metadata(
+    readers: dict[str, Callable[[], object]],
+    previous: VaultRow | None,
+    *,
+    force_refresh: bool,
+) -> dict[str, object]:
+    """Reuse the 30-day metadata tier until its successful observation expires.
+
+    An RPC failure leaves previous values available. A failed forced read
+    clears the cache date so the next rebuild retries. A successful read can
+    deliberately report an unknown value.
+
+    :param readers: Stored field keys and their reads at the scan block.
+    :param previous: Compatible previous row. An empty row starts the tier.
+        ``None`` requests an uncached read without recording an observation date.
+    :param force_refresh: Read even while the previous observation is fresh.
+    :return: Values and, when available, their last successful observation date.
+    """
+    if previous is None:
+        return {key: _best_effort_vault_read(read) for key, read in readers.items()}
+
+    now = native_datetime_utc_now()
+    checked_at = previous.get("_slow_metadata_checked_at")
+    values = {key: previous[key] for key in readers if key in previous}
+    if not force_refresh and checked_at is not None and values.keys() == readers.keys() and checked_at <= now:
+        values["_slow_metadata_checked_at"] = checked_at
+        if now - checked_at < SLOW_METADATA_REFRESH_INTERVAL:
+            return values
+
+    refreshed = _best_effort_vault_read(lambda: {key: read() for key, read in readers.items()})
+    if refreshed is not None:
+        return {**refreshed, "_slow_metadata_checked_at": now}
+    return {**dict.fromkeys(readers), **values}
+
+
 def create_vault_scan_record(
     web3: Web3,
     detection: ERC4262VaultDetection,
     block_identifier: BlockIdentifier,
     token_cache: TokenDiskCache,
     metadata_snapshot: dict | None = None,
+    slow_metadata_cache: VaultRow | None = None,
+    force_slow_metadata_refresh: bool = False,
 ) -> dict:
     """Read adapter metadata and assemble one vault catalogue row.
 
@@ -399,6 +442,9 @@ def create_vault_scan_record(
     :param block_identifier: Source block for metadata and economic inputs.
     :param token_cache: Shared token metadata cache, or None to bypass caching.
     :param metadata_snapshot: Optional raw standard inputs from the same block.
+    :param slow_metadata_cache: Previous catalogue row for the 30-day tier, or
+        an empty dict for a first observation. ``None`` reads without updating the tier.
+    :param force_slow_metadata_refresh: Bypass the 30-day deadline for a live repair.
     :return:
         Human-readable table fields and private fields prefixed with an underscore.
         _detection_data retains the typed candidate for catalogue persistence.
@@ -525,7 +571,17 @@ def create_vault_scan_record(
         whitelist_notes = whitelist_notes_resolver() if whitelist_notes_resolver is not None else None
         share_price_source_resolver = getattr(vault, "get_share_price_source", None)
         share_price_source = share_price_source_resolver() if share_price_source_resolver is not None else None
-        minimum_deposit = _best_effort_vault_read(lambda: vault.fetch_minimum_deposit(block_identifier))
+        if slow_metadata_cache:
+            previous_token = slow_metadata_cache.get("_denomination_token") or {}
+            current_token = denomination_token or {}
+            if slow_metadata_cache.get("features") != detection.features or any(previous_token.get(key) != current_token.get(key) for key in ("address", "decimals")):
+                # The old amount belongs to a different adapter or token.
+                slow_metadata_cache = {}
+        slow_metadata = _fetch_slow_metadata(
+            {"_minimum_deposit": lambda: vault.fetch_minimum_deposit(block_identifier)},
+            slow_metadata_cache,
+            force_refresh=force_slow_metadata_refresh,
+        )
         minimum_redemption = _best_effort_vault_read(lambda: vault.fetch_minimum_redemption(block_identifier))
 
         data = {
@@ -565,7 +621,7 @@ def create_vault_scan_record(
             "_deposit_manager": deposit_manager_capability.as_initial_public_schema() if deposit_manager_capability else None,
             "_deposit_permission": fetch_deposit_permission(vault).value,
             "_whitelist_notes": whitelist_notes,
-            "_minimum_deposit": minimum_deposit,
+            **slow_metadata,
             "_minimum_redemption": minimum_redemption,
         }
         data.update(activity_status)
@@ -620,6 +676,8 @@ def fetch_vault_scan_record_in_worker(
     block_number: int,
     metadata_snapshot: dict | None = None,
     current_state: bool = False,
+    slow_metadata_cache: VaultRow | None = None,
+    force_slow_metadata_refresh: bool = False,
 ) -> dict:
     """Read one metadata candidate using a reusable worker connection.
 
@@ -633,6 +691,9 @@ def fetch_vault_scan_record_in_worker(
     :param block_number: Numeric source block, preserved for historical callers.
     :param metadata_snapshot: Optional raw inputs at the same source block.
     :param current_state: Permit a fresh HyperEVM head for live metadata only.
+    :param slow_metadata_cache: Previous catalogue row for the live 30-day tier,
+        or an empty dict for a first observation.
+    :param force_slow_metadata_refresh: Bypass the 30-day deadline for this read.
     :return: Metadata row from :py:func:`create_vault_scan_record`.
     """
 
@@ -669,12 +730,16 @@ def fetch_vault_scan_record_in_worker(
             source_block = "latest"
         elif current_state and detection.chain == 999:
             source_block = get_safe_cached_latest_block_number(web3, chain_id=999)
+        slow_metadata_options = {}
+        if current_state and slow_metadata_cache is not None:
+            slow_metadata_options = {"slow_metadata_cache": slow_metadata_cache, "force_slow_metadata_refresh": force_slow_metadata_refresh}
         return create_vault_scan_record(
             web3,
             detection,
             source_block,
             token_cache=token_cache,
             **({"metadata_snapshot": metadata_snapshot} if metadata_snapshot is not None else {}),
+            **slow_metadata_options,
         )
     finally:
         if callable(set_rpc_request_stats):

@@ -756,7 +756,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             return None
         return self.share_token.convert_to_decimals(minimum_raw)
 
-    def fetch_accountable_fees(self, block_identifier: BlockIdentifier = "latest") -> AccountableFeeData:  # noqa: PLR0914
+    def fetch_accountable_fees(self, block_identifier: BlockIdentifier = "latest", *, include_deposit_minimum: bool = True) -> AccountableFeeData:  # noqa: PLR0914
         """Fetch every Accountable fee-manager term and the minimum deposit.
 
         The vault points to its strategy, and the strategy points to the fee
@@ -766,9 +766,12 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
 
         :param block_identifier:
             Block tag or number shared by all onchain reads.
+        :param include_deposit_minimum:
+            Include the deposit thresholds in the native snapshot. Fee-only
+            callers leave the deposit minimum to its own metadata refresh.
 
         :return:
-            Complete Accountable-native fee snapshot.
+            Accountable-native fee snapshot.
         """
         strategy_address, strategy_contract = self._fetch_strategy_contract(block_identifier)
         fee_manager_address = Web3.to_checksum_address(strategy_contract.functions.feeManager().call(block_identifier=block_identifier))
@@ -804,8 +807,8 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             manager_management_fee_split_raw = int(fee_manager.functions.managerSplit(strategy_address, False).call(block_identifier=block_identifier))
             protocol_management_fee_split_raw = int(fee_manager.functions.protocolSplit(strategy_address, False).call(block_identifier=block_identifier))
 
-        vault_minimum_deposit_raw = self._fetch_vault_minimum_raw(block_identifier)
-        strategy_minimum_deposit_raw = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier)
+        vault_minimum_deposit_raw = self._fetch_vault_minimum_raw(block_identifier) if include_deposit_minimum else None
+        strategy_minimum_deposit_raw = self._fetch_strategy_minimum_raw_deposit(strategy_contract, block_identifier) if include_deposit_minimum else None
         minimum_deposit_raw = self._effective_minimum_raw_deposit(vault_minimum_deposit_raw, strategy_minimum_deposit_raw)
         minimum_deposit = None
         if minimum_deposit_raw is not None and self.underlying_token is not None:
@@ -841,7 +844,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
             Investor-facing management and performance fees with zero LP
             deposit and withdrawal charges.
         """
-        return self.fetch_accountable_fees().as_generic_fee_data()
+        return self.fetch_accountable_fees(include_deposit_minimum=False).as_generic_fee_data()
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fetch the annualised onchain management fee.
@@ -855,7 +858,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         :return:
             Fractional management fee, such as ``0.01`` for 1%.
         """
-        return self.fetch_accountable_fees(block_identifier).management_fee
+        return self.fetch_accountable_fees(block_identifier, include_deposit_minimum=False).management_fee
 
     def get_performance_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fetch the onchain performance fee.
@@ -869,7 +872,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         :return:
             Fractional performance fee, such as ``0.20`` for 20%.
         """
-        return self.fetch_accountable_fees(block_identifier).performance_fee
+        return self.fetch_accountable_fees(block_identifier, include_deposit_minimum=False).performance_fee
 
     def get_deposit_fee(self, block_identifier: BlockIdentifier) -> float:  # noqa: PLR6301
         """Return zero because Accountable has no ERC-4626 LP deposit fee.

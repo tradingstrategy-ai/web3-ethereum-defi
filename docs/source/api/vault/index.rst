@@ -44,11 +44,20 @@ raw amount using the denomination token's decimals. Return a ``Decimal`` in
 token units, ``None`` if unknown, or zero when the only lower bound on
 amount is positivity or the deposit path has no lower bound.
 
+The scanner stores minimum deposits in its 30-day metadata tier. Each live
+metadata rebuild checks the age of the last successful observation. A read
+failure at expiry keeps the previous value and its observation date so the
+next rebuild can retry. A failed forced refresh keeps the value and clears
+its date. A change to the vault classification or denomination token also
+requires a fresh read. Use a numbered migration or a forced refresh when a
+change to an adapter's minimum-deposit logic needs to reach saved rows
+before the tier expires.
+
 Vault JSON exposes the scanned amount as ``minimum_deposit`` and, when a
 manager is published, as ``deposit_manager.min_deposit``. These JSON numbers
 use denomination-token units and may round during serialisation.
-Use ``minimum_deposit_raw`` or ``deposit_manager.min_deposit_raw`` when sizing
-a transaction. These fields contain the exact amount in the denomination
+Use ``minimum_deposit_raw`` or ``deposit_manager.min_deposit_raw`` for the
+exact cached observation. These fields contain the amount in the denomination
 token's smallest units as a decimal integer string, for example
 ``"100000000"`` for 100 USDC with six decimals. A value of ``"0"`` means the
 vault has no minimum, even when token decimals are unavailable. A value of
@@ -61,7 +70,8 @@ a higher amount. Account admission and available deposit capacity are separate
 checks.
 
 :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
-uses the vault accessor to read the current minimum. See
+uses the vault accessor to read the current minimum directly for transaction
+sizing. See
 :ref:`atoma-minimum-deposit` for an implementation backed by an onchain
 getter. A generic `ERC-4626 <https://eips.ethereum.org/EIPS/eip-4626>`__
 or `ERC-7540 <https://eips.ethereum.org/EIPS/eip-7540>`__ interface alone

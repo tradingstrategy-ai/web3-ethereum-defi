@@ -264,7 +264,7 @@ def record_metadata_failure(pending: dict, observations: dict, address: HexAddre
         pending.pop(address, None)
         observations[address] = {"checked_at": now.isoformat(), "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(), "status": "unavailable", "category": category, "features": features, "classifier_version": classifier_version}
     else:
-        pending[address] = {"next_attempt_at": (now + datetime.timedelta(days=1)).isoformat(), "features": features, "failure_count": count, "category": category}
+        pending[address] = {**pending.get(address, {}), "next_attempt_at": (now + datetime.timedelta(days=1)).isoformat(), "features": features, "failure_count": count, "category": category}
 
 
 def is_contract_read_failure(error: BaseException) -> bool:
