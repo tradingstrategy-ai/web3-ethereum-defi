@@ -94,6 +94,7 @@ from eth_defi.erc_4626.vault_protocol.shift_defi.vault import ShiftDeFiVault
 from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID, get_multicall_batch_size_from_env
 from eth_defi.event_reader.webshare import refresh_stale_proxy_state
 from eth_defi.feed.database import resolve_feed_database_path
+from eth_defi.gmx.contracts import GMX_VENDORED_ABI_RELEASE, PINNED_CONTRACTS
 from eth_defi.gmx.historical_context import fetch_and_store_gmx_historical_share_prices, get_gmx_historical_context_path
 from eth_defi.gmx.vault_catalog import GMX_CHAIN_NAMES_BY_ID
 from eth_defi.gmx.vault_sync import GMXVaultCatalogueSyncResult, fetch_and_sync_gmx_vault_catalogue
@@ -732,7 +733,9 @@ def scan_vaults_for_chain(
         def fetch_and_sync_current_gmx_catalogue(block_number: int) -> GMXVaultCatalogueSyncResult | None:
             """Refresh GMX products independently of generic lead discovery."""
 
-            if chain_id not in GMX_CHAIN_NAMES_BY_ID:
+            # The live Reader must match the vendored ABI. Historical event readers cover more chains.
+            chain_name = GMX_CHAIN_NAMES_BY_ID.get(chain_id)
+            if chain_name not in PINNED_CONTRACTS[GMX_VENDORED_ABI_RELEASE]:
                 return None
             current_db = VaultDatabase.read(vault_db_path)
             gmx_token_cache = TokenDiskCache()

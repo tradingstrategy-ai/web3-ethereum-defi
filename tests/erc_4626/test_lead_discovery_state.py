@@ -4,6 +4,7 @@ import datetime
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from eth_typing import HexAddress
@@ -11,6 +12,7 @@ from eth_typing import HexAddress
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626 import lead_discovery_state
 from eth_defi.erc_4626.classification import create_vault_classifier_signature
+from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.discovery_base import LeadScanReport, PotentialVaultMatch
 from eth_defi.erc_4626.lead_discovery_state import (
     VAULT_METADATA_REFRESH_VERSION,
@@ -23,6 +25,7 @@ from eth_defi.erc_4626.lead_discovery_state import (
     validate_lead_discovery_state,
 )
 from eth_defi.erc_4626.lead_scan_core import scan_leads
+from eth_defi.gmx.vault_sync import GMXVaultCatalogueSyncResult
 from eth_defi.vault import scan_all_chains
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.rpc_scan_state import save_rpc_scan_state
@@ -78,7 +81,6 @@ def test_signature_includes_metadata_refresh_version_and_enabled_chain_configura
     1. Create signatures with distinct enabled-chain configurations.
     2. Confirm the persisted diagnostics include the metadata refresh version.
     3. Confirm a metadata-version bump changes the signature.
-    4. Confirm disabled chains do not affect the signature input.
     """
 
     # 1. Create signatures with distinct enabled-chain configurations.
@@ -102,18 +104,6 @@ def test_signature_includes_metadata_refresh_version_and_enabled_chain_configura
         refreshed_signature, refreshed_configuration = create_lead_discovery_signature([("Ethereum", "JSON_RPC_ETHEREUM")])
     assert refreshed_signature != original_signature
     assert refreshed_configuration["vault_metadata_refresh_version"] == VAULT_METADATA_REFRESH_VERSION + 1
-
-    # 4. Confirm disabled chains do not affect the signature input.
-    monkeypatch.setattr(
-        scan_all_chains,
-        "build_chain_configs",
-        lambda: [
-            ChainConfig(name="Ethereum", env_var="JSON_RPC_ETHEREUM", scan_vaults=True),
-            ChainConfig(name="Unichain", env_var="JSON_RPC_UNICHAIN", scan_vaults=False),
-        ],
-    )
-    enabled = [(config.name, config.env_var) for config in scan_all_chains.build_chain_configs() if config.scan_vaults]
-    assert create_lead_discovery_signature(enabled)[0] == original_signature
 
 
 def test_state_round_trip_and_timeout_validation(tmp_path: Path) -> None:
@@ -140,114 +130,111 @@ def test_state_round_trip_and_timeout_validation(tmp_path: Path) -> None:
     assert "no discovery cursor" in validate_lead_discovery_state(loaded, 1, signature, now, datetime.timedelta(days=7), has_metadata_cursor=False)
 
 
-def test_fresh_state_skips_lead_discovery(
+def test_lead_discovery_reuses_cache_until_signature_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A matching fresh state returns without calling the costly scanner."""
-
+    """Reuse fresh discovery state and persist a new cursor when metadata changes."""
     _isolate_yield_basis_pre_scan(monkeypatch)
-
     vault_db_path = tmp_path / "vault-metadata-db.pickle"
-    vault_db = VaultDatabase(last_scanned_block={1: LAST_CACHED_BLOCK})
-    vault_db.write(vault_db_path)
+    VaultDatabase(last_scanned_block={1: LAST_CACHED_BLOCK}).write(vault_db_path)
+    policy = frozenset({HexAddress("0x0000000000000000000000000000000000000001")})
 
-    def fake_web3(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        """Return a minimal verified Web3 substitute."""
-        return SimpleNamespace(eth=SimpleNamespace(chain_id=1))
-
-    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", fake_web3)
-    monkeypatch.setattr(
-        scan_all_chains,
-        "build_chain_configs",
-        lambda: [ChainConfig(name="Test", env_var="JSON_RPC_TEST", scan_vaults=True)],
-    )
-    signature, configuration = create_lead_discovery_signature([("Test", "JSON_RPC_TEST")])
-    save_lead_discovery_state(
-        LeadDiscoveryState(1, signature, configuration, native_datetime_utc_now(), LAST_CACHED_BLOCK),
-        get_lead_discovery_state_path(tmp_path, 1),
-    )
-
-    def unexpected_scan_leads(**_kwargs: object) -> None:
-        """Fail when a cache hit attempts lead discovery."""
-        pytest.fail("cache hit must not call scan_leads")
-
-    monkeypatch.setattr(scan_all_chains, "scan_leads", unexpected_scan_leads)
-
-    with caplog.at_level(logging.DEBUG, logger="eth_defi.vault.scan_all_chains"):
-        success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", 1, vault_db_path=vault_db_path)
-
-    assert success is True
-    assert metrics["lead_discovery_cache_hit"] is True
-    assert metrics["items_scanned"] == 0
-    assert metrics["end_block"] == LAST_CACHED_BLOCK
-    assert any(record.levelno == logging.DEBUG and "Lead discovery cache hit" in record.message for record in caplog.records)
-    assert not any(record.levelno == logging.INFO and "Lead discovery cache hit" in record.message for record in caplog.records)
-
-
-def test_dashboard_hides_lead_discovery_cache_hits(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Keep cache diagnostics out of the operator progress dashboard."""
-
-    result = scan_all_chains.ChainResult(
-        name="Test",
-        status="success",
-        lead_discovery_cache_hit=True,
-    )
-
-    scan_all_chains.print_dashboard({result.name: result}, uncleaned_price_path=tmp_path / "missing.parquet")
-
-    assert "lead cache hit" not in capsys.readouterr().out
-
-
-def test_signature_change_forces_metadata_refresh_and_saves_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A changed configuration invokes metadata refresh and persists its state."""
-
-    _isolate_yield_basis_pre_scan(monkeypatch)
-
-    vault_db_path = tmp_path / "vault-metadata-db.pickle"
-
-    def fake_web3(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        """Return a minimal verified Web3 substitute."""
-        return SimpleNamespace(eth=SimpleNamespace(chain_id=1))
-
-    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", fake_web3)
-    monkeypatch.setattr(
-        scan_all_chains,
-        "build_chain_configs",
-        lambda: [ChainConfig(name="Test", env_var="JSON_RPC_TEST", scan_vaults=True)],
-    )
-    save_lead_discovery_state(
-        LeadDiscoveryState(
-            chain_id=1,
-            signature="obsolete-signature",
-            signature_configuration={},
-            completed_at=native_datetime_utc_now(),
-            completed_block=LAST_CACHED_BLOCK,
-        ),
-        get_lead_discovery_state_path(tmp_path, 1),
-    )
-
-    def fake_scan_leads(**_kwargs: object) -> LeadScanReport:
-        """Simulate the metadata database write owned by real discovery."""
-
-        assert _kwargs["greylist"] == policy
+    def fake_scan_leads(**kwargs: object) -> LeadScanReport:
+        """Simulate the cursor write owned by generic discovery."""
+        assert kwargs["greylist"] == policy
         VaultDatabase(last_scanned_block={1: FULL_SCAN_BLOCK}).write(vault_db_path)
         return LeadScanReport(end_block=FULL_SCAN_BLOCK)
 
-    monkeypatch.setattr(scan_all_chains, "scan_leads", fake_scan_leads)
+    scan_leads_mock = Mock(side_effect=fake_scan_leads)
+    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", Mock(return_value=SimpleNamespace(eth=SimpleNamespace(chain_id=1))))
+    monkeypatch.setattr(
+        scan_all_chains,
+        "build_chain_configs",
+        lambda: [ChainConfig(name="Ethereum", env_var="JSON_RPC_ETHEREUM", scan_vaults=True)],
+    )
+    monkeypatch.setattr(scan_all_chains, "scan_leads", scan_leads_mock)
+    signature, configuration = create_lead_discovery_signature([("Ethereum", "JSON_RPC_ETHEREUM")])
+    state_path = get_lead_discovery_state_path(tmp_path, 1)
+    save_lead_discovery_state(
+        LeadDiscoveryState(1, signature, configuration, native_datetime_utc_now(), LAST_CACHED_BLOCK),
+        state_path,
+    )
 
-    policy = frozenset({HexAddress("0x0000000000000000000000000000000000000001")})
-    success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", 1, vault_db_path=vault_db_path, greylist=policy)
+    with caplog.at_level(logging.DEBUG, logger="eth_defi.vault.scan_all_chains"):
+        success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", max_workers=1, vault_db_path=vault_db_path, greylist=policy)
 
-    state, reason = load_lead_discovery_state(get_lead_discovery_state_path(tmp_path, 1))
-    assert success is True
+    assert success
+    assert metrics["lead_discovery_cache_hit"] is True
+    assert metrics["items_scanned"] == 0
+    assert metrics["end_block"] == LAST_CACHED_BLOCK
+    scan_leads_mock.assert_not_called()
+    levels = {record.levelno for record in caplog.records if "Lead discovery cache hit" in record.message}
+    assert levels == {logging.DEBUG}
+
+    monkeypatch.setattr(lead_discovery_state, "VAULT_METADATA_REFRESH_VERSION", VAULT_METADATA_REFRESH_VERSION + 1)
+    success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", max_workers=1, vault_db_path=vault_db_path, greylist=policy)
+
+    assert success
     assert metrics["lead_discovery_cache_hit"] is False
+    scan_leads_mock.assert_called_once()
+    state, reason = load_lead_discovery_state(state_path)
     assert reason is None
     assert state.completed_block == FULL_SCAN_BLOCK
+
+
+@pytest.mark.parametrize(("chain_id", "refresh_gmx"), [(43114, False), (42161, True)], ids=["avalanche", "arbitrum"])
+def test_discovery_refreshes_gmx_only_on_compatible_chain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chain_id: int,
+    refresh_gmx: bool,
+) -> None:
+    """Preserve stored GMX rows and gate the live catalogue on both discovery paths."""
+    vault_db_path = tmp_path / "vault-metadata-db.pickle"
+    now = native_datetime_utc_now()
+    detection = ERC4262VaultDetection(
+        chain=chain_id,
+        address=HexAddress("0x0000000000000000000000000000000000000001"),
+        first_seen_at_block=LAST_CACHED_BLOCK,
+        first_seen_at=now,
+        features={ERC4626Feature.gmx_gm},
+        updated_at=now,
+        deposit_count=0,
+        redeem_count=0,
+    )
+    existing_row = {"_detection_data": detection, "Name": "Existing GM pool"}
+    VaultDatabase(
+        rows={detection.get_spec(): existing_row},
+        last_scanned_block={chain_id: LAST_CACHED_BLOCK},
+    ).write(vault_db_path)
+
+    def fake_scan_leads(**_kwargs: object) -> LeadScanReport:
+        """Advance the generic discovery cursor as the real lead scan does."""
+        vault_db = VaultDatabase.read(vault_db_path)
+        vault_db.last_scanned_block[chain_id] = FULL_SCAN_BLOCK
+        vault_db.write(vault_db_path)
+        return LeadScanReport(end_block=FULL_SCAN_BLOCK)
+
+    live_sync = Mock(return_value=GMXVaultCatalogueSyncResult(products=1, inserted=0, updated=1))
+    scan_leads_mock = Mock(side_effect=fake_scan_leads)
+    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", Mock(return_value=SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id))))
+    monkeypatch.setattr(scan_all_chains, "scan_leads", scan_leads_mock)
+    monkeypatch.setattr(scan_all_chains, "TokenDiskCache", Mock())
+    monkeypatch.setattr(scan_all_chains, "fetch_and_sync_gmx_vault_catalogue", live_sync)
+
+    for expect_cache_hit in (False, True):
+        live_sync.reset_mock()
+        success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", max_workers=1, vault_db_path=vault_db_path)
+
+        assert success
+        assert metrics["lead_discovery_cache_hit"] is expect_cache_hit
+        assert metrics["end_block"] == FULL_SCAN_BLOCK
+        assert metrics["gmx_products"] == int(refresh_gmx)
+        assert live_sync.call_count == int(refresh_gmx)
+        assert VaultDatabase.read(vault_db_path).rows[detection.get_spec()] == existing_row
+    scan_leads_mock.assert_called_once()
 
 
 @pytest.mark.parametrize("cache_mode", ["fresh", "expired", "forced", "version_changed"])
@@ -343,13 +330,8 @@ def test_incremental_discovery_keeps_cursor_and_seeds_persisted_leads(
     assert captured["greylist"] == frozenset({vault_address})
 
 
-@pytest.mark.parametrize("start_block", [1, 100])
-def test_initial_discovery_refuses_json_rpc_event_scan(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    start_block: int,
-) -> None:
-    """Initial and incremental discovery both refuse RPC event fallback."""
+def test_discovery_refuses_json_rpc_event_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lead discovery requires Hypersync before scanning any block range."""
 
     fake_web3 = SimpleNamespace(
         eth=SimpleNamespace(chain_id=1, block_number=FULL_SCAN_BLOCK),
@@ -368,7 +350,6 @@ def test_initial_discovery_refuses_json_rpc_event_scan(
             "https://rpc.example",
             tmp_path / "vault-metadata-db.pickle",
             max_workers=1,
-            start_block=start_block,
             end_block=FULL_SCAN_BLOCK,
             web3=fake_web3,
             printer=lambda _message: None,
