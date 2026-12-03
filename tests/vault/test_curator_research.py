@@ -23,7 +23,7 @@ REVIEWED_VAULTS = (
     (1, "0x7d4741ba166b21cf3168a9a0ea71388531c52ff7", "morpho", "Tenbin USDC", "waterline-rusd", ("fx", "lending", "rwa", "rwa_lending")),
     (1, "0xdcd0f5ab30856f28385f641580bbd85f88349124", "lagoon-finance", "Autonomous Liquidity USD", "almanak", ("algorithmic_trading", "lending", "lending_optimisation")),
     (1, "0xcb58582b0d52ce5feecb06ba9ce66598b0d57886", "lagoon-finance", "Strada USDC", "strada-digital", None),
-    (1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4", "ember", "Ember Third Eye", "third-eye", ("arbitrage", "carry_trade", "delta_neutral", "multistrategy")),
+    (1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4", "ember", "Ember Third Eye", "third-eye", ("arbitrage", "carry_trade", "delta_neutral", "long_short_portfolio", "multistrategy")),
     (1, "0x9be9294722f8aad37b11a9792be2c782182cafa2", "ember", "Ember Earn", "ember", ("carry_trade", "lending", "liquidity_provider", "multistrategy")),
     (1, "0x9fb7b4477576fe5b32be4c1843afb1e55f251b33", "fluid", "Fluid USD Coin", "fluid", ("lending",)),
     (8453, "0xf42f5795d9ac7e9d757db633d693cd548cfd9169", "fluid", "Fluid USD Coin", "fluid", ("lending",)),
