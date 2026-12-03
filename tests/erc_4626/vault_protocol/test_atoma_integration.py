@@ -82,6 +82,8 @@ def test_atoma_upgraded_minimum_deposit_reader(address: HexAddress) -> None:
 
 
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="HYPERSYNC_API_KEY required for real indexed requests")
+# 2026-12-03: CI run 47131336002 exhausted the shared Hypersync quota. Attempt 2 and the focused local test passed.
+@pytest.mark.hypersync_retry
 def test_atoma_live_request_and_claim_discovery() -> None:
     """Bounded real indexed reads recover request evidence and a completed claim."""
     w = create_multi_provider_web3(JSON_RPC_ARBITRUM)

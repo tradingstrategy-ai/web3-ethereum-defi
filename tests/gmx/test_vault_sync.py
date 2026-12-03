@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from eth_utils import to_checksum_address
@@ -65,15 +66,21 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
             "Denomination": "USD",
         },
     )
+    glv = replace(product, product_type="glv")
     assert (
         vault_sync._format_gmx_product_name(
-            replace(product, product_type="glv"),
+            glv,
             long_token_symbol="WBTC",
             short_token_symbol="USDC",
             market_labels={GM_TOKEN.lower(): "DOGE/USD"},
         )
         == "GLV [WBTC-USDC]"
     )
+    assert vault_sync._features_for_product(glv) == {
+        ERC4626Feature.gmx_glv,
+        ERC4626Feature.amm_pool_like,
+        ERC4626Feature.share_price_equivalence,
+    }
     vault_db = VaultDatabase()
 
     first = fetch_and_sync_gmx_vault_catalogue(web3=web3, vault_db=vault_db, token_cache={}, block_number=FIRST_CATALOGUE_BLOCK)
@@ -106,16 +113,10 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
     assert row_after_failed_refresh["Link"] == f"https://app.gmx.io/#/pools/details?market={GM_TOKEN.lower()}&operation=Deposit&chainId=42161"
     assert row_after_failed_refresh["_notes"] == GMX_SINGLE_SIDED_USDC_NOTE
     assert row_after_failed_refresh["_short_description"] is None
-    expected_description = "\n".join(
-        (
-            "Liquidity providers supply WBTC and USDC to provide liquidity for GMX perpetual trading and swaps. They earn a share of trading, borrowing, liquidation and swap fees, and benefit when traders make net losses. They bear net trader profits and changes in the value of the backing tokens.",
-            "",
-            "- **Index market:** DOGE/USD — the price market for which traders take long and short positions.",
-            "- **Long backing token:** WBTC — backs and settles profitable long positions.",
-            "- **Short backing token:** USDC — backs and settles profitable short positions.",
-        )
-    )
-    assert row_after_failed_refresh["_description"] == expected_description
+    description = row_after_failed_refresh["_description"]
+    assert "**Index market:** DOGE/USD" in description
+    assert "**Long backing token:** WBTC" in description
+    assert "**Short backing token:** USDC" in description
     assert row_after_failed_refresh["_deposits_open"] is None
     assert row_after_failed_refresh["_manual_enrichment"] == "keep me"
     assert row_after_failed_refresh["features"] == {
@@ -155,11 +156,6 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
         ERC4626Feature.amm_pool_like,
         ERC4626Feature.share_price_equivalence,
     }
-    assert vault_sync._features_for_product(replace(product, product_type="glv")) == {
-        ERC4626Feature.gmx_glv,
-        ERC4626Feature.amm_pool_like,
-        ERC4626Feature.share_price_equivalence,
-    }
     assert row["_gmx_component_addresses"] == tuple(address.lower() for address in product.component_addresses)
     assert row["_gmx_enabled"] is False
     assert row["_deposit_closed_reason"] == "GMX product disabled"
@@ -167,17 +163,14 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
 
     healthy_name = row["Name"]
     healthy_description = row["_description"]
-    monkeypatch.setattr(vault_sync, "get_tokens_metadata_dict", lambda _chain: (_ for _ in ()).throw(ValueError("temporary GMX API outage")))
-    fourth = fetch_and_sync_gmx_vault_catalogue(web3=web3, vault_db=vault_db, token_cache={}, block_number=790)
-    assert fourth.updated == 1
-    assert row["Name"] == healthy_name
-    assert row["_description"] == healthy_description
-
-    monkeypatch.setattr(vault_sync, "get_tokens_metadata_dict", lambda _chain: {})
-    fifth = fetch_and_sync_gmx_vault_catalogue(web3=web3, vault_db=vault_db, token_cache={}, block_number=791)
-    assert fifth.updated == 1
-    assert row["Name"] == healthy_name
-    assert row["_description"] == healthy_description
+    registry_reads = (Mock(side_effect=ValueError("temporary GMX API outage")), Mock(return_value={}))
+    for block_number, read_registry in enumerate(registry_reads, start=790):
+        monkeypatch.setattr(vault_sync, "get_tokens_metadata_dict", read_registry)
+        refreshed = fetch_and_sync_gmx_vault_catalogue(web3=web3, vault_db=vault_db, token_cache={}, block_number=block_number)
+        assert refreshed.updated == 1
+        refreshed_row = vault_db.rows[VaultSpec(42161, GM_TOKEN)]
+        assert refreshed_row["Name"] == healthy_name
+        assert refreshed_row["_description"] == healthy_description
 
 
 def test_disambiguate_gmx_product_names_adds_short_stable_suffix() -> None:

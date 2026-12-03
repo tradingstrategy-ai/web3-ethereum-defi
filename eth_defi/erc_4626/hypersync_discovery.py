@@ -274,9 +274,13 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
         """
 
         if chain == BUOY_CHAIN_ID and log.address.lower() in getattr(self, "buoy_factories", ()) and log.topics[0] in BUOY_CREATED_TOPICS:
-            if len(log.topics) != 3:
+            topics = log.topics
+            # Hypersync can include a null fourth slot for this three-topic event.
+            if len(topics) == 4 and topics[3] is None:
+                topics = topics[:3]
+            if len(topics) != 3 or not all(topics):
                 raise ValueError("Malformed Buoy creation topics")
-            address_key = HexAddress("0x" + log.topics[1][-40:])
+            address_key = HexAddress("0x" + topics[1][-40:])
             if address_key not in self.buoy_vaults:
                 raise ValueError(f"Buoy creation not registered: {address_key}")
             if address_key not in leads:
