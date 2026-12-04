@@ -5,7 +5,7 @@ Purpose: Refresh the stored flag and note to exclude the vault from investable r
 Scope: One Peapods deployment on Base; update only _flags and _notes.
 Branch: add-vault-note-peapods-usdc-73-illiquid
 PR title: notes: mark the Peapods USDC market 73 on Base as illiquid
-PR: Pending pull request creation.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1854
 Preserves: Unrelated flags and metadata, prices, leads, reader state and
 timestamp caches. No historical price backfill is needed.
 Expected: One validated target and up to two changed fields. Safe to retry.
