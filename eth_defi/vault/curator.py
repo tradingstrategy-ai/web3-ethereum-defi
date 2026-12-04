@@ -863,6 +863,11 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     # https://app.lagoon.finance/api/vault?chainId=1&address=0xA5AE405242f42C47996a0C6857ff10a77F9bdeE6
     # https://app.lagoon.finance/api/vault?chainId=1&address=0x9E0DB8F43bb91e2148B0Db920E21370525CF3Aab
     **dict.fromkeys(KAMUI_LAGOON_VAULTS, "kamui"),
+    # Regime Vault's website links this Base deployment and its terms identify
+    # ark2042 as the operator. Scope attribution to the verified contract.
+    # https://regimevault.com/
+    # https://regimevault.com/legal/terms
+    (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d"): "ark2042",
     # RockawayX Dune dashboard, query 6932634, checked 2026-07-01.
     # https://dune.com/rockawayxvault/rockawayx-dashboard
     (1, "0xcd69123b3fbbfc666e1f6a501da27b564c00de54"): "rockawayx",

@@ -1,0 +1,20 @@
+feeder-id: ark2042
+name: ark2042
+role: curator
+website: https://regimevault.com/
+short_description: ark2042 operates Regime Vault, which adjusts its bitcoin holdings weekly and lends idle USDC.
+long_description: |
+  [ark2042](https://regimevault.com/) operates [Regime Vault](https://tradingstrategy.ai/vaults/btc-dca-regime-vault) on Base using Lagoon Finance’s vault contracts. Each week, ark2042’s [allocation model](https://regimevault.com/strategy) uses Bitcoin network data to set the share of deposits to hold in bitcoin.
+
+  The team approves each swap between USDC and cbBTC, a token representing bitcoin. The vault trades on [CoW Swap](https://cow.fi/) and earns interest by lending idle USDC on [Aave V3](https://app.aave.com/markets/?marketName=proto_base_v3).
+
+# Attribution is resolved when vault data is exported.
+other-links:
+  - title: Regime Vault terms identifying ark2042 as the operator
+    url: https://regimevault.com/legal/terms
+  - title: Regime Vault website linking the Base vault contract and its Lagoon deployment
+    url: https://regimevault.com/
+  - title: Regime Vault documentation on weekly allocation and trade approval
+    url: https://regimevault.com/strategy
+  - title: Trading Strategy listing for BTC DCA - Regime Vault on Base
+    url: https://tradingstrategy.ai/vaults/btc-dca-regime-vault
