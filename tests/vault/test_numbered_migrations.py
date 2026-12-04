@@ -71,6 +71,7 @@ PEAPODS_USDC = tuple(VaultSpec(8453, address) for address in ("0x2e5109aa82a4ebc
 
 #: Peapods metavault deployment required by migration 105.
 PEAPODS_USDC_METAVAULT = VaultSpec(8453, "0x0887354c58af4392f6012c8cb96354342912902c")
+PEAPODS_USDC_200 = VaultSpec(8453, "0x3e681f4a56c10d98757af0ead523978cbd25c841")
 
 
 #: Llama Lend market onboarded by migration 082.
@@ -292,7 +293,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for chain, address in TRAVESSIA_TAURI_VAULT_METADATA | ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA:
         rows[VaultSpec(chain, address)] = {"Protocol": "Accountable", "_manager_name": "Existing attribution", "_detection_data": detection(VaultSpec(chain, address), ERC4626Feature.accountable_like)}
     rows[WRAPPED] = {"Protocol": "Hyperlend", "_flags": {VaultFlag.paused}, "_notes": "old"}
-    for spec in (*PEAPODS_USDC, PEAPODS_USDC_METAVAULT):
+    for spec in (*PEAPODS_USDC, PEAPODS_USDC_METAVAULT, PEAPODS_USDC_200):
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
@@ -498,6 +499,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
         assert database.rows[spec]["_flags"] == {VaultFlag.paused, VaultFlag.illiquid}
         assert database.rows[spec]["_notes"] == "Peapods vault is illiquid"
     assert database.rows[PEAPODS_USDC_METAVAULT] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault is illiquid."}
+    assert database.rows[PEAPODS_USDC_200] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault has been flagged as illiquid."}
     senior, junior = THREEJANE_TRANCHES
     tranche_tags = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing}
     assert database.rows[senior]["_strategy_tags"] == tranche_tags
