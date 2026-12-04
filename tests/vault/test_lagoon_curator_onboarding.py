@@ -16,6 +16,7 @@ from eth_defi.vault.strategy_tag import StrategyTag
         (1, "0x7d2c2f54792ad72cb834d298f542145b06b703cb", "murmurr"),
         (1, "0x47491305479635357df29fe0cb6f1af10e51d4da", "navi"),
         (42161, "0x9e6de1f581d63129af453fe1ea7253b280b4dca8", "volta90"),
+        (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d", "ark2042"),
     ],
 )
 def test_reviewed_lagoon_curator_overrides(chain: int, address: str, slug: str) -> None:
