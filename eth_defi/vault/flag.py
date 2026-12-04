@@ -734,6 +734,9 @@ K3_CAPITAL_CLUSTER_ILLIQUID = "This vault is illiquid."
 
 PEAPODS_ILLIQUID = "Peapods vault is illiquid"
 
+#: User-reported illiquidity of the Peapods USDC market 200 on Base.
+PEAPODS_USDC_200_ILLIQUID = "This vault has been flagged as illiquid."
+
 #: User-reported illiquidity of the Peapods USDC metavault on Base.
 PEAPODS_USDC_METAVAULT_ILLIQUID = "This vault is illiquid."
 
@@ -1400,6 +1403,13 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # https://tradingstrategy.ai/vaults/peapods-interest-bearing-usdc-195
     # https://basescan.org/address/0x2efd686fe4023b683b67fe0b59a0f941ab381d84
     "0x2efd686fe4023b683b67fe0b59a0f941ab381d84": (VaultFlag.illiquid, PEAPODS_ILLIQUID),
+    # Peapods Interest Bearing USDC - 200, Peapods on Base (8453).
+    # Added 2026-12-04 at the user's request to mark the vault as illiquid
+    # and exclude it from investable rankings. The classification is based
+    # on the user report, which did not include a liquidity measurement.
+    # https://tradingstrategy.ai/vaults/peapods-interest-bearing-usdc-200
+    # https://basescan.org/address/0x3e681f4a56c10d98757af0ead523978cbd25c841
+    "0x3e681f4a56c10d98757af0ead523978cbd25c841": (VaultFlag.illiquid, PEAPODS_USDC_200_ILLIQUID),
     # Peapods Metavault for USD Coin, Peapods on Base (8453).
     # Added 2026-11-23 after a user report of illiquidity. The report supplied
     # no liquidity measurement. The illiquid flag excludes the vault from
