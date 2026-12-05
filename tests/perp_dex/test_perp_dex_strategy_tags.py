@@ -375,7 +375,6 @@ def test_steady_wealth_builder_strategy_tags() -> None:
         pytest.param(hyperliquid_tags.get_strategy_tags, "0x0ff219ac20596b457558341bc410bc7a08a1394c", id="stratwise"),
         pytest.param(hyperliquid_tags.get_strategy_tags, "0xa1b6d8efbcb2fb750a84dbc05649fa4968034f04", id="pf1"),
         pytest.param(hyperliquid_tags.get_strategy_tags, "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71", id="bunny"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0x53375ca9a649f337d83d0834fec0db97640a2a06", id="futurai-medium"),
         pytest.param(hyperliquid_tags.get_strategy_tags, "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003", id="futurai-low"),
     ],
 )
@@ -396,7 +395,6 @@ def test_high_frequency_high_win_rate_vaults(resolve_tags: Callable[[str], set[S
         "0xa1b6d8efbcb2fb750a84dbc05649fa4968034f04": {StrategyTag.staff_pick},
         "0xa415c4ded17cac76a1d81a54d9f4aeb48ffd4dd0": {StrategyTag.staff_pick, StrategyTag.btc_only},
         "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71": {StrategyTag.staff_pick, StrategyTag.btc_only},
-        "0x53375ca9a649f337d83d0834fec0db97640a2a06": {StrategyTag.staff_pick, StrategyTag.mean_reversion, StrategyTag.directional_trading},
         "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003": {StrategyTag.staff_pick, StrategyTag.mean_reversion, StrategyTag.directional_trading},
         "0x1e37a337ed460039d1b15bd3bc489de789768d5e": {StrategyTag.podcast_available, StrategyTag.algorithmic_trading, StrategyTag.mean_reversion},
         "hibachi-vault-2": {StrategyTag.algorithmic_trading, StrategyTag.mean_reversion},
@@ -569,14 +567,13 @@ def test_reviewed_hibachi_grvt_strategies() -> None:
         (hyperliquid_tags.get_strategy_tags, "0xa415c4ded17cac76a1d81a54d9f4aeb48ffd4dd0"),
         (hyperliquid_tags.get_strategy_tags, "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71"),
         (hyperliquid_tags.get_strategy_tags, "0x1e37a337ed460039d1b15bd3bc489de789768d5e"),
-        (hyperliquid_tags.get_strategy_tags, "0x53375ca9a649f337d83d0834fec0db97640a2a06"),
         (hyperliquid_tags.get_strategy_tags, "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003"),
         (hyperliquid_tags.get_strategy_tags, "0x0ff219ac20596b457558341bc410bc7a08a1394c"),
         (hyperliquid_tags.get_strategy_tags, "0xc3b1bf1f1e6fb8161ef4dc2f34e2c56f70b94b11"),
         (hyperliquid_tags.get_strategy_tags, "0x490af7d4a048a81db0f677517ed6373565b42349"),
         (lighter_tags.get_strategy_tags, "lighter-pool-281474976552443"),
     ),
-    ids=("pf1", "bitrocket", "bunny", "growi-hf", "futurai-medium", "futurai-low", "stratwise", "cold-process", "passivbot-canon", "steady-wealth-builder"),
+    ids=("pf1", "bitrocket", "bunny", "growi-hf", "futurai-low", "stratwise", "cold-process", "passivbot-canon", "steady-wealth-builder"),
 )
 def test_martingale_like_vaults(resolver: Callable[[str], set[StrategyTag]], address: str) -> None:
     """Classify the maintainer-reviewed ladder market makers as Martingale-like.

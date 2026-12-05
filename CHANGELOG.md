@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Classify FuturAI Labs - High Sharpe, Medium Volatility as a leveraged long-short Hyperliquid portfolio with daily rebalancing (2026-12-05).
+
 - feat: Attribute BTC DCA - Regime Vault on Base to ark2042 in vault exports (2026-12-04, [#1853](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1853)).
 
 - feat: Detect Ember vaults across EVM chains and restore catalogue data and early price history for seven reviewed deployments (2026-12-02, [#1845](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845)).

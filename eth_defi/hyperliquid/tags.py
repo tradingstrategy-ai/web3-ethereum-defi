@@ -96,11 +96,10 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
         StrategyTag.algorithmic_trading,
         StrategyTag.high_frequency_high_win_rate,
     },
-    #: Vaults: FuturAI Labs - High Sharpe, Low Volatility and Medium Volatility.
-    #: Added: 2026-11-09. Both use the official site's automated mean-reversion
-    #: engine. vaultDetails specifies long-only exposure and maximum leverage
-    #: of 1.5x and 2x respectively. Do not transfer Sigma 7's market-neutral
-    #: liquidity provision strategy from the website to these native vaults.
+    #: Vault: FuturAI Labs - High Sharpe, Low Volatility.
+    #: Added: 2026-11-09. The operator documents an automated mean-reversion
+    #: strategy. Hyperliquid vaultDetails specifies long-only exposure and
+    #: a maximum of 1.5x leverage for this deployment.
     #: Updated: 2026-11-09. The maintainer requested high-frequency, high-win-rate
     #: classification; no measured win rate or latency-based HFT is asserted.
     #: Updated: 2026-11-13. Maintainer assigned Martingale-like trading.
@@ -118,14 +117,25 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
         StrategyTag.martingale_like,
     },
     #: Vault: FuturAI Labs - High Sharpe, Medium Volatility.
-    #: Updated: 2026-11-20. Selected by Trading Strategy staff.
+    #: Added: 2026-11-09. Selected by Trading Strategy staff on 2026-11-20.
+    #: Updated: 2026-12-05. Both books reached at least 5% of equity in all 40
+    #: archived snapshots from 5 to 12 November. Median gross exposure across
+    #: 41 reconstructed checkpoints from 30 November to 5 December was 268%
+    #: of equity. The live 5 December book held 18 longs and 21 shorts.
+    #: The maintainer assigned Daily rebalance based on the recurring 08:01 UTC
+    #: multi-market session. Additional sessions reduced the median gap across
+    #: all qualifying bursts to 19.1 hours over 30 days.
+    #: Sources:
+    #: - https://tradingstrategy.ai/vaults/futurai-labs-high-sharpe-medium-volatility
+    #: - https://api.hyperliquid.xyz/info (account state, fills and equity)
+    #: - https://www.futurailabs.xyz/#strategy (automated execution)
+    #: - docs/protocol-research/futurai-labs-curator.md
     "0x53375ca9a649f337d83d0834fec0db97640a2a06": {
         StrategyTag.staff_pick,
         StrategyTag.algorithmic_trading,
-        StrategyTag.high_frequency_high_win_rate,
-        StrategyTag.mean_reversion,
-        StrategyTag.directional_trading,
-        StrategyTag.martingale_like,
+        StrategyTag.long_short_portfolio,
+        StrategyTag.leveraged_portfolio,
+        StrategyTag.daily_rebalance,
     },
     #: Vault: Breaking (closed), operated by the same FuturAI Labs leader.
     #: Added: 2026-11-09. Its vaultDetails describes catching breakouts on daily
