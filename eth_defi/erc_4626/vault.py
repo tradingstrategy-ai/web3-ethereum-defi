@@ -1066,7 +1066,8 @@ class ERC4626Vault(VaultBase):
             Reduces the number of RPC calls when scanning multiple vaults.
 
         :param features:
-            Pass vault feature flags along, externally detected.
+            Detected feature flags. An empty set represents generic ERC-4626.
+            Use None when features have yet to be determined.
 
         :param default_block_identifier:
             Override block identifier for on-chain metadata reads.
@@ -1078,9 +1079,6 @@ class ERC4626Vault(VaultBase):
             If ``True``, accessing :py:attr:`denomination_token` will raise
             :py:exc:`RuntimeError` when the on-chain lookup returns ``None``.
         """
-
-        if isinstance(features, set):
-            assert len(features) >= 1, "If given, the vault features set should contain at least one feature"
 
         super().__init__(token_cache=token_cache, require_denomination_token=require_denomination_token)
         self.web3 = web3
