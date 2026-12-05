@@ -50,15 +50,13 @@ def test_measure_investor_round_trip(
     price = web3.eth.get_block("latest").get("baseFeePerGas")
     simulator = VaultCostSimulator(web3, price)
     candidate = VaultCostCandidate(chain, address, protocol, (PROTOCOLS[protocol][0].value, *extra_features))
-    if protocol == "ipor-fusion":
-        # IPOR accrues yield between the approval and deposit. Pin the
-        # fork’s block interval so the raw share result is reproducible.
-        make_anvil_custom_rpc_request(web3, "anvil_setBlockTimestampInterval", [1])
+    # Time-dependent share prices can change by a raw unit between
+    # approval and deposit. Keep the fixture's mined times reproducible.
+    make_anvil_custom_rpc_request(web3, "anvil_setBlockTimestampInterval", [1])
     try:
         measured = simulator.simulate(candidate, amount=Decimal(amount))
     finally:
-        if protocol == "ipor-fusion":
-            make_anvil_custom_rpc_request(web3, "anvil_removeBlockTimestampInterval")
+        make_anvil_custom_rpc_request(web3, "anvil_removeBlockTimestampInterval")
     assert simulator.usable
     assert web3.eth.block_number == block
     assert measured["entry"].status == "success", measured["entry"]
