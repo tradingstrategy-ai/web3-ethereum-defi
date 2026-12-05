@@ -4,7 +4,7 @@ Purpose: Publish the current leveraged long-short strategy and daily rebalance t
 Scope: Only _strategy_tags for the Medium Volatility Hypercore vault.
 Branch: retag-futurai-labs-high-sharpe-long-short
 PR title: feat: retag FuturAI Labs Medium Volatility as long-short
-PR: Pending pull request creation.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1856
 Preserves: Other metadata, prices, leads, reader state and timestamp caches.
 Expected: At most one updated field. Report the vault if absent.
 
