@@ -281,14 +281,11 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
     return vaults
 
 
-def _process_inventory(connection: sqlite3.Connection, chain_id: int, generation: int, inventory_time: datetime.datetime, rows: list[dict]) -> None:
+def _process_inventory(connection: sqlite3.Connection, chain_id: int, inventory_time: datetime.datetime, rows: list[dict]) -> None:
     """Process a committed generation, opening a fork only for due work."""
     with ExitStack() as stack:
         simulator = None
         for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
-            current = connection.execute("SELECT published FROM chain_inventory WHERE chain_id=?", (chain_id,)).fetchone()
-            if current != (generation,):
-                break
             candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
             adapter = get_vault_class({ERC4626Feature(feature) for feature in candidate.features}) if candidate.features else get_cost_simulation_adapters().get(candidate.protocol)
             if adapter is None or adapter.cost_simulation_protocol != candidate.protocol:
@@ -323,10 +320,10 @@ def simulate_published_vault_costs(data_dir: Path, chains: set[int]) -> dict[int
     with closing(open_store(data_dir / DATABASE)) as connection:
         for chain_id in sorted(chains):
             try:
-                inventory = connection.execute("SELECT published, completed_at, candidates FROM chain_inventory WHERE chain_id=? AND published > 0", (chain_id,)).fetchone()
+                inventory = connection.execute("SELECT completed_at, candidates FROM chain_inventory WHERE chain_id=? AND published > 0", (chain_id,)).fetchone()
                 if inventory:
-                    generation, completed_at, candidates = inventory
-                    _process_inventory(connection, chain_id, generation, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
+                    completed_at, candidates = inventory
+                    _process_inventory(connection, chain_id, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
             except Exception as error:
                 logger.error("Cost simulation interrupted for chain %d\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
                 errors[chain_id] = type(error).__name__

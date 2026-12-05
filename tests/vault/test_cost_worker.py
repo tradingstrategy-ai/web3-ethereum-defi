@@ -78,17 +78,17 @@ def test_numbered_cost_store_is_packaged(tmp_path: Path) -> None:
             assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (0,)
 
 
-def test_worker_sees_republication_while_simulating(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new inventory can commit during a fork and remove a vault from remaining work."""
+def test_scan_uses_latest_published_candidates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A vault removed by the latest publication is skipped when the scan opens a fork."""
     first, removed = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("45", "46"))
     record_refresh(tmp_path, 1)
     complete_publication(tmp_path, pending_refreshes(tmp_path), [first, removed])
+    record_refresh(tmp_path, 1)
+    complete_publication(tmp_path, pending_refreshes(tmp_path), [first])
     simulator = Mock(spec=VaultCostSimulator, usable=True)
 
     def simulate(candidate: VaultCostCandidate, directions: tuple[str, ...], *, batch_payout: bool) -> dict[str, VaultCostObservation]:
         assert candidate == first
-        record_refresh(tmp_path, 1)
-        complete_publication(tmp_path, pending_refreshes(tmp_path), [])
         return {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 25, "first", status="success") for direction in directions}
 
     simulator.simulate.side_effect = simulate
@@ -155,7 +155,7 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
     def simulate(data_dir: Path, chains: set[int]) -> dict[int, str]:
         assert data_dir == tmp_path
         assert chains == {1}
-        assert (data_dir / "post-processing-pending.json").is_file()
+        assert not (data_dir / "post-processing-pending.json").exists()
         stages.append("simulation")
         return {}
 

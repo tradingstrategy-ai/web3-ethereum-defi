@@ -3839,7 +3839,8 @@ As its final stage, `scan-vaults-all-chains.py` measures costs for the configure
 discovery chains after post-processing successfully uploads the top-vaults JSON.
 It runs serially on the scanner’s main thread and opens a local Anvil fork
 only when a measurement is missing or at least 30 days old at inventory
-publication. A failed or skipped top-vaults upload skips the stage.
+publication. A failed or skipped top-vaults upload skips the stage. The first
+scan can take longer because every eligible vault is due.
 
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
 scan resumes due work and the next regular metadata export includes the
@@ -3851,7 +3852,7 @@ For local inspection, set `PIPELINE_DATA_DIR` to a directory containing a
 matching catalogue, cleaned price Parquet and sticky state. The preview copies
 its inputs and runs only the packaged cost-store migration. A saved
 `top_vaults_by_chain.json` can also supply the already-published candidates for
-a smoke test. To focus a smoke run, set `VAULT_COST_CHAINS` or
+a smoke test. The preview accepts `VAULT_COST_CHAINS` or
 `VAULT_COST_VAULT_IDS` (space-separated `chain_id-address` values).
 
 ```bash

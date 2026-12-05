@@ -3742,16 +3742,6 @@ def run_scan_tick(
             publication_retry=publication_retry,
             publish_cost_inventory=True,
         )
-        timings.finish("post_processing")
-        if post_results.get("export-top-vaults-json"):
-            # Run after uploads, before acknowledging the tick. A restart can replay
-            # publication and resume the remaining costs using the SQLite checkpoints.
-            cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
-            try:
-                simulate_published_vault_costs(vault_db_path.parent, cost_chains)
-            except (OSError, sqlite3.Error):
-                logger.exception("Could not open the vault cost store after publication")
-            timings.finish("vault_costs")
         required_publications = {
             "clean-prices",
             "clean-crypto-vault-prices",
@@ -3769,6 +3759,16 @@ def run_scan_tick(
                 logger.warning("Publication pending for %.0f minutes after %d attempts: %s", (time.time() - pending["since"]) / 60, pending["attempts"], ", ".join(failures))
             else:
                 pending_publication.unlink(missing_ok=True)
+        timings.finish("post_processing")
+        if post_results.get("export-top-vaults-json"):
+            # Publication is acknowledged before opening a fork. Interrupted cost
+            # measurements resume from SQLite at the next successful export.
+            cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
+            try:
+                simulate_published_vault_costs(vault_db_path.parent, cost_chains)
+            except (OSError, sqlite3.Error):
+                logger.exception("Could not open the vault cost store after publication")
+            timings.finish("vault_costs")
 
     # Final summary
     success_count = sum(1 for r in results.values() if r.status == "success")

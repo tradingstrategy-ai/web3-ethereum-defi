@@ -70,4 +70,4 @@ The numbered migration creates or validates the additive cost-store schema durin
 
 ## 7. Roll out
 
-Ship the exporter, run the manual preview and inspect a successful or explicitly unavailable result for every eligible vault across the five protocols. Use the fork integration cases for all five protocols to establish successful lifecycle coverage even if a current local inventory has a closed or absent vault. Then run the scanner on one chain and verify the next normal export before enabling other chains for these same protocols.
+Ship the exporter, run the manual preview and inspect a successful or explicitly unavailable result for every eligible vault across the five protocols. Use the fork integration cases for all five protocols to establish successful lifecycle coverage even if a current local inventory has a closed or absent vault. The scanner uses its existing discovery chain selection. After the first successful upload and simulation pass, verify the observations in the next regular export.
