@@ -1660,7 +1660,12 @@ class VaultBase(ABC):
         return self.get_deposit_manager()
 
     def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
-        """Read the earliest time the investor can submit a redemption request after deposit.
+        """Return the earliest time this investor can request redemption.
+
+        Some vaults lock newly minted shares before the investor can even
+        submit a request. :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        advances the fork past that lock before measuring the request. The
+        settlement delay for an already submitted request is a separate wait.
 
         :param owner: Investor whose newly minted shares may be locked.
         :return: Naive UTC unlock time, or None when there is no known pre-request lock.

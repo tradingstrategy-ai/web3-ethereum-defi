@@ -1,4 +1,11 @@
-"""Measure the investor's vault transactions on an isolated Anvil fork."""
+"""Measure the transactions an investor pays for when entering or leaving a vault.
+
+:class:`VaultCostSimulator` executes the adapter's calls in order on a fork.
+For example, Ember's redemption consumes the allowance set by the preceding
+share approval. Each receipt therefore reflects the state left by earlier
+calls. Where the chain's chargeable gas is known, the simulator prices each
+step at the fork's reference gas price. :func:`~eth_defi.vault.cost_worker.observation_json`
+combines those step costs for publication."""
 
 import datetime
 import logging
@@ -44,7 +51,10 @@ DEFAULT_AMOUNT: Decimal = Decimal(100)
 def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
     """Index fork-tested adapters by the same protocol slugs used by the vault export.
 
-    A saved export can supply a slug without the original catalogue features.
+    A saved vault JSON file contains protocol slugs but may lack detection flags.
+    Reconstruct the index with :func:`~eth_defi.erc_4626.core.get_vault_protocol_name`
+    and :func:`~eth_defi.research.vault_metrics.slugify_protocol` so the preview
+    recognises the same protocol names as the exporter.
 
     :return: Supported adapter classes keyed by canonical protocol slug.
     """
@@ -60,8 +70,10 @@ def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
 def get_cost_simulation_adapter(protocol: str, features: set[ERC4626Feature] | None = None) -> type[VaultBase] | None:
     """Resolve a cost adapter and check that detection agrees with the published protocol.
 
-    Mixed features can have different precedence in attribution and factory dispatch.
-    Both must agree before simulating a vault against the published protocol.
+    On a vault flagged as both Atoma and IPOR, protocol attribution selects
+    Atoma while :func:`~eth_defi.erc_4626.classification.get_vault_class`
+    selects IPOR. Skip such a vault so its gas measurements cannot be
+    published under the wrong protocol.
 
     :param protocol: Canonical protocol slug from the vault export.
     :param features: Detected features, or None for a slug-only inventory.
@@ -89,7 +101,7 @@ class VaultCostCandidate:
 
     @property
     def vault_id(self) -> str:
-        """Return the canonical dataset identity shared by scanner and exporter."""
+        """Join observations to the catalogue using :meth:`~eth_defi.vault.base.VaultSpec.as_string_id`."""
         return VaultSpec(self.chain_id, self.address).as_string_id()
 
 
@@ -121,7 +133,7 @@ class FixedTransactionFee:
 
 @dataclass(frozen=True, slots=True)
 class VaultCostStep:
-    """Investor transaction and chain-specific fee evidence."""
+    """Gas and fee fields for one successful investor call on the fork."""
 
     #: Transaction action, normally the adapter’s contract function name.
     action: str
@@ -148,20 +160,32 @@ class VaultCostStep:
 
 
 class VaultCostSettlement(TypedDict):
-    """Fork intervention evidence excluded from investor fee totals."""
+    """Fork operations paid for by the settlement operator or a third-party caller.
 
+    Their transaction hashes explain how the investor was paid. Investor gas
+    totals include only the calls recorded in :attr:`VaultCostObservation.steps`.
+    """
+
+    #: Elapsed fork time during settlement, excluding any wait before the request.
     time_advanced_seconds: int
+    #: Operator settlement calls and, where applicable, the third-party payout call.
     transaction_hashes: list[str]
+    #: Fork-only liquidity supplied by the settlement helper, in raw asset units.
     synthetic_assets_injected_raw: str
 
 
 @dataclass(slots=True)
 class VaultCostObservation:
-    """One directional attempt and any investor transactions that succeeded."""
+    """Result of one entry or exit attempt at a specific fork block.
+
+    A failed attempt can still contain receipts for earlier steps, such as a
+    successful approval followed by a reverted redemption. Consumers can use
+    those steps for diagnostics. A complete route requires a successful payout
+    or mint."""
 
     #: Investor direction, either entry or exit.
     direction: str
-    #: Investor execution route.
+    #: Investor route, including who pays or claims when an exit is queued.
     route: str
     #: UTC wall-clock timestamp at the start of the fork simulation.
     observed_at: str
@@ -169,7 +193,7 @@ class VaultCostObservation:
     fork_block: int
     #: Hash of the source chain block used to start the fork.
     fork_block_hash: str
-    #: Outcome of this simulation attempt.
+    #: One of ``success``, ``failed``, ``unavailable`` or ``blocked_by_entry``.
     status: str = "failed"
     #: Failure reason safe to expose in the export.
     reason: str | None = None
@@ -191,7 +215,7 @@ class VaultCostObservation:
     adapter: str | None = None
     #: Fork-only preparation of the account’s token balance.
     funding: str | None = None
-    #: Fork intervention evidence excluded from investor fee totals.
+    #: Operator calls, elapsed fork time and simulated liquidity used to settle the exit.
     settlement: VaultCostSettlement | None = None
     #: Seconds fast-forwarded on the fork before the redemption request.
     unlock_time_advanced_seconds: int = 0
@@ -202,10 +226,12 @@ class VaultCostObservation:
 
 
 class VaultCostSimulator:
-    """Own a pinned fork and isolate each candidate using snapshot/revert.
+    """Measure investor costs at a common block for a batch of vaults.
 
-    Construct one simulator per batch using :meth:`fork`. A pooled Anvil
-    connection can also be supplied by fork tests.
+    :meth:`fork` reads the source chain and starts a local Anvil process.
+    :meth:`simulate` takes a snapshot before each attempt and restores it
+    afterwards so token balances, approvals and time advances from one route
+    cannot affect the next. Fork tests can supply an existing Anvil connection.
     """
 
     def __init__(self, web3: Web3, gas_price_wei: int | None = None, gas_price_basis: str = "fork_block_base_fee") -> None:
@@ -244,7 +270,8 @@ class VaultCostSimulator:
         if upstream.eth.chain_id != chain_id:
             raise ValueError("Simulation RPC chain does not match the candidate chain")
         block = upstream.eth.get_block(upstream.eth.block_number)
-        # A block base fee is an explicit reproducible reference point.
+        # Price receipts against the source chain. Anvil mines a new local
+        # block for each call and its base fee can drift during the route.
         price = block.get("baseFeePerGas")
         price_basis = "fork_block_base_fee"
         if price is not None:
@@ -303,7 +330,12 @@ class VaultCostSimulator:
         return tx_hash
 
     def _deposit(self, manager: VaultDepositManager, observation: VaultCostObservation, amount: Decimal) -> int:
-        """Fund the investor, execute the deposit and measure minted shares.
+        """Mint shares that the same investor can subsequently redeem.
+
+        Some vaults have a minimum redemption in shares. Use the deposit preview
+        to size the round trip, then pass the actual share balance increase to
+        the exit path. An adapter may already include the token approval in its
+        deposit request, in which case that call supplies the allowance.
 
         :param manager: Active vault adapter on the fork.
         :param observation: Entry record receiving fee and transaction evidence.
@@ -356,7 +388,12 @@ class VaultCostSimulator:
         return minted
 
     def _redeem(self, manager: VaultDepositManager, observation: VaultCostObservation, shares: int, *, batch_payout: bool) -> None:
-        """Measure investor costs through repayment on the fork.
+        """Measure the investor's exit through receipt of the denomination token.
+
+        Settlement may pay the investor directly or make a queued request
+        claimable. A claim can then be submitted by the investor or a third party. Only calls submitted by the
+        investor contribute to the gas total. Check the investor's final
+        balance even when the adapter reports that settlement has finished.
 
         :param manager: Active vault adapter on the fork.
         :param observation: Exit record receiving fee and transaction evidence.
@@ -415,10 +452,12 @@ class VaultCostSimulator:
     def simulate(self, candidate: VaultCostCandidate, directions: tuple[str, ...] = DIRECTIONS, amount: Decimal = DEFAULT_AMOUNT, *, batch_payout: bool = False) -> dict[str, VaultCostObservation]:
         """Run deposit setup and measure only the requested directions.
 
-        A failed exit keeps the independently successful entry. Fork state is
-        restored even on failure. Mark the fork unusable after failed restore.
-        The scanner calls this serially on its main thread so the per-attempt
-        alarm can bound slow provider calls.
+        An exit-only refresh still needs a deposit to acquire shares. Return
+        just the requested directions so the scanner keeps the original entry
+        measurement. If the exit fails during a round trip, the successful
+        entry can still be published. Run on the main thread because the
+        per-attempt timeout uses a signal. A failed snapshot restore makes
+        this fork unusable for subsequent attempts.
 
         :param candidate: Catalogue identity and adapter features.
         :param directions: Investor directions to include in the result. Exit
@@ -490,5 +529,5 @@ class VaultCostSimulator:
 
 
 def _attempt_timeout(_signum: int, _frame: FrameType | None) -> None:
-    """Bound a stalled attempt so the scan can move on."""
+    """Interrupt a blocked fork call so :meth:`VaultCostSimulator.simulate` can restore its snapshot."""
     raise TimeoutError("Vault cost simulation exceeded its attempt budget")

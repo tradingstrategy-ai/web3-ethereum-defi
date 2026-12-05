@@ -41,7 +41,7 @@ def test_measure_investor_round_trip(
     expected_exit: tuple[str, ...],
     expected_raw_amounts: tuple[str, str],
 ) -> None:
-    """Record the successful receipts in investor order and restore the fork."""
+    """A round trip must pay the investor through the expected calls and restore the original fork block."""
     upstream = os.environ.get(env_var)
     if not upstream:
         pytest.skip(f"{env_var} required")

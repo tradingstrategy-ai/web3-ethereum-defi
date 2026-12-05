@@ -1611,7 +1611,9 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
         :py:func:`~eth_defi.feed.database.resolve_feed_database_path`.
 
     :param publish_cost_inventory:
-        Commit refreshed chain inventories to the cost store after successful upload.
+        On success, pass the exported candidates to
+        :func:`~eth_defi.vault.cost_worker.complete_publication`. A failed upload
+        leaves the chain pending for the next export.
     :return:
         ``True`` if the JSON was generated and uploaded, ``False`` on
         any failure. Matches the behaviour of the other ``export_*``
@@ -1864,7 +1866,7 @@ def run_post_processing(  # noqa: PLR0914 - orchestration keeps stage options ex
         scanner. Defaults next to the cleaned price file.
     :param incremental: Reuse committed native scopes.
     :param incremental_cleaning: Reuse cleaned histories when incremental mode is enabled.
-    :param publish_cost_inventory: Commit pending chain inventories to the cost store after upload.
+    :param publish_cost_inventory: Let :func:`export_top_vaults_json` mark pending chain inventories as published after upload.
     :param publication_retry: Stop an idle recovery tick before exports if its local inputs still need repair.
     :return: Dictionary mapping step name to success boolean
     """

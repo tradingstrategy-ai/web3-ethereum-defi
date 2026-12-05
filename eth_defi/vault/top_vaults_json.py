@@ -1389,7 +1389,10 @@ def main(
         even when the metrics freshness cache would otherwise replay an old
         classification. Normal TVL qualification still applies.
     :param simulation_candidates:
-        Optional list receiving qualified vault identities from this export.
+        Optional caller-owned list to extend with the vaults eligible for
+        cost simulation. :func:`~eth_defi.vault.post_processing.export_top_vaults_json`
+        uses these rows after upload so its inventory follows the same TVL
+        and sticky publication rules as this export.
     """
     defaults = _resolve_default_paths(data_dir)
     data_dir = defaults["data_dir"]

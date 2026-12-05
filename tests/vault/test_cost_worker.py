@@ -1,4 +1,4 @@
-"""Verify publication handoff, retry state and fee record semantics."""
+"""Regression coverage for vault cost publication, retry timing and conditional fees."""
 
 import datetime
 import json
@@ -115,7 +115,7 @@ def test_invalid_published_inventory_is_isolated_to_its_chain(tmp_path: Path) ->
 
 
 def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resume after a failed exit and publish its dated success until the retry is due."""
+    """A failed exit refresh must preserve its last successful quote and timestamp."""
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
     now = datetime.datetime(2026, 12, 5)
     prior = now - datetime.timedelta(days=30)
@@ -135,7 +135,7 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
         record_refresh(tmp_path, 1)
         complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
         simulate_published_vault_costs(tmp_path, {1})
-    # Restart within backoff. The healthy entry and the failed exit are both skipped.
+    # Restarting during backoff must not open another fork.
     simulate_published_vault_costs(tmp_path, {1})
     assert fork.call_count == 2
     simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)

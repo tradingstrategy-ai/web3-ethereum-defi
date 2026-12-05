@@ -3133,10 +3133,12 @@ def run_scan_tick(
     price_scan_state_path: Path | None = None,
     on_price_scan_success: Callable[[str], None] | None = None,
 ) -> dict[str, ChainResult]:
-    """Execute one scan tick: EVM chains + native protocols + post-processing.
+    """Scan the scheduled chains and native protocols, then publish their data.
 
-    Returns a tick-local results dict containing only the items scanned
-    during this tick.
+    After the top-vaults upload succeeds,
+    :func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` measures
+    due vaults for the next export. The result dictionary covers collectors
+    that ran during this tick.
 
     :param on_item_success:
         Optional callback invoked after each successful chain or protocol
@@ -3244,7 +3246,7 @@ def run_scan_tick(
     settlement_vault_db: VaultDatabase | None = None
 
     def record_chain_success(chain: ChainConfig, result: ChainResult) -> None:
-        """Record discovery before acknowledging the cycle, including on a successful retry."""
+        """Record the completed discovery pass before advancing the chain schedule so a restart can publish it."""
         chain_id = result.chain_id or get_chain_id_by_name(chain.name)
         if chain_id is not None and chain.scan_vaults and result.vault_scan_ok and result.lead_discovery_cache_hit is not True:
             record_refresh(vault_db_path.parent, chain_id)
@@ -3761,8 +3763,8 @@ def run_scan_tick(
                 pending_publication.unlink(missing_ok=True)
         timings.finish("post_processing")
         if post_results.get("export-top-vaults-json"):
-            # Publication is acknowledged before opening a fork. Interrupted cost
-            # measurements resume from SQLite at the next successful export.
+            # A restart during simulation should resume the saved measurements
+            # without forcing another upload of an already published inventory.
             cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
             try:
                 simulate_published_vault_costs(vault_db_path.parent, cost_chains)

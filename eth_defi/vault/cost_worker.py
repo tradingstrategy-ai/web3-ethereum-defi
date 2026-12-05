@@ -1,4 +1,9 @@
-"""Publish vault cost work and persist resumable simulation results."""
+"""Measure costs for vaults admitted by the stablecoin publisher.
+
+:func:`~eth_defi.vault.post_processing.export_top_vaults_json` records which
+chain inventories reached publication. At the end of the scan,
+:func:`simulate_published_vault_costs` measures due routes on those chains.
+The next export uses :func:`read_observations` to attach the saved results."""
 
 import datetime
 import json
@@ -42,8 +47,10 @@ SCHEMA_VERSION: int = 1
 def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | None = None) -> list[VaultCostCandidate]:
     """Resolve eligible published rows to simulation identities.
 
-    Pass the current stablecoin catalogue during scanner publication to
-    prevent sticky records for removed or reclassified vaults entering work.
+    The publisher can retain previously qualified rows after their TVL falls.
+    :func:`~eth_defi.vault.top_vaults_json.main` passes the current catalogue
+    so a retained row still has to resolve to the published protocol. Local
+    previews from saved JSON have only the slug and check detection on the fork.
 
     :param records: Published, TVL-qualified vault records.
     :param catalogue: Current stablecoin catalogue keyed by canonical vault ID.
@@ -73,7 +80,10 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
 
 
 def record_refresh(data_dir: Path, chain_id: int) -> None:
-    """Remember completed discovery before acknowledging the scanner cycle.
+    """Mark a refreshed chain as awaiting publication.
+
+    :func:`~eth_defi.vault.scan_all_chains.run_scan_tick` records discovery
+    here so a later upload retry can recover the chain with :func:`pending_refreshes`.
 
     :param data_dir: Scanner state directory.
     :param chain_id: Chain whose catalogue was refreshed successfully.
@@ -93,7 +103,10 @@ def record_refresh(data_dir: Path, chain_id: int) -> None:
 
 
 def pending_refreshes(data_dir: Path) -> dict[int, int]:
-    """Recover discovery generations independently of the current scan tick.
+    """Capture pending chain generations before generating the top-vaults JSON.
+
+    :func:`complete_publication` uses these generation numbers to acknowledge
+    exactly the inventories included in that upload.
 
     :param data_dir: Scanner state directory.
     :return: Unpublished generation numbers keyed by chain ID.
@@ -112,9 +125,10 @@ def pending_refreshes(data_dir: Path) -> dict[int, int]:
 def complete_publication(data_dir: Path, pending: dict[int, int], candidates: list[VaultCostCandidate]) -> None:
     """Commit each uploaded inventory together with its completion time.
 
-    An upload can finish after a later refresh. Advance only to the generation
-    captured before upload, leaving newer work pending and ignoring repeated
-    or superseded completions.
+    The exporter passes the generations it captured with :func:`pending_refreshes`
+    before generating the JSON. Save the candidates and publication time together, including
+    an empty list when a chain has lost its last eligible vault. A repeated
+    acknowledgement must preserve the newer inventory and its timestamp.
 
     :param data_dir: Scanner state directory.
     :param pending: Chain IDs and generations included in the publication.
@@ -158,7 +172,13 @@ def open_store(path: Path) -> sqlite3.Connection:
 
 
 def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
-    """Serialise exact integer gas costs and mark incomplete totals.
+    """Price a route from its successful investor receipts.
+
+    Receipts retain gas units even when the chain's chargeable gas or the
+    reference price is unknown. A complete Ethereum route gets a native cost
+    when every step has an execution cost. Base and Optimism also require an
+    L1 data fee for each step. Other chains and partial routes leave the
+    total cost unset.
 
     :param observation: One directional simulation attempt.
     :param chain_id: Chain on which the measured transactions ran.
@@ -194,19 +214,23 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
 
 
 def _identity(candidate: VaultCostCandidate) -> str:
-    """Invalidate observations when the route revision or adapter features change."""
+    """Keep measurements for an earlier adapter or route revision out of the current export."""
     return f"{ROUTE_REVISION}:{candidate.protocol}:{','.join(sorted(candidate.features))}"
 
 
 def _is_due(success: str | None, retry_at: str | None, now: datetime.datetime, inventory_time: datetime.datetime) -> bool:
-    """Require expired backoff and an observation missing or old at inventory publication."""
+    """Check freshness at publication and retry eligibility at execution time.
+
+    A later retry of the same inventory can pick up previously failed work
+    as its delay expires. Successful measurements age against the inventory
+    timestamp so that replaying a publication preserves its cutoff."""
     if retry_at and datetime.datetime.fromisoformat(retry_at) > now:
         return False
     return success is None or datetime.datetime.fromisoformat(json.loads(success)["observed_at"].removesuffix("Z")) <= inventory_time - REFRESH_AGE
 
 
 def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, now: datetime.datetime, inventory_time: datetime.datetime) -> dict[str, int]:
-    """Return each due direction and its previous failure count for retry backoff."""
+    """Schedule entry and exit independently so a failed redemption can retry on its own."""
     due = dict.fromkeys(DIRECTIONS if scenario == "default" else ("exit",), 0)
     for direction, success, retry_at, failures in connection.execute(
         "SELECT direction, success, retry_at, failures FROM observation WHERE vault_id=? AND revision=? AND scenario=?",
@@ -220,7 +244,7 @@ def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidat
 
 
 def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCandidate) -> bool:
-    """Measure Upshift batch payout once the default queued exit has succeeded."""
+    """Check whether a batch payout could replace the investor claim observed on the default route."""
     row = connection.execute(
         "SELECT success FROM observation WHERE vault_id=? AND revision=? AND scenario='default' AND direction='exit'",
         (candidate.vault_id, _identity(candidate)),
@@ -231,12 +255,13 @@ def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCan
 def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator, candidate: VaultCostCandidate, scenario: str, due: dict[str, int]) -> None:
     """Commit a retry deadline before execution, then persist the resulting attempt.
 
-    Backoff starts at five minutes and doubles up to one day. A failed
-    attempt retains the previous successful observation and its timestamp.
+    Save the retry deadline before calling :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+    so an interrupted attempt also backs off. Delays start at five minutes
+    and double up to one day. A successful direction replaces
+    its saved result. A failed direction updates only its latest attempt,
+    preserving the date and cost of the last successful measurement.
     """
     key = (candidate.vault_id, _identity(candidate), scenario)
-    # The scan pipeline lock serialises writers. Commit the retry deadline
-    # before starting Anvil so an interrupted scan can resume safely.
     with connection:
         for direction, previous_failures in due.items():
             retry_at = native_datetime_utc_now() + min(datetime.timedelta(minutes=5 * 2 ** min(previous_failures, 9)), datetime.timedelta(days=1))
@@ -279,7 +304,7 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
 
 
 def _process_inventory(connection: sqlite3.Connection, chain_id: int, inventory_time: datetime.datetime, rows: list[dict]) -> None:
-    """Process a committed generation, opening a fork only for due work."""
+    """Share one pinned fork across due vaults on this chain and skip startup when all routes are fresh."""
     with ExitStack() as stack:
         simulator = None
         for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
@@ -305,8 +330,10 @@ def _process_inventory(connection: sqlite3.Connection, chain_id: int, inventory_
 def simulate_published_vault_costs(data_dir: Path, chains: set[int]) -> dict[int, str]:
     """Measure due vaults from the latest published inventories once, on the scanner’s main thread.
 
-    The scanner holds the pipeline writer lock. Local previews use a disposable store.
-    Each attempt commits independently so the next scan can resume after interruption.
+    :func:`~eth_defi.vault.scan_all_chains.run_scan_tick` calls this after the
+    top-vaults upload, while it holds the pipeline writer lock. Each vault's
+    attempt commits separately. If a fork becomes unusable, subsequent chains
+    can still run, and the next scan can resume from the saved attempts.
 
     :param data_dir: Scanner state directory containing the cost database.
     :param chains: Configured discovery chain IDs to process.
@@ -329,14 +356,16 @@ def simulate_published_vault_costs(data_dir: Path, chains: set[int]) -> dict[int
 
 
 def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
-    """Run all eligible local candidates and write an inspection report.
+    """Measure the selected vaults from a local snapshot and write their export records.
 
-    Reuse the normal export's qualification with a catalogue and cleaned
-    Parquet. An existing public export can also serve as a smoke-test input.
+    Use the catalogue and cleaned price Parquet to reproduce publisher
+    qualification, or read the eligible rows from a saved public export.
+    :func:`simulate_published_vault_costs` runs against a disposable store so
+    an operator can repeat the measurements independently of scanner retries.
 
     :param data_dir: Disposable copy of pipeline data.
     :param report_path: Destination for the local JSON inspection report.
-    :return: Counts of successful and failed measurements.
+    :return: Counts of vaults that completed all expected routes and vaults with a failed or missing result.
     """
 
     chain_filter = {int(value) for value in os.environ.get("VAULT_COST_CHAINS", "").split()}
@@ -354,8 +383,6 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
 
     addresses = set(os.environ.get("VAULT_COST_VAULT_IDS", "").lower().split())
     candidates = [candidate for candidate in candidates if (not chain_filter or candidate.chain_id in chain_filter) and (not addresses or candidate.vault_id in addresses)]
-    # A fresh store makes every selected direction due and keeps repeated
-    # previews independent of the scanner's progress.
     chains = {candidate.chain_id for candidate in candidates}
     with TemporaryDirectory(prefix="vault-cost-store-") as directory:
         scratch = Path(directory)

@@ -2359,51 +2359,40 @@ def create_vault_instance(
     require_denomination_token: bool = False,
     current_deposit_permission: str | None = None,
 ) -> VaultBase | None:
-    """Create a new vault instance class based on the detected features.
+    """Construct the vault adapter selected by :func:`get_vault_class`.
 
-    - Get a protocol-specific Python instance that can e.g. read the fees of the vault (not standardised).
+    Scanner and execution callers can reuse the features recorded at discovery.
+    Given only an address, :func:`create_vault_instance_autodetect` probes the
+    contracts before constructing the adapter. Guard deployment uses
+    :func:`~eth_defi.erc_4626.vault_protocol.lagoon.deployment.setup_guard`
+    to select the policy for its descriptor.
 
-    See also
-    - :py:func:`detect_vault_features` to determine features for a vault address
-
-    This factory constructs protocol-specific vault classes for metadata,
-    scanning and execution where supported, including classes outside the
-    :class:`~eth_defi.erc_4626.vault.ERC4626Vault` hierarchy. Guard-deployment
-    callers pass ordinary descriptors and known features to ``setup_guard()``,
-    which owns supported policy resolution.
-    See ``.claude/docs/vault-integration.md`` for the integration boundary.
-
-    :param features:
-        Previously/manually extracted vault feature flags for the type.
-
-        Give empty set for generic ERC-4626 vault class.
-
-    :param auto_detect:
-        Auto-detect the vault protocol.
-
-        Very slow, do not use except in tutorials and scripts.
-        Prefer to manually pass ``feature``.
+    :param web3: Connection to the chain containing the vault.
+    :param address: Vault contract address on that chain.
+    :param features: Previously detected features. An empty set selects the generic ERC-4626 adapter.
+    :param token_cache: Optional shared token metadata cache passed to the adapter.
+    :param auto_detect: Legacy flag requiring an empty feature set. Use
+        :func:`create_vault_instance_autodetect` for onchain detection.
 
     :param default_block_identifier:
-        Override block identifier for on-chain metadata reads.
+        Override block identifier for onchain metadata reads.
 
         Set to ``"latest"`` for freshly deployed vaults whose contracts
         do not exist at the safe-cached block number.
 
     :param require_denomination_token:
         If ``True``, accessing ``denomination_token`` will raise
-        :py:exc:`RuntimeError` when the on-chain lookup returns ``None``.
+        :py:exc:`RuntimeError` when the onchain lookup returns ``None``.
 
     :param current_deposit_permission:
         Optional fixed-block permission snapshot for adapters whose permission
         state must be indexed at chain level, currently Enzyme Onyx.
 
     :return:
-        None if the vault creation is not supported
+        Configured adapter, or None for an unsupported detection.
     """
 
     if not features:
-        # If no features are given, we assume it is a generic ERC-4626 vault
         features = set()
 
     if auto_detect:
@@ -2429,7 +2418,11 @@ def create_vault_instance(
 
 
 def get_vault_class(features: set[ERC4626Feature]) -> type[VaultBase] | None:
-    """Resolve the same adapter for offline catalogue queries and live vault construction.
+    """Select the adapter that :func:`create_vault_instance` would construct.
+
+    Catalogue readers can check adapter capabilities without an RPC connection.
+    A vault may advertise several interfaces, so the order below also defines
+    which implementation handles its transactions.
 
     :param features: Detected catalogue flags. Mixed flags follow factory precedence.
     :return: Adapter class, or None for an unsupported detection.

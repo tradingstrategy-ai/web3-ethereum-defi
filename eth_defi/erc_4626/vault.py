@@ -1384,8 +1384,8 @@ class ERC4626Vault(VaultBase):
             is_conclusive_classification = True
 
         except ContractLogicError:
-            # Standard ERC-4626 vaults can reject the optional share()
-            # selector with a custom error, including on Anvil.
+            # A vault can revert on the optional share() selector. Use the
+            # ERC-4626 vault address for this read and allow a later probe to retry.
             share_token_address = self.vault_address
 
         except ProbablyNodeHasNoBlock as e:

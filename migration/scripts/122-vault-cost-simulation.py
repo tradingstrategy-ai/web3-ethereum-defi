@@ -19,7 +19,11 @@ from eth_defi.vault_protocols.migration import MigrationContext
 
 
 def migrate(context: MigrationContext) -> None:
-    """Create the cost store, or inspect a disposable local snapshot.
+    """Initialise the schema on apply and report the target path on an ordinary preview.
+
+    The local preview script sets a report path to request a fork run through
+    :func:`~eth_defi.vault.cost_worker.inspect_inventory` on its staged copy.
+    Applying the migration only needs filesystem access.
 
     :param context: Numbered runner context owning preview and apply state.
     """

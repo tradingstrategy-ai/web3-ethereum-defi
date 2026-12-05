@@ -1892,7 +1892,11 @@ class VaultDepositManager(ABC):
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement get_redemption_delay_over()")
 
     def create_batch_redemption_claim(self, ticket: RedemptionTicket) -> ContractFunction:
-        """Build the public payout call for a third party settling an investor's ticket.
+        """Build the call a third party can submit to pay a claimable ticket.
+
+        :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        sends this call from a second fork account to distinguish gas paid by
+        the batch caller from fees incurred by the investor.
 
         :param ticket: Claimable redemption request owned by the investor.
         :return: Contract call to send from the batch caller's account.

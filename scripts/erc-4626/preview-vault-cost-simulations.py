@@ -29,7 +29,15 @@ INPUT_FILES: tuple[str, ...] = (
 
 
 def main() -> None:
-    """Stage input data and invoke the packaged migration through its runner."""
+    """Run migration 122 against a copy of the publisher inputs.
+
+    The exporter can write sticky qualification and metrics caches during a
+    preview. Point both at the temporary directory so the operator can inspect
+    a fresh run without advancing the scanner's state. The JSON report
+    survives cleanup at the requested destination.
+
+    :raises SystemExit: With status 1 if any selected vault failed its preview.
+    """
     setup_console_logging(default_log_level="info")
     source = get_pipeline_data_dir()
     default_report = Path(gettempdir()) / f"vault-cost-{uuid4().hex}.json"
