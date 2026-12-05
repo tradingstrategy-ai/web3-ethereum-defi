@@ -74,7 +74,7 @@ ARBITRUM_MIDNIGHT_BLOCK = 487_039_644
 ARBITRUM_GMX_V221_FORK_BLOCK = 522_823_868
 
 #: Arbitrum block with the reviewed Atoma deposit and settlement lifecycle.
-ATOMA_LIFECYCLE_FORK_BLOCK = 520_900_000
+ATOMA_LIFECYCLE_FORK_BLOCK: int = 520_900_000
 
 #: Base (chain id 8453).
 BASE_MIDNIGHT_BLOCK = 49_030_926

@@ -33,10 +33,18 @@ from eth_defi.vault.publication_state import read_publication_state
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
-DATABASE = "vault-cost-simulations.sqlite"
-INVENTORY = "vault-cost-inventory"
-REFRESH_AGE = datetime.timedelta(days=30)
-SCHEMA_VERSION = 1
+
+#: SQLite filename under the pipeline data directory for simulation attempts and last successes.
+DATABASE: str = "vault-cost-simulations.sqlite"
+
+#: Subdirectory of the pipeline data directory for pending refreshes and published chain inventories.
+INVENTORY: str = "vault-cost-inventory"
+
+#: A measurement is due when its age at inventory publication reaches this interval.
+REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=30)
+
+#: Format version of the JSON report written by :py:func:`inspect_inventory`.
+SCHEMA_VERSION: int = 1
 
 
 def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | None = None) -> list[VaultCostCandidate]:

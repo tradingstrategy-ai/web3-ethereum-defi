@@ -34,6 +34,7 @@ from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVa
 
 logger = logging.getLogger(__name__)
 
+#: Published protocol slug mapped to the required catalogue feature and expected vault adapter.
 PROTOCOLS: dict[str, tuple[ERC4626Feature, type[ERC4626Vault]]] = {
     "atoma": (ERC4626Feature.atoma_like, AtomaVault),
     "ipor-fusion": (ERC4626Feature.ipor_like, IPORVault),
@@ -41,9 +42,15 @@ PROTOCOLS: dict[str, tuple[ERC4626Feature, type[ERC4626Vault]]] = {
     "ember": (ERC4626Feature.ember_like, EmberVault),
     "upshift": (ERC4626Feature.upshift_like, UpshiftVault),
 }
-DIRECTIONS = ("entry", "exit")
-ROUTE_REVISION = 1
-DEFAULT_AMOUNT = Decimal(100)
+
+#: Investor transaction sequences measured separately for each vault.
+DIRECTIONS: tuple[str, ...] = ("entry", "exit")
+
+#: Bump when route changes make previously recorded gas measurements incompatible.
+ROUTE_REVISION: int = 1
+
+#: Representative deposit in whole denomination tokens, raised as needed to meet vault minimums.
+DEFAULT_AMOUNT: Decimal = Decimal(100)
 
 
 @dataclass(frozen=True, slots=True)

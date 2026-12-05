@@ -16,8 +16,11 @@ from eth_defi.utils import setup_console_logging
 from eth_defi.vault.vaultdb import get_pipeline_data_dir
 from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 
-MIGRATION = "122-vault-cost-simulation.py"
-INPUT_FILES = (
+#: Packaged migration selected for the isolated local preview.
+MIGRATION: str = "122-vault-cost-simulation.py"
+
+#: Pipeline inputs copied when available. A saved public export can supply the candidate list on its own.
+INPUT_FILES: tuple[str, ...] = (
     "vault-metadata-db.pickle",
     "cleaned-vault-prices-1h.parquet",
     "vault-export-state.json",
