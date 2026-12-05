@@ -11,6 +11,7 @@ from pprint import pformat
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 if TYPE_CHECKING:
+    from eth_defi.vault.base import VaultBase
     from eth_defi.vault.withdrawal_capacity import WithdrawalCapacityLimit
 
 from eth_typing import BlockIdentifier, BlockNumber, HexAddress, HexStr
@@ -1323,7 +1324,7 @@ class VaultDepositManager(ABC):
 
     def __init__(
         self,
-        vault: "eth_defi.vault.base.VaultBase",
+        vault: "VaultBase",
     ):
         self.vault = vault
 
@@ -1889,6 +1890,15 @@ class VaultDepositManager(ABC):
             If not implemented for this vault protocoll.
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement get_redemption_delay_over()")
+
+    def create_batch_redemption_claim(self, ticket: RedemptionTicket) -> ContractFunction:
+        """Build the public payout call for a third party settling an investor's ticket.
+
+        :param ticket: Claimable redemption request owned by the investor.
+        :return: Contract call to send from the batch caller's account.
+        :raises UnsupportedVaultSimulation: When the manager has no third-party batch route.
+        """
+        raise UnsupportedVaultSimulation("No third-party batch payout", unsupported_reason="unsupported_batch_payout")
 
     def fetch_pending_redemption_value(self, ticket: RedemptionTicket, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Quote a ticket when ordinary share valuation no longer represents it.

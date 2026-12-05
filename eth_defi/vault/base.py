@@ -1458,6 +1458,13 @@ class VaultBase(ABC):
     For code examples see `tests/lagoon` and `tests/velvet` on the `Github repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi>`__.
     """
 
+    #: Published protocol slug for adapters with fork-tested entry and exit cost measurements.
+    cost_simulation_protocol: ClassVar[str | None] = None
+
+    #: Investor routes measured for an eligible deployment.
+    #: A queued exit may also support settlement by a third-party batch caller.
+    cost_simulation_routes: ClassVar[tuple[str, ...]] = ("default",)
+
     #: Retain saved source rows unless a successful replacement was observed.
     #: Opt-in readers return errors without advancing state for invalid data.
     preserve_unavailable_price_history: bool = False
@@ -1654,6 +1661,14 @@ class VaultBase(ABC):
     def deposit_manager(self) -> VaultDepositManager:
         """Deposit manager assocaited with this vault"""
         return self.get_deposit_manager()
+
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        """Read the earliest time the investor can submit a redemption request after deposit.
+
+        :param owner: Investor whose newly minted shares may be locked.
+        :return: Naive UTC unlock time, or None when there is no known pre-request lock.
+        """
+        return None
 
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
         """Return static public transaction-adapter support, if any.

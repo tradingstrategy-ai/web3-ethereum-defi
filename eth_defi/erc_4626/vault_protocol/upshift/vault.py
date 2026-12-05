@@ -278,6 +278,9 @@ class UpshiftVault(ERC4626Vault):
     for the fee collection logic.
     """
 
+    cost_simulation_protocol = "upshift"
+    cost_simulation_routes = ("default", "third_party_batch")
+
     def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
         """Read same-block withdrawal facts through the verified protocol path.
 

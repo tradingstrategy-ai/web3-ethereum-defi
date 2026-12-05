@@ -17,18 +17,20 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from eth_typing import HexAddress, HexStr
+from eth_utils import is_address
 from tabulate import tabulate
 from tqdm_loggable.auto import tqdm
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.erc_4626.core import get_vault_protocol_name
+from eth_defi.erc_4626.classification import get_cost_simulation_adapters, get_vault_class
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import is_stablecoin_like
 from eth_defi.utils import wait_other_writers
 from eth_defi.vault.backup import write_json_atomic
-from eth_defi.vault.cost_simulation import DIRECTIONS, PROTOCOLS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
+from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
 from eth_defi.vault.publication_state import read_publication_state
 from eth_defi.vault.vaultdb import VaultRow
 
@@ -61,7 +63,7 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
     candidates = {}
     for record in records:
         slug = record.get("protocol_slug")
-        if slug not in PROTOCOLS or not is_stablecoin_like(record.get("denomination") or ""):
+        if not slug or not is_stablecoin_like(record.get("denomination") or "") or not is_address(record.get("address")):
             continue
         address = HexAddress(HexStr(record["address"].lower()))
         candidate = VaultCostCandidate(int(record["chain_id"]), address, slug)
@@ -71,9 +73,12 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
                 continue
             detection = row.get("_detection_data")
             features = row.get("features") or (detection.features if detection else set())
-            if PROTOCOLS[slug][0] not in features or slugify_protocol(get_vault_protocol_name(features)) != slug:
+            adapter = get_vault_class(features)
+            if adapter is None or adapter.cost_simulation_protocol != slug or slugify_protocol(get_vault_protocol_name(features)) != slug:
                 continue
             candidate = VaultCostCandidate(candidate.chain_id, candidate.address, slug, tuple(sorted(feature.value for feature in features)))
+        elif slug not in get_cost_simulation_adapters():
+            continue
         candidates[candidate.vault_id] = candidate
     return list(candidates.values())
 
@@ -220,8 +225,6 @@ def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidat
 
 def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCandidate) -> bool:
     """Measure Upshift batch payout once the default queued exit has succeeded."""
-    if candidate.protocol != "upshift":
-        return False
     row = connection.execute(
         "SELECT success FROM observation WHERE vault_id=? AND revision=? AND scenario='default' AND direction='exit'",
         (candidate.vault_id, _identity(candidate)),
@@ -295,7 +298,10 @@ def _process_inventory(connection: sqlite3.Connection, path: Path, chain_id: int
             if not os.path.samestat(generation_file, path.stat()):
                 break
             candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
-            for scenario in ("default", "third_party_batch"):
+            adapter = get_vault_class({ERC4626Feature(feature) for feature in candidate.features}) if candidate.features else get_cost_simulation_adapters().get(candidate.protocol)
+            if adapter is None or adapter.cost_simulation_protocol != candidate.protocol:
+                continue
+            for scenario in adapter.cost_simulation_routes:
                 if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):
                     continue
                 due = _due_directions(connection, candidate, scenario, native_datetime_utc_now(), inventory_time)
@@ -392,7 +398,7 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
         if batch := routes.get("third_party_batch"):
             row["third_party_batch"] = batch["exit"]["last_attempt"]
         exit_success = default.get("exit", {}).get("last_success")
-        queued_exit = candidate.protocol == "upshift" and exit_success and exit_success["route"] == "direct_investor_claim"
+        queued_exit = "third_party_batch" in get_cost_simulation_adapters()[candidate.protocol].cost_simulation_routes and exit_success and exit_success["route"] == "direct_investor_claim"
         if not all(direction in default for direction in DIRECTIONS) or (queued_exit and not batch):
             row["error"] = errors.get(candidate.chain_id, "Missing measurement")
         succeeded = "error" not in row and all(outcome["last_success"] for route in routes.values() for outcome in route.values())
@@ -401,7 +407,7 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
         if record := records_by_id.get(candidate.vault_id):
             exports.append({**record, "transaction_costs": routes or {"default": {}}})
 
-    protocol_counts = {protocol: sum(row["protocol"] == protocol for row in details) for protocol in PROTOCOLS}
+    protocol_counts = {protocol: sum(row["protocol"] == protocol for row in details) for protocol in get_cost_simulation_adapters()}
     write_json_atomic(report_path, {"schema_version": SCHEMA_VERSION, "counts": dict(counts), "protocol_counts": protocol_counts, "observations": details, "vaults": exports})
     logger.info("\n%s", tabulate(list(protocol_counts.items()), headers=["Protocol", "Eligible vaults"]))
     logger.info(

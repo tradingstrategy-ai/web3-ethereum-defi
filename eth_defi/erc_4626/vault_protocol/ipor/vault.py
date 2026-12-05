@@ -349,6 +349,8 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
     - `FeeAccount.sol <https://github.com/IPOR-Labs/ipor-fusion/blob/main/contracts/managers/fee/FeeAccount.sol>`__
     """
 
+    cost_simulation_protocol = "ipor-fusion"
+
     def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
         """Read block-pinned assets while preserving unknown route constraints.
 
@@ -611,6 +613,9 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
         """
         immediate, delay = self.fetch_selector_access(address, self.get_deposit_function_selector())
         return immediate or delay > 0
+
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        return self.get_redemption_delay_over(owner)
 
     def get_deposit_manager(self) -> IPORDepositManager | ERC4626DepositManager:
         """Create the IPOR manager with AccessManager admission pre-flights.

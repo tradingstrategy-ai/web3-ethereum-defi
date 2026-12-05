@@ -3830,7 +3830,10 @@ The stablecoin vault export publishes `transaction_costs` for eligible Atoma,
 IPOR Fusion, Accountable, Ember and Upshift deployments. The scanner records
 completed catalogue refreshes and exposes the candidate inventory after the
 top-vaults upload succeeds. Candidates follow the stablecoin publisher’s peak
-NAV and sticky qualification rules.
+NAV and sticky qualification rules. Each supported vault class declares its
+publication slug in `cost_simulation_protocol`. The scanner and simulator use
+the same vault factory dispatch. Upshift also declares a third-party batch
+route and its deposit manager builds the dated payout call.
 
 The separate worker reads the local `vault-cost-inventory` directory and
 commits attempts to `vault-cost-simulations.sqlite`. It refreshes missing

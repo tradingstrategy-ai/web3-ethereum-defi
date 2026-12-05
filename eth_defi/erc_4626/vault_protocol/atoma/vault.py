@@ -173,6 +173,8 @@ class AtomaVault(ERC4626Vault):
     processed.
     """
 
+    cost_simulation_protocol = "atoma"
+
     @cached_property
     def vault_contract(self) -> Contract:
         """Bind the stored fee-split interface at the proxy address.
@@ -362,6 +364,9 @@ class AtomaVault(ERC4626Vault):
         block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
         self.check_execution_version(block)
         return self.denomination_token.convert_to_decimals(self.vault_contract.functions.accruedWithdrawalFees().call(block_identifier=block))
+
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        return self.deposit_manager.get_redemption_delay_over(owner)
 
     def get_deposit_manager(self) -> AtomaDepositManager:
         return AtomaDepositManager(self)

@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 from eth_typing import HexAddress, HexStr
 
+from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.vault import cost_worker
 from eth_defi.vault.cost_simulation import FixedTransactionFee, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
 from eth_defi.vault.cost_worker import DATABASE, INVENTORY, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, run_worker
@@ -33,6 +34,11 @@ def test_published_protocol_and_stablecoin_gate() -> None:
     assert make_candidates([{**row, "denomination": "WETH"}]) == []
     assert make_candidates([{**row, "protocol_slug": "morpho"}]) == []
     assert make_candidates([row], {}) == []
+    vault_id = f"1-{row['address']}"
+    candidates = make_candidates([row], {vault_id: {"features": {ERC4626Feature.ember_like}}})
+    assert [candidate.features for candidate in candidates] == [("ember_like",)]
+    # A sticky Ember row must follow the current factory's higher-priority Lagoon detection.
+    assert make_candidates([row], {vault_id: {"features": {ERC4626Feature.lagoon_like, ERC4626Feature.ember_like}}}) == []
 
 
 def test_cost_age_and_retry_boundary() -> None:

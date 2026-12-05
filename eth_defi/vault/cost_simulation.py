@@ -21,27 +21,12 @@ from web3.exceptions import Web3Exception
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features
 from eth_defi.erc_4626.core import ERC4626Feature
-from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
-from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
-from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
-from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
-from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, mine, revert, snapshot
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError
 
 logger = logging.getLogger(__name__)
-
-#: Published protocol slug mapped to the required catalogue feature and expected vault adapter.
-PROTOCOLS: dict[str, tuple[ERC4626Feature, type[ERC4626Vault]]] = {
-    "atoma": (ERC4626Feature.atoma_like, AtomaVault),
-    "ipor-fusion": (ERC4626Feature.ipor_like, IPORVault),
-    "accountable": (ERC4626Feature.accountable_like, AccountableVault),
-    "ember": (ERC4626Feature.ember_like, EmberVault),
-    "upshift": (ERC4626Feature.upshift_like, UpshiftVault),
-}
 
 #: Investor transaction sequences measured separately for each vault.
 DIRECTIONS: tuple[str, ...] = ("entry", "exit")
@@ -349,11 +334,7 @@ class VaultCostSimulator:
         observation.input_decimals = vault.share_token.decimals
         observation.input_raw = str(shares)
         balance_before = token.fetch_raw_balance_of(owner)
-        locked = None
-        if isinstance(vault, IPORVault):
-            locked = vault.get_redemption_delay_over(owner)
-        elif isinstance(vault, AtomaVault):
-            locked = manager.get_redemption_delay_over(owner)
+        locked = vault.fetch_redemption_request_unlock(owner)
         if isinstance(locked, datetime.datetime):
             timestamp = int(locked.replace(tzinfo=datetime.UTC).timestamp())
             current = self.web3.eth.get_block("latest")["timestamp"]
@@ -376,7 +357,7 @@ class VaultCostSimulator:
             if settled.direct_payout_evidence is not None:
                 observation.route = "direct_investor_operator_payout"
             elif batch_payout:
-                call = vault.upshift_contract.functions.processAllClaimsByDate(ticket.year, ticket.month, ticket.day, 1)
+                call = manager.create_batch_redemption_claim(ticket)
                 tx_hash = call.transact({"from": self.web3.eth.accounts[1]})
                 receipt = self.web3.eth.wait_for_transaction_receipt(tx_hash, timeout=30)
                 if receipt["status"] != 1:
@@ -413,7 +394,6 @@ class VaultCostSimulator:
         """
         if not self.usable or candidate.chain_id != self.chain_id:
             raise ValueError("Simulation requires a healthy fork on the candidate chain")
-        _, expected = PROTOCOLS[candidate.protocol]
         observations = {
             direction: VaultCostObservation(
                 direction,
@@ -433,15 +413,15 @@ class VaultCostSimulator:
             snapshot_id = snapshot(self.web3)
             features = {ERC4626Feature(value) for value in candidate.features} if candidate.features else detect_vault_features(self.web3, candidate.address, verbose=False)
             vault = create_vault_instance(self.web3, candidate.address, features=features, default_block_identifier="latest")
-            if type(vault) is not expected:
+            if vault is None or vault.cost_simulation_protocol != candidate.protocol:
                 raise ValueError("Catalogue features resolve to a different vault adapter")
             if not vault.denomination_token.is_stablecoin_like():
                 raise ValueError("Current denomination is outside the stablecoin simulation scope")
-            manager = vault.get_deposit_manager()
+            manager = vault.deposit_manager
             for observation in observations.values():
                 observation.adapter = type(manager).__name__
-            if batch_payout and (not isinstance(vault, UpshiftVault) or manager.has_synchronous_redemption()):
-                raise ValueError("Third-party batch requires a queued Upshift deployment")
+            if batch_payout and ("third_party_batch" not in vault.cost_simulation_routes or manager.has_synchronous_redemption()):
+                raise ValueError("Third-party batch requires a supported queued exit")
             shares = self._deposit(manager, observations["entry"], amount)
             observations["entry"].status = "success"
             stage = "exit"
