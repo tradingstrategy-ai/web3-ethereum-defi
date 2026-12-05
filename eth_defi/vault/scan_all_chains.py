@@ -24,6 +24,7 @@ import logging.handlers
 import os
 import pickle
 import re
+import sqlite3
 import sys
 import time
 import traceback
@@ -137,7 +138,7 @@ from eth_defi.tokenised_fund.scan import (
 )
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
-from eth_defi.vault.cost_worker import record_refresh
+from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
@@ -3690,7 +3691,8 @@ def run_scan_tick(
     # All chain writers have joined: optional capacity refresh must not race
     # catalogue replacement in parallel metadata workers.
     timings.finish("retries_and_accounting")
-    refreshed = refresh_withdrawal_capacity_for_chains(capacity_chains if capacity_chains is not None else chains, vault_db_path, max_workers=max_workers)
+    configured_chains = capacity_chains if capacity_chains is not None else chains
+    refreshed = refresh_withdrawal_capacity_for_chains(configured_chains, vault_db_path, max_workers=max_workers)
     timings.finish("capacity")
 
     # Post-processing
@@ -3740,6 +3742,16 @@ def run_scan_tick(
             publication_retry=publication_retry,
             publish_cost_inventory=True,
         )
+        timings.finish("post_processing")
+        if post_results.get("export-top-vaults-json"):
+            # Run after uploads, before acknowledging the tick. A restart can replay
+            # publication and resume the remaining costs using the SQLite checkpoints.
+            cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
+            try:
+                simulate_published_vault_costs(vault_db_path.parent, cost_chains)
+            except (OSError, sqlite3.Error):
+                logger.exception("Could not open the vault cost store after publication")
+            timings.finish("vault_costs")
         required_publications = {
             "clean-prices",
             "clean-crypto-vault-prices",
@@ -3757,7 +3769,6 @@ def run_scan_tick(
                 logger.warning("Publication pending for %.0f minutes after %d attempts: %s", (time.time() - pending["since"]) / 60, pending["attempts"], ", ".join(failures))
             else:
                 pending_publication.unlink(missing_ok=True)
-    timings.finish("post_processing")
 
     # Final summary
     success_count = sum(1 for r in results.values() if r.status == "success")

@@ -10,9 +10,9 @@ import pytest
 from eth_typing import HexAddress, HexStr
 
 from eth_defi.erc_4626.core import ERC4626Feature
-from eth_defi.vault import cost_worker
+from eth_defi.vault import cost_worker, scan_all_chains
 from eth_defi.vault.cost_simulation import FixedTransactionFee, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
-from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, run_worker
+from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs
 from eth_defi.vault_protocols.migration import discover_migrations
 
 
@@ -94,7 +94,7 @@ def test_worker_sees_republication_while_simulating(tmp_path: Path, monkeypatch:
     simulator.simulate.side_effect = simulate
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
-    run_worker(tmp_path, chains={1}, poll_seconds=1, once=True)
+    simulate_published_vault_costs(tmp_path, {1})
     simulator.simulate.assert_called_once_with(first, ("entry", "exit"), batch_payout=False)
     assert pending_refreshes(tmp_path) == {}
     assert set(read_observations(tmp_path, [first, removed])) == {first.vault_id}
@@ -107,7 +107,7 @@ def test_invalid_published_inventory_is_isolated_to_its_chain(tmp_path: Path) ->
     with closing(open_store(tmp_path / DATABASE)) as connection:
         with connection:
             connection.execute("UPDATE chain_inventory SET candidates='invalid' WHERE chain_id=1")
-        assert cost_worker._process_inventories(connection, set()) == {1: "JSONDecodeError"}
+    assert simulate_published_vault_costs(tmp_path, {1, 8453}) == {1: "JSONDecodeError"}
 
 
 def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,9 +130,9 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
         monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: published)
         record_refresh(tmp_path, 1)
         complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
-        run_worker(tmp_path, chains={1}, poll_seconds=1, once=True)
+        simulate_published_vault_costs(tmp_path, {1})
     # Restart within backoff. The healthy entry and the failed exit are both skipped.
-    run_worker(tmp_path, chains={1}, poll_seconds=1, once=True)
+    simulate_published_vault_costs(tmp_path, {1})
     assert fork.call_count == 2
     simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)
     snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
@@ -141,3 +141,63 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
     assert snapshot["exit"]["last_attempt"]["status"] == "unavailable"
     reclassified = VaultCostCandidate(candidate.chain_id, candidate.address, "upshift")
     assert read_observations(tmp_path, [reclassified]) == {}
+
+
+@pytest.mark.parametrize("published", [True, False, None], ids=["uploaded", "upload-failed", "skipped"])
+def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool | None) -> None:
+    """Only a successful top-vaults upload starts the final stage on configured discovery chains."""
+    stages = []
+
+    def publish(**kwargs: object) -> dict[str, bool]:
+        stages.append("publication")
+        return {"export-top-vaults-json": published} if published is not None else {}
+
+    def simulate(data_dir: Path, chains: set[int]) -> dict[int, str]:
+        assert data_dir == tmp_path
+        assert chains == {1}
+        assert (data_dir / "post-processing-pending.json").is_file()
+        stages.append("simulation")
+        return {}
+
+    monkeypatch.setattr(scan_all_chains, "run_post_processing", publish)
+    monkeypatch.setattr(scan_all_chains, "simulate_published_vault_costs", simulate)
+    scan_all_chains.run_scan_tick(
+        chains=[],
+        capacity_chains=[scan_all_chains.ChainConfig("Ethereum", "JSON_RPC_ETHEREUM"), scan_all_chains.ChainConfig("Base", "JSON_RPC_BASE", scan_vaults=False)],
+        active_protocols=[],
+        scan_prices=False,
+        scan_hypercore=False,
+        scan_grvt=False,
+        scan_lighter=False,
+        scan_hibachi=False,
+        scan_apex=False,
+        scan_core3=False,
+        scan_currency_rates=False,
+        max_workers=1,
+        core3_max_workers=1,
+        currency_api_max_workers=1,
+        frequency="1h",
+        retry_count=0,
+        publication_retry=True,
+        skip_post_processing=False,
+        skip_cleaning=False,
+        skip_top_vaults=published is None,
+        skip_sparklines=True,
+        skip_metadata=True,
+        skip_data=True,
+        skip_samples=True,
+        vault_db_path=tmp_path / "vaults.pickle",
+        uncleaned_price_path=tmp_path / "prices.parquet",
+        reader_state_path=tmp_path / "state.pickle",
+        hyperliquid_db_path=tmp_path / "hyperliquid.duckdb",
+        hyperliquid_hf_db_path=tmp_path / "hf.duckdb",
+        grvt_db_path=tmp_path / "grvt.duckdb",
+        lighter_db_path=tmp_path / "lighter.duckdb",
+        hibachi_db_path=tmp_path / "hibachi.duckdb",
+        apex_db_path=tmp_path / "apex.duckdb",
+        bkp_files=[],
+        bkp_dir=tmp_path / "backups",
+        rpc_tracking_database_path=tmp_path / "rpc.duckdb",
+    )
+    assert stages == (["publication", "simulation"] if published else ["publication"])
+    assert (tmp_path / "post-processing-pending.json").exists() == (published is False)

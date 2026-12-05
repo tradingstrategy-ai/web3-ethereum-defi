@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import sqlite3
-import time
 import traceback
 from collections import Counter
 from collections.abc import Iterable
@@ -26,7 +25,6 @@ from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import is_stablecoin_like
-from eth_defi.utils import wait_other_writers
 from eth_defi.vault.backup import write_json_atomic
 from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
 from eth_defi.vault.vaultdb import VaultRow
@@ -93,7 +91,7 @@ def record_refresh(data_dir: Path, chain_id: int) -> None:
                 (chain_id,),
             )
     except (OSError, sqlite3.Error):
-        # The cost daemon handoff must not interrupt scanner bookkeeping.
+        # Cost estimation must not interrupt scanner bookkeeping.
         logger.exception("Could not record vault cost refresh for chain %d", chain_id)
 
 
@@ -121,7 +119,7 @@ def complete_publication(data_dir: Path, pending: dict[int, int], candidates: li
     captured before upload, leaving newer work pending and ignoring repeated
     or superseded completions.
 
-    :param data_dir: Scanner state directory shared with the daemon.
+    :param data_dir: Scanner state directory.
     :param pending: Chain IDs and generations included in the publication.
     :param candidates: Qualified vaults attached to this successful export.
     """
@@ -141,7 +139,7 @@ def complete_publication(data_dir: Path, pending: dict[int, int], candidates: li
 def open_store(path: Path) -> sqlite3.Connection:
     """Open the cost store and create missing tables without changing existing observations.
 
-    :param path: SQLite store shared by the publishing scanner and the simulation worker.
+    :param path: SQLite store for the scanner’s cost simulation stage.
     :return: Open database connection. The caller must close it.
     """
     connection = sqlite3.connect(path)
@@ -240,9 +238,8 @@ def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator
     attempt retains the previous successful observation and its timestamp.
     """
     key = (candidate.vault_id, _identity(candidate), scenario)
-    # The daemon holds a process-wide filesystem lock. A crash releases it
-    # and leaves a bounded retry delay, while no replacement writer can race
-    # a commit from the current attempt.
+    # The scan pipeline lock serialises writers. Commit the retry deadline
+    # before starting Anvil so an interrupted scan can resume safely.
     with connection:
         for direction, previous_failures in due.items():
             retry_at = native_datetime_utc_now() + min(datetime.timedelta(minutes=5 * 2 ** min(previous_failures, 9)), datetime.timedelta(days=1))
@@ -268,7 +265,7 @@ def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator
 def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
     """Read committed costs for the currently eligible vaults in one SQLite snapshot.
 
-    :param data_dir: Scanner state directory shared with the daemon.
+    :param data_dir: Scanner state directory.
     :param candidates: Qualified identities from this export, including adapter features.
     :return: Export-ready costs keyed by vault ID. A missing store yields an empty mapping.
     """
@@ -310,40 +307,30 @@ def _process_inventory(connection: sqlite3.Connection, chain_id: int, generation
                     raise RuntimeError("Anvil snapshot restoration failed")
 
 
-def _process_inventories(connection: sqlite3.Connection, chains: set[int]) -> dict[int, str]:
-    """Run each requested chain independently and return errors safe for local reports."""
-    errors = {}
-    # Finish the read before opening a fork so uploads can commit during simulation.
-    inventories = connection.execute("SELECT chain_id, published, completed_at, candidates FROM chain_inventory WHERE published > 0").fetchall()
-    for chain_id, generation, completed_at, candidates in inventories:
-        if chains and chain_id not in chains:
-            continue
-        try:
-            _process_inventory(connection, chain_id, generation, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
-        except Exception as error:
-            logger.error("Cost simulation interrupted for chain %d\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
-            errors[chain_id] = type(error).__name__
-    return errors
+def simulate_published_vault_costs(data_dir: Path, chains: set[int]) -> dict[int, str]:
+    """Measure due vaults from the latest published inventories once, on the scanner’s main thread.
 
+    The scanner holds the pipeline writer lock. Local previews use a disposable store.
+    Each attempt commits independently so the next scan can resume after interruption.
 
-def run_worker(data_dir: Path, *, chains: set[int], poll_seconds: float, once: bool = False) -> None:
-    """Poll completed inventories and process due vaults serially per chain.
-
-    The lifetime lock admits one simulation worker. The scanner can publish
-    through its own connection while a fork runs. Each result commits independently.
-
-    :param data_dir: Absolute path to the inventory and observation store.
-    :param chains: Allowed chain IDs. An empty set allows every chain.
-    :param poll_seconds: Delay in seconds between inventory checks.
-    :param once: Process due work once and return.
+    :param data_dir: Scanner state directory containing the cost database.
+    :param chains: Configured discovery chain IDs to process.
+    :return: Failure type by interrupted chain, suitable for a local preview report.
     """
-    with wait_other_writers(data_dir / DATABASE, timeout=1), closing(open_store(data_dir / DATABASE)) as connection:
-        while True:
-            logger.info("Checking published vault cost inventories in %s", data_dir)
-            _process_inventories(connection, chains)
-            if once:
-                return
-            time.sleep(poll_seconds)
+    errors = {}
+    if not chains or not (data_dir / DATABASE).exists():
+        return errors
+    with closing(open_store(data_dir / DATABASE)) as connection:
+        for chain_id in sorted(chains):
+            try:
+                inventory = connection.execute("SELECT published, completed_at, candidates FROM chain_inventory WHERE chain_id=? AND published > 0", (chain_id,)).fetchone()
+                if inventory:
+                    generation, completed_at, candidates = inventory
+                    _process_inventory(connection, chain_id, generation, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
+            except Exception as error:
+                logger.error("Cost simulation interrupted for chain %d\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
+                errors[chain_id] = type(error).__name__
+    return errors
 
 
 def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
@@ -373,15 +360,14 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
     addresses = set(os.environ.get("VAULT_COST_VAULT_IDS", "").lower().split())
     candidates = [candidate for candidate in candidates if (not chain_filter or candidate.chain_id in chain_filter) and (not addresses or candidate.vault_id in addresses)]
     # A fresh store makes every selected direction due and keeps repeated
-    # previews independent of the production daemon's progress.
+    # previews independent of the scanner's progress.
     chains = {candidate.chain_id for candidate in candidates}
     with TemporaryDirectory(prefix="vault-cost-store-") as directory:
         scratch = Path(directory)
         for chain_id in chains:
             record_refresh(scratch, chain_id)
         complete_publication(scratch, pending_refreshes(scratch), candidates)
-        with closing(open_store(scratch / DATABASE)) as connection:
-            errors = _process_inventories(connection, chains)
+        errors = simulate_published_vault_costs(scratch, chains)
         costs = read_observations(scratch, candidates)
 
     details = []

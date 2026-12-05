@@ -195,7 +195,7 @@ class VaultCostSimulator:
     @classmethod
     @contextmanager
     def fork(cls, rpc_url: str, chain_id: int) -> Iterator["VaultCostSimulator"]:
-        """Pin the source head and tear down the worker-owned fork on exit.
+        """Pin the source head and tear down the local fork on exit.
 
         :param rpc_url: Space-separated source-chain RPC endpoints. The
             upstream connection only reads chain data.
@@ -381,7 +381,7 @@ class VaultCostSimulator:
 
         A failed exit keeps the independently successful entry. Fork state is
         restored even on failure. Mark the fork unusable after failed restore.
-        The worker calls this serially on its main thread so the per-attempt
+        The scanner calls this serially on its main thread so the per-attempt
         alarm can bound slow provider calls.
 
         :param candidate: Catalogue identity and adapter features.
@@ -453,5 +453,5 @@ class VaultCostSimulator:
 
 
 def _attempt_timeout(_signum: int, _frame: FrameType | None) -> None:
-    """Bound a stalled attempt so the worker can move on."""
+    """Bound a stalled attempt so the scan can move on."""
     raise TimeoutError("Vault cost simulation exceeded its attempt budget")

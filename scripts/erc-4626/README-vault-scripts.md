@@ -3835,27 +3835,17 @@ publication slug in `cost_simulation_protocol`. The scanner and simulator use
 the same vault factory dispatch. Upshift also declares a third-party batch
 route and its deposit manager builds the dated payout call.
 
-The scanner and worker share `vault-cost-simulations.sqlite`. After the public
-upload succeeds, the scanner commits the eligible vaults and publication time
-together. The worker reads that inventory and refreshes missing
-directions and those at least 30 days old at the time of the inventory refresh.
-The regular metadata export reads committed observations directly from SQLite.
-Failed attempts retain
-the last successful result and its original UTC `observed_at` timestamp.
-The daemon executes routes serially on its main thread so the per-attempt
-timeout can interrupt blocked calls and each route can own its fork state.
-Stop the worker during cost-store migration or maintenance.
+As its final stage, `scan-vaults-all-chains.py` measures costs for the configured
+discovery chains after post-processing successfully uploads the top-vaults JSON.
+It runs serially on the scanner’s main thread and opens a local Anvil fork
+only when a measurement is missing or at least 30 days old at inventory
+publication. A failed or skipped top-vaults upload skips the stage.
 
-Build the scanner image using `scripts/build-container.sh`, then build and
-start the worker service. It uses the same mounted pipeline data and configured
-RPCs as the scanner. Restrict its chain scope with `VAULT_COST_CHAINS`, a
-space-separated list of numeric IDs. An empty value includes every discovered
-chain with configured RPCs.
-
-```bash
-docker compose build vault-cost-simulator
-VAULT_COST_CHAINS=1 docker compose --profile vault-costs up -d vault-cost-simulator
-```
+The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
+scan resumes due work and the next regular metadata export includes the
+observations. A failed attempt preserves the last success and its original UTC
+`observed_at`. Build the scanner image with `scripts/build-container.sh` to
+include Anvil. Local runs need `anvil` on `PATH`.
 
 For local inspection, set `PIPELINE_DATA_DIR` to a directory containing a
 matching catalogue, cleaned price Parquet and sticky state. The preview copies
