@@ -5,7 +5,7 @@ Purpose: Give the vault cost daemon its own transactional state.
 Scope: Vault cost SQLite schema and optional local inspection of five protocols.
 Branch: feat/vault-cost-simulation
 PR title: feat: publish simulated vault entry and exit costs
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1855
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1857
 Preserves: Vault catalogue, price history and previous cost observations.
 Expected: Create the additive worker schema and leave existing measurements intact.
 """

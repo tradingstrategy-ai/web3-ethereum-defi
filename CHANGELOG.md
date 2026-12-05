@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Publish simulated vault entry and exit costs through a separate resumable worker (2026-12-05).
+- feat: Publish simulated vault entry and exit costs through a separate resumable worker (2026-12-05, [#1857](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1857)).
 
 - feat: Classify FuturAI Labs - High Sharpe, Medium Volatility as a leveraged long-short Hyperliquid portfolio with daily rebalancing (2026-12-05, [#1856](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1856)).
 
