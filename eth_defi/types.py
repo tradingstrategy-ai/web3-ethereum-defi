@@ -5,6 +5,9 @@ from typing import TypeAlias
 #: Percent number as 0...1
 Percent: TypeAlias = float
 
+#: Market price in US dollars per whole unit of the asset.
+USDollarPrice: TypeAlias = float
+
 #: ISO 8601 calendar date string, e.g. ``2026-06-26``.
 ISODateString: TypeAlias = str
 
