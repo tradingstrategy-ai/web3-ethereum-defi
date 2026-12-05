@@ -13,7 +13,7 @@ import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal, DecimalException
 from functools import cache
 from types import FrameType
 from typing import TypedDict
@@ -26,6 +26,7 @@ from web3 import HTTPProvider, Web3
 from web3.contract.contract import ContractFunction
 from web3.exceptions import Web3Exception
 
+from eth_defi.chain import install_chain_middleware
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features, get_vault_class
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
@@ -33,7 +34,7 @@ from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.vault.base import VaultBase, VaultSpec
-from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError
+from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, DepositTicket, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError, VaultForcedSettlementResult
 
 logger = logging.getLogger(__name__)
 
@@ -48,42 +49,46 @@ DEFAULT_AMOUNT: Decimal = Decimal(100)
 
 
 @cache
-def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
-    """Index fork-tested adapters by the same protocol slugs used by the vault export.
+def get_cost_simulation_adapters() -> dict[str, set[type[VaultBase]]]:
+    """Find adapters that can declare a transaction lifecycle for an exported slug.
 
-    A saved vault JSON file contains protocol slugs but may lack detection flags.
-    Reconstruct the index with :func:`~eth_defi.erc_4626.core.get_vault_protocol_name`
-    and :func:`~eth_defi.research.vault_metrics.slugify_protocol` so the preview
-    recognises the same protocol names as the exporter.
+    A protocol can have several implementations, such as Morpho V1 and V2.
+    The live vault still has to advertise support for the requested direction
+    through :meth:`~eth_defi.vault.base.VaultBase.get_deposit_manager_capability`.
 
-    :return: Supported adapter classes keyed by canonical protocol slug.
+    :return: Candidate adapter classes keyed by canonical protocol slug.
     """
     adapters = {}
-    for feature in ERC4626Feature:
-        features = {feature}
+    for features in [set(), *({feature} for feature in ERC4626Feature)]:
         adapter = get_vault_class(features)
-        if adapter is not None and adapter.cost_simulation_routes:
-            adapters[slugify_protocol(get_vault_protocol_name(features))] = adapter
+        if adapter is not None and adapter.get_deposit_manager_capability is not VaultBase.get_deposit_manager_capability:
+            adapters.setdefault(slugify_protocol(get_vault_protocol_name(features)), set()).add(adapter)
     return adapters
 
 
-def get_cost_simulation_adapter(protocol: str, features: set[ERC4626Feature] | None = None) -> type[VaultBase] | None:
-    """Resolve a cost adapter and check that detection agrees with the published protocol.
+def get_cost_simulation_adapter(protocol: str, features: set[ERC4626Feature]) -> type[VaultBase] | None:
+    """Check that the detected adapter can be attributed to the exported protocol.
 
-    On a vault flagged as both Atoma and IPOR, protocol attribution selects
-    Atoma while :func:`~eth_defi.erc_4626.classification.get_vault_class`
-    selects IPOR. Skip such a vault so its gas measurements cannot be
-    published under the wrong protocol.
+    Mixed interface flags can make the factory and the protocol name disagree.
+    Check both to avoid publishing the gas of one venue under another.
 
     :param protocol: Canonical protocol slug from the vault export.
-    :param features: Detected features, or None for a slug-only inventory.
-    :return: Supported adapter class, or None for unsupported or inconsistent metadata.
+    :param features: Detected features, including an empty set for generic ERC-4626.
+    :return: Matching adapter class, or None when detection and attribution disagree.
     """
-    adapter = get_cost_simulation_adapters().get(protocol)
-    if adapter is not None and features is not None:
-        if get_vault_class(features) is not adapter or slugify_protocol(get_vault_protocol_name(features)) != protocol:
-            return None
+    adapter = get_vault_class(features)
+    if adapter not in get_cost_simulation_adapters().get(protocol, ()) or slugify_protocol(get_vault_protocol_name(features)) != protocol:
+        return None
     return adapter
+
+
+def get_cost_simulation_routes(protocol: str) -> set[str]:
+    """Expose the routes to try when a saved JSON export has no detection flags.
+
+    :param protocol: Canonical protocol slug from the vault export.
+    :return: Routes advertised by adapters for the protocol.
+    """
+    return {route for adapter in get_cost_simulation_adapters().get(protocol, ()) for route in adapter.cost_simulation_routes}
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,7 +287,11 @@ class VaultCostSimulator:
                 logger.info("Using base fee reference on chain %d", chain_id)
         launch = fork_network_anvil(rpc_url, fork_block_number=block["number"], hardfork=None)
         try:
-            simulator = cls(Web3(HTTPProvider(launch.json_rpc_url, request_kwargs={"timeout": 30})), price, price_basis)
+            web3 = Web3(HTTPProvider(launch.json_rpc_url, request_kwargs={"timeout": 30}))
+            # Anvil keeps the source block header, including the longer
+            # extraData used by BNB Chain and Polygon.
+            install_chain_middleware(web3)
+            simulator = cls(web3, price, price_basis)
             if simulator.block["hash"] != block["hash"]:
                 raise RuntimeError("Anvil did not fork the requested source block")
             yield simulator
@@ -329,6 +338,23 @@ class VaultCostSimulator:
         )
         return tx_hash
 
+    def _settle(self, manager: VaultDepositManager, ticket: DepositTicket | RedemptionTicket, observation: VaultCostObservation) -> VaultForcedSettlementResult:
+        """Advance a queued request and record operator activity outside investor gas.
+
+        :param manager: Active deposit manager on the fork.
+        :param ticket: Investor request issued by the measured calls.
+        :param observation: Direction receiving the fork settlement evidence.
+        :return: Settlement result used to determine whether the investor can claim.
+        """
+        timestamp_before = self.web3.eth.get_block("latest")["timestamp"]
+        settled = manager.force_settle(ticket)
+        observation.settlement = {
+            "time_advanced_seconds": self.web3.eth.get_block("latest")["timestamp"] - timestamp_before,
+            "transaction_hashes": [value.hex() for value in settled.transaction_hashes],
+            "synthetic_assets_injected_raw": str(settled.synthetic_assets_injected_raw),
+        }
+        return settled
+
     def _deposit(self, manager: VaultDepositManager, observation: VaultCostObservation, amount: Decimal) -> int:
         """Mint shares that the same investor can subsequently redeem.
 
@@ -345,6 +371,8 @@ class VaultCostSimulator:
         vault = manager.vault
         token = vault.denomination_token
         share = vault.share_token
+        if share is None:
+            raise UnsupportedVaultSimulation("Vault share token is unavailable", unsupported_reason="unsupported_share_token")
         minimum_shares = vault.fetch_minimum_redemption()
         amount = max(amount, vault.fetch_minimum_deposit() or Decimal(0))
         owner = self.owner
@@ -355,8 +383,13 @@ class VaultCostSimulator:
                 capacity = manager.get_max_deposit(owner)
                 if capacity is None or enlarged_amount <= capacity:
                     amount = enlarged_amount
-        amount = amount.quantize(Decimal(1).scaleb(-token.decimals), rounding=ROUND_CEILING)
         raw_amount = token.convert_to_raw(amount)
+        if token.convert_to_decimals(raw_amount) < amount:
+            raw_amount += 1
+        # A minimum set to uint256 max can never be met by a representative
+        # funded account. Avoid mutating ERC-20 balances for this closed route.
+        if raw_amount >= 2**256 - 1:
+            raise UnsupportedVaultSimulation("Deposit minimum is unreachable", unsupported_reason="deposit_minimum_unreachable")
         observation.input_asset = token.address
         observation.input_decimals = token.decimals
         observation.input_raw = str(raw_amount)
@@ -375,10 +408,13 @@ class VaultCostSimulator:
         hashes = [self._send(call, observation) for call in request.funcs]
         if not manager.has_synchronous_deposit():
             ticket = request.parse_deposit_transaction(hashes)
-            manager.force_settle(ticket)
-            claim = manager.finish_deposit(ticket)
-            if claim is not None:
-                self._send(claim, observation)
+            settled = self._settle(manager, ticket, observation)
+            if settled.status_after is AsyncVaultRequestStatus.claimable:
+                claim = manager.finish_deposit(ticket)
+                if claim is not None:
+                    self._send(claim, observation)
+            elif not settled.is_terminal_success():
+                raise UnsupportedVaultSimulation("Deposit did not reach a claimable or paid state", unsupported_reason="settlement_not_claimable")
         minted = share.fetch_raw_balance_of(owner) - shares_before
         if minted <= 0:
             raise ValueError("Deposit did not mint investor shares")
@@ -418,13 +454,7 @@ class VaultCostSimulator:
         hashes = [self._send(call, observation) for call in request.funcs]
         if not manager.has_synchronous_redemption():
             ticket = request.parse_redeem_transaction(hashes)
-            timestamp_before = self.web3.eth.get_block("latest")["timestamp"]
-            settled = manager.force_settle(ticket)
-            observation.settlement = {
-                "time_advanced_seconds": self.web3.eth.get_block("latest")["timestamp"] - timestamp_before,
-                "transaction_hashes": [value.hex() for value in settled.transaction_hashes],
-                "synthetic_assets_injected_raw": str(settled.synthetic_assets_injected_raw),
-            }
+            settled = self._settle(manager, ticket, observation)
             if settled.status_after is not AsyncVaultRequestStatus.claimable and not settled.is_terminal_success():
                 raise UnsupportedVaultSimulation("Redemption did not reach a claimable or paid state", unsupported_reason="settlement_not_claimable")
             if settled.direct_payout_evidence is not None:
@@ -491,8 +521,15 @@ class VaultCostSimulator:
                 raise ValueError("Vault features do not match the published protocol")
             vault = create_vault_instance(self.web3, candidate.address, features=features, default_block_identifier="latest")
             assert vault is not None
-            if not vault.denomination_token.is_stablecoin_like():
-                raise ValueError("Current denomination is outside the stablecoin simulation scope")
+            capability = vault.get_deposit_manager_capability()
+            if capability is None or not capability.can_deposit:
+                reason = capability.deposit_unsupported_reason if capability else None
+                raise UnsupportedVaultSimulation("Vault adapter does not support deposits", unsupported_reason=reason or "deposit_unsupported")
+            if capability.deposit_flow == "asynchronous" and capability.supports_anvil_settlement is False:
+                raise UnsupportedVaultSimulation("Deposit cannot settle on Anvil", unsupported_reason=capability.anvil_settlement_unsupported_reason)
+            denomination = vault.denomination_token
+            if denomination is None or not denomination.is_stablecoin_like():
+                raise UnsupportedVaultSimulation("Current denomination is outside the stablecoin simulation scope", unsupported_reason="unsupported_denomination")
             manager = vault.deposit_manager
             for observation in observations.values():
                 observation.adapter = type(manager).__name__
@@ -502,9 +539,13 @@ class VaultCostSimulator:
             observations["entry"].status = "success"
             stage = "exit"
             if "exit" in directions:
+                if not capability.can_redeem:
+                    raise UnsupportedVaultSimulation("Vault adapter does not support redemption", unsupported_reason=capability.redemption_unsupported_reason or "redemption_unsupported")
+                if capability.redemption_flow == "asynchronous" and capability.supports_anvil_settlement is False:
+                    raise UnsupportedVaultSimulation("Redemption cannot settle on Anvil", unsupported_reason=capability.anvil_settlement_unsupported_reason)
                 self._redeem(manager, observations["exit"], shares, batch_payout=batch_payout)
                 observations["exit"].status = "success"
-        except (UnsupportedVaultSimulation, VaultFlowError, Web3Exception, RequestException, OSError, RuntimeError, ValueError) as error:
+        except (UnsupportedVaultSimulation, VaultFlowError, Web3Exception, RequestException, OSError, RuntimeError, ValueError, DecimalException) as error:
             logger.debug("Simulation failed for %s", candidate.vault_id, exc_info=True)
             failed = observations[stage]
             # Provider errors can contain private RPC URLs. Publish only a

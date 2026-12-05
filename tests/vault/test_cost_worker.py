@@ -44,9 +44,14 @@ def test_published_protocol_and_stablecoin_gate() -> None:
     row = {"chain_id": 1, "address": "0x" + "ab" * 20, "protocol_slug": "ember", "denomination": "USDC"}
     assert len(make_candidates([row])) == 1
     assert make_candidates([{**row, "denomination": "WETH"}]) == []
-    assert make_candidates([{**row, "protocol_slug": "morpho"}]) == []
+    assert make_candidates([{**row, "chain_id": 9999}]) == []
+    assert make_candidates([{**row, "protocol_slug": "morpho", "deposit_manager": None}]) == []
+    euler = {**row, "protocol_slug": "euler", "deposit_manager": {"can_deposit": True, "can_redeem": True}}
+    assert [candidate.protocol for candidate in make_candidates([euler])] == ["euler"]
     assert make_candidates([row], {}) == []
     vault_id = f"1-{row['address']}"
+    generic = {**row, "protocol_slug": "erc-4626"}
+    assert [candidate.protocol for candidate in make_candidates([generic], {vault_id: {"features": set()}})] == ["erc-4626"]
     candidates = make_candidates([row], {vault_id: {"features": {ERC4626Feature.ember_like}}})
     assert [candidate.features for candidate in candidates] == [("ember_like",)]
     # A sticky Ember row must follow the current factory's higher-priority Lagoon detection.

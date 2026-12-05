@@ -27,9 +27,8 @@ from eth_typing import BlockIdentifier
 from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import ContractLogicError
-from eth_defi.abi import fetch_eip1967_implementation
-from eth_defi.provider.fallback import ExtraValueError
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
@@ -37,6 +36,7 @@ from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
     fetch_ember_vault_metadata,
 )
 from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
@@ -71,8 +71,6 @@ class EmberVault(ERC4626Vault):
     - Fee parameters available from the offchain API via :py:attr:`ember_metadata`
     - Withdrawals go through a pending queue with ``redeemShares`` -> ``processWithdrawalRequests``
     """
-
-    cost_simulation_routes = ("default",)
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained classifications for this reviewed deployment.

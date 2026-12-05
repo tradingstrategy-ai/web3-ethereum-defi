@@ -1458,9 +1458,9 @@ class VaultBase(ABC):
     For code examples see `tests/lagoon` and `tests/velvet` on the `Github repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi>`__.
     """
 
-    #: Fork-tested investor routes. An empty tuple disables cost simulation.
+    #: Investor routes to measure when the deposit manager supports the lifecycle.
     #: A queued exit may also support settlement by a third-party batch caller.
-    cost_simulation_routes: ClassVar[tuple[str, ...]] = ()
+    cost_simulation_routes: ClassVar[tuple[str, ...]] = ("default",)
 
     #: Retain saved source rows unless a successful replacement was observed.
     #: Opt-in readers return errors without advancing state for invalid data.

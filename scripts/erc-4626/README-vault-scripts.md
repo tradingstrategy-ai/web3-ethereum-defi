@@ -3826,14 +3826,14 @@ collection, resumable backfills, data-quality review and migration 066.
 
 ## Vault transaction cost simulation
 
-The stablecoin vault export publishes `transaction_costs` for eligible Atoma,
-IPOR Fusion, Accountable, Ember and Upshift deployments. The scanner records
-completed catalogue refreshes and exposes the candidate inventory after the
-top-vaults upload succeeds. Candidates follow the stablecoin publisher’s peak
-NAV and sticky qualification rules. The scanner and simulator reuse the
-vault factory and the exporter’s canonical protocol slugs. Supported adapters
-declare their simulation routes. Upshift adds a third-party batch route and
-its deposit manager builds the dated payout call.
+The stablecoin vault export publishes `transaction_costs` for eligible EVM
+vaults with a deposit manager. Candidates follow the stablecoin publisher’s
+peak NAV and sticky qualification rules. The simulator checks the adapter’s
+deposit, redemption and Anvil settlement capabilities on the fork. A failed
+or unsupported direction can therefore leave a separately successful direction
+available. Unsupported protocols and native data sources lack measurements.
+Upshift also measures a third-party batch payout for vaults with a claimable
+redemption route.
 
 As its final stage, `scan-vaults-all-chains.py` measures costs for the configured
 discovery chains after post-processing successfully uploads the top-vaults JSON.

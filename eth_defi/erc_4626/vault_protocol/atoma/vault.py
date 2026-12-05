@@ -173,8 +173,6 @@ class AtomaVault(ERC4626Vault):
     processed.
     """
 
-    cost_simulation_routes = ("default",)
-
     @cached_property
     def vault_contract(self) -> Contract:
         """Bind the stored fee-split interface at the proxy address.

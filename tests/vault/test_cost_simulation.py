@@ -25,6 +25,8 @@ from eth_defi.vault.cost_worker import observation_json
         pytest.param("ipor-fusion", "JSON_RPC_BASE", 8453, BASE_MIDNIGHT_BLOCK, "0x45aa96f0b3188d47a1dafdbefce1db6b37f58216", (ERC4626Feature.ipor_like.value,), 100, ("redeem",), ("9120244337", "99999999"), marks=pytest.mark.xdist_group("fork:base:midnight:vault-cost")),
         pytest.param("accountable", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x2b5895b716311a1eac8f93fb88c56af9ec8c1a69", (ERC4626Feature.accountable_like.value,), 100, ("requestRedeem", "redeem"), ("99519038", "99999998"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("ember", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0xf3190a3ecc109f88e7947b849b281918c798a0c4", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("95075692", "99999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
+        pytest.param("yo", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x0000000f2eb9f69274678c76222b35eec7588a65", (ERC4626Feature.yo_like.value,), 100, ("redeem",), ("94612212", "99998999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
+        pytest.param("lagoon-finance", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc", (ERC4626Feature.erc_7540_like.value, ERC4626Feature.erc_7575_like.value, ERC4626Feature.lagoon_like.value), 100, ("requestRedeem", "redeem"), ("86854846633313869360", "99999982"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("upshift", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x80e1048ede66ec4c364b4f22c8768fc657ff6a42", (ERC4626Feature.upshift_like.value,), 10, ("requestRedeem",), ("9463784", "9999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("upshift", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x74ad2f789ed583dbd141bbdafc673fe1f033718b", (ERC4626Feature.upshift_like.value, ERC4626Feature.upshift_multi_asset_like.value), 10, ("approve", "requestRedeem", "claim"), ("9696832", "9999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
     ],
@@ -66,7 +68,13 @@ def test_measure_investor_round_trip(
     assert web3.eth.block_number == block
     assert measured["entry"].status == "success", measured["entry"]
     assert measured["exit"].status == "success", measured["exit"]
-    assert tuple(step.action for step in measured["entry"].steps) == ("approve", "deposit")
+    if protocol == "lagoon-finance":
+        assert tuple(step.action for step in measured["entry"].steps) == ("approve", "requestDeposit", "deposit")
+        for observation in measured.values():
+            assert observation.settlement and observation.settlement["transaction_hashes"]
+            assert not ({step.transaction_hash for step in observation.steps} & set(observation.settlement["transaction_hashes"]))
+    else:
+        assert tuple(step.action for step in measured["entry"].steps) == ("approve", "deposit")
     assert tuple(step.action for step in measured["exit"].steps) == expected_exit
     assert measured["entry"].output_raw == measured["exit"].input_raw
     assert (measured["entry"].output_raw, measured["exit"].output_raw) == expected_raw_amounts
