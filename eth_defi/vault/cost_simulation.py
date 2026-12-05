@@ -1,0 +1,533 @@
+"""Measure the transactions an investor pays for when entering or leaving a vault.
+
+:class:`VaultCostSimulator` executes the adapter's calls in order on a fork.
+For example, Ember's redemption consumes the allowance set by the preceding
+share approval. Each receipt therefore reflects the state left by earlier
+calls. Where the chain's chargeable gas is known, the simulator prices each
+step at the fork's reference gas price. :func:`~eth_defi.vault.cost_worker.observation_json`
+combines those step costs for publication."""
+
+import datetime
+import logging
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, Decimal
+from functools import cache
+from types import FrameType
+from typing import TypedDict
+from urllib.parse import urlparse
+
+from eth_typing import HexAddress
+from hexbytes import HexBytes
+from requests.exceptions import RequestException
+from web3 import HTTPProvider, Web3
+from web3.contract.contract import ContractFunction
+from web3.exceptions import Web3Exception
+
+from eth_defi.compat import native_datetime_utc_now
+from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features, get_vault_class
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
+from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, mine, revert, snapshot
+from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.research.vault_metrics import slugify_protocol
+from eth_defi.vault.base import VaultBase, VaultSpec
+from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError
+
+logger = logging.getLogger(__name__)
+
+#: Investor transaction sequences measured separately for each vault.
+DIRECTIONS: tuple[str, ...] = ("entry", "exit")
+
+#: Bump when route changes make previously recorded gas measurements incompatible.
+ROUTE_REVISION: int = 1
+
+#: Representative deposit in whole denomination tokens, raised as needed to meet vault minimums.
+DEFAULT_AMOUNT: Decimal = Decimal(100)
+
+
+@cache
+def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
+    """Index fork-tested adapters by the same protocol slugs used by the vault export.
+
+    A saved vault JSON file contains protocol slugs but may lack detection flags.
+    Reconstruct the index with :func:`~eth_defi.erc_4626.core.get_vault_protocol_name`
+    and :func:`~eth_defi.research.vault_metrics.slugify_protocol` so the preview
+    recognises the same protocol names as the exporter.
+
+    :return: Supported adapter classes keyed by canonical protocol slug.
+    """
+    adapters = {}
+    for feature in ERC4626Feature:
+        features = {feature}
+        adapter = get_vault_class(features)
+        if adapter is not None and adapter.cost_simulation_routes:
+            adapters[slugify_protocol(get_vault_protocol_name(features))] = adapter
+    return adapters
+
+
+def get_cost_simulation_adapter(protocol: str, features: set[ERC4626Feature] | None = None) -> type[VaultBase] | None:
+    """Resolve a cost adapter and check that detection agrees with the published protocol.
+
+    On a vault flagged as both Atoma and IPOR, protocol attribution selects
+    Atoma while :func:`~eth_defi.erc_4626.classification.get_vault_class`
+    selects IPOR. Skip such a vault so its gas measurements cannot be
+    published under the wrong protocol.
+
+    :param protocol: Canonical protocol slug from the vault export.
+    :param features: Detected features, or None for a slug-only inventory.
+    :return: Supported adapter class, or None for unsupported or inconsistent metadata.
+    """
+    adapter = get_cost_simulation_adapters().get(protocol)
+    if adapter is not None and features is not None:
+        if get_vault_class(features) is not adapter or slugify_protocol(get_vault_protocol_name(features)) != protocol:
+            return None
+    return adapter
+
+
+@dataclass(frozen=True, slots=True)
+class VaultCostCandidate:
+    """Catalogue identity and adapter features eligible for simulation."""
+
+    #: Chain containing the vault deployment.
+    chain_id: int
+    #: Vault entrypoint address.
+    address: HexAddress
+    #: Canonical protocol slug from the stablecoin exporter.
+    protocol: str
+    #: Scanner feature values used by the adapter factory. An empty tuple requests live detection.
+    features: tuple[str, ...] = ()
+
+    @property
+    def vault_id(self) -> str:
+        """Join observations to the catalogue using :meth:`~eth_defi.vault.base.VaultSpec.as_string_id`."""
+        return VaultSpec(self.chain_id, self.address).as_string_id()
+
+
+@dataclass(frozen=True, slots=True)
+class FixedTransactionFee:
+    """Exact transaction charge in the named asset's smallest units."""
+
+    #: Fee asset identifier.
+    asset: str
+    #: Exact integer amount in the fee asset’s smallest units, encoded as a string.
+    raw_amount: str
+    #: Number of decimal places in the fee asset.
+    decimals: int
+    #: Investor call or route leg that incurs the fee.
+    step: str
+    #: Protocol documentation or provider reference.
+    source: str
+    #: Applicability rule. None means a fee on every matching transaction.
+    condition: str | None = None
+
+    def applies(self, condition_met: bool | None) -> bool | None:
+        """Resolve a conditional fee when the relevant account state is known.
+
+        :param condition_met: Whether the fee condition holds, if known.
+        :return: Fee applicability, or None when the condition is unknown.
+        """
+        return True if self.condition is None else condition_met
+
+
+@dataclass(frozen=True, slots=True)
+class VaultCostStep:
+    """Gas and fee fields for one successful investor call on the fork."""
+
+    #: Transaction action, normally the adapter’s contract function name.
+    action: str
+    #: Chain where the investor call executes.
+    chain_id: int
+    #: Hash of the local Anvil transaction.
+    transaction_hash: str
+    #: Gas units consumed according to the fork receipt.
+    gas_used: int
+    #: Gas limit on the local fork transaction.
+    gas_limit: int
+    #: Gas units chargeable under the chain’s fee rules, if established.
+    chargeable_gas: int | None
+    #: Reference price in smallest native units per gas, encoded as a string.
+    gas_price_wei: str | None
+    #: Reference execution cost in smallest native units, encoded as a string.
+    gas_cost_raw: str | None
+    #: Native asset paying for execution.
+    fee_asset: str
+    #: Additional rollup data fee in smallest native units, if available.
+    rollup_data_fee_raw: str | None = None
+    #: Provenance of the rollup data fee.
+    rollup_data_fee_source: str | None = None
+
+
+class VaultCostSettlement(TypedDict):
+    """Fork operations paid for by the settlement operator or a third-party caller.
+
+    Their transaction hashes explain how the investor was paid. Investor gas
+    totals include only the calls recorded in :attr:`VaultCostObservation.steps`.
+    """
+
+    #: Elapsed fork time during settlement, excluding any wait before the request.
+    time_advanced_seconds: int
+    #: Operator settlement calls and, where applicable, the third-party payout call.
+    transaction_hashes: list[str]
+    #: Fork-only liquidity supplied by the settlement helper, in raw asset units.
+    synthetic_assets_injected_raw: str
+
+
+@dataclass(slots=True)
+class VaultCostObservation:
+    """Result of one entry or exit attempt at a specific fork block.
+
+    A failed attempt can still contain receipts for earlier steps, such as a
+    successful approval followed by a reverted redemption. Consumers can use
+    those steps for diagnostics. A complete route requires a successful payout
+    or mint."""
+
+    #: Investor direction, either entry or exit.
+    direction: str
+    #: Investor route, including who pays or claims when an exit is queued.
+    route: str
+    #: UTC wall-clock timestamp at the start of the fork simulation.
+    observed_at: str
+    #: Source chain block number used to start the fork.
+    fork_block: int
+    #: Hash of the source chain block used to start the fork.
+    fork_block_hash: str
+    #: One of ``success``, ``failed``, ``unavailable`` or ``blocked_by_entry``.
+    status: str = "failed"
+    #: Failure reason safe to expose in the export.
+    reason: str | None = None
+    #: Address of the denomination token or vault share consumed.
+    input_asset: HexAddress | None = None
+    #: Number of decimal places in the input token.
+    input_decimals: int | None = None
+    #: Representative input in smallest token units, encoded as a string.
+    input_raw: str | None = None
+    #: Observed balance increase in smallest output token units, encoded as a string.
+    output_raw: str | None = None
+    #: Address of the denomination token or vault share received.
+    output_asset: HexAddress | None = None
+    #: Number of decimal places in the output token.
+    output_decimals: int | None = None
+    #: Source and method used for the reference gas price.
+    gas_price_basis: str = "fork_block_base_fee"
+    #: Concrete deposit manager used by the simulation.
+    adapter: str | None = None
+    #: Fork-only preparation of the account’s token balance.
+    funding: str | None = None
+    #: Operator calls, elapsed fork time and simulated liquidity used to settle the exit.
+    settlement: VaultCostSettlement | None = None
+    #: Seconds fast-forwarded on the fork before the redemption request.
+    unlock_time_advanced_seconds: int = 0
+    #: Successful investor transactions in execution order.
+    steps: list[VaultCostStep] = field(default_factory=list)
+    #: Applicable protocol-sourced fixed charges.
+    fixed_fees: list[FixedTransactionFee] = field(default_factory=list)
+
+
+class VaultCostSimulator:
+    """Measure investor costs at a common block for a batch of vaults.
+
+    :meth:`fork` reads the source chain and starts a local Anvil process.
+    :meth:`simulate` takes a snapshot before each attempt and restores it
+    afterwards so token balances, approvals and time advances from one route
+    cannot affect the next. Fork tests can supply an existing Anvil connection.
+    """
+
+    def __init__(self, web3: Web3, gas_price_wei: int | None = None, gas_price_basis: str = "fork_block_base_fee") -> None:
+        """Bind the simulator to a local fork and its reference fee quote.
+
+        :param web3: HTTP connection to a loopback Anvil fork. The caller owns
+            the connection and process when constructing the simulator directly.
+        :param gas_price_wei: Reference price in smallest native units per gas.
+        :param gas_price_basis: Source and method for the quoted price.
+        :raises ValueError: If the endpoint is not a local Anvil fork.
+        """
+        provider = web3.provider
+        if not isinstance(provider, HTTPProvider) or urlparse(provider.endpoint_uri).hostname not in ("127.0.0.1", "localhost", "::1") or not is_anvil(web3):
+            raise ValueError("Vault cost simulation requires a local Anvil HTTP provider")
+        self.web3 = web3
+        self.chain_id = web3.eth.chain_id
+        self.block = web3.eth.get_block("latest")
+        self.owner = web3.eth.accounts[0]
+        self.gas_price_wei = gas_price_wei
+        self.gas_price_basis = gas_price_basis
+        self.usable = True
+
+    @classmethod
+    @contextmanager
+    def fork(cls, rpc_url: str, chain_id: int) -> Iterator["VaultCostSimulator"]:
+        """Pin the source head and tear down the local fork on exit.
+
+        :param rpc_url: Space-separated source-chain RPC endpoints. The
+            upstream connection only reads chain data.
+        :param chain_id: Expected source chain ID.
+        :return: Context-managed simulator on a verified fork of the source head.
+        :raises ValueError: If the upstream endpoint serves the wrong chain.
+        :raises RuntimeError: If Anvil starts on an unexpected block.
+        """
+        upstream = create_multi_provider_web3(rpc_url)
+        if upstream.eth.chain_id != chain_id:
+            raise ValueError("Simulation RPC chain does not match the candidate chain")
+        block = upstream.eth.get_block(upstream.eth.block_number)
+        # Price receipts against the source chain. Anvil mines a new local
+        # block for each call and its base fee can drift during the route.
+        price = block.get("baseFeePerGas")
+        price_basis = "fork_block_base_fee"
+        if price is not None:
+            try:
+                price += upstream.eth.max_priority_fee
+                price_basis = "fork_block_base_fee_plus_source_priority_quote"
+            except (Web3Exception, RequestException, ValueError):
+                logger.info("Using base fee reference on chain %d", chain_id)
+        launch = fork_network_anvil(rpc_url, fork_block_number=block["number"], hardfork=None)
+        try:
+            simulator = cls(Web3(HTTPProvider(launch.json_rpc_url, request_kwargs={"timeout": 30})), price, price_basis)
+            if simulator.block["hash"] != block["hash"]:
+                raise RuntimeError("Anvil did not fork the requested source block")
+            yield simulator
+        finally:
+            launch.close()
+
+    def _send(self, function: ContractFunction, observation: VaultCostObservation) -> HexBytes:
+        """Execute one investor call and capture its successful receipt.
+
+        :param function: ABI-backed contract call bound to the local fork.
+        :param observation: Mutable record receiving the measured step.
+        :return: Local transaction hash.
+        :raises ValueError: If the scheduled transaction reverted.
+        """
+        tx_hash = function.transact({"from": self.owner})
+        receipt = self.web3.eth.wait_for_transaction_receipt(tx_hash, timeout=30)
+        if receipt["status"] != 1:
+            raise ValueError(f"{function.fn_name} reverted")
+        transaction = self.web3.eth.get_transaction(tx_hash)
+        # Monad charges the gas limit. Standard Anvil does not reproduce
+        # Monad opcode pricing, so an Anvil limit is not a MON fee quote.
+        chargeable = receipt["gasUsed"] if self.chain_id in (1, 8453, 10) else None
+        fee_asset = "MON" if self.chain_id == 143 else "ETH" if self.chain_id in (1, 10, 8453, 42161) else f"native:{self.chain_id}"
+        price = self.gas_price_wei
+        # OP Stack receipts expose the data charge as its own field. The
+        # default Anvil EVM often omits it, leaving the full cost unknown.
+        data_fee = receipt.get("l1Fee") if self.chain_id in (10, 8453) else None
+        if isinstance(data_fee, str):
+            data_fee = int(data_fee, 0)
+        observation.steps.append(
+            VaultCostStep(
+                function.fn_name,
+                self.chain_id,
+                tx_hash.hex(),
+                receipt["gasUsed"],
+                transaction["gas"],
+                chargeable,
+                str(price) if price is not None else None,
+                str(chargeable * price) if chargeable is not None and price is not None else None,
+                fee_asset,
+                str(data_fee) if data_fee is not None else None,
+                "fork_receipt_l1Fee" if data_fee is not None else None,
+            )
+        )
+        return tx_hash
+
+    def _deposit(self, manager: VaultDepositManager, observation: VaultCostObservation, amount: Decimal) -> int:
+        """Mint shares that the same investor can subsequently redeem.
+
+        Some vaults have a minimum redemption in shares. Use the deposit preview
+        to size the round trip, then pass the actual share balance increase to
+        the exit path. An adapter may already include the token approval in its
+        deposit request, in which case that call supplies the allowance.
+
+        :param manager: Active vault adapter on the fork.
+        :param observation: Entry record receiving fee and transaction evidence.
+        :param amount: Representative deposit in decimal denomination tokens.
+        :return: Increase in the investor’s share balance in raw units.
+        """
+        vault = manager.vault
+        token = vault.denomination_token
+        share = vault.share_token
+        minimum_shares = vault.fetch_minimum_redemption()
+        amount = max(amount, vault.fetch_minimum_deposit() or Decimal(0))
+        owner = self.owner
+        if minimum_shares:
+            preview = manager.estimate_deposit(owner, amount)
+            if preview and preview < minimum_shares:
+                enlarged_amount = amount * minimum_shares / preview
+                capacity = manager.get_max_deposit(owner)
+                if capacity is None or enlarged_amount <= capacity:
+                    amount = enlarged_amount
+        amount = amount.quantize(Decimal(1).scaleb(-token.decimals), rounding=ROUND_CEILING)
+        raw_amount = token.convert_to_raw(amount)
+        observation.input_asset = token.address
+        observation.input_decimals = token.decimals
+        observation.input_raw = str(raw_amount)
+        balance_before = token.fetch_raw_balance_of(owner)
+        if balance_before < raw_amount:
+            fund_erc20_on_anvil(self.web3, token.address, owner, raw_amount)
+            observation.funding = "anvil_balance_slot"
+        if token.fetch_raw_balance_of(owner) < raw_amount:
+            raise ValueError("Could not fund the denomination token on Anvil")
+        shares_before = share.fetch_raw_balance_of(owner)
+        request = manager.create_deposit_request(owner, raw_amount=raw_amount)
+        spender = manager.get_deposit_approval_target()
+        has_approval = any(call.fn_name == "approve" and call.address.lower() == token.address_lower and call.args[0].lower() == spender.lower() and call.args[1] >= raw_amount for call in request.funcs)
+        if not has_approval:
+            self._send(token.contract.functions.approve(spender, raw_amount), observation)
+        hashes = [self._send(call, observation) for call in request.funcs]
+        if not manager.has_synchronous_deposit():
+            ticket = request.parse_deposit_transaction(hashes)
+            manager.force_settle(ticket)
+            claim = manager.finish_deposit(ticket)
+            if claim is not None:
+                self._send(claim, observation)
+        minted = share.fetch_raw_balance_of(owner) - shares_before
+        if minted <= 0:
+            raise ValueError("Deposit did not mint investor shares")
+        observation.output_asset = share.address
+        observation.output_decimals = share.decimals
+        observation.output_raw = str(minted)
+        return minted
+
+    def _redeem(self, manager: VaultDepositManager, observation: VaultCostObservation, shares: int, *, batch_payout: bool) -> None:
+        """Measure the investor's exit through receipt of the denomination token.
+
+        Settlement may pay the investor directly or make a queued request
+        claimable. A claim can then be submitted by the investor or a third party. Only calls submitted by the
+        investor contribute to the gas total. Check the investor's final
+        balance even when the adapter reports that settlement has finished.
+
+        :param manager: Active vault adapter on the fork.
+        :param observation: Exit record receiving fee and transaction evidence.
+        :param shares: Raw investor shares to redeem.
+        :param batch_payout: Use another fork account to process an Upshift batch.
+        """
+        vault = manager.vault
+        token = vault.denomination_token
+        owner = self.owner
+        observation.input_asset = vault.share_token.address
+        observation.input_decimals = vault.share_token.decimals
+        observation.input_raw = str(shares)
+        balance_before = token.fetch_raw_balance_of(owner)
+        locked = vault.fetch_redemption_request_unlock(owner)
+        if isinstance(locked, datetime.datetime):
+            timestamp = int(locked.replace(tzinfo=datetime.UTC).timestamp())
+            current = self.web3.eth.get_block("latest")["timestamp"]
+            if timestamp >= current:
+                mine(self.web3, timestamp=timestamp + 1)
+                observation.unlock_time_advanced_seconds = timestamp + 1 - current
+        request = manager.create_redemption_request(owner, raw_shares=shares)
+        hashes = [self._send(call, observation) for call in request.funcs]
+        if not manager.has_synchronous_redemption():
+            ticket = request.parse_redeem_transaction(hashes)
+            timestamp_before = self.web3.eth.get_block("latest")["timestamp"]
+            settled = manager.force_settle(ticket)
+            observation.settlement = {
+                "time_advanced_seconds": self.web3.eth.get_block("latest")["timestamp"] - timestamp_before,
+                "transaction_hashes": [value.hex() for value in settled.transaction_hashes],
+                "synthetic_assets_injected_raw": str(settled.synthetic_assets_injected_raw),
+            }
+            if settled.status_after is not AsyncVaultRequestStatus.claimable and not settled.is_terminal_success():
+                raise UnsupportedVaultSimulation("Redemption did not reach a claimable or paid state", unsupported_reason="settlement_not_claimable")
+            if settled.direct_payout_evidence is not None:
+                observation.route = "direct_investor_operator_payout"
+            elif batch_payout:
+                call = manager.create_batch_redemption_claim(ticket)
+                tx_hash = call.transact({"from": self.web3.eth.accounts[1]})
+                receipt = self.web3.eth.wait_for_transaction_receipt(tx_hash, timeout=30)
+                if receipt["status"] != 1:
+                    raise ValueError("Third-party batch reverted")
+                observation.settlement["transaction_hashes"].append(tx_hash.hex())
+            else:
+                observation.route = "direct_investor_claim"
+                claim = manager.finish_redemption(ticket)
+                if claim is None:
+                    raise ValueError("Missing investor claim for a claimable ticket")
+                self._send(claim, observation)
+        payout = token.fetch_raw_balance_of(owner) - balance_before
+        if payout <= 0:
+            raise ValueError("Redemption did not pay the investor")
+        observation.output_asset = token.address
+        observation.output_decimals = token.decimals
+        observation.output_raw = str(payout)
+
+    def simulate(self, candidate: VaultCostCandidate, directions: tuple[str, ...] = DIRECTIONS, amount: Decimal = DEFAULT_AMOUNT, *, batch_payout: bool = False) -> dict[str, VaultCostObservation]:
+        """Run deposit setup and measure only the requested directions.
+
+        An exit-only refresh still needs a deposit to acquire shares. Return
+        just the requested directions so the scanner keeps the original entry
+        measurement. If the exit fails during a round trip, the successful
+        entry can still be published. Run on the main thread because the
+        per-attempt timeout uses a signal. A failed snapshot restore makes
+        this fork unusable for subsequent attempts.
+
+        :param candidate: Catalogue identity and adapter features.
+        :param directions: Investor directions to include in the result. Exit
+            can still need a setup deposit.
+        :param amount: Representative deposit in decimal denomination tokens.
+        :param batch_payout: Measure an Upshift exit settled by a third party.
+        :return: Attempt records indexed by the requested direction.
+        :raises ValueError: If the candidate cannot use the current fork.
+        """
+        if not self.usable or candidate.chain_id != self.chain_id:
+            raise ValueError("Simulation requires a healthy fork on the candidate chain")
+        observations = {
+            direction: VaultCostObservation(
+                direction,
+                "direct_investor" if not batch_payout or direction == "entry" else "third_party_batch",
+                native_datetime_utc_now().isoformat() + "Z",
+                self.block["number"],
+                self.block["hash"].hex(),
+                gas_price_basis=self.gas_price_basis,
+            )
+            for direction in DIRECTIONS
+        }
+        previous_alarm = signal.signal(signal.SIGALRM, _attempt_timeout)
+        snapshot_id = None
+        stage = "entry"
+        previous_timer = signal.alarm(120)
+        try:
+            snapshot_id = snapshot(self.web3)
+            features = {ERC4626Feature(value) for value in candidate.features} if candidate.features else detect_vault_features(self.web3, candidate.address, verbose=False)
+            if get_cost_simulation_adapter(candidate.protocol, features) is None:
+                raise ValueError("Vault features do not match the published protocol")
+            vault = create_vault_instance(self.web3, candidate.address, features=features, default_block_identifier="latest")
+            assert vault is not None
+            if not vault.denomination_token.is_stablecoin_like():
+                raise ValueError("Current denomination is outside the stablecoin simulation scope")
+            manager = vault.deposit_manager
+            for observation in observations.values():
+                observation.adapter = type(manager).__name__
+            if batch_payout and ("third_party_batch" not in vault.cost_simulation_routes or manager.has_synchronous_redemption()):
+                raise ValueError("Third-party batch requires a supported queued exit")
+            shares = self._deposit(manager, observations["entry"], amount)
+            observations["entry"].status = "success"
+            stage = "exit"
+            if "exit" in directions:
+                self._redeem(manager, observations["exit"], shares, batch_payout=batch_payout)
+                observations["exit"].status = "success"
+        except (UnsupportedVaultSimulation, VaultFlowError, Web3Exception, RequestException, OSError, RuntimeError, ValueError) as error:
+            logger.debug("Simulation failed for %s", candidate.vault_id, exc_info=True)
+            failed = observations[stage]
+            # Provider errors can contain private RPC URLs. Publish only a
+            # protocol reason code or the exception class.
+            failed.reason = getattr(error, "unsupported_reason", None) or getattr(error, "preflight_result", None) or type(error).__name__
+            if isinstance(error, (UnsupportedVaultSimulation, VaultFlowError)):
+                failed.status = "unavailable"
+            if stage == "entry":
+                observations["exit"].status = "blocked_by_entry"
+                observations["exit"].reason = failed.reason
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous_alarm)
+            if previous_timer:
+                signal.alarm(previous_timer)
+            try:
+                self.usable = snapshot_id is not None and revert(self.web3, snapshot_id) is True
+            except (Web3Exception, RequestException, RuntimeError, ValueError):
+                self.usable = False
+                logger.warning("Vault cost fork could not restore its snapshot")
+        return {direction: observations[direction] for direction in directions}
+
+
+def _attempt_timeout(_signum: int, _frame: FrameType | None) -> None:
+    """Interrupt a blocked fork call so :meth:`VaultCostSimulator.simulate` can restore its snapshot."""
+    raise TimeoutError("Vault cost simulation exceeded its attempt budget")

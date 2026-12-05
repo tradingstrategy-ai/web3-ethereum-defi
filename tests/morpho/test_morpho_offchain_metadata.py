@@ -671,32 +671,34 @@ def test_morpho_yellow_only_no_flag(web3_ethereum: Web3):
     assert VaultFlag.morpho_issues not in vault.get_flags()
 
 
-@flaky.flaky
-@pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed")
-def test_morpho_clean_vault_no_warnings(web3_ethereum: Web3):
-    """Gauntlet USDC Prime on Ethereum has no warnings at all.
+def test_morpho_clean_vault_no_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An API response with no warnings must leave the vault's risk flag clear.
 
-    ``VaultFlag.morpho_issues`` must NOT be set and both flag lists must be empty.
-
-    Steps:
-
-    1. Fetch offchain data for Gauntlet USDC Prime.
-    2. Assert vault_warnings list is empty.
-    3. Assert market_warnings list is empty.
-    4. Assert ``VaultFlag.morpho_issues`` is not in ``get_flags()``.
+    The live API can add warnings as vault conditions change. Supply a
+    warning-free response to test the parser and the adapter's flag handling.
     """
-    # 1. Fetch
-    data = fetch_morpho_vault_data(web3_ethereum, GAUNTLET_USDC_PRIME_ETHEREUM)
-    assert data is not None, "Expected Morpho data for Gauntlet USDC Prime"
-
-    # 2. No vault warnings
-    assert data["vault_warnings"] == [], f"Expected empty vault_warnings, got {data['vault_warnings']}"
-
-    # 3. No market warnings
-    assert data["market_warnings"] == [], f"Expected empty market_warnings, got {data['market_warnings']}"
-
-    # 4. No warnings → no morpho_issues flag
-    vault = create_vault_instance_autodetect(web3_ethereum, GAUNTLET_USDC_PRIME_ETHEREUM)
+    _patch_base_vault_flags(monkeypatch)
+    _patch_morpho_api(
+        monkeypatch,
+        [
+            {
+                "data": {
+                    "vaultByAddress": {
+                        "address": Web3.to_checksum_address(GAUNTLET_USDC_PRIME_ETHEREUM),
+                        "warnings": [],
+                        "state": {"allocation": []},
+                    }
+                }
+            }
+        ],
+    )
+    vault = _make_morpho_v1_vault(GAUNTLET_USDC_PRIME_ETHEREUM)
+    result = fetch_morpho_vault_api_result(vault.web3, vault.vault_address, cache_path=tmp_path, api_version="v1")
+    assert result.status == MorphoVaultAPIStatus.found
+    assert result.data is not None
+    assert result.data["vault_warnings"] == []
+    assert result.data["market_warnings"] == []
+    monkeypatch.setitem(vault.__dict__, "morpho_api_result", result)
     assert VaultFlag.morpho_issues not in vault.get_flags()
 
 

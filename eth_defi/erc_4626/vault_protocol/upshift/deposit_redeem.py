@@ -750,6 +750,9 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         except (ValueError, TypeError, KeyError) as error:
             raise AssertionError("Malformed Upshift ticket; inspect persisted request evidence before retrying") from error
 
+    def create_batch_redemption_claim(self, ticket: UpshiftQueuedRedemptionTicket) -> ContractFunction:
+        return self.vault.upshift_contract.functions.processAllClaimsByDate(ticket.year, ticket.month, ticket.day, 1)
+
     def finish_redemption(self, redemption_ticket: UpshiftQueuedRedemptionTicket) -> ContractFunction:
         """Build the verified dated Upshift claim call.
 

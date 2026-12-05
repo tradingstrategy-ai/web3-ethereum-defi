@@ -24,6 +24,7 @@ import logging.handlers
 import os
 import pickle
 import re
+import sqlite3
 import sys
 import time
 import traceback
@@ -137,6 +138,7 @@ from eth_defi.tokenised_fund.scan import (
 )
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
+from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
@@ -3131,10 +3133,12 @@ def run_scan_tick(
     price_scan_state_path: Path | None = None,
     on_price_scan_success: Callable[[str], None] | None = None,
 ) -> dict[str, ChainResult]:
-    """Execute one scan tick: EVM chains + native protocols + post-processing.
+    """Scan the scheduled chains and native protocols, then publish their data.
 
-    Returns a tick-local results dict containing only the items scanned
-    during this tick.
+    After the top-vaults upload succeeds,
+    :func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` measures
+    due vaults for the next export. The result dictionary covers collectors
+    that ran during this tick.
 
     :param on_item_success:
         Optional callback invoked after each successful chain or protocol
@@ -3240,6 +3244,17 @@ def run_scan_tick(
     _ci = cycle_intervals or {}
     excluded_price_specs = frozenset(load_tokenised_fund_target_specs(vault_db_path, tokenised_fund_scanners)) if tokenised_fund_scheduling_enabled else frozenset()
     settlement_vault_db: VaultDatabase | None = None
+
+    def record_chain_success(chain: ChainConfig, result: ChainResult) -> None:
+        """Record the completed discovery pass before advancing the chain schedule so a restart can publish it."""
+        chain_id = result.chain_id or get_chain_id_by_name(chain.name)
+        if chain_id is not None and chain.scan_vaults and result.vault_scan_ok and result.lead_discovery_cache_hit is not True:
+            record_refresh(vault_db_path.parent, chain_id)
+        if on_item_success:
+            on_item_success(chain.name)
+        if scan_prices and result.price_scan_ok and on_price_scan_success and chain_id is not None:
+            on_price_scan_success(str(chain_id))
+        update_chain_settlement_result(chain, chain_result=result)
 
     def update_chain_settlement_result(
         chain: ChainConfig,
@@ -3366,13 +3381,7 @@ def run_scan_tick(
                 r.new_vaults or 0,
                 r.price_rows or 0,
             )
-            # Save cycle state for data fetching progress — not related to post-processing
-            if on_item_success:
-                on_item_success(chain.name)
-            chain_id = r.chain_id or get_chain_id_by_name(chain.name)
-            if scan_prices and r.price_scan_ok and on_price_scan_success and chain_id is not None:
-                on_price_scan_success(str(chain_id))
-            update_chain_settlement_result(chain, chain_result=r)
+            record_chain_success(chain, r)
         elif r.status == "failed":
             logger.error("%s: FAILED - %s", chain.name, r.error)
             update_chain_settlement_result(chain, skip_reason=f"Skipped because {chain.name} scan failed")
@@ -3668,13 +3677,7 @@ def run_scan_tick(
             results[chain.name] = result
             if result.status == "success":
                 logger.info("%s (retry %d): SUCCESS - blocks %s-%s, %d vaults (%d new)", chain.name, attempt, result.start_block or "?", result.end_block or "?", result.vault_count or 0, result.new_vaults or 0)
-                # Save cycle state for data fetching progress — not related to post-processing
-                if on_item_success:
-                    on_item_success(chain.name)
-                chain_id = result.chain_id or get_chain_id_by_name(chain.name)
-                if scan_prices and result.price_scan_ok and on_price_scan_success and chain_id is not None:
-                    on_price_scan_success(str(chain_id))
-                update_chain_settlement_result(chain, chain_result=result)
+                record_chain_success(chain, result)
             else:
                 logger.error("%s (retry %d): FAILED - %s", chain.name, attempt, result.error)
                 update_chain_settlement_result(chain, skip_reason=f"Skipped because {chain.name} retry failed")
@@ -3690,7 +3693,8 @@ def run_scan_tick(
     # All chain writers have joined: optional capacity refresh must not race
     # catalogue replacement in parallel metadata workers.
     timings.finish("retries_and_accounting")
-    refreshed = refresh_withdrawal_capacity_for_chains(capacity_chains if capacity_chains is not None else chains, vault_db_path, max_workers=max_workers)
+    configured_chains = capacity_chains if capacity_chains is not None else chains
+    refreshed = refresh_withdrawal_capacity_for_chains(configured_chains, vault_db_path, max_workers=max_workers)
     timings.finish("capacity")
 
     # Post-processing
@@ -3738,6 +3742,7 @@ def run_scan_tick(
             incremental=incremental_post_processing,
             incremental_cleaning=incremental_cleaning,
             publication_retry=publication_retry,
+            publish_cost_inventory=True,
         )
         required_publications = {
             "clean-prices",
@@ -3756,7 +3761,16 @@ def run_scan_tick(
                 logger.warning("Publication pending for %.0f minutes after %d attempts: %s", (time.time() - pending["since"]) / 60, pending["attempts"], ", ".join(failures))
             else:
                 pending_publication.unlink(missing_ok=True)
-    timings.finish("post_processing")
+        timings.finish("post_processing")
+        if post_results.get("export-top-vaults-json"):
+            # A restart during simulation should resume the saved measurements
+            # without forcing another upload of an already published inventory.
+            cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
+            try:
+                simulate_published_vault_costs(vault_db_path.parent, cost_chains)
+            except (OSError, sqlite3.Error):
+                logger.exception("Could not open the vault cost store after publication")
+            timings.finish("vault_costs")
 
     # Final summary
     success_count = sum(1 for r in results.values() if r.status == "success")

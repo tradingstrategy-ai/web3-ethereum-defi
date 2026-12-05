@@ -73,6 +73,9 @@ ARBITRUM_MIDNIGHT_BLOCK = 487_039_644
 #: :mod:`eth_defi.testing`.
 ARBITRUM_GMX_V221_FORK_BLOCK = 522_823_868
 
+#: Arbitrum block at which the Atoma guard and cost tests can deposit and settle an exit.
+ATOMA_LIFECYCLE_FORK_BLOCK: int = 520_900_000
+
 #: Base (chain id 8453).
 BASE_MIDNIGHT_BLOCK = 49_030_926
 

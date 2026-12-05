@@ -38,6 +38,7 @@ from eth_defi.safe.deployment import deploy_safe
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
+from eth_defi.testing.fork_blocks import ATOMA_LIFECYCLE_FORK_BLOCK
 from eth_defi.token import USDC_WHALE
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import VaultSpec
@@ -45,8 +46,7 @@ from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, VaultFlowUnav
 
 logger = logging.getLogger(__name__)
 JSON_RPC_ARBITRUM = os.environ.get("JSON_RPC_ARBITRUM")
-ATOMA_CURRENT_BLOCK = 520_900_000
-pytestmark = [pytest.mark.skipif(JSON_RPC_ARBITRUM is None, reason="JSON_RPC_ARBITRUM required"), pytest.mark.xdist_group("fork:arbitrum:atoma:520900000")]
+pytestmark = [pytest.mark.skipif(JSON_RPC_ARBITRUM is None, reason="JSON_RPC_ARBITRUM required"), pytest.mark.xdist_group(f"fork:arbitrum:atoma:{ATOMA_LIFECYCLE_FORK_BLOCK}")]
 
 
 @dataclass(slots=True)
@@ -78,13 +78,13 @@ class Custody:
 @pytest.fixture(scope="session")
 def atoma_launch(anvil_fork_pool: AnvilForkPool) -> AnvilLaunch:
     """Use the fixed current-version fork and its warm RPC cache."""
-    return anvil_fork_pool.get_launch(JSON_RPC_ARBITRUM, ATOMA_CURRENT_BLOCK)
+    return anvil_fork_pool.get_launch(JSON_RPC_ARBITRUM, ATOMA_LIFECYCLE_FORK_BLOCK)
 
 
 @pytest.fixture(scope="session")
 def atoma_web3(anvil_fork_pool: AnvilForkPool) -> Web3:
     """Connect to the shared current-version fork."""
-    return anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ATOMA_CURRENT_BLOCK)
+    return anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ATOMA_LIFECYCLE_FORK_BLOCK)
 
 
 @pytest.fixture(scope="session")
@@ -432,7 +432,7 @@ def test_atoma_deposit_probe_route(atoma_web3: Web3, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(deposit_probe, "_broadcast", record)
     monkeypatch.setattr(deposit_probe, "fund_erc20_on_anvil", lambda w, token, owner, raw: fund(v, owner, v.denomination_token.convert_to_decimals(raw)))
-    result = deposit_probe.probe_candidate(atoma_web3, candidate, Decimal(100), ATOMA_CURRENT_BLOCK)
+    result = deposit_probe.probe_candidate(atoma_web3, candidate, Decimal(100), ATOMA_LIFECYCLE_FORK_BLOCK)
     assert result["outcome"] == "success"
     assert result["redemption_status_detail"] == "flow_unavailable"
     assert result["minted_share_amount_raw"] == "91621124359142"
