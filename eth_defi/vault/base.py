@@ -1458,12 +1458,9 @@ class VaultBase(ABC):
     For code examples see `tests/lagoon` and `tests/velvet` on the `Github repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi>`__.
     """
 
-    #: Published protocol slug for adapters with fork-tested entry and exit cost measurements.
-    cost_simulation_protocol: ClassVar[str | None] = None
-
-    #: Investor routes measured for an eligible deployment.
+    #: Fork-tested investor routes. An empty tuple disables cost simulation.
     #: A queued exit may also support settlement by a third-party batch caller.
-    cost_simulation_routes: ClassVar[tuple[str, ...]] = ("default",)
+    cost_simulation_routes: ClassVar[tuple[str, ...]] = ()
 
     #: Retain saved source rows unless a successful replacement was observed.
     #: Opt-in readers return errors without advancing state for invalid data.

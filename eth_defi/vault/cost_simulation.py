@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Decimal
+from functools import cache
 from types import FrameType
 from typing import TypedDict
 from urllib.parse import urlparse
@@ -19,11 +20,12 @@ from web3.contract.contract import ContractFunction
 from web3.exceptions import Web3Exception
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features
-from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features, get_vault_class
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, mine, revert, snapshot
 from eth_defi.provider.multi_provider import create_multi_provider_web3
-from eth_defi.vault.base import VaultSpec
+from eth_defi.research.vault_metrics import slugify_protocol
+from eth_defi.vault.base import VaultBase, VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,40 @@ ROUTE_REVISION: int = 1
 
 #: Representative deposit in whole denomination tokens, raised as needed to meet vault minimums.
 DEFAULT_AMOUNT: Decimal = Decimal(100)
+
+
+@cache
+def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
+    """Index fork-tested adapters by the same protocol slugs used by the vault export.
+
+    A saved export can supply a slug without the original catalogue features.
+
+    :return: Supported adapter classes keyed by canonical protocol slug.
+    """
+    adapters = {}
+    for feature in ERC4626Feature:
+        features = {feature}
+        adapter = get_vault_class(features)
+        if adapter is not None and adapter.cost_simulation_routes:
+            adapters[slugify_protocol(get_vault_protocol_name(features))] = adapter
+    return adapters
+
+
+def get_cost_simulation_adapter(protocol: str, features: set[ERC4626Feature] | None = None) -> type[VaultBase] | None:
+    """Resolve a cost adapter and check that detection agrees with the published protocol.
+
+    Mixed features can have different precedence in attribution and factory dispatch.
+    Both must agree before simulating a vault against the published protocol.
+
+    :param protocol: Canonical protocol slug from the vault export.
+    :param features: Detected features, or None for a slug-only inventory.
+    :return: Supported adapter class, or None for unsupported or inconsistent metadata.
+    """
+    adapter = get_cost_simulation_adapters().get(protocol)
+    if adapter is not None and features is not None:
+        if get_vault_class(features) is not adapter or slugify_protocol(get_vault_protocol_name(features)) != protocol:
+            return None
+    return adapter
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,9 +448,10 @@ class VaultCostSimulator:
         try:
             snapshot_id = snapshot(self.web3)
             features = {ERC4626Feature(value) for value in candidate.features} if candidate.features else detect_vault_features(self.web3, candidate.address, verbose=False)
+            if get_cost_simulation_adapter(candidate.protocol, features) is None:
+                raise ValueError("Vault features do not match the published protocol")
             vault = create_vault_instance(self.web3, candidate.address, features=features, default_block_identifier="latest")
-            if vault is None or vault.cost_simulation_protocol != candidate.protocol:
-                raise ValueError("Catalogue features resolve to a different vault adapter")
+            assert vault is not None
             if not vault.denomination_token.is_stablecoin_like():
                 raise ValueError("Current denomination is outside the stablecoin simulation scope")
             manager = vault.deposit_manager

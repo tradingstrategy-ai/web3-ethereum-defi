@@ -51,6 +51,10 @@ def test_published_protocol_and_stablecoin_gate() -> None:
     assert [candidate.features for candidate in candidates] == [("ember_like",)]
     # A sticky Ember row must follow the current factory's higher-priority Lagoon detection.
     assert make_candidates([row], {vault_id: {"features": {ERC4626Feature.lagoon_like, ERC4626Feature.ember_like}}}) == []
+    # Attribution prefers Atoma for these flags, but the factory selects IPOR.
+    mixed = {vault_id: {"features": {ERC4626Feature.atoma_like, ERC4626Feature.ipor_like}}}
+    assert make_candidates([{**row, "protocol_slug": "atoma"}], mixed) == []
+    assert make_candidates([{**row, "protocol_slug": "ipor-fusion"}], mixed) == []
 
 
 def test_cost_age_and_retry_boundary() -> None:

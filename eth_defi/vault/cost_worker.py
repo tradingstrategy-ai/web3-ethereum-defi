@@ -19,14 +19,12 @@ from tabulate import tabulate
 from tqdm_loggable.auto import tqdm
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.erc_4626.classification import get_cost_simulation_adapters, get_vault_class
-from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
+from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.provider.env import read_json_rpc_url
-from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import is_stablecoin_like
 from eth_defi.vault.backup import write_json_atomic
-from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
+from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_adapters
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
@@ -65,8 +63,7 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
                 continue
             detection = row.get("_detection_data")
             features = row.get("features") or (detection.features if detection else set())
-            adapter = get_vault_class(features)
-            if adapter is None or adapter.cost_simulation_protocol != slug or slugify_protocol(get_vault_protocol_name(features)) != slug:
+            if get_cost_simulation_adapter(slug, features) is None:
                 continue
             candidate = VaultCostCandidate(candidate.chain_id, candidate.address, slug, tuple(sorted(feature.value for feature in features)))
         elif slug not in get_cost_simulation_adapters():
@@ -287,8 +284,9 @@ def _process_inventory(connection: sqlite3.Connection, chain_id: int, inventory_
         simulator = None
         for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
             candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
-            adapter = get_vault_class({ERC4626Feature(feature) for feature in candidate.features}) if candidate.features else get_cost_simulation_adapters().get(candidate.protocol)
-            if adapter is None or adapter.cost_simulation_protocol != candidate.protocol:
+            features = {ERC4626Feature(feature) for feature in candidate.features} if candidate.features else None
+            adapter = get_cost_simulation_adapter(candidate.protocol, features)
+            if adapter is None:
                 continue
             for scenario in adapter.cost_simulation_routes:
                 if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):

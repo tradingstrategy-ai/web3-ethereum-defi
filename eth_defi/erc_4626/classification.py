@@ -10,7 +10,6 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import replace
-from functools import cache
 from pathlib import Path
 
 import eth_abi
@@ -3091,23 +3090,6 @@ def get_vault_class(features: set[ERC4626Feature]) -> type[VaultBase] | None:
         from eth_defi.erc_4626.vault import ERC4626Vault
 
         return ERC4626Vault
-
-
-@cache
-def get_cost_simulation_adapters() -> dict[str, type[VaultBase]]:
-    """Discover the adapters that opt into cost measurements, without connecting to a chain.
-
-    Current catalogues resolve their full feature set with :py:func:`get_vault_class`.
-    Slug-only inventories and preview reports use this index of the same adapters.
-
-    :return: Adapter classes keyed by their published cost simulation protocol slug.
-    """
-    protocols = {}
-    for feature in ERC4626Feature:
-        adapter = get_vault_class({feature})
-        if adapter is not None and adapter.cost_simulation_protocol:
-            protocols[adapter.cost_simulation_protocol] = adapter
-    return protocols
 
 
 def create_vault_instance_autodetect(

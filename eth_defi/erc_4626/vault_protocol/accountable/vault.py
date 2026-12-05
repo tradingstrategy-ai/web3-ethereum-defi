@@ -329,7 +329,7 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
     - Example contract: https://monadscan.com/address/0x58ba69b289De313E66A13B7D1F822Fc98b970554
     """
 
-    cost_simulation_protocol = "accountable"
+    cost_simulation_routes = ("default",)
 
     @cached_property
     def vault_contract(self) -> Contract:

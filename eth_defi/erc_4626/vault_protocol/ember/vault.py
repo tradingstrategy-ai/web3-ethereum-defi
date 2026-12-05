@@ -72,7 +72,7 @@ class EmberVault(ERC4626Vault):
     - Withdrawals go through a pending queue with ``redeemShares`` -> ``processWithdrawalRequests``
     """
 
-    cost_simulation_protocol = "ember"
+    cost_simulation_routes = ("default",)
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained classifications for this reviewed deployment.
