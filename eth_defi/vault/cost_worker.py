@@ -58,9 +58,10 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
     """
 
     candidates = {}
+    supported_protocols = get_cost_simulation_adapters()
     for record in records:
         slug = record.get("protocol_slug")
-        if not slug or not is_stablecoin_like(record.get("denomination") or "") or not is_address(record.get("address")):
+        if slug not in supported_protocols or not is_stablecoin_like(record.get("denomination") or "") or not is_address(record.get("address")):
             continue
         address = HexAddress(HexStr(record["address"].lower()))
         candidate = VaultCostCandidate(int(record["chain_id"]), address, slug)
@@ -73,8 +74,6 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
             if get_cost_simulation_adapter(slug, features) is None:
                 continue
             candidate = VaultCostCandidate(candidate.chain_id, candidate.address, slug, tuple(sorted(feature.value for feature in features)))
-        elif slug not in get_cost_simulation_adapters():
-            continue
         candidates[candidate.vault_id] = candidate
     return list(candidates.values())
 
