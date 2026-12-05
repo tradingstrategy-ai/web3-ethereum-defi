@@ -1,7 +1,6 @@
 """Publish vault cost work and persist resumable simulation results."""
 
 import datetime
-import hashlib
 import json
 import logging
 import os
@@ -14,7 +13,6 @@ from contextlib import ExitStack, closing
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 from eth_typing import HexAddress, HexStr
 from eth_utils import is_address
@@ -31,16 +29,12 @@ from eth_defi.token import is_stablecoin_like
 from eth_defi.utils import wait_other_writers
 from eth_defi.vault.backup import write_json_atomic
 from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
-from eth_defi.vault.publication_state import read_publication_state
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
 
-#: SQLite filename under the pipeline data directory for simulation attempts and last successes.
+#: Shared SQLite filename for published chain inventories, attempts and last successful measurements.
 DATABASE: str = "vault-cost-simulations.sqlite"
-
-#: Subdirectory of the pipeline data directory for pending refreshes and published chain inventories.
-INVENTORY: str = "vault-cost-inventory"
 
 #: A measurement is due when its age at inventory publication reaches this interval.
 REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=30)
@@ -90,66 +84,73 @@ def record_refresh(data_dir: Path, chain_id: int) -> None:
     :param chain_id: Chain whose catalogue was refreshed successfully.
     """
     try:
-        write_json_atomic(data_dir / INVENTORY / f"{chain_id}.pending", {"generation": uuid4().hex})
-    except OSError:
+        with closing(open_store(data_dir / DATABASE)) as connection, connection:
+            connection.execute(
+                """
+                INSERT INTO chain_inventory (chain_id, refreshed) VALUES (?, 1)
+                ON CONFLICT (chain_id) DO UPDATE SET refreshed = refreshed + 1
+            """,
+                (chain_id,),
+            )
+    except (OSError, sqlite3.Error):
         # The cost daemon handoff must not interrupt scanner bookkeeping.
         logger.exception("Could not record vault cost refresh for chain %d", chain_id)
 
 
-def pending_refreshes(data_dir: Path) -> dict[int, str]:
+def pending_refreshes(data_dir: Path) -> dict[int, int]:
     """Recover discovery generations independently of the current scan tick.
 
     :param data_dir: Scanner state directory.
-    :return: Pending generation IDs keyed by chain ID.
+    :return: Unpublished generation numbers keyed by chain ID.
     """
-    pending = {}
-    for path in (data_dir / INVENTORY).glob("*.pending"):
-        try:
-            generation = read_publication_state(path)["generation"]
-            if not isinstance(generation, str) or not generation:
-                message = f"Invalid cost generation in {path.name}"
-                raise ValueError(message)
-            pending[int(path.stem)] = generation
-        except (OSError, ValueError, KeyError):
-            logger.exception("Ignoring invalid pending vault cost receipt %s", path.name)
-    return pending
+    if not (data_dir / DATABASE).exists():
+        return {}
+    try:
+        with closing(open_store(data_dir / DATABASE)) as connection:
+            return dict(connection.execute("SELECT chain_id, refreshed FROM chain_inventory WHERE refreshed > published"))
+    except sqlite3.Error:
+        # Keep the public metadata upload available. The next publication can retry the handoff.
+        logger.exception("Could not read pending vault cost inventories")
+        return {}
 
 
-def complete_publication(data_dir: Path, pending: dict[int, str], candidates: list[VaultCostCandidate]) -> None:
-    """Expose the completed inventory after the stablecoin upload succeeds.
+def complete_publication(data_dir: Path, pending: dict[int, int], candidates: list[VaultCostCandidate]) -> None:
+    """Commit each uploaded inventory together with its completion time.
+
+    An upload can finish after a later refresh. Advance only to the generation
+    captured before upload, leaving newer work pending and ignoring repeated
+    or superseded completions.
 
     :param data_dir: Scanner state directory shared with the daemon.
     :param pending: Chain IDs and generations included in the publication.
     :param candidates: Qualified vaults attached to this successful export.
     """
-    directory = data_dir / INVENTORY
-    for chain_id, generation in pending.items():
-        path = directory / f"{chain_id}.json"
-        rows = [asdict(candidate) for candidate in candidates if candidate.chain_id == chain_id]
-        receipt = {"generation": generation, "completed_at": native_datetime_utc_now().isoformat() + "Z", "candidates": rows, "digest": candidate_digest(rows)}
-        if read_publication_state(path).get("generation") != generation:
-            write_json_atomic(path, receipt)
-        pending_path = directory / f"{chain_id}.pending"
-        if read_publication_state(pending_path).get("generation") == generation:
-            pending_path.unlink(missing_ok=True)
-
-
-def candidate_digest(rows: list[dict]) -> str:
-    """Hash canonical candidate bytes for validation by the worker.
-
-    :param rows: JSON-ready candidates in the order stored in the receipt.
-    :return: SHA-256 digest in hexadecimal.
-    """
-    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    completed_at = native_datetime_utc_now().isoformat()
+    with closing(open_store(data_dir / DATABASE)) as connection, connection:
+        for chain_id, generation in pending.items():
+            rows = [asdict(candidate) for candidate in candidates if candidate.chain_id == chain_id]
+            connection.execute(
+                """
+                UPDATE chain_inventory SET published=?, completed_at=?, candidates=?
+                WHERE chain_id=? AND ? BETWEEN published + 1 AND refreshed
+            """,
+                (generation, completed_at, json.dumps(rows), chain_id, generation),
+            )
 
 
 def open_store(path: Path) -> sqlite3.Connection:
-    """Open or initialise the additive worker-owned simulation store.
+    """Open the cost store and create missing tables without changing existing observations.
 
-    :param path: SQLite store path under the worker's writer lock.
+    :param path: SQLite store shared by the publishing scanner and the simulation worker.
     :return: Open database connection. The caller must close it.
     """
     connection = sqlite3.connect(path)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS chain_inventory (
+            chain_id INTEGER PRIMARY KEY, refreshed INTEGER NOT NULL,
+            published INTEGER NOT NULL DEFAULT 0, completed_at TEXT, candidates TEXT
+        )
+    """)
     connection.execute("""
         CREATE TABLE IF NOT EXISTS observation (
             vault_id TEXT NOT NULL, revision TEXT NOT NULL, scenario TEXT NOT NULL,
@@ -283,19 +284,13 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
     return vaults
 
 
-def _process_inventory(connection: sqlite3.Connection, path: Path, chain_id: int) -> None:
-    """Process one published chain inventory, opening a fork only for due work."""
-    with path.open() as handle, ExitStack() as stack:
-        receipt = json.load(handle)
-        rows = receipt["candidates"]
-        if receipt["digest"] != candidate_digest(rows) or any(row["chain_id"] != chain_id for row in rows):
-            raise ValueError(f"Invalid candidate inventory in {path.name}")
-        inventory_time = datetime.datetime.fromisoformat(receipt["completed_at"].removesuffix("Z"))
-        generation_file = os.fstat(handle.fileno())
+def _process_inventory(connection: sqlite3.Connection, chain_id: int, generation: int, inventory_time: datetime.datetime, rows: list[dict]) -> None:
+    """Process a committed generation, opening a fork only for due work."""
+    with ExitStack() as stack:
         simulator = None
         for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
-            # Publication replaces the file atomically. Pick up its replacement next poll.
-            if not os.path.samestat(generation_file, path.stat()):
+            current = connection.execute("SELECT published FROM chain_inventory WHERE chain_id=?", (chain_id,)).fetchone()
+            if current != (generation,):
                 break
             candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
             adapter = get_vault_class({ERC4626Feature(feature) for feature in candidate.features}) if candidate.features else get_cost_simulation_adapters().get(candidate.protocol)
@@ -315,26 +310,27 @@ def _process_inventory(connection: sqlite3.Connection, path: Path, chain_id: int
                     raise RuntimeError("Anvil snapshot restoration failed")
 
 
-def _process_inventories(connection: sqlite3.Connection, data_dir: Path, chains: set[int]) -> dict[int, str]:
+def _process_inventories(connection: sqlite3.Connection, chains: set[int]) -> dict[int, str]:
     """Run each requested chain independently and return errors safe for local reports."""
     errors = {}
-    for path in (data_dir / INVENTORY).glob("*.json"):
+    # Finish the read before opening a fork so uploads can commit during simulation.
+    inventories = connection.execute("SELECT chain_id, published, completed_at, candidates FROM chain_inventory WHERE published > 0").fetchall()
+    for chain_id, generation, completed_at, candidates in inventories:
+        if chains and chain_id not in chains:
+            continue
         try:
-            chain_id = int(path.stem)
-            if not chains or chain_id in chains:
-                _process_inventory(connection, path, chain_id)
+            _process_inventory(connection, chain_id, generation, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
         except Exception as error:
-            logger.error("Cost simulation interrupted for %s\n%s", path.name, redact_rpc_urls(traceback.format_exc()))
-            if path.stem.isdecimal():
-                errors[int(path.stem)] = type(error).__name__
+            logger.error("Cost simulation interrupted for chain %d\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
+            errors[chain_id] = type(error).__name__
     return errors
 
 
 def run_worker(data_dir: Path, *, chains: set[int], poll_seconds: float, once: bool = False) -> None:
     """Poll completed inventories and process due vaults serially per chain.
 
-    The lifetime lock provides exclusive ownership of transactions and fork
-    processes, including across restart. Each result commits independently.
+    The lifetime lock admits one simulation worker. The scanner can publish
+    through its own connection while a fork runs. Each result commits independently.
 
     :param data_dir: Absolute path to the inventory and observation store.
     :param chains: Allowed chain IDs. An empty set allows every chain.
@@ -344,7 +340,7 @@ def run_worker(data_dir: Path, *, chains: set[int], poll_seconds: float, once: b
     with wait_other_writers(data_dir / DATABASE, timeout=1), closing(open_store(data_dir / DATABASE)) as connection:
         while True:
             logger.info("Checking published vault cost inventories in %s", data_dir)
-            _process_inventories(connection, data_dir, chains)
+            _process_inventories(connection, chains)
             if once:
                 return
             time.sleep(poll_seconds)
@@ -381,9 +377,11 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
     chains = {candidate.chain_id for candidate in candidates}
     with TemporaryDirectory(prefix="vault-cost-store-") as directory:
         scratch = Path(directory)
-        complete_publication(scratch, {chain: uuid4().hex for chain in chains}, candidates)
+        for chain_id in chains:
+            record_refresh(scratch, chain_id)
+        complete_publication(scratch, pending_refreshes(scratch), candidates)
         with closing(open_store(scratch / DATABASE)) as connection:
-            errors = _process_inventories(connection, scratch, chains)
+            errors = _process_inventories(connection, chains)
         costs = read_observations(scratch, candidates)
 
     details = []

@@ -3835,8 +3835,9 @@ publication slug in `cost_simulation_protocol`. The scanner and simulator use
 the same vault factory dispatch. Upshift also declares a third-party batch
 route and its deposit manager builds the dated payout call.
 
-The separate worker reads the local `vault-cost-inventory` directory and
-commits attempts to `vault-cost-simulations.sqlite`. It refreshes missing
+The scanner and worker share `vault-cost-simulations.sqlite`. After the public
+upload succeeds, the scanner commits the eligible vaults and publication time
+together. The worker reads that inventory and refreshes missing
 directions and those at least 30 days old at the time of the inventory refresh.
 The regular metadata export reads committed observations directly from SQLite.
 Failed attempts retain
