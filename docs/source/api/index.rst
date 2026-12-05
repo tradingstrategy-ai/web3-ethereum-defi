@@ -14,6 +14,7 @@ See :ref:`tutorials <tutorials>` for guides and examples on how to use the libra
    :maxdepth: 1
 
    core/index
+   gasd_price
    provider/index
    testing/index
    usdc/index

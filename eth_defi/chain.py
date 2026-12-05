@@ -189,6 +189,48 @@ CHAIN_NAMES = {
     4326: "Megaeth",
 }
 
+#: Native gas token tickers for the EVM mainnets supported by
+#: :py:func:`~eth_defi.gasd_price.get_current_gas_token_price`.
+#:
+#: Tempo uses transaction-specific fee currencies. Testnets, retired IDs and
+#: native dataset IDs fall outside the mainnet price lookup.
+CHAIN_GAS_TOKEN_TICKERS: dict[int, str] = {
+    1: "ETH",  # Ethereum
+    10: "ETH",  # Optimism
+    56: "BNB",  # BNB Smart Chain
+    100: "xDAI",  # Gnosis
+    130: "ETH",  # Unichain
+    137: "POL",  # Polygon PoS
+    143: "MON",  # Monad
+    146: "S",  # Sonic
+    239: "TAC",  # TAC
+    324: "ETH",  # ZKsync Era
+    325: "ETH",  # GRVT
+    480: "ETH",  # World Chain
+    957: "ETH",  # Derive
+    999: "HYPE",  # HyperEVM
+    1868: "ETH",  # Soneium
+    2741: "ETH",  # Abstract
+    4326: "ETH",  # MegaETH
+    4663: "ETH",  # Robinhood
+    5000: "MNT",  # Mantle
+    5042: "USDC",  # Arc
+    8453: "ETH",  # Base
+    9745: "XPL",  # Plasma
+    34443: "ETH",  # Mode
+    42161: "ETH",  # Arbitrum One
+    42220: "CELO",  # Celo
+    43111: "ETH",  # Hemi
+    43114: "AVAX",  # Avalanche C-Chain
+    57073: "ETH",  # Ink
+    59144: "ETH",  # Linea
+    80094: "BERA",  # Berachain
+    81457: "ETH",  # Blast
+    98866: "PLUME",  # Plume
+    747474: "ETH",  # Katana
+    7777777: "ETH",  # Zora
+}
+
 #: Foundry / Anvil fork-cache network-directory names, keyed by chain id.
 #:
 #: Anvil stores its fork RPC cache at
