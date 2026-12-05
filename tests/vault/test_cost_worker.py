@@ -2,16 +2,16 @@
 
 import datetime
 import json
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from eth_typing import HexAddress, HexStr
 
-from eth_defi.compat import native_datetime_utc_now
 from eth_defi.vault import cost_worker
 from eth_defi.vault.cost_simulation import FixedTransactionFee, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
-from eth_defi.vault.cost_worker import complete_publication, make_candidates, open_store, pending_refreshes, record_refresh
+from eth_defi.vault.cost_worker import DATABASE, INVENTORY, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, run_worker
 from eth_defi.vault_protocols.migration import discover_migrations
 
 
@@ -20,9 +20,10 @@ def test_publish_cost_inventory_after_completed_upload(tmp_path: Path) -> None:
     record_refresh(tmp_path, 1)
     pending = pending_refreshes(tmp_path)
     assert set(pending) == {1}
-    assert cost_worker._inventory(tmp_path)[0] == {}
+    receipt = tmp_path / INVENTORY / "1.json"
+    assert not receipt.exists()
     complete_publication(tmp_path, pending, [candidate])
-    assert cost_worker._inventory(tmp_path)[0][candidate.vault_id].protocol == "ember"
+    assert json.loads(receipt.read_text())["candidates"][0]["address"] == candidate.address
     assert pending_refreshes(tmp_path) == {}
 
 
@@ -65,27 +66,41 @@ def test_invalid_receipt_leaves_other_chains_usable(tmp_path: Path) -> None:
     record_refresh(tmp_path, 8453)
     complete_publication(tmp_path, pending_refreshes(tmp_path), [])
     (tmp_path / "vault-cost-inventory" / "1.json").write_text('{"candidates": [], "digest": "incorrect"}')
-    assert set(cost_worker._inventory(tmp_path)[1]) == {8453}
+    with closing(open_store(tmp_path / DATABASE)) as connection:
+        assert cost_worker._process_inventories(connection, tmp_path, set()) == {1: "ValueError"}
     record_refresh(tmp_path, 8453)
     (tmp_path / "vault-cost-inventory" / "1.pending").write_text("[]")
     assert set(pending_refreshes(tmp_path)) == {8453}
 
 
-def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path) -> None:
-    """Commit separately and preserve a dated success across store reopen."""
+def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resume after a failed exit and publish its dated success until the retry is due."""
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
-    now = native_datetime_utc_now()
+    now = datetime.datetime(2026, 12, 5)
     prior = now - datetime.timedelta(days=30)
-    success = VaultCostObservation("entry", "direct_investor", prior.isoformat() + "Z", 25, "first", status="success")
-    failed = VaultCostObservation("entry", "direct_investor", now.isoformat() + "Z", 26, "second", status="unavailable")
-    simulator = Mock(spec=VaultCostSimulator)
-    simulator.simulate.side_effect = [{"entry": success}, {"entry": failed}]
+    success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status="success")
+    entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status="success")
+    failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status="unavailable")
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.side_effect = [{"entry": entry, "exit": success}, {"exit": failed}]
+    fork = Mock(return_value=nullcontext(simulator))
+    monkeypatch.setattr(VaultCostSimulator, "fork", fork)
+    monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
 
-    path = tmp_path / "costs.sqlite"
-    with closing(open_store(path)) as connection:
-        cost_worker._run_candidate(connection, simulator, candidate, "default", prior, prior)
-    with closing(open_store(path)) as connection:
-        cost_worker._run_candidate(connection, simulator, candidate, "default", now + datetime.timedelta(hours=1), now)
-        last_success, last_attempt = connection.execute("SELECT success, attempt FROM observation WHERE direction='entry'").fetchone()
-        assert json.loads(last_success)["observed_at"] == success.observed_at
-        assert json.loads(last_attempt)["status"] == "unavailable"
+    assert read_observations(tmp_path, [candidate]) == {}
+    assert not (tmp_path / DATABASE).exists()
+    for published in (prior, now):
+        monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: published)
+        record_refresh(tmp_path, 1)
+        complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
+        run_worker(tmp_path, chains={1}, poll_seconds=1, once=True)
+    # Restart within backoff. The healthy entry and the failed exit are both skipped.
+    run_worker(tmp_path, chains={1}, poll_seconds=1, once=True)
+    assert fork.call_count == 2
+    simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)
+    snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
+    assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
+    assert snapshot["exit"]["last_success"]["observed_at"] == success.observed_at
+    assert snapshot["exit"]["last_attempt"]["status"] == "unavailable"
+    reclassified = VaultCostCandidate(candidate.chain_id, candidate.address, "upshift")
+    assert read_observations(tmp_path, [reclassified]) == {}

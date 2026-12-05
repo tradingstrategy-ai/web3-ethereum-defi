@@ -3835,12 +3835,12 @@ NAV and sticky qualification rules.
 The separate worker reads the local `vault-cost-inventory` directory and
 commits attempts to `vault-cost-simulations.sqlite`. It refreshes missing
 directions and those at least 30 days old at the time of the inventory refresh.
-Results appear on the next regular metadata export. Failed attempts retain
+The regular metadata export reads committed observations directly from SQLite.
+Failed attempts retain
 the last successful result and its original UTC `observed_at` timestamp.
 The daemon executes routes serially on its main thread so the per-attempt
 timeout can interrupt blocked calls and each route can own its fork state.
-Stop the worker during
-cost-store migration or maintenance.
+Stop the worker during cost-store migration or maintenance.
 
 Build the scanner image using `scripts/build-container.sh`, then build and
 start the worker service. It uses the same mounted pipeline data and configured
@@ -3871,6 +3871,5 @@ the printed path. Set `VAULT_COST_REPORT` to choose that path. The report
 includes failed attempts and the preview exits with status 1 when any
 candidate fails. Gas units are fork receipt measurements. Reference execution
 costs use the fork-block base fee plus a source priority-fee quote when
-available. Rollup
-data fees and Monad native costs can be unknown. Operator settlement and
+available. Rollup data fees and Monad native costs can be unknown. Operator settlement and
 third-party payouts carry no investor gas.

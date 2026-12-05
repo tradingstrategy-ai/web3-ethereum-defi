@@ -32,6 +32,7 @@ import logging
 import math
 import os
 import resource
+import sqlite3
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -76,10 +77,8 @@ from eth_defi.research.vault_metrics import (
 from eth_defi.token import is_stablecoin_like, normalise_token_symbol
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
-
-# Import core TradingStrategy / eth_defi modules
 from eth_defi.vault.cost_simulation import VaultCostCandidate
-from eth_defi.vault.cost_worker import OBSERVATIONS, make_candidates, read_json
+from eth_defi.vault.cost_worker import make_candidates, read_observations
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
 from eth_defi.vault.export_post_processing import run_vault_export_post_processors
@@ -1564,19 +1563,14 @@ def main(
     cost_candidates = make_candidates(sticky_result.vaults, usd_vaults_by_id)
     if simulation_candidates is not None:
         simulation_candidates.extend(cost_candidates)
-    cost_ids = {candidate.vault_id for candidate in cost_candidates}
     vaults = list(select_preferred_nest_routes(sticky_result.vaults))
     try:
-        costs = read_json(vault_db_path.parent / OBSERVATIONS).get("vaults", {})
-        if not isinstance(costs, dict):
-            message = "Expected a vault cost observation mapping"
-            raise ValueError(message)
+        costs = read_observations(vault_db_path.parent, cost_candidates)
         for record in vaults:
-            vault_id = make_vault_export_state_key_from_record(record)
-            if vault_id in cost_ids and isinstance(costs.get(vault_id), dict):
-                record["transaction_costs"] = costs[vault_id]
-    except (ValueError, OSError):
-        logger.exception("Could not read the vault cost observation snapshot")
+            if cost := costs.get(make_vault_export_state_key_from_record(record)):
+                record["transaction_costs"] = cost
+    except (ValueError, sqlite3.Error, OSError):
+        logger.exception("Could not read the vault cost observation store")
     enrich_withdrawal_capacity(vaults, vault_db, threshold=configured_capacity_threshold(), now=now)
     omitted_routes = len(sticky_result.vaults) - len(vaults)
     if omitted_routes:

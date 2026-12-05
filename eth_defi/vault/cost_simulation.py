@@ -27,7 +27,7 @@ from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
-from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, make_anvil_custom_rpc_request, mine
+from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, mine, revert, snapshot
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError
@@ -342,7 +342,6 @@ class VaultCostSimulator:
         observation.input_decimals = vault.share_token.decimals
         observation.input_raw = str(shares)
         balance_before = token.fetch_raw_balance_of(owner)
-        timestamp_before_unlock = self.web3.eth.get_block("latest")["timestamp"]
         locked = None
         if isinstance(vault, IPORVault):
             locked = vault.get_redemption_delay_over(owner)
@@ -350,9 +349,10 @@ class VaultCostSimulator:
             locked = manager.get_redemption_delay_over(owner)
         if isinstance(locked, datetime.datetime):
             timestamp = int(locked.replace(tzinfo=datetime.UTC).timestamp())
-            if timestamp >= self.web3.eth.get_block("latest")["timestamp"]:
+            current = self.web3.eth.get_block("latest")["timestamp"]
+            if timestamp >= current:
                 mine(self.web3, timestamp=timestamp + 1)
-        observation.unlock_time_advanced_seconds = self.web3.eth.get_block("latest")["timestamp"] - timestamp_before_unlock
+                observation.unlock_time_advanced_seconds = timestamp + 1 - current
         request = manager.create_redemption_request(owner, raw_shares=shares)
         hashes = [self._send(call, observation) for call in request.funcs]
         if not manager.has_synchronous_redemption():
@@ -419,11 +419,11 @@ class VaultCostSimulator:
             for direction in DIRECTIONS
         }
         previous_alarm = signal.signal(signal.SIGALRM, _attempt_timeout)
-        snapshot = None
+        snapshot_id = None
         stage = "entry"
         previous_timer = signal.alarm(120)
         try:
-            snapshot = make_anvil_custom_rpc_request(self.web3, "evm_snapshot")
+            snapshot_id = snapshot(self.web3)
             features = {ERC4626Feature(value) for value in candidate.features} if candidate.features else detect_vault_features(self.web3, candidate.address, verbose=False)
             vault = create_vault_instance(self.web3, candidate.address, features=features, default_block_identifier="latest")
             if type(vault) is not expected:
@@ -447,9 +447,7 @@ class VaultCostSimulator:
             # Provider errors can contain private RPC URLs. Publish only a
             # protocol reason code or the exception class.
             failed.reason = getattr(error, "unsupported_reason", None) or getattr(error, "preflight_result", None) or type(error).__name__
-            if isinstance(error, UnsupportedVaultSimulation):
-                failed.status = "unavailable"
-            elif isinstance(error, VaultFlowError):
+            if isinstance(error, (UnsupportedVaultSimulation, VaultFlowError)):
                 failed.status = "unavailable"
             if stage == "entry":
                 observations["exit"].status = "blocked_by_entry"
@@ -460,7 +458,7 @@ class VaultCostSimulator:
             if previous_timer:
                 signal.alarm(previous_timer)
             try:
-                self.usable = snapshot is not None and make_anvil_custom_rpc_request(self.web3, "evm_revert", [snapshot]) is True
+                self.usable = snapshot_id is not None and revert(self.web3, snapshot_id) is True
             except (Web3Exception, RequestException, RuntimeError, ValueError):
                 self.usable = False
                 logger.warning("Vault cost fork could not restore its snapshot")

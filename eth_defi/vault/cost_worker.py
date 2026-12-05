@@ -10,10 +10,10 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Iterable
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import asdict
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from eth_typing import HexAddress, HexStr
@@ -22,54 +22,21 @@ from tqdm_loggable.auto import tqdm
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import get_vault_protocol_name
-from eth_defi.provider.env import get_json_rpc_env, read_json_rpc_url
+from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import is_stablecoin_like
 from eth_defi.utils import wait_other_writers
+from eth_defi.vault.backup import write_json_atomic
 from eth_defi.vault.cost_simulation import DIRECTIONS, PROTOCOLS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator
+from eth_defi.vault.publication_state import read_publication_state
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
-OBSERVATIONS = "vault-cost-observations.json"
 DATABASE = "vault-cost-simulations.sqlite"
 INVENTORY = "vault-cost-inventory"
 REFRESH_AGE = datetime.timedelta(days=30)
 SCHEMA_VERSION = 1
-
-
-def write_json_atomic(path: Path, payload: dict) -> None:
-    """Replace a complete JSON document so readers see one generation.
-
-    :param path: Destination on the same filesystem as the temporary file.
-    :param payload: JSON-safe document to publish.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
-            json.dump(payload, handle, allow_nan=False, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
-def read_json(path: Path) -> dict:
-    """Load an optional local document, preserving errors in existing files.
-
-    :param path: Local JSON file.
-    :return: Parsed document, or an empty mapping for a missing file.
-    """
-    try:
-        document = json.loads(path.read_text())
-        if not isinstance(document, dict):
-            message = f"Expected a JSON object in {path.name}"
-            raise ValueError(message)
-        return document
-    except FileNotFoundError:
-        return {}
 
 
 def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | None = None) -> list[VaultCostCandidate]:
@@ -125,7 +92,7 @@ def pending_refreshes(data_dir: Path) -> dict[int, str]:
     pending = {}
     for path in (data_dir / INVENTORY).glob("*.pending"):
         try:
-            generation = read_json(path)["generation"]
+            generation = read_publication_state(path)["generation"]
             if not isinstance(generation, str) or not generation:
                 message = f"Invalid cost generation in {path.name}"
                 raise ValueError(message)
@@ -147,10 +114,10 @@ def complete_publication(data_dir: Path, pending: dict[int, str], candidates: li
         path = directory / f"{chain_id}.json"
         rows = [asdict(candidate) for candidate in candidates if candidate.chain_id == chain_id]
         receipt = {"generation": generation, "completed_at": native_datetime_utc_now().isoformat() + "Z", "candidates": rows, "digest": candidate_digest(rows)}
-        if read_json(path).get("generation") != generation:
+        if read_publication_state(path).get("generation") != generation:
             write_json_atomic(path, receipt)
         pending_path = directory / f"{chain_id}.pending"
-        if read_json(pending_path).get("generation") == generation:
+        if read_publication_state(pending_path).get("generation") == generation:
             pending_path.unlink(missing_ok=True)
 
 
@@ -191,10 +158,12 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
     """
     output = asdict(observation)
     steps = observation.steps
-    cost_present = bool(steps) and all(step.gas_cost_raw is not None for step in steps)
-    native_cost = sum(int(step.gas_cost_raw) for step in steps) if cost_present else None
+    if not steps:
+        output["totals"] = []
+        return output
+    native_cost = sum(int(step.gas_cost_raw) for step in steps) if all(step.gas_cost_raw is not None for step in steps) else None
     rollup_fee = None
-    if steps and all(step.rollup_data_fee_raw is not None for step in steps):
+    if all(step.rollup_data_fee_raw is not None for step in steps):
         rollup_fee = sum(int(step.rollup_data_fee_raw) for step in steps)
     total = None
     if native_cost is not None and observation.status == "success":
@@ -202,20 +171,16 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
             total = native_cost
         elif rollup_fee is not None:
             total = native_cost + rollup_fee
-    output["totals"] = (
-        [
-            {
-                "chain_id": chain_id,
-                "fee_asset": steps[0].fee_asset,
-                "gas_used": sum(step.gas_used for step in steps),
-                "execution_cost_raw": str(native_cost) if native_cost is not None else None,
-                "rollup_data_fee_raw": str(rollup_fee) if rollup_fee is not None else None,
-                "total_cost_raw": str(total) if total is not None else None,
-            }
-        ]
-        if steps
-        else []
-    )
+    output["totals"] = [
+        {
+            "chain_id": chain_id,
+            "fee_asset": steps[0].fee_asset,
+            "gas_used": sum(step.gas_used for step in steps),
+            "execution_cost_raw": str(native_cost) if native_cost is not None else None,
+            "rollup_data_fee_raw": str(rollup_fee) if rollup_fee is not None else None,
+            "total_cost_raw": str(total) if total is not None else None,
+        }
+    ]
     return output
 
 
@@ -231,18 +196,18 @@ def _is_due(success: str | None, retry_at: str | None, now: datetime.datetime, i
     return success is None or datetime.datetime.fromisoformat(json.loads(success)["observed_at"].removesuffix("Z")) <= inventory_time - REFRESH_AGE
 
 
-def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, now: datetime.datetime, inventory_time: datetime.datetime) -> tuple[str, ...]:
-    """Find due investor directions for one route against stored UTC timestamps."""
-    key = (candidate.vault_id, _identity(candidate), scenario)
-    existing = {
-        direction: (success, retry_at)
-        for direction, success, retry_at in connection.execute(
-            "SELECT direction, success, retry_at FROM observation WHERE vault_id=? AND revision=? AND scenario=?",
-            key,
-        )
-    }
-    possible_directions = DIRECTIONS if scenario == "default" else ("exit",)
-    return tuple(direction for direction in possible_directions if _is_due(*existing.get(direction, (None, None)), now, inventory_time))
+def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, now: datetime.datetime, inventory_time: datetime.datetime) -> dict[str, int]:
+    """Return each due direction and its previous failure count for retry backoff."""
+    due = dict.fromkeys(DIRECTIONS if scenario == "default" else ("exit",), 0)
+    for direction, success, retry_at, failures in connection.execute(
+        "SELECT direction, success, retry_at, failures FROM observation WHERE vault_id=? AND revision=? AND scenario=?",
+        (candidate.vault_id, _identity(candidate), scenario),
+    ):
+        if _is_due(success, retry_at, now, inventory_time):
+            due[direction] = failures
+        else:
+            due.pop(direction, None)
+    return due
 
 
 def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCandidate) -> bool:
@@ -256,82 +221,99 @@ def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCan
     return bool(row and row[0] and json.loads(row[0])["route"] == "direct_investor_claim")
 
 
-def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator, candidate: VaultCostCandidate, scenario: str, now: datetime.datetime, inventory_time: datetime.datetime) -> None:
+def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator, candidate: VaultCostCandidate, scenario: str, due: dict[str, int]) -> None:
     """Commit a retry deadline before execution, then persist the resulting attempt.
 
     Backoff starts at five minutes and doubles up to one day. A failed
     attempt retains the previous successful observation and its timestamp.
     """
-    revision = _identity(candidate)
-    key = (candidate.vault_id, revision, scenario)
-    existing = {
-        direction: (success, retry_at, failures)
-        for direction, success, retry_at, failures in connection.execute(
-            "SELECT direction, success, retry_at, failures FROM observation WHERE vault_id=? AND revision=? AND scenario=?",
-            key,
-        )
-    }
-    due = _due_directions(connection, candidate, scenario, now, inventory_time)
-    if not due:
-        return
+    key = (candidate.vault_id, _identity(candidate), scenario)
     # The daemon holds a process-wide filesystem lock. A crash releases it
     # and leaves a bounded retry delay, while no replacement writer can race
     # a commit from the current attempt.
     with connection:
-        for direction in due:
-            failures = existing.get(direction, (None, None, 0))[2] + 1
-            retry_at = native_datetime_utc_now() + min(datetime.timedelta(minutes=5 * 2 ** min(failures - 1, 12)), datetime.timedelta(days=1))
+        for direction, previous_failures in due.items():
+            retry_at = native_datetime_utc_now() + min(datetime.timedelta(minutes=5 * 2 ** min(previous_failures, 9)), datetime.timedelta(days=1))
             connection.execute(
                 """
                 INSERT INTO observation (vault_id, revision, scenario, direction, retry_at, failures)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (vault_id, revision, scenario, direction) DO UPDATE SET retry_at=excluded.retry_at, failures=excluded.failures
             """,
-                (*key, direction, retry_at.isoformat(), failures),
+                (*key, direction, retry_at.isoformat(), previous_failures + 1),
             )
-    results = simulator.simulate(candidate, due, batch_payout=scenario == "third_party_batch")
+    results = simulator.simulate(candidate, tuple(due), batch_payout=scenario == "third_party_batch")
     with connection:
         for direction, observation in results.items():
             body = json.dumps(observation_json(observation, candidate.chain_id))
-            connection.execute("UPDATE observation SET attempt=? WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, *key, direction))
             if observation.status == "success":
-                connection.execute("UPDATE observation SET success=?, retry_at=NULL, failures=0 WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, *key, direction))
+                connection.execute("UPDATE observation SET attempt=?, success=?, retry_at=NULL, failures=0 WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, body, *key, direction))
             else:
+                connection.execute("UPDATE observation SET attempt=? WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, *key, direction))
                 logger.warning("Vault %s %s simulation ended with %s (%s). Retrying after backoff.", candidate.vault_id, direction, observation.status, observation.reason)
 
 
-def _export_snapshot(connection: sqlite3.Connection, data_dir: Path, active: dict[str, VaultCostCandidate]) -> None:
-    """Publish a complete JSON view of attempts for the current inventory."""
+def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
+    """Read committed costs for the currently eligible vaults in one SQLite snapshot.
+
+    :param data_dir: Scanner state directory shared with the daemon.
+    :param candidates: Qualified identities from this export, including adapter features.
+    :return: Export-ready costs keyed by vault ID. A missing store yields an empty mapping.
+    """
+    path = data_dir / DATABASE
+    revisions = {candidate.vault_id: _identity(candidate) for candidate in candidates}
     vaults = {}
-    for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
-        candidate = active.get(vault_id)
-        if candidate is None or revision != _identity(candidate):
-            continue
-        leaf = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
-        leaf[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": json.loads(attempt)}
-    write_json_atomic(data_dir / OBSERVATIONS, {"schema_version": SCHEMA_VERSION, "vaults": vaults})
+    if path.exists() and revisions:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
+                if revisions.get(vault_id) == revision:
+                    directions = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
+                    directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": json.loads(attempt)}
+    return vaults
 
 
-def _inventory(data_dir: Path) -> tuple[dict[str, VaultCostCandidate], dict[int, datetime.datetime]]:
-    """Recover candidate identities and UTC completion times from valid receipts."""
-    active = {}
-    published = {}
+def _process_inventory(connection: sqlite3.Connection, path: Path, chain_id: int) -> None:
+    """Process one published chain inventory, opening a fork only for due work."""
+    with path.open() as handle, ExitStack() as stack:
+        receipt = json.load(handle)
+        rows = receipt["candidates"]
+        if receipt["digest"] != candidate_digest(rows) or any(row["chain_id"] != chain_id for row in rows):
+            raise ValueError(f"Invalid candidate inventory in {path.name}")
+        inventory_time = datetime.datetime.fromisoformat(receipt["completed_at"].removesuffix("Z"))
+        generation_file = os.fstat(handle.fileno())
+        simulator = None
+        for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
+            # Publication replaces the file atomically. Pick up its replacement next poll.
+            if not os.path.samestat(generation_file, path.stat()):
+                break
+            candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
+            for scenario in ("default", "third_party_batch"):
+                if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):
+                    continue
+                due = _due_directions(connection, candidate, scenario, native_datetime_utc_now(), inventory_time)
+                if not due:
+                    continue
+                if simulator is None:
+                    simulator = stack.enter_context(VaultCostSimulator.fork(read_json_rpc_url(chain_id), chain_id))
+                logger.info("Measuring %s %s for %s", scenario, ", ".join(due), candidate.vault_id)
+                _run_candidate(connection, simulator, candidate, scenario, due)
+                if not simulator.usable:
+                    raise RuntimeError("Anvil snapshot restoration failed")
+
+
+def _process_inventories(connection: sqlite3.Connection, data_dir: Path, chains: set[int]) -> dict[int, str]:
+    """Run each requested chain independently and return errors safe for local reports."""
+    errors = {}
     for path in (data_dir / INVENTORY).glob("*.json"):
         try:
-            receipt = read_json(path)
-            rows = receipt["candidates"]
             chain_id = int(path.stem)
-            if receipt["digest"] != candidate_digest(rows):
-                raise ValueError("Invalid candidate digest")
-            candidates = [VaultCostCandidate(**row) for row in rows]
-            if any(row.chain_id != chain_id for row in candidates):
-                raise ValueError("Candidate belongs to another chain")
-            published[chain_id] = datetime.datetime.fromisoformat(receipt["completed_at"].removesuffix("Z"))
-        except (OSError, KeyError, TypeError, ValueError):
-            logger.exception("Ignoring invalid vault cost inventory %s", path.name)
-            continue
-        active.update((candidate.vault_id, candidate) for candidate in candidates)
-    return active, published
+            if not chains or chain_id in chains:
+                _process_inventory(connection, path, chain_id)
+        except Exception as error:
+            logger.error("Cost simulation interrupted for %s\n%s", path.name, redact_rpc_urls(traceback.format_exc()))
+            if path.stem.isdecimal():
+                errors[int(path.stem)] = type(error).__name__
+    return errors
 
 
 def run_worker(data_dir: Path, *, chains: set[int], poll_seconds: float, once: bool = False) -> None:
@@ -347,38 +329,8 @@ def run_worker(data_dir: Path, *, chains: set[int], poll_seconds: float, once: b
     """
     with wait_other_writers(data_dir / DATABASE, timeout=1), closing(open_store(data_dir / DATABASE)) as connection:
         while True:
-            active, published = _inventory(data_dir)
-            _export_snapshot(connection, data_dir, active)
-            tick = native_datetime_utc_now()
-            due_by_chain = {}
-            for candidate in active.values():
-                if chains and candidate.chain_id not in chains:
-                    continue
-                inventory_time = published[candidate.chain_id]
-                due = _due_directions(connection, candidate, "default", tick, inventory_time)
-                if due or (_measure_batch_route(connection, candidate) and _due_directions(connection, candidate, "third_party_batch", tick, inventory_time)):
-                    due_by_chain.setdefault(candidate.chain_id, []).append(candidate)
-            logger.info("Vault cost inventory contains %d vaults, with work due on %d chains", len(active), len(due_by_chain))
-            for chain_id, candidates in due_by_chain.items():
-                if not os.environ.get(get_json_rpc_env(chain_id)):
-                    logger.warning("Missing configured RPC for simulation chain %d", chain_id)
-                    continue
-                try:
-                    with VaultCostSimulator.fork(read_json_rpc_url(chain_id), chain_id) as simulator:
-                        for index, candidate in enumerate(tqdm(candidates, desc=f"Vault cost simulation on chain {chain_id}"), 1):
-                            logger.info("Vault cost simulation chain %d candidate %d/%d (%s)", chain_id, index, len(candidates), candidate.vault_id)
-                            current, _ = _inventory(data_dir)
-                            if current.get(candidate.vault_id) != candidate:
-                                continue
-                            _run_candidate(connection, simulator, candidate, "default", tick, published[chain_id])
-                            if simulator.usable and _measure_batch_route(connection, candidate):
-                                _run_candidate(connection, simulator, candidate, "third_party_batch", tick, published[chain_id])
-                            _export_snapshot(connection, data_dir, _inventory(data_dir)[0])
-                            if not simulator.usable:
-                                break
-                except Exception:
-                    # Isolate a failing chain and keep private RPC URLs out of logs.
-                    logger.error("Chain %d cost simulation interrupted\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
+            logger.info("Checking published vault cost inventories in %s", data_dir)
+            _process_inventories(connection, data_dir, chains)
             if once:
                 return
             time.sleep(poll_seconds)
@@ -405,54 +357,42 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
 
         records = export_vaults(data_dir=data_dir, output_path=public_export, simulation_candidates=candidates)["vaults"]
     else:
-        records = read_json(public_export)["vaults"]
+        records = json.loads(public_export.read_text())["vaults"]
         candidates = make_candidates(records)
 
     addresses = set(os.environ.get("VAULT_COST_VAULT_IDS", "").lower().split())
-    grouped: dict[int, list[VaultCostCandidate]] = {}
-    counts = Counter()
+    candidates = [candidate for candidate in candidates if (not chain_filter or candidate.chain_id in chain_filter) and (not addresses or candidate.vault_id in addresses)]
+    # A fresh store makes every selected direction due and keeps repeated
+    # previews independent of the production daemon's progress.
+    chains = {candidate.chain_id for candidate in candidates}
+    with TemporaryDirectory(prefix="vault-cost-store-") as directory:
+        scratch = Path(directory)
+        complete_publication(scratch, {chain: uuid4().hex for chain in chains}, candidates)
+        with closing(open_store(scratch / DATABASE)) as connection:
+            errors = _process_inventories(connection, scratch, chains)
+        costs = read_observations(scratch, candidates)
+
     details = []
-    for candidate in candidates:
-        if chain_filter and candidate.chain_id not in chain_filter:
-            continue
-        if addresses and candidate.vault_id not in addresses:
-            continue
-        grouped.setdefault(candidate.chain_id, []).append(candidate)
-    for chain_id, group in grouped.items():
-        try:
-            with VaultCostSimulator.fork(read_json_rpc_url(chain_id), chain_id) as simulator:
-                for candidate in tqdm(group, desc=f"Vault cost preview on chain {chain_id}"):
-                    logger.info("Inspecting %s %s", candidate.protocol, candidate.vault_id)
-                    results = simulator.simulate(candidate)
-                    directions = {key: observation_json(value, chain_id) for key, value in results.items()}
-                    good = all(item["status"] == "success" for item in directions.values())
-                    counts["succeeded" if good else "failed"] += 1
-                    row = {"vault_id": candidate.vault_id, "protocol": candidate.protocol, "chain_id": chain_id, **directions}
-                    if simulator.usable and candidate.protocol == "upshift" and results["exit"].route == "direct_investor_claim":
-                        batch = simulator.simulate(candidate, ("exit",), batch_payout=True)["exit"]
-                        row["third_party_batch"] = observation_json(batch, chain_id)
-                        if batch.status != "success":
-                            counts["failed"] += 1
-                    details.append(row)
-                    if not simulator.usable:
-                        raise RuntimeError("Anvil snapshot restoration failed")
-        except Exception as error:
-            logger.error("Chain %d inspection stopped\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
-            completed = {row["vault_id"] for row in details}
-            for candidate in group:
-                if candidate.vault_id not in completed:
-                    counts["failed"] += 1
-                    details.append({"vault_id": candidate.vault_id, "protocol": candidate.protocol, "chain_id": chain_id, "error": type(error).__name__})
-    records_by_id = {f"{r['chain_id']}-{r['address'].lower()}": r for r in records}
     exports = []
-    for row in details:
-        record = records_by_id.get(row["vault_id"])
-        if record:
-            costs = {direction: {"last_success": row[direction] if row[direction]["status"] == "success" else None, "last_attempt": row[direction]} for direction in DIRECTIONS if direction in row}
-            routes = {"default": costs}
-            if batch := row.get("third_party_batch"):
-                routes["third_party_batch"] = {"exit": {"last_success": batch if batch["status"] == "success" else None, "last_attempt": batch}}
-            exports.append({**record, "transaction_costs": routes})
+    counts = Counter()
+    records_by_id = {f"{r['chain_id']}-{r['address'].lower()}": r for r in records}
+    for candidate in candidates:
+        routes = costs.get(candidate.vault_id, {})
+        default = routes.get("default", {})
+        row = {"vault_id": candidate.vault_id, "protocol": candidate.protocol, "chain_id": candidate.chain_id}
+        row.update({direction: outcome["last_attempt"] for direction, outcome in default.items()})
+        if batch := routes.get("third_party_batch"):
+            row["third_party_batch"] = batch["exit"]["last_attempt"]
+        exit_success = default.get("exit", {}).get("last_success")
+        queued_exit = candidate.protocol == "upshift" and exit_success and exit_success["route"] == "direct_investor_claim"
+        if not all(direction in default for direction in DIRECTIONS) or (queued_exit and not batch):
+            row["error"] = errors.get(candidate.chain_id, "Missing measurement")
+        succeeded = "error" not in row and all(outcome["last_success"] for route in routes.values() for outcome in route.values())
+        counts["succeeded" if succeeded else "failed"] += 1
+        details.append(row)
+        if record := records_by_id.get(candidate.vault_id):
+            exports.append({**record, "transaction_costs": routes or {"default": {}}})
+
     protocol_counts = {protocol: sum(row["protocol"] == protocol for row in details) for protocol in PROTOCOLS}
     write_json_atomic(report_path, {"schema_version": SCHEMA_VERSION, "counts": dict(counts), "protocol_counts": protocol_counts, "observations": details, "vaults": exports})
     logger.info("\n%s", tabulate(list(protocol_counts.items()), headers=["Protocol", "Eligible vaults"]))
