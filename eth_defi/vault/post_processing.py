@@ -65,6 +65,8 @@ from eth_defi.research.sparkline_export import run_sparkline_export
 from eth_defi.research.wrangle_vault_prices import generate_cleaned_vault_datasets
 from eth_defi.vault import top_vaults_json
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, MIN_MEANINGFUL_TVL_EXIT_USD, MIN_MEANINGFUL_TVL_USD, VaultHistoricalRead, VaultSpec
+from eth_defi.vault.cost_simulation import VaultCostCandidate
+from eth_defi.vault.cost_worker import complete_publication, pending_refreshes
 from eth_defi.vault.crypto_vault_export import publish_crypto_vault_bundle
 from eth_defi.vault.crypto_vaults import CryptoVaultPaths, build_crypto_vault_metadata, build_crypto_vault_prices, resolve_crypto_vault_paths
 from eth_defi.vault.data_file_export import (
@@ -1558,6 +1560,8 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
     output_path: Path | None = None,
     core3_db_path: Path | None = None,
     feed_db_path: Path | None = None,
+    *,
+    publish_cost_inventory: bool = False,
 ) -> bool:
     """Generate the top-vaults lifetime-metrics JSON and upload to R2.
 
@@ -1606,6 +1610,8 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
         ``FEED_DB_PATH``/``DB_PATH`` env vars or the default constant via
         :py:func:`~eth_defi.feed.database.resolve_feed_database_path`.
 
+    :param publish_cost_inventory:
+        Complete pending scanner inventory receipts after successful upload.
     :return:
         ``True`` if the JSON was generated and uploaded, ``False`` on
         any failure. Matches the behaviour of the other ``export_*``
@@ -1628,6 +1634,9 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
         if output_path is None:
             output_path = base / "top_vaults_by_chain.json"
 
+        inventory_dir = Path(vault_db_path).parent
+        pending = pending_refreshes(inventory_dir) if publish_cost_inventory else {}
+        candidates: list[VaultCostCandidate] | None = [] if pending else None
         logger.info("Generating top vaults JSON at %s", output_path)
         output_data = top_vaults_json.main(
             data_dir=base,
@@ -1636,6 +1645,7 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
             output_path=output_path,
             core3_db_path=core3_db_path,
             feed_db_path=feed_db_path,
+            simulation_candidates=candidates,
         )
 
         bucket_name = os.environ["R2_TOP_VAULTS_BUCKET_NAME"]
@@ -1666,6 +1676,8 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
             alt_bucket_name=alt_bucket_name,
         )
         if uploads_ok:
+            if candidates is not None:
+                complete_publication(inventory_dir, pending, candidates)
             logger.info("Top vaults JSON export complete")
             metadata = output_data.get("metadata", {}) if output_data else {}
             version = metadata.get("version", {})
@@ -1804,6 +1816,7 @@ def run_post_processing(  # noqa: PLR0914 - orchestration keeps stage options ex
     incremental: bool = True,
     incremental_cleaning: bool = True,
     publication_retry: bool = False,
+    publish_cost_inventory: bool = False,
 ) -> dict[str, bool]:
     """Run full post-processing pipeline after chain scans complete.
 
@@ -1851,6 +1864,7 @@ def run_post_processing(  # noqa: PLR0914 - orchestration keeps stage options ex
         scanner. Defaults next to the cleaned price file.
     :param incremental: Reuse committed native scopes.
     :param incremental_cleaning: Reuse cleaned histories when incremental mode is enabled.
+    :param publish_cost_inventory: Complete pending scanner receipts after upload.
     :param publication_retry: Stop an idle recovery tick before exports if its local inputs still need repair.
     :return: Dictionary mapping step name to success boolean
     """
@@ -1967,6 +1981,7 @@ def run_post_processing(  # noqa: PLR0914 - orchestration keeps stage options ex
             cleaned_path=cleaned_path,
             core3_db_path=core3_db_path,
             feed_db_path=feed_db_path,
+            publish_cost_inventory=publish_cost_inventory,
         )
 
     timings.finish("listing")

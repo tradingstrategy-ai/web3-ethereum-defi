@@ -137,6 +137,7 @@ from eth_defi.tokenised_fund.scan import (
 )
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
+from eth_defi.vault.cost_worker import record_refresh
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
@@ -3366,10 +3367,12 @@ def run_scan_tick(
                 r.new_vaults or 0,
                 r.price_rows or 0,
             )
+            chain_id = r.chain_id or get_chain_id_by_name(chain.name)
+            if chain_id is not None and chain.scan_vaults and r.vault_scan_ok and r.lead_discovery_cache_hit is not True:
+                record_refresh(vault_db_path.parent, chain_id)
             # Save cycle state for data fetching progress — not related to post-processing
             if on_item_success:
                 on_item_success(chain.name)
-            chain_id = r.chain_id or get_chain_id_by_name(chain.name)
             if scan_prices and r.price_scan_ok and on_price_scan_success and chain_id is not None:
                 on_price_scan_success(str(chain_id))
             update_chain_settlement_result(chain, chain_result=r)
@@ -3668,10 +3671,12 @@ def run_scan_tick(
             results[chain.name] = result
             if result.status == "success":
                 logger.info("%s (retry %d): SUCCESS - blocks %s-%s, %d vaults (%d new)", chain.name, attempt, result.start_block or "?", result.end_block or "?", result.vault_count or 0, result.new_vaults or 0)
+                chain_id = result.chain_id or get_chain_id_by_name(chain.name)
+                if chain_id is not None and chain.scan_vaults and result.vault_scan_ok and result.lead_discovery_cache_hit is not True:
+                    record_refresh(vault_db_path.parent, chain_id)
                 # Save cycle state for data fetching progress — not related to post-processing
                 if on_item_success:
                     on_item_success(chain.name)
-                chain_id = result.chain_id or get_chain_id_by_name(chain.name)
                 if scan_prices and result.price_scan_ok and on_price_scan_success and chain_id is not None:
                     on_price_scan_success(str(chain_id))
                 update_chain_settlement_result(chain, chain_result=result)
@@ -3738,6 +3743,7 @@ def run_scan_tick(
             incremental=incremental_post_processing,
             incremental_cleaning=incremental_cleaning,
             publication_retry=publication_retry,
+            publish_cost_inventory=True,
         )
         required_publications = {
             "clean-prices",

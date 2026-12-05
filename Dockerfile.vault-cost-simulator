@@ -1,0 +1,5 @@
+FROM ghcr.io/foundry-rs/foundry:v1.8.6 AS foundry
+FROM vault-scanner:local
+
+COPY --from=foundry /usr/local/bin/anvil /usr/local/bin/anvil
+ENTRYPOINT ["python", "/usr/src/web3-ethereum-defi/scripts/erc-4626/simulate-vault-costs.py"]

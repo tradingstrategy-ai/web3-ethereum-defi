@@ -78,6 +78,12 @@ or `ERC-7540 <https://eips.ethereum.org/EIPS/eip-7540>`__ interface alone
 leaves the minimum unknown because individual vault implementations may
 add deposit rules.
 
+.. toctree::
+   :maxdepth: 1
+
+   cost_simulation
+   cost_worker
+
 .. autosummary::
    :toctree: _autosummary_vault
    :recursive:

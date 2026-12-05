@@ -3,9 +3,10 @@
 import datetime
 import logging
 import threading
+from collections.abc import Iterable
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Iterable, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import eth_abi
 from eth_typing import HexAddress
@@ -1184,7 +1185,7 @@ class ERC4626Vault(VaultBase):
             )
             erc_7540_call.call(self.web3, block_identifier=block_identifier)
             return True
-        except (ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
+        except (ContractLogicError, ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
             return False
 
     def fetch_denomination_token_address(self) -> HexAddress | None:
@@ -1381,6 +1382,11 @@ class ERC4626Vault(VaultBase):
                 # Could not read ERC4626Vault 0x0271353E642708517A07985eA6276944A708dDd1 (set()):
                 share_token_address = self.vault_address
             is_conclusive_classification = True
+
+        except ContractLogicError:
+            # Standard ERC-4626 vaults can reject the optional share()
+            # selector with a custom error, including on Anvil.
+            share_token_address = self.vault_address
 
         except ProbablyNodeHasNoBlock as e:
             # Transient node issue — fall back but do NOT cache.

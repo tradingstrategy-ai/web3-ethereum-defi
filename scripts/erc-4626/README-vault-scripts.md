@@ -3823,3 +3823,54 @@ native-HYPE denomination metadata failed.
 with a four-hour scheduling default. See the
 [operator guide](../../eth_defi/neutral_trade/README-delta-neutral.md) for manual
 collection, resumable backfills, data-quality review and migration 066.
+
+## Vault transaction cost simulation
+
+The stablecoin vault export publishes `transaction_costs` for eligible Atoma,
+IPOR Fusion, Accountable, Ember and Upshift deployments. The scanner records
+completed catalogue refreshes and exposes the candidate inventory after the
+top-vaults upload succeeds. Candidates follow the stablecoin publisher’s peak
+NAV and sticky qualification rules.
+
+The separate worker reads the local `vault-cost-inventory` directory and
+commits attempts to `vault-cost-simulations.sqlite`. It refreshes missing
+directions and those at least 30 days old at the time of the inventory refresh.
+Results appear on the next regular metadata export. Failed attempts retain
+the last successful result and its original UTC `observed_at` timestamp.
+The daemon executes routes serially on its main thread so the per-attempt
+timeout can interrupt blocked calls and each route can own its fork state.
+Stop the worker during
+cost-store migration or maintenance.
+
+Build the scanner image using `scripts/build-container.sh`, then build and
+start the worker service. It uses the same mounted pipeline data and configured
+RPCs as the scanner. Restrict its chain scope with `VAULT_COST_CHAINS`, a
+space-separated list of numeric IDs. An empty value includes every discovered
+chain with configured RPCs.
+
+```bash
+docker compose build vault-cost-simulator
+VAULT_COST_CHAINS=1 docker compose --profile vault-costs up -d vault-cost-simulator
+```
+
+For local inspection, set `PIPELINE_DATA_DIR` to a directory containing a
+matching catalogue, cleaned price Parquet and sticky state. The preview copies
+its inputs and runs only the packaged cost-store migration. A saved
+`top_vaults_by_chain.json` can also supply the already-published candidates for
+a smoke test. To focus a smoke run, set `VAULT_COST_CHAINS` or
+`VAULT_COST_VAULT_IDS` (space-separated `chain_id-address` values).
+
+```bash
+source .local-test.env
+PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_CHAINS=1 \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+```
+
+The preview prints gas by direction and writes an export-shaped JSON report at
+the printed path. Set `VAULT_COST_REPORT` to choose that path. The report
+includes failed attempts and the preview exits with status 1 when any
+candidate fails. Gas units are fork receipt measurements. Reference execution
+costs use the fork-block base fee plus a source priority-fee quote when
+available. Rollup
+data fees and Monad native costs can be unknown. Operator settlement and
+third-party payouts carry no investor gas.
