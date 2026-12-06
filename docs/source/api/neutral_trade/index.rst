@@ -6,6 +6,8 @@
 Neutral Trade
 =============
 
+See `Neutral Trade vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/neutral-trade>`__ for the vault listing and performance data.
+
 The Neutral Trade client inspects directory metadata and bounded canonical
 share-price and daily-snapshot samples through the partner REST API. It
 preserves source amount strings and excludes WSOL before per-vault reads.

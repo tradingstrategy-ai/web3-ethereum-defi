@@ -1,6 +1,8 @@
 Hibachi API
 -----------
 
+See `Hibachi vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/hibachi>`__ for the vault listing and performance data.
+
 `Hibachi <https://hibachi.xyz/>`__ stablecoin-native FX / crypto perpetuals exchange integration.
 
 This module provides tools for extracting Hibachi vault data

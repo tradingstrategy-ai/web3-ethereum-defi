@@ -23,7 +23,7 @@ links:
   defillama: https://defillama.com/protocol/spiko
   audits: https://github.com/spiko-tech/contracts
   fees: https://www.spiko.io/use-cases/web3
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/spiko
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/spiko/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0xe4880249745eac5f1ed9d8f7df844792d560e750

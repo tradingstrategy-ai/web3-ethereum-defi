@@ -1,6 +1,8 @@
 Veranta
 =======
 
+See `Veranta vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/veranta>`__ for the vault listing and performance data.
+
 `Veranta <https://www.veranta.xyz/>`__, formerly known as Avantis, supplies leveraged markets on Base.
 The unified avUSDC vault pools USDC as counterparty liquidity, earns trading
 fees and bears trader-payout risk after the protocol buffer. See the

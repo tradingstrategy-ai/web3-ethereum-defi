@@ -1,6 +1,8 @@
 Shift DeFi
 ==========
 
+See `Shift DeFi vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/shift-defi>`__ for the vault listing and performance data.
+
 `Shift DeFi <https://shiftdefi.com/>`__ manages stablecoin strategies across
 Ethereum and Base. The scanner registers its
 `Liquid USDC Vault V1 proxy <https://etherscan.io/address/0x1d71c888961c4600cf0e31f6196b4da7fe72e4b3>`__

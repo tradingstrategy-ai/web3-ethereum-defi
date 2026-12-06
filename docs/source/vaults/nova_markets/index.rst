@@ -1,6 +1,8 @@
 Nova Markets
 ------------
 
+See `Nova Markets vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/nova-markets>`__ for the vault listing and performance data.
+
 `Nova Markets <https://nova.markets/>`__ operates the USDC Conviction Pool on
 Arbitrum. Depositors provide pooled counterparty liquidity for Nova's perpetual
 markets, receive trading and borrowing fees, and bear trader profit-and-loss

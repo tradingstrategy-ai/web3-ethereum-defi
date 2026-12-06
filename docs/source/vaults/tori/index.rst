@@ -1,6 +1,8 @@
 Tori Finance
 ------------
 
+See `Tori Finance vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/tori>`__ for the vault listing and performance data.
+
 `Tori Finance <https://tori.finance/>`__ issues trUSD, a dollar-tracking token,
 and strUSD, the receipt for staking it. The native Ethereum staking vault is
 operated by Tori. Its `strategy documentation <https://docs.tori.finance/strategy/overview>`__

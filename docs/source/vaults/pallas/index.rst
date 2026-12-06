@@ -23,6 +23,7 @@ the configured contract fee rates.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/pallas>`__
 - `Basis Trading HIP-3 vault <https://hyperevmscan.io/address/0x9b3aa83BD833123437d4efa656E7121B7F317899>`__
 - `Directional Volatility vault <https://hyperevmscan.io/address/0xa642188e1345AEe1809f6db5431464b079978c68>`__
 - `Basis Trading implementation <https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17#code>`__

@@ -44,6 +44,8 @@ before applying, because existing features are preserved by the refresh.
 Strategy evidence and announcement matching
 -------------------------------------------
 
+See `K3 vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/k3>`__ for the vault listing and performance data.
+
 Research on 2026-11-10 matched the complete cirBTC launch thread to
 ``5042:0x56fb80282bb565de67c196924dda0138e30323be`` using the
 `announcement's deposit link <https://x.com/k3_capital/status/2119852420981506238>`__.

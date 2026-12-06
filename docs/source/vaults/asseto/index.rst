@@ -1,6 +1,8 @@
 Asseto
 ======
 
+See `Asseto vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/asseto>`__ for the vault listing and performance data.
+
 `Asseto <https://asseto.finance/>`__ issues tokenised investment products. The
 integration maps every EVM product returned by Asseto's current public registry
 on chains supported by the shared vault pipeline. This presently includes

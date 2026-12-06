@@ -1,6 +1,8 @@
 Flying Tulip
 ============
 
+See `Flying Tulip vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/flying-tulip>`__ for the vault listing and performance data.
+
 `Flying Tulip <https://flyingtulip.com/ftusd/>`__ issues ftUSD and its optional
 sftUSD and ssftUSD staking positions. At the reviewed blocks the sftUSD contract reports a
 one-ftUSD-per-share conversion, while FT rewards are separately claimable

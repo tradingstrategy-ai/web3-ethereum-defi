@@ -1,6 +1,8 @@
 Securitize
 ==========
 
+See `Securitize vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/securitize>`__ for the vault listing and performance data.
+
 `Securitize <https://securitize.io/>`__ is a tokenisation platform for real-world
 assets, serving asset managers, Web3 firms and DAOs, advisers and investors. Its
 Digital Securities Protocol (DS Protocol) is a permissioned framework for issuing

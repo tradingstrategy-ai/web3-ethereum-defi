@@ -1,6 +1,8 @@
 Ondo
 ====
 
+See `Ondo vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/ondo>`__ for the vault listing and performance data.
+
 `Ondo <https://ondo.finance/>`__ issues tokenised investment products for
 eligible investors. This integration covers the Ethereum deployments of USDY,
 an accumulating U.S. dollar yield token, and OUSG, a tokenised short-term U.S.

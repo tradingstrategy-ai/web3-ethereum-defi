@@ -3,6 +3,8 @@
 GMX API
 -------
 
+See `GMX vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/gmx>`__ for the vault listing and performance data.
+
 This module contains `GMX <https://gmx.io/>`__ support for Python.
 
 Functionality
@@ -23,9 +25,9 @@ Tutorials
 What is GMX?
 =============
 
-GMX is a `perpetual future <https://tradingstrategy.ai/glossary/perpetual%20future>`_ (“perp”) `DEX <https://tradingstrategy.ai/glossary/DEX>`_ for `EVM <https://tradingstrategy.ai/glossary/EVM>`_ blockchains.
+GMX is a `perpetual future <https://tradingstrategy.ai/glossary/perpetual-future>`_ (“perp”) `DEX <https://tradingstrategy.ai/glossary/dex>`_ for `EVM <https://tradingstrategy.ai/glossary/evm>`_ blockchains.
 
-GMX offers dozens of perp trading pairs for popular cryptocurrencies like BTC, ETH and SOL. GMX is so-called pure `onchain <https://tradingstrategy.ai/glossary/onchain>`_ market with high degree of decentralisation. Thus, GMX has high `composability <https://tradingstrategy.ai/glossary/composability>`_ with other `decentralised finance <https://tradingstrategy.ai/glossary/decentralised%20finance>`_ `protocols <https://tradingstrategy.ai/glossary/protocols>`_. This allows users `longing <https://tradingstrategy.ai/glossary/longing>`_ and `shorting <https://tradingstrategy.ai/glossary/shorting>`_ different asset prices with `leverage <https://tradingstrategy.ai/glossary/leverage>`_ onchain.
+GMX offers dozens of perp trading pairs for popular cryptocurrencies like BTC, ETH and SOL. GMX is so-called pure `onchain <https://tradingstrategy.ai/glossary/onchain>`_ market with high degree of decentralisation. Thus, GMX has high `composability <https://tradingstrategy.ai/glossary/composability>`_ with other `decentralised finance <https://tradingstrategy.ai/glossary/decentralised-finance>`_ `protocols <https://tradingstrategy.ai/glossary/protocol>`_. This allows users `longing <https://tradingstrategy.ai/glossary/longing>`_ and `shorting <https://tradingstrategy.ai/glossary/shorting>`_ different asset prices with `leverage <https://tradingstrategy.ai/glossary/leverage>`_ onchain.
 
 This GM/GLV vault dataset integration supports Arbitrum and Avalanche.
 
@@ -35,11 +37,11 @@ compatible GM tokens; liquidity can be shifted between supported markets based
 on utilisation and risk recommendations. GLP belongs to GMX V1 and is not
 covered by this vault reader.
 
-There are multiple third-party DeFi vaults built on the top of GMX, like `Umami’s GM vaults <umami.finance>`_ following `ERC-4626 <https://tradingstrategy.ai/glossary/ERC-4626>`_ standard.
+There are multiple third-party DeFi vaults built on the top of GMX, like `Umami’s GM vaults <https://umami.finance/>`_ following `ERC-4626 <https://tradingstrategy.ai/glossary/erc-4626>`_ standard.
 
 GMX V2 uses oracle prices and isolated pools rather than an order book or the
 V1 GLP model. `Liquidity providers
-<https://tradingstrategy.ai/glossary/liquidity%20providers>`_ are exposed to
+<https://tradingstrategy.ai/glossary/liquidity-provider>`_ are exposed to
 the deposited token inventory, trader profit and loss, borrowing and trading
 fees, funding mechanics, price impact and protocol risk. GM and GLV returns
 are not stable or guaranteed. See the official `liquidity and risk explanation

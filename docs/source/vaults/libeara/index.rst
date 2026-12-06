@@ -1,6 +1,8 @@
 Libeara
 ========
 
+See `Libeara vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/libeara>`__ for the vault listing and performance data.
+
 `Libeara <https://libeara.com/>`__ provides technology for regulated,
 tokenised capital-market products. The integration tracks two reviewed
 Ethereum CMTAT fund-share proxies, ChinaAMC USD Digital Money Market Fund

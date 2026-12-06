@@ -6,6 +6,8 @@
 ApeX
 ====
 
+See `ApeX vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/apex>`__ for the vault listing and performance data.
+
 The ApeX integration reads public native-vault metadata and actual-timestamp
 NAV and TVL history into DuckDB. The all-chain scanner can also export the
 data into the shared vault metadata and price pipeline, including a direct

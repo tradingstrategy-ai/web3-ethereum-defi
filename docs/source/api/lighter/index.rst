@@ -1,6 +1,8 @@
 Lighter API
 -----------
 
+See `Lighter vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/lighter>`__ for the vault listing and performance data.
+
 `Lighter <https://lighter.xyz/>`__ decentralised perpetuals exchange integration.
 
 This package contains two Lighter integration surfaces.

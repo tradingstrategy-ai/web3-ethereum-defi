@@ -1,6 +1,8 @@
 Wildcat
 =======
 
+See `Wildcat vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/wildcat>`__ for the vault listing and performance data.
+
 `Wildcat <https://wildcat.finance/>`__ is a protocol for mostly
 undercollateralised lending markets. Each market lends one asset to one
 KYB-verified borrower, such as a market maker or trading firm, which sets

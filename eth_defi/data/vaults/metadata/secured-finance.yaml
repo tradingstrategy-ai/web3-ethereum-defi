@@ -24,7 +24,7 @@ links:
   defillama: https://defillama.com/protocol/secured-finance
   audits: https://github.com/Secured-Finance/contracts/blob/develop/audits/2024-03-Quantstamp.pdf
   fees:
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/secured-finance
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/secured_finance/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0x6f6046e59501e484152d46045ba5eecf1cab8935

@@ -1,6 +1,8 @@
 Franklin Templeton
 ==================
 
+See `Franklin Templeton vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/franklin-templeton>`__ for the vault listing and performance data.
+
 `Franklin Templeton Benji <https://digitalassets.franklintempleton.com/benji/>`__
 is the manager's blockchain-integrated recordkeeping and transfer-agent
 platform for tokenised fund shares. This integration recognises the official

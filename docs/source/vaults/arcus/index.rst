@@ -1,6 +1,8 @@
 Arcus
 =====
 
+See `Arcus vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/arcus>`__ for the vault listing and performance data.
+
 `Arcus <https://arcus.xyz/>`__ publishes Stock Token and perpetual-futures
 markets on Robinhood Chain across equities, crypto, commodities and indices.
 
