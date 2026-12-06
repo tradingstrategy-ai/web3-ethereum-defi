@@ -12,6 +12,8 @@ exercised on pinned forks in :file:`tests/vault/test_cost_simulation.py`.
 
 import datetime
 import json
+import logging
+import sqlite3
 from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -513,3 +515,113 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
     )
     assert stages == (["publication", "simulation"] if published else ["publication"])
     assert (tmp_path / "post-processing-pending.json").exists() == (published is False)
+
+
+def test_seed_inventory_only_when_missing(tmp_path: Path) -> None:
+    """A lead discovery cache hit seeds a chain's first inventory and never advances an existing one.
+
+    Without seeding, a new deployment measures a chain only after its seven-day
+    lead discovery cache expires. Advancing an existing row on every cache hit
+    would instead republish every candidate list each tick, which the design avoids.
+
+    1. Seed an empty store and check the first generation is pending.
+    2. Seed again and check the pending generation is unchanged.
+    3. Publish, seed again and check nothing becomes pending.
+    4. Record a catalogue refresh and check it still advances the generation.
+    """
+    # 1. Seed an empty store and check the first generation is pending.
+    assert record_refresh(tmp_path, 1, only_if_missing=True) is True
+    assert pending_refreshes(tmp_path) == {1: 1}
+    # 2. Seed again and check the pending generation is unchanged.
+    assert record_refresh(tmp_path, 1, only_if_missing=True) is False
+    assert pending_refreshes(tmp_path) == {1: 1}
+    # 3. Publish, seed again and check nothing becomes pending.
+    complete_publication(tmp_path, pending_refreshes(tmp_path), [])
+    assert record_refresh(tmp_path, 1, only_if_missing=True) is False
+    assert pending_refreshes(tmp_path) == {}
+    # 4. Record a catalogue refresh and check it still advances the generation.
+    assert record_refresh(tmp_path, 1) is True
+    assert pending_refreshes(tmp_path) == {1: 2}
+
+
+def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]) -> None:
+    """The scan tick seeds a missing inventory on a cache hit and logs why later cache hits record nothing.
+
+    This is the production failure in issue #1864: after deployment, chains
+    scanned from the lead discovery cache got no inventory, so the cost stage
+    skipped them silently for up to a week.
+
+    1. Run a tick whose chain scan is a successful cache hit on an empty store.
+    2. Check the first inventory is pending and the seeding is logged.
+    3. Run a second cache-hit tick.
+    4. Check the generation is unchanged and the cache-hit reason is logged.
+    5. Run a tick whose store write fails and check the error is logged and the chain still completes.
+    """
+    # The chain scan needs RPC access, and the dashboard only renders output, so both are replaced.
+    # capsys keeps the tick's JSON-RPC usage report out of the test output.
+    monkeypatch.setattr(scan_all_chains, "scan_chain", lambda *args, **kwargs: scan_all_chains.ChainResult(name="Ethereum", status="success", vault_scan_ok=True, price_scan_ok=True, chain_id=1, lead_discovery_cache_hit=True))
+    monkeypatch.setattr(scan_all_chains, "print_dashboard", lambda *args, **kwargs: None)
+
+    def tick(**kwargs: object) -> None:
+        scan_all_chains.run_scan_tick(
+            chains=[scan_all_chains.ChainConfig("Ethereum", "JSON_RPC_ETHEREUM")],
+            active_protocols=[],
+            scan_prices=False,
+            scan_hypercore=False,
+            scan_grvt=False,
+            scan_lighter=False,
+            scan_hibachi=False,
+            scan_apex=False,
+            scan_core3=False,
+            scan_currency_rates=False,
+            max_workers=1,
+            core3_max_workers=1,
+            currency_api_max_workers=1,
+            frequency="1h",
+            retry_count=0,
+            skip_post_processing=True,
+            skip_cleaning=True,
+            skip_top_vaults=True,
+            skip_sparklines=True,
+            skip_metadata=True,
+            skip_data=True,
+            skip_samples=True,
+            vault_db_path=tmp_path / "vaults.pickle",
+            uncleaned_price_path=tmp_path / "prices.parquet",
+            reader_state_path=tmp_path / "state.pickle",
+            hyperliquid_db_path=tmp_path / "hyperliquid.duckdb",
+            hyperliquid_hf_db_path=tmp_path / "hf.duckdb",
+            grvt_db_path=tmp_path / "grvt.duckdb",
+            lighter_db_path=tmp_path / "lighter.duckdb",
+            hibachi_db_path=tmp_path / "hibachi.duckdb",
+            apex_db_path=tmp_path / "apex.duckdb",
+            bkp_files=[],
+            bkp_dir=tmp_path / "backups",
+            rpc_tracking_database_path=tmp_path / "rpc.duckdb",
+            **kwargs,
+        )
+
+    caplog.set_level(logging.INFO, logger=scan_all_chains.__name__)
+    # 1. Run a tick whose chain scan is a successful cache hit on an empty store.
+    tick()
+    # 2. Check the first inventory is pending and the seeding is logged.
+    assert pending_refreshes(tmp_path) == {1: 1}
+    assert "Cost inventory recorded for Ethereum: first inventory seeded on lead discovery cache hit" in caplog.messages
+    caplog.clear()
+    # 3. Run a second cache-hit tick.
+    tick()
+    # 4. Check the generation is unchanged and the cache-hit reason is logged.
+    assert pending_refreshes(tmp_path) == {1: 1}
+    assert "Cost inventory not refreshed for Ethereum: lead discovery cache hit" in caplog.messages
+    caplog.clear()
+
+    # 5. Run a tick whose store write fails and check the error is logged and the chain still completes.
+    # A locked or corrupt store cannot be produced reliably on every platform, so the write raises directly.
+    def fail(*args: object, **kwargs: object) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(scan_all_chains, "record_refresh", fail)
+    completed = []
+    tick(on_item_success=completed.append)
+    assert "Cost inventory not recorded for Ethereum: store error" in caplog.messages
+    assert completed == ["Ethereum"]

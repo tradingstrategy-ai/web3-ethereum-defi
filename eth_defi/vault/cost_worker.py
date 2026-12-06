@@ -225,27 +225,33 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
     return list(candidates.values())
 
 
-def record_refresh(data_dir: Path, chain_id: int) -> None:
-    """Mark a refreshed chain as awaiting publication.
+def record_refresh(data_dir: Path, chain_id: int, *, only_if_missing: bool = False) -> bool:
+    """Record a catalogue refresh, or seed a chain's first inventory, as awaiting publication.
 
     :func:`~eth_defi.vault.scan_all_chains.run_scan_tick` records discovery
     here so a later upload retry can recover the chain with :func:`pending_refreshes`.
 
+    A scan served from the lead discovery cache does not refresh the catalogue,
+    so it normally records nothing. Without any inventory, however, the cost
+    stage would skip the chain until the cache next expires, up to
+    ``LEAD_DISCOVERY_STATE_TIMEOUT`` after a new deployment. The scanner
+    therefore calls this with ``only_if_missing=True`` on a cache hit: the
+    saved catalogue already holds the chain's vaults, so it seeds the first
+    inventory and leaves any existing row, published or pending, untouched.
+
     :param data_dir: Scanner state directory.
-    :param chain_id: Chain whose catalogue was refreshed successfully.
+    :param chain_id: Chain whose catalogue was refreshed successfully, or scanned from the lead discovery cache.
+    :param only_if_missing: Record a generation only if the chain has no inventory row yet.
+    :return: ``True`` if a new generation now awaits publication.
+    :raise sqlite3.Error: If the store cannot be written. The scanner catches and logs this, so the decision to continue stays with the caller.
     """
-    try:
-        with closing(open_store(data_dir / DATABASE)) as connection, connection:
-            connection.execute(
-                """
-                INSERT INTO chain_inventory (chain_id, refreshed) VALUES (?, 1)
-                ON CONFLICT (chain_id) DO UPDATE SET refreshed = refreshed + 1
-            """,
-                (chain_id,),
-            )
-    except (OSError, sqlite3.Error):
-        # Cost estimation must not interrupt scanner bookkeeping.
-        logger.exception("Could not record vault cost refresh for chain %d", chain_id)
+    if only_if_missing:
+        statement = "INSERT INTO chain_inventory (chain_id, refreshed) VALUES (?, 1) ON CONFLICT (chain_id) DO NOTHING"
+    else:
+        statement = "INSERT INTO chain_inventory (chain_id, refreshed) VALUES (?, 1) ON CONFLICT (chain_id) DO UPDATE SET refreshed = refreshed + 1"
+    with closing(open_store(data_dir / DATABASE)) as connection, connection:
+        # A single statement decides whether the row existed, so no read can race the exporter.
+        return connection.execute(statement, (chain_id,)).rowcount == 1
 
 
 def pending_refreshes(data_dir: Path) -> dict[int, int]:

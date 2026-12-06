@@ -3155,8 +3155,23 @@ def run_scan_tick(
     def record_chain_success(chain: ChainConfig, result: ChainResult) -> None:
         """Record the completed discovery pass before advancing the chain schedule so a restart can publish it."""
         chain_id = result.chain_id or get_chain_id_by_name(chain.name)
-        if chain_id is not None and chain.scan_vaults and result.vault_scan_ok and result.lead_discovery_cache_hit is not True:
-            record_refresh(vault_db_path.parent, chain_id)
+        if chain_id is not None and chain.scan_vaults and result.vault_scan_ok:
+            # Inventories follow catalogue refreshes. A cache hit only seeds a
+            # missing first inventory so a new deployment or chain is measured
+            # without waiting for its lead discovery cache to expire.
+            cache_hit = result.lead_discovery_cache_hit is True
+            try:
+                recorded = record_refresh(vault_db_path.parent, chain_id, only_if_missing=cache_hit)
+            except (OSError, sqlite3.Error):
+                # Cost estimation must not interrupt scanner bookkeeping.
+                logger.exception("Cost inventory not recorded for %s: store error", chain.name)
+            else:
+                if not cache_hit:
+                    logger.info("Cost inventory recorded for %s: catalogue refreshed", chain.name)
+                elif recorded:
+                    logger.info("Cost inventory recorded for %s: first inventory seeded on lead discovery cache hit", chain.name)
+                else:
+                    logger.info("Cost inventory not refreshed for %s: lead discovery cache hit", chain.name)
         if on_item_success:
             on_item_success(chain.name)
         if scan_prices and result.price_scan_ok and on_price_scan_success and chain_id is not None:

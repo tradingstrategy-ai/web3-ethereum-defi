@@ -3844,7 +3844,33 @@ The first measurement is due immediately. Successful measurements come due
 the vault ID. The scanner applies that cutoff at inventory publication so
 vaults measured together come due over several scans. Failed attempts follow
 the retry backoff. A failed or skipped top-vaults upload skips the stage.
-The first scan can take longer because every eligible vault is due.
+The first scan of each chain can take longer because every eligible vault on it
+is due. The stage has no overall time budget, so a tick that measures several
+chains for the first time can exceed the usual cycle length.
+
+The cost stage measures only chains with a published inventory, which is the
+chain's candidate list handed over by the top-vaults upload. A chain's first
+inventory is recorded on its first successful scan with vault discovery
+enabled, so chains enter coverage as their scan cycles (`SCAN_CYCLES`) come
+due, not all in the first tick. Later inventories are recorded only when the
+[lead discovery cache](#lead-discovery-cache) misses because it expired
+(`LEAD_DISCOVERY_STATE_TIMEOUT`, seven days by default), was forced or was
+invalidated. A vault that qualifies between refreshes waits for the next one.
+
+Each chain whose scan succeeds with vault discovery enabled logs one
+`Cost inventory` line per tick saying whether an inventory was recorded and
+why not. A chain whose discovery or price scan fails logs nothing and is not
+seeded until its next successful scan. To see which chains have an inventory:
+
+```bash
+grep 'Cost inventory' scan-all-chains.log
+sqlite3 "$PIPELINE_DATA_DIR/vault-cost-simulations.sqlite" \
+  "SELECT chain_id, refreshed, published, completed_at FROM chain_inventory ORDER BY chain_id"
+```
+
+`published > 0` means the inventory has reached the cost stage. It does not
+mean measurements exist: the candidate list can be empty, and attempts can
+fail or wait in retry backoff.
 
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
 scan resumes due work and the next regular metadata export includes the
