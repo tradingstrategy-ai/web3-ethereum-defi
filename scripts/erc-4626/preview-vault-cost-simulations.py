@@ -164,8 +164,17 @@ def _log_breakdown(report: dict) -> None:
     logger.info(
         "\n%s",
         tabulate(
-            [(row["chain_id"], row["chain_name"] or "", *(row["counts"][key] for key in ("published", "eligible", "selected", "attempted", "round_trips")), ", ".join(row["unattempted_reasons"])) for row in report["chains"]],
-            headers=("Chain ID", "Chain", "Published", "Eligible", "Selected", "Attempted", "Round trips", "Unattempted reasons"),
+            [
+                (
+                    row["chain_id"],
+                    row["chain_name"] or "",
+                    *(row["counts"][key] for key in ("published", "eligible", "selected", "attempted", "round_trips")),
+                    *(row["directions"][direction]["outcomes"][status] for direction in ("entry", "exit") for status in ("success", "failed", "unavailable")),
+                    ", ".join(row["unattempted_reasons"]),
+                )
+                for row in report["chains"]
+            ],
+            headers=("Chain ID", "Chain", "Published", "Eligible", "Selected", "Attempted", "Round trips", "Entry gas", "Entry failed", "Entry unavailable", "Exit gas", "Exit failed", "Exit unavailable", "Unattempted reasons"),
         ),
     )
     priced = "usd_quotes" in report

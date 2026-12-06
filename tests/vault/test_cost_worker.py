@@ -37,7 +37,7 @@ from eth_defi.rpc_url import register_rpc_url
 from eth_defi.trace import TransactionAssertionError
 from eth_defi.vault import cost_simulation, cost_worker, scan_all_chains
 from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter, get_cost_simulation_adapters
-from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs
+from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.deposit_redeem import CannotParseRedemptionTransaction, VaultDepositManager, VaultRequestInvariantViolation, VaultTransactionFailed
 
 
@@ -458,8 +458,12 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
 
 
 @pytest.mark.parametrize("published", [True, False, None], ids=["uploaded", "upload-failed", "skipped"])
-def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool | None) -> None:
-    """Only a successful top-vaults upload starts the final stage on configured discovery chains."""
+def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, published: bool | None) -> None:
+    """Only a successful top-vaults upload starts the final stage on configured discovery chains.
+
+    After the stage, each discovery chain gets a coverage line, even without an
+    inventory, so a chain without gas estimates is visible in the scanner log.
+    """
     stages = []
 
     def publish(**kwargs: object) -> dict[str, bool]:
@@ -475,6 +479,7 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
 
     monkeypatch.setattr(scan_all_chains, "run_post_processing", publish)
     monkeypatch.setattr(scan_all_chains, "simulate_published_vault_costs", simulate)
+    caplog.set_level(logging.INFO, logger=scan_all_chains.__name__)
     scan_all_chains.run_scan_tick(
         chains=[],
         capacity_chains=[scan_all_chains.ChainConfig("Ethereum", "JSON_RPC_ETHEREUM"), scan_all_chains.ChainConfig("Base", "JSON_RPC_BASE", scan_vaults=False)],
@@ -515,6 +520,55 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
     )
     assert stages == (["publication", "simulation"] if published else ["publication"])
     assert (tmp_path / "post-processing-pending.json").exists() == (published is False)
+    coverage_lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Vault cost coverage")]
+    if published:
+        assert coverage_lines == ["Vault cost coverage chain=Ethereum inventory=missing candidates=0 entry_gas=0 exit_gas=0 failed=0 unavailable=0 not_attempted=0"]
+    elif published is False:
+        assert coverage_lines == ["Vault cost coverage not updated: the top-vaults JSON was not uploaded in this tick"]
+
+
+def test_cost_coverage_counts_published_estimates_per_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The coverage summary counts the gas estimates the next export publishes, per chain.
+
+    Issue #1867: Base, Avalanche and HyperEVM had no estimates and nothing in
+    the scanner log said so. The summary must report chains without an
+    inventory, chains waiting for their first upload, and per-direction
+    estimates and failures for measured chains.
+
+    1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
+    2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
+    3. Check the counts for Ethereum, Base and a chain without an inventory.
+    """
+    # 1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
+    round_trip, closed, stuck = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("41", "42", "43"))
+    record_refresh(tmp_path, 1)
+    complete_publication(tmp_path, pending_refreshes(tmp_path), [round_trip, closed, stuck])
+    record_refresh(tmp_path, 8453, only_if_missing=True)
+
+    # 2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
+    def observation(direction: str, status: str, gas: int = 0, reason: str | None = None) -> VaultCostObservation:
+        result = VaultCostObservation(direction, "direct_investor", "2026-12-06T00:00:00Z", 25, "0x12", status=status, reason=reason)
+        if gas:
+            result.steps.append(VaultCostStep("deposit" if direction == "entry" else "redeem", 1, "0x34", gas, gas * 2, None, None, None, "ETH"))
+        return result
+
+    outcomes = {
+        round_trip: {"entry": observation("entry", "success", 200_000), "exit": observation("exit", "success", 150_000)},
+        closed: {"entry": observation("entry", "unavailable", reason="deposit_closed"), "exit": observation("exit", "blocked_by_entry", reason="deposit_closed")},
+        stuck: {"entry": observation("entry", "success", 210_000), "exit": observation("exit", "failed", reason="ContractCustomError")},
+    }
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.side_effect = lambda candidate, directions, batch_payout: outcomes[candidate]
+    # The fork itself is covered by the simulation tests; here only the stored outcomes matter.
+    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
+    monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+
+    # 3. Check the counts for Ethereum, Base and a chain without an inventory.
+    coverage = summarise_cost_coverage(tmp_path, [1, 8453, 999])
+    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 1, "failed": 1, "unavailable": 1, "not_attempted": 0}
+    assert coverage[8453]["inventory"] == "pending"
+    assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "not_attempted": 0}
 
 
 def test_seed_inventory_only_when_missing(tmp_path: Path) -> None:

@@ -156,7 +156,7 @@ from eth_defi.tokenised_fund.scan import (
 )
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
-from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs
+from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
@@ -3671,12 +3671,23 @@ def run_scan_tick(
         if post_results.get("export-top-vaults-json"):
             # A restart during simulation should resume the saved measurements
             # without forcing another upload of an already published inventory.
-            cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
+            cost_chains = {chain_id: chain.name for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
             try:
-                simulate_published_vault_costs(vault_db_path.parent, cost_chains)
+                simulate_published_vault_costs(vault_db_path.parent, set(cost_chains))
             except (OSError, sqlite3.Error, ValueError):
                 logger.exception("Could not start vault cost simulation after publication")
             timings.finish("vault_costs")
+            # One line per chain, including chains without an inventory, so a
+            # chain without gas estimates shows up in the log.
+            try:
+                coverage = summarise_cost_coverage(vault_db_path.parent, sorted(cost_chains))
+            except (OSError, sqlite3.Error, ValueError, KeyError):
+                logger.exception("Could not summarise vault cost coverage")
+            else:
+                for chain_id, summary in coverage.items():
+                    logger.info("Vault cost coverage chain=%s %s", cost_chains[chain_id], " ".join(f"{key}={value}" for key, value in summary.items()))
+        else:
+            logger.info("Vault cost coverage not updated: the top-vaults JSON was not uploaded in this tick")
 
     # Final summary
     success_count = sum(1 for r in results.values() if r.status == "success")
