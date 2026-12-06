@@ -7,7 +7,7 @@ Scope: Deposit manager capability for the exact Yearn Compounder adapter and
     D2 HYPE++ on Arbitrum, and the redemption minimum for Vectis UltraX.
 Branch: feat/evm-vault-cost-coverage
 PR title: feat: extend cost simulation to supported EVM vaults
-PR: Pending, tracked in https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1859
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860
 Preserves: Price history, reader state, leads, other metadata and all cost observations.
 Expected: Existing rows change only where their values differ from the current
     adapters. A Vectis refresh requires the configured Ethereum RPC.

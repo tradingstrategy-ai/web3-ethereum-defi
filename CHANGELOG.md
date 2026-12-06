@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Extend vault cost simulations to supported EVM vaults, including Morpho V1 and V2, with reusable Anvil workers and chain-by-protocol smoke reports (2026-12-06).
+- feat: Extend vault cost simulations to supported EVM vaults, including Morpho V1 and V2, with reusable Anvil workers and chain-by-protocol smoke reports (2026-12-06, [#1860](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860)).
 
 - feat: Look up the current USD market price of native gas tokens on 34 EVM mainnets (2026-12-05).
 

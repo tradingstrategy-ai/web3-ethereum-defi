@@ -6,7 +6,7 @@ Scope: Deposit manager capability for rows resolved to the canonical Morpho
     V1 or V2 adapter by the vault factory.
 Branch: feat/evm-vault-cost-coverage
 PR title: feat: extend cost simulation to supported EVM vaults
-PR: Pending, tracked in https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1859
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860
 Preserves: Other adapters, access policy, deposit minimums, prices and recorded costs.
 Expected: Existing Morpho rows get the static synchronous route capability.
 
