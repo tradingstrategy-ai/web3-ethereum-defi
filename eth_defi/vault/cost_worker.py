@@ -17,7 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wai
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from multiprocessing import get_context
 from multiprocessing.util import Finalize
 from pathlib import Path
@@ -45,8 +45,10 @@ logger = logging.getLogger(__name__)
 #: Shared SQLite filename for published chain inventories, attempts and last successful measurements.
 DATABASE: str = "vault-cost-simulations.sqlite"
 
-#: A measurement is due when its age at inventory publication reaches this interval.
-REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=30)
+#: Youngest successful measurement eligible for a refresh.
+MIN_REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=30)
+#: Upper bound on the freshness period for a successful measurement.
+MAX_REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=60)
 
 #: Default number of concurrent Anvil forks. Lower it for constrained RPCs.
 DEFAULT_MAX_WORKERS: int = 4
@@ -336,25 +338,50 @@ def _identity(candidate: VaultCostCandidate) -> str:
     return f"{ROUTE_REVISION}:{candidate.protocol}:{','.join(sorted(candidate.features))}"
 
 
-def _is_due(success: str | None, retry_at: str | None, now: datetime.datetime, inventory_time: datetime.datetime) -> bool:
+def _refresh_age(vault_id: str) -> datetime.timedelta:
+    """Keep each vault's refresh age stable across publications and restarts.
+
+    Spread vaults across the refresh window using their canonical IDs so
+    inventories measured in one run do not all come due together. Sharing
+    the delay between entry and exit lets the worker measure them together
+    when their observation dates match.
+
+    :param vault_id: Canonical chain-and-address identity.
+    :return: Refresh age from 30 to 60 days, inclusive.
+    """
+    spread_seconds = (MAX_REFRESH_AGE - MIN_REFRESH_AGE) // datetime.timedelta(seconds=1)
+    sample = int.from_bytes(sha256(vault_id.encode()).digest()[:8])
+    return MIN_REFRESH_AGE + datetime.timedelta(seconds=sample % (spread_seconds + 1))
+
+
+def _is_due(success: str | None, retry_at: str | None, now: datetime.datetime, refresh_cutoff: datetime.datetime) -> bool:
     """Check freshness at publication and retry eligibility at execution time.
 
     A later retry of the same inventory can pick up previously failed work
-    as its delay expires. Successful measurements age against the inventory
-    timestamp so that replaying a publication preserves its cutoff."""
+    as its delay expires. The freshness cutoff is fixed by the inventory
+    timestamp and the vault's delay from :func:`_refresh_age`.
+
+    :param success: Last successful observation as JSON, when available.
+    :param retry_at: Earliest retry as an ISO timestamp, when set.
+    :param now: Current naive UTC time used for retry backoff.
+    :param refresh_cutoff: Newest naive UTC observation time eligible for refresh.
+    :return: Whether this direction can be measured now.
+    """
     if retry_at and datetime.datetime.fromisoformat(retry_at) > now:
         return False
-    return success is None or datetime.datetime.fromisoformat(json.loads(success)["observed_at"].removesuffix("Z")) <= inventory_time - REFRESH_AGE
+    return success is None or datetime.datetime.fromisoformat(json.loads(success)["observed_at"].removesuffix("Z")) <= refresh_cutoff
 
 
 def _due_directions(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, now: datetime.datetime, inventory_time: datetime.datetime) -> dict[str, int]:
     """Schedule entry and exit independently so a failed redemption can retry on its own."""
     due = dict.fromkeys(DIRECTIONS if scenario == "default" else ("exit",), 0)
+    vault_id = candidate.vault_id
+    refresh_cutoff = inventory_time - _refresh_age(vault_id)
     for direction, success, retry_at, failures in connection.execute(
         "SELECT direction, success, retry_at, failures FROM observation WHERE vault_id=? AND revision=? AND scenario=?",
-        (candidate.vault_id, _identity(candidate), scenario),
+        (vault_id, _identity(candidate), scenario),
     ):
-        if _is_due(success, retry_at, now, inventory_time):
+        if _is_due(success, retry_at, now, refresh_cutoff):
             due[direction] = failures
         else:
             due.pop(direction, None)

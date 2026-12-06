@@ -200,7 +200,7 @@ def test_worker_handles_exit_failure_at_the_fork_boundary(
     monkeypatch.setenv("JSON_RPC_ETHEREUM", rpc_url)
 
     now = datetime.datetime(2026, 12, 5)
-    prior = now - datetime.timedelta(days=30)
+    prior = now - datetime.timedelta(days=60)
     monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: prior)
     saved = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 44, "0x11", status="success")
     first_run = Mock(spec=VaultCostSimulator, usable=True)
@@ -324,12 +324,52 @@ def test_cost_pool_recovers_for_the_next_chain(tmp_path: Path, monkeypatch: pyte
 
 def test_cost_age_and_retry_boundary() -> None:
     now = datetime.datetime(2026, 12, 5)
-    exactly_due = now - datetime.timedelta(days=30)
-    success = json.dumps({"observed_at": exactly_due.isoformat() + "Z"})
-    assert cost_worker._is_due(success, None, now, now)
-    assert not cost_worker._is_due(success, None, now, now - datetime.timedelta(seconds=1))
-    assert not cost_worker._is_due(None, (now + datetime.timedelta(seconds=1)).isoformat(), now, now)
-    assert cost_worker._is_due(None, now.isoformat(), now, now)
+    cutoff = now - datetime.timedelta(days=45)
+    success = json.dumps({"observed_at": cutoff.isoformat() + "Z"})
+    assert cost_worker._is_due(success, None, now, cutoff)
+    assert not cost_worker._is_due(success, None, now, cutoff - datetime.timedelta(seconds=1))
+    assert not cost_worker._is_due(None, (now + datetime.timedelta(seconds=1)).isoformat(), now, cutoff)
+    assert cost_worker._is_due(None, now.isoformat(), now, cutoff)
+
+
+def test_cost_refresh_is_staggered_by_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vaults measured together come due on different published inventories."""
+    earlier, later = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("45", "46"))
+    candidates = [earlier, later]
+    start = datetime.datetime(2026, 12, 5)
+    now = start
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
+    monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
+
+    def measure(_candidate: VaultCostCandidate, directions: tuple[str, ...], *, batch_payout: bool) -> dict[str, VaultCostObservation]:
+        assert not batch_payout
+        return {direction: VaultCostObservation(direction, "direct_investor", now.isoformat() + "Z", 45, "0x12", status="success") for direction in directions}
+
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.side_effect = measure
+    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
+
+    def publish_and_measure() -> None:
+        record_refresh(tmp_path, 1)
+        complete_publication(tmp_path, pending_refreshes(tmp_path), candidates)
+        assert simulate_published_vault_costs(tmp_path, {1}) == {}
+
+    publish_and_measure()
+    assert simulator.simulate.call_count == 2
+    simulator.simulate.reset_mock()
+    now = start + datetime.timedelta(days=29)
+    publish_and_measure()
+    simulator.simulate.assert_not_called()
+    now = start + datetime.timedelta(days=45)
+    publish_and_measure()
+    simulator.simulate.assert_called_once_with(earlier, ("entry", "exit"), batch_payout=False)
+
+    simulator.simulate.reset_mock()
+    now = start + datetime.timedelta(days=60)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    simulator.simulate.assert_not_called()
+    publish_and_measure()
+    simulator.simulate.assert_called_once_with(later, ("entry", "exit"), batch_payout=False)
 
 
 def test_activation_charge_applicability() -> None:
@@ -383,7 +423,7 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
     """A failed exit refresh must preserve its last successful quote and timestamp."""
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
     now = datetime.datetime(2026, 12, 5)
-    prior = now - datetime.timedelta(days=30)
+    prior = now - cost_worker._refresh_age(candidate.vault_id)
     success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status="success")
     entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status="success")
     failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status="unavailable")

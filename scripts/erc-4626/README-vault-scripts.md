@@ -3845,8 +3845,11 @@ retries the route once at the same block. Set `VAULT_COST_MAX_WORKERS` to a
 lower positive count for constrained RPC providers. The override applies to
 the scanner and the local preview.
 
-Only missing measurements and those at least 30 days old at inventory
-publication are due. A failed or skipped top-vaults upload skips the stage.
+The first measurement is due immediately. Successful measurements come due
+30 to 60 days after observation, depending on a stable offset derived from
+the vault ID. The scanner applies that cutoff at inventory publication so
+vaults measured together come due over several scans. Failed attempts follow
+the retry backoff. A failed or skipped top-vaults upload skips the stage.
 The first scan can take longer because every eligible vault is due.
 
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
