@@ -89,6 +89,8 @@ import zstandard
 from eth_typing import HexAddress
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from web3 import Web3
+from web3.contract import Contract
+from web3.exceptions import ContractLogicError
 
 from eth_defi.chain import get_foundry_network_name
 from eth_defi.compat import create_http_provider
@@ -2501,6 +2503,18 @@ ANVIL_OWNER_1 = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 ANVIL_OWNER_2 = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 
 
+#: Minimal ABI for reading balances in the Anvil funding helpers.
+_ERC20_BALANCE_OF_ABI: list[dict] = [
+    {
+        "constant": True,
+        "inputs": [{"name": "", "type": "address"}],
+        "name": "balanceOf",
+        "outputs": [{"name": "", "type": "uint256"}],
+        "type": "function",
+    }
+]
+
+
 class ERC20BalanceSlotNotFound(RuntimeError):
     """The Anvil probe could not locate a writable ERC-20 balance slot."""
 
@@ -2535,18 +2549,9 @@ def find_erc20_balance_slot(
     :raises ERC20BalanceSlotNotFound:
         If no matching slot is found in the first 20 slots.
     """
-    erc20_abi = [
-        {
-            "constant": True,
-            "inputs": [{"name": "", "type": "address"}],
-            "name": "balanceOf",
-            "outputs": [{"name": "", "type": "uint256"}],
-            "type": "function",
-        }
-    ]
     token = web3.eth.contract(
         address=Web3.to_checksum_address(token_address),
-        abi=erc20_abi,
+        abi=_ERC20_BALANCE_OF_ABI,
     )
     test_amount = 10**18
 
@@ -2581,12 +2586,14 @@ def fund_erc20_on_anvil(
     token_address: HexAddress | str,
     recipient: HexAddress | str,
     amount: int,
-) -> int:
+) -> int | None:
     """Fund an address with ERC-20 tokens by directly setting Anvil storage.
 
     Auto-detects the ``balanceOf`` mapping slot using
     :func:`find_erc20_balance_slot`, then writes the amount directly
-    to the token's storage.
+    to the token's storage. Tokens whose balances live outside a Solidity
+    mapping at slots 0–19 fall back to :func:`set_erc20_balance_on_anvil`,
+    which can leave a share-based balance a few raw units above ``amount``.
 
     Example — mint 1000 USDC on an Arbitrum Anvil fork:
 
@@ -2627,9 +2634,20 @@ def fund_erc20_on_anvil(
         Token amount in raw wei.
 
     :return:
-        The storage slot that was written to.
+        The storage slot that was written to, or ``None`` when the fallback
+        found the balance word another way.
+
+    :raises ERC20BalanceSlotNotFound:
+        If neither method finds a storage word that gives the balance.
     """
-    slot = find_erc20_balance_slot(web3, token_address, recipient)
+    try:
+        slot = find_erc20_balance_slot(web3, token_address, recipient)
+    except ERC20BalanceSlotNotFound:
+        # Upgradeable proxies, ERC-7201 namespaces, Vyper mappings and packed
+        # or share-based words need the access-list probe.
+        set_erc20_balance_on_anvil(web3, token_address, recipient, amount)
+        logger.info("Funded %s with %d tokens (wei) at %s via the access-list balance probe", recipient, amount, token_address)
+        return None
     make_anvil_custom_rpc_request(
         web3,
         "anvil_setStorageAt",
@@ -2651,6 +2669,240 @@ def fund_erc20_on_anvil(
         slot,
     )
     return slot
+
+
+#: Second holder whose ``balanceOf()`` storage reads are compared with the
+#: target holder's. A word read for both holders is shared state, such as a
+#: rebasing index or a pause flag, and is never a candidate balance word.
+_UNRELATED_HOLDER: HexAddress = HexAddress("0x000000000000000000000000000000000000dEaD")
+
+#: Value written to a candidate balance word during probing. Large enough that
+#: a share-based word still yields a non-zero balance, small enough that the
+#: token's share arithmetic does not overflow.
+_BALANCE_PROBE: int = 2**100
+
+
+@dataclass(slots=True, frozen=True)
+class ERC20BalanceStorage:
+    """Storage word that holds one holder's ERC-20 balance on an Anvil fork.
+
+    :func:`find_erc20_balance_storage` finds the word and
+    :func:`set_erc20_balance_on_anvil` writes it. The vault cost simulator
+    keeps one per token so that later vaults with the same denomination
+    token skip the probe.
+    """
+
+    #: Contract whose storage holds the word: usually the token, but some tokens keep balances in a separate storage contract.
+    address: HexAddress
+
+    #: Storage key of the word, as a 0x-prefixed 32-byte hex string.
+    key: str
+
+    #: Balance read back after writing :data:`_BALANCE_PROBE` to the word.
+    #: Equal to the probe when the word is the balance. Different when the
+    #: word is packed with flags or stores rebasing shares.
+    probe_balance: int
+
+    def word_for(self, amount: int) -> int:
+        """Return the word that gives at least ``amount``, assuming the balance is proportional to the word."""
+        return -(-amount * _BALANCE_PROBE // self.probe_balance)
+
+
+def _write_storage_word(web3: Web3, address: HexAddress | str, key: str, value: int) -> None:
+    """Replace one 32-byte storage word on the fork.
+
+    :param address: Contract whose storage is written.
+    :param key: Storage key as a 0x-prefixed 32-byte hex string.
+    :param value: New word as an unsigned integer below ``2**256``.
+    :raise RPCRequestError: If Anvil rejects the write.
+    """
+    make_anvil_custom_rpc_request(web3, "anvil_setStorageAt", [Web3.to_checksum_address(address), key, "0x" + value.to_bytes(32, "big").hex()])
+
+
+def _fetch_balance_storage_reads(web3: Web3, token: Contract, holder: HexAddress | str) -> list[tuple[str, str]] | None:
+    """List the storage words that ``balanceOf(holder)`` reads, or ``None`` if the backend cannot tell.
+
+    Anvil's ``eth_createAccessList`` lists every storage key a call touches,
+    including keys in other contracts that the token delegates to.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Address passed to ``balanceOf()``.
+    :return: ``(lowercase contract address, 0x-prefixed 32-byte key)`` pairs
+        in access order, possibly with duplicates, or ``None`` when the
+        response has no access list.
+    :raise ERC20BalanceSlotNotFound: If ``balanceOf()`` reverts.
+    :raise RPCRequestError: If the fork fails the request for another reason.
+    """
+    call = {"from": Web3.to_checksum_address(holder), "to": token.address, "data": token.encode_abi("balanceOf", args=[Web3.to_checksum_address(holder)])}
+    try:
+        access = make_anvil_custom_rpc_request(web3, "eth_createAccessList", [call, "latest"])
+    except RPCRequestError as error:
+        # Anvil reports a reverted call as a request error. That is a property
+        # of the token, not a broken fork, so it must not trigger fork recovery.
+        if "revert" in str(error).lower():
+            raise ERC20BalanceSlotNotFound(f"balanceOf() reverts for token {token.address}: {error}") from error
+        raise
+    if not isinstance(access, dict) or not isinstance(access.get("accessList"), list):
+        return None
+    if access.get("error"):
+        raise ERC20BalanceSlotNotFound(f"balanceOf() reverts for token {token.address}: {access['error']}")
+    return [(entry["address"].lower(), "0x" + int(key, 16).to_bytes(32, "big").hex()) for entry in access["accessList"] for key in entry.get("storageKeys", [])]
+
+
+def _probe_balance_word(web3: Web3, token: Contract, holder: HexAddress, address: str, key: str) -> int | None:
+    """Check whether a storage word holds the holder's balance.
+
+    Writes the probe and twice the probe and reads the balance after each
+    write. The original word is restored afterwards, also on failure.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Checksummed address whose balance is read.
+    :param address: Contract whose storage holds the candidate word.
+    :param key: Candidate storage key as a 0x-prefixed 32-byte hex string.
+    :return: The balance read for the probe, or ``None`` if the word does not hold the balance.
+    """
+    original = int.from_bytes(web3.eth.get_storage_at(Web3.to_checksum_address(address), int(key, 16)), "big")
+    balances = []
+    try:
+        for value in (_BALANCE_PROBE, 2 * _BALANCE_PROBE):
+            _write_storage_word(web3, address, key, value)
+            balances.append(token.functions.balanceOf(holder).call())
+    except ContractLogicError:
+        # A word such as a packed struct can make balanceOf() revert when overwritten.
+        return None
+    finally:
+        _write_storage_word(web3, address, key, original)
+    single, double = balances
+    # A plain balance word reads back exactly. A packed or share-based word
+    # must stay proportional, allowing one raw unit of rounding. The balance
+    # must also grow, so an unrelated word cannot pass on a one-unit balance.
+    if 0 < single < double and abs(double - 2 * single) <= 1:
+        return single
+    return None
+
+
+def find_erc20_balance_storage(web3: Web3, token_address: HexAddress | str, holder: HexAddress | str) -> ERC20BalanceStorage:
+    """Find the storage word that holds an ERC-20 balance, whatever the token's storage layout.
+
+    :func:`find_erc20_balance_slot` assumes a Solidity mapping at slots 0–19.
+    Many tokens keep balances elsewhere: at slot 51 behind an OpenZeppelin
+    upgradeable proxy, in an ERC-7201 namespace, in a Vyper mapping with the
+    key order reversed, in a separate storage contract, or as a packed or
+    share-based word. This asks Anvil which words ``balanceOf(holder)``
+    reads (``eth_createAccessList``) instead of guessing:
+
+    1. Words that ``balanceOf()`` also reads for an unrelated holder are
+       shared state and are skipped.
+    2. Each remaining word is accepted if writing it changes the holder's
+       balance proportionally, see :func:`_probe_balance_word`.
+
+    Backends without access lists fall back to :func:`find_erc20_balance_slot`.
+    Used by :meth:`eth_defi.vault.cost_simulation.VaultCostSimulator._deposit`
+    through :func:`set_erc20_balance_on_anvil` to fund the test investor.
+
+    :param web3: Web3 connected to an Anvil fork.
+    :param token_address: ERC-20 token contract.
+    :param holder: Address whose balance word to find.
+    :return: The balance word, unchanged on the fork.
+    :raise ERC20BalanceSlotNotFound: If ``balanceOf()`` reverts or no word holds the balance.
+    :raise RPCRequestError: If the fork fails a request.
+    """
+    holder = Web3.to_checksum_address(holder)
+    token = web3.eth.contract(address=Web3.to_checksum_address(token_address), abi=_ERC20_BALANCE_OF_ABI)
+    reads = _fetch_balance_storage_reads(web3, token, holder)
+    if reads is None:
+        slot = find_erc20_balance_slot(web3, token.address, holder)
+        key = "0x" + Web3.solidity_keccak(["uint256", "uint256"], [int(holder, 16), slot]).hex()
+        return ERC20BalanceStorage(token.address, key, _BALANCE_PROBE)
+    shared = set(_fetch_balance_storage_reads(web3, token, _UNRELATED_HOLDER) or [])
+    # Try the token's own storage first; a separate storage contract comes after.
+    candidates = sorted((read for read in dict.fromkeys(reads) if read not in shared), key=lambda read: read[0] != token.address.lower())
+    for address, key in candidates:
+        if (probe_balance := _probe_balance_word(web3, token, holder, address, key)) is not None:
+            return ERC20BalanceStorage(Web3.to_checksum_address(address), key, probe_balance)
+    raise ERC20BalanceSlotNotFound(f"Could not find the balance storage for token {token.address}")
+
+
+def _write_balance(web3: Web3, token: Contract, holder: HexAddress, storage: ERC20BalanceStorage, amount: int) -> bool:
+    """Write the balance word and check the result, restoring the original word on failure.
+
+    Share arithmetic can round the first write a few raw units short, so a
+    short balance gets one correction step.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Checksummed address to fund.
+    :param storage: Balance word to write, found for this token and holder.
+    :param amount: Minimum balance in raw token units.
+    :return: ``True`` if ``balanceOf(holder)`` is at least ``amount``; ``False``
+        if the word does not give the balance, in which case it is restored.
+    :raise RPCRequestError: If the fork fails a request; the original word is written back first if the fork still accepts it.
+    """
+    original = int.from_bytes(web3.eth.get_storage_at(storage.address, int(storage.key, 16)), "big")
+    word = storage.word_for(amount)
+    funded = False
+    try:
+        for _ in range(2):
+            if word >= 2**256:
+                break
+            _write_storage_word(web3, storage.address, storage.key, word)
+            try:
+                balance = token.functions.balanceOf(holder).call()
+            except ContractLogicError:
+                break
+            if balance >= amount:
+                funded = True
+                break
+            if balance <= 0:
+                break
+            word += -(-(amount - balance) * _BALANCE_PROBE // storage.probe_balance) + 1
+    finally:
+        # Also restore when a request fails, so callers without a snapshot
+        # are not left with a half-written word.
+        if not funded:
+            _write_storage_word(web3, storage.address, storage.key, original)
+    return funded
+
+
+def set_erc20_balance_on_anvil(
+    web3: Web3,
+    token_address: HexAddress | str,
+    holder: HexAddress | str,
+    amount: int,
+    *,
+    storage: ERC20BalanceStorage | None = None,
+) -> ERC20BalanceStorage:
+    """Give an address an ERC-20 balance on an Anvil fork, whatever the token's storage layout.
+
+    :func:`fund_erc20_on_anvil` tries the Solidity mapping slots 0–19 first
+    and only falls back to this function. This always finds the balance word
+    with :func:`find_erc20_balance_storage`, which supports packed and
+    share-based words, and can reuse a word found earlier. The written word replaces the holder's whole word, so packed flags
+    for that holder are reset. The resulting balance is at least ``amount``;
+    a share-based token can round it a few raw units higher.
+
+    :param web3: Web3 connected to an Anvil fork.
+    :param token_address: ERC-20 token contract.
+    :param holder: Address to fund.
+    :param amount: Balance in raw token units.
+    :param storage: Balance word from an earlier call on the same fork for this
+        token and holder. A word that no longer gives the balance is restored
+        and probed again. The check only reads the holder's balance, so a word
+        found for another holder is still written and accepted when this
+        holder already has ``amount``.
+    :return: The balance word written, for reuse as ``storage``.
+    :raise ERC20BalanceSlotNotFound: If no storage word gives the balance.
+    :raise RPCRequestError: If the fork fails a request.
+    """
+    holder = Web3.to_checksum_address(holder)
+    token = web3.eth.contract(address=Web3.to_checksum_address(token_address), abi=_ERC20_BALANCE_OF_ABI)
+    if storage is not None:
+        if _write_balance(web3, token, holder, storage, amount):
+            return storage
+        logger.info("Cached balance storage for token %s no longer gives the balance; probing again", token.address)
+    storage = find_erc20_balance_storage(web3, token.address, holder)
+    if not _write_balance(web3, token, holder, storage, amount):
+        raise ERC20BalanceSlotNotFound(f"Writing the balance storage did not give {amount} of token {token.address}")
+    return storage
 
 
 # Backwards compatibility

@@ -53,7 +53,7 @@ from hexbytes import HexBytes
 from requests.exceptions import RequestException
 from web3 import HTTPProvider, Web3
 from web3.contract.contract import ContractFunction
-from web3.exceptions import BadFunctionCallOutput, CannotHandleRequest, MultipleFailedRequests, ProviderConnectionError, RequestTimedOut, TimeExhausted, Web3Exception
+from web3.exceptions import BadFunctionCallOutput, CannotHandleRequest, ContractLogicError, MultipleFailedRequests, ProviderConnectionError, RequestTimedOut, TimeExhausted, Web3Exception
 
 from eth_defi.chain import CHAIN_GAS_TOKEN_TICKERS, install_chain_middleware
 from eth_defi.compat import native_datetime_utc_now
@@ -63,7 +63,7 @@ from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.gas import BlockType, estimate_gas_price
 from eth_defi.hyperliquid.block import HYPEREVM_FAST_BLOCK_GAS_LIMIT, is_hyperevm
 from eth_defi.middleware import ProbablyNodeHasNoBlock
-from eth_defi.provider.anvil import ERC20BalanceSlotNotFound, RPCRequestError, fork_network_anvil, fund_erc20_on_anvil, is_anvil, mine, revert, snapshot
+from eth_defi.provider.anvil import ERC20BalanceSlotNotFound, ERC20BalanceStorage, RPCRequestError, fork_network_anvil, is_anvil, mine, revert, set_erc20_balance_on_anvil, snapshot
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
@@ -359,6 +359,10 @@ class VaultCostSimulator:
         self.gas_price_wei = gas_price_wei
         self.gas_price_basis = gas_price_basis
         self.usable = True
+        #: Balance storage found for each denomination token on this fork.
+        #: The fork worker keeps one simulator per fork, so this cache is
+        #: dropped together with a replaced fork.
+        self.balance_storage: dict[str, ERC20BalanceStorage] = {}
 
     @staticmethod
     def fetch_fork_point(rpc_url: str, chain_id: int) -> VaultCostForkPoint:
@@ -490,10 +494,17 @@ class VaultCostSimulator:
         the exit path. An adapter may already include the token approval in its
         deposit request, in which case that call supplies the allowance.
 
+        The investor is funded by writing the token's balance storage with
+        :func:`~eth_defi.provider.anvil.set_erc20_balance_on_anvil`, reusing
+        the storage found for an earlier vault in the same token.
+
         :param manager: Active vault adapter on the fork.
         :param observation: Entry record receiving fee and transaction evidence.
         :param amount: Representative deposit in decimal denomination tokens.
         :return: Increase in the investor’s share balance in raw units.
+        :raise UnsupportedVaultSimulation: If the token cannot be funded
+            (``funding_balance_slot_unavailable``) or the funded investor
+            cannot transfer it (``denomination_transfer_reverted``).
         """
         vault = manager.vault
         token = vault.denomination_token
@@ -523,15 +534,24 @@ class VaultCostSimulator:
         funding_amount = raw_amount + manager.fetch_denomination_balance_reserve(owner)
         if token.fetch_raw_balance_of(owner) < funding_amount:
             try:
-                fund_erc20_on_anvil(self.web3, token.address, owner, funding_amount)
+                self.balance_storage[token.address_lower] = set_erc20_balance_on_anvil(self.web3, token.address, owner, funding_amount, storage=self.balance_storage.get(token.address_lower))
             except ERC20BalanceSlotNotFound as error:
                 raise UnsupportedVaultSimulation("Cannot fund this denomination token on Anvil", unsupported_reason="funding_balance_slot_unavailable") from error
             observation.funding = "anvil_balance_slot"
         if token.fetch_raw_balance_of(owner) < funding_amount:
             raise ValueError("Could not fund the denomination token on Anvil")
+        spender = manager.get_deposit_approval_target()
+        # A paused or restricted token would fail later inside the deposit
+        # with a generic revert. Check the transfer itself so the reason says so.
+        # A raw call accepts tokens that return no value, such as USDT.
+        try:
+            transferred = self.web3.eth.call({"from": owner, "to": token.address, "data": token.contract.encode_abi("transfer", args=[spender, raw_amount])})
+        except ContractLogicError as error:
+            raise UnsupportedVaultSimulation("The denomination token rejects transfers on the fork", unsupported_reason="denomination_transfer_reverted") from error
+        if transferred and not int.from_bytes(transferred, "big"):
+            raise UnsupportedVaultSimulation("The denomination token returned false for a transfer on the fork", unsupported_reason="denomination_transfer_reverted")
         shares_before = share.fetch_raw_balance_of(owner)
         request = manager.create_deposit_request(owner, raw_amount=raw_amount)
-        spender = manager.get_deposit_approval_target()
         has_approval = any(call.fn_name == "approve" and call.address.lower() == token.address_lower and call.args[0].lower() == spender.lower() and call.args[1] >= raw_amount for call in request.funcs)
         if not has_approval:
             self._send(token.contract.functions.approve(spender, raw_amount), observation)
