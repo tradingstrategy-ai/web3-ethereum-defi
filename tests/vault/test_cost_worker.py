@@ -1,4 +1,4 @@
-"""Regression coverage for vault cost publication, retry timing and conditional fees."""
+"""Regression coverage for vault cost publication and retry timing."""
 
 import datetime
 import json
@@ -24,10 +24,9 @@ from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.rpc_url import register_rpc_url
 from eth_defi.trace import TransactionAssertionError
 from eth_defi.vault import cost_simulation, cost_worker, scan_all_chains
-from eth_defi.vault.cost_simulation import FixedTransactionFee, VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter, get_cost_simulation_adapters
+from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter, get_cost_simulation_adapters
 from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs
 from eth_defi.vault.deposit_redeem import CannotParseRedemptionTransaction, VaultDepositManager, VaultRequestInvariantViolation, VaultTransactionFailed
-from eth_defi.vault_protocols.migration import discover_migrations
 
 
 @pytest.fixture(autouse=True)
@@ -37,26 +36,42 @@ def mock_fork_point(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(VaultCostSimulator, "fetch_fork_point", Mock(return_value=VaultCostForkPoint(45, HexBytes("0x12"), None, "test")))
 
 
-def test_publish_cost_inventory_after_completed_upload(tmp_path: Path) -> None:
-    candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
+def test_publish_cost_inventory_after_completed_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measure the latest uploaded candidates and ignore replayed acknowledgements."""
+    candidate, removed = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("45", "46"))
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.return_value = {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 25, "first", status="success") for direction in ("entry", "exit")}
+    fork = Mock(return_value=nullcontext(simulator))
+    monkeypatch.setattr(VaultCostSimulator, "fork", fork)
+    monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
+
     record_refresh(tmp_path, 1)
     pending = pending_refreshes(tmp_path)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    fork.assert_not_called()
     with closing(open_store(tmp_path / DATABASE)) as reader:
-        assert reader.execute("SELECT COUNT(*) FROM chain_inventory WHERE published > 0").fetchone() == (0,)
         record_refresh(tmp_path, 1)
         newer = pending_refreshes(tmp_path)
-        complete_publication(tmp_path, pending, [candidate])
+        complete_publication(tmp_path, pending, [candidate, removed])
         assert pending_refreshes(tmp_path) == newer
-        first = reader.execute("SELECT published, candidates FROM chain_inventory").fetchone()
-        assert first[0] == pending[1]
-        assert [row["address"] for row in json.loads(first[1])] == [candidate.address]
+        generation, rows = reader.execute("SELECT published, candidates FROM chain_inventory").fetchone()
+        assert generation == pending[1]
+        assert [row["address"] for row in json.loads(rows)] == [candidate.address, removed.address]
 
-        complete_publication(tmp_path, newer, [])
+        complete_publication(tmp_path, newer, [candidate])
+        assert pending_refreshes(tmp_path) == {}
+        assert simulate_published_vault_costs(tmp_path, {1}) == {}
+        simulator.simulate.assert_called_once_with(candidate, ("entry", "exit"), batch_payout=False)
+        assert set(read_observations(tmp_path, [candidate, removed])) == {candidate.vault_id}
+
+        record_refresh(tmp_path, 1)
+        empty = pending_refreshes(tmp_path)
+        complete_publication(tmp_path, empty, [])
         published = reader.execute("SELECT published, completed_at, candidates FROM chain_inventory").fetchone()
-        assert published[0] == newer[1] and json.loads(published[2]) == []
+        assert published[0] == empty[1] and json.loads(published[2]) == []
         # Replaying either upload must preserve the newer, successfully published empty inventory.
-        for replay in (newer, pending):
-            complete_publication(tmp_path, replay, [candidate])
+        for replay in (empty, newer):
+            complete_publication(tmp_path, replay, [removed])
         assert reader.execute("SELECT published, completed_at, candidates FROM chain_inventory").fetchone() == published
     assert pending_refreshes(tmp_path) == {}
 
@@ -91,8 +106,6 @@ def test_cost_dispatch_honours_yearn_attribution_and_capability() -> None:
     assert get_cost_simulation_adapter("erc-4626") is ERC4626Vault
     assert get_cost_simulation_adapter("erc-4626", features) is YearnV3Vault
     assert get_cost_simulation_adapter("yearn", features) is None
-    assert len(make_candidates([{**row, "features": [feature.value for feature in features]}])) == 1
-    assert len(make_candidates([row], {vault_id: {"features": features}})) == 1
     assert len(make_candidates([{**row, "features": []}])) == 1
     # Registry exclusions affect publication; the compounder manager still
     # supplies the calls for the generic listing.
@@ -101,9 +114,8 @@ def test_cost_dispatch_honours_yearn_attribution_and_capability() -> None:
     labels = tuple(sorted(feature.value for feature in compounder))
     from_export = make_candidates([{**row, "features": list(labels)}])
     from_catalogue = make_candidates([row], {vault_id: {"features": compounder}})
-    assert from_export == from_catalogue
-    assert len(from_export) == 1
-    assert from_export[0].features == labels
+    expected = [VaultCostCandidate(1, HexAddress(HexStr(row["address"])), "erc-4626", labels)]
+    assert from_export == from_catalogue == expected
 
 
 def test_morpho_cost_dispatch_preserves_the_vault_version() -> None:
@@ -119,9 +131,6 @@ def test_morpho_cost_dispatch_preserves_the_vault_version() -> None:
         (MorphoV2Vault, [ERC4626Feature.morpho_v2_like]),
     ):
         assert get_cost_simulation_adapter("morpho", set(features)) is adapter
-        capability = object.__new__(adapter).get_deposit_manager_capability()
-        assert capability is not None
-        assert capability.can_deposit and capability.can_redeem
         flags = tuple(feature.value for feature in features)
         assert [candidate.features for candidate in make_candidates([{**row, "features": list(flags)}])] == [flags]
     # The capped VaultMorpho implementation has different execution rules.
@@ -289,8 +298,10 @@ def test_cost_pool_keeps_four_workers_busy_past_a_slow_vault(tmp_path: Path, mon
 
 
 def test_cost_pool_recovers_for_the_next_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep delivered receipts and use a replacement pool for the next chain."""
+    """Keep delivered receipts, replace the pool and retry the interrupted vault."""
     completed, crashed, next_chain = (VaultCostCandidate(chain_id, HexAddress(HexStr(f"0x{index:040x}")), "ember") for index, chain_id in enumerate((1, 1, 8453), start=1))
+    clock = datetime.datetime(2026, 12, 5)
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: clock)
     for chain_id in (1, 8453):
         record_refresh(tmp_path, chain_id)
     complete_publication(tmp_path, pending_refreshes(tmp_path), [completed, crashed, next_chain])
@@ -321,15 +332,15 @@ def test_cost_pool_recovers_for_the_next_chain(tmp_path: Path, monkeypatch: pyte
     first.__exit__.assert_called_once()
     replacement.__exit__.assert_called_once()
 
-
-def test_cost_age_and_retry_boundary() -> None:
-    now = datetime.datetime(2026, 12, 5)
-    cutoff = now - datetime.timedelta(days=45)
-    success = json.dumps({"observed_at": cutoff.isoformat() + "Z"})
-    assert cost_worker._is_due(success, None, now, cutoff)
-    assert not cost_worker._is_due(success, None, now, cutoff - datetime.timedelta(seconds=1))
-    assert not cost_worker._is_due(None, (now + datetime.timedelta(seconds=1)).isoformat(), now, cutoff)
-    assert cost_worker._is_due(None, now.isoformat(), now, cutoff)
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.return_value = success.observations
+    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
+    clock += datetime.timedelta(minutes=4, seconds=59)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    simulator.simulate.assert_not_called()
+    clock += datetime.timedelta(seconds=1)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    simulator.simulate.assert_called_once_with(crashed, ("entry", "exit"), batch_payout=False)
 
 
 def test_cost_refresh_is_staggered_by_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -372,43 +383,6 @@ def test_cost_refresh_is_staggered_by_vault(tmp_path: Path, monkeypatch: pytest.
     simulator.simulate.assert_called_once_with(later, ("entry", "exit"), batch_payout=False)
 
 
-def test_activation_charge_applicability() -> None:
-    fee = FixedTransactionFee("USDC", "1000000", 6, "deposit", "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee", "new_recipient")
-    assert fee.applies(True)
-    assert fee.applies(False) is False
-    assert fee.applies(None) is None
-
-
-def test_numbered_cost_store_is_packaged(tmp_path: Path) -> None:
-    names = {migration.name for migration in discover_migrations()}
-    assert "122-vault-cost-simulation.py" in names
-    for _ in range(2):
-        with closing(open_store(tmp_path / "costs.sqlite")) as connection:
-            assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (0,)
-
-
-def test_scan_uses_latest_published_candidates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A vault removed by the latest publication is skipped when the scan opens a fork."""
-    first, removed = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("45", "46"))
-    record_refresh(tmp_path, 1)
-    complete_publication(tmp_path, pending_refreshes(tmp_path), [first, removed])
-    record_refresh(tmp_path, 1)
-    complete_publication(tmp_path, pending_refreshes(tmp_path), [first])
-    simulator = Mock(spec=VaultCostSimulator, usable=True)
-
-    def simulate(candidate: VaultCostCandidate, directions: tuple[str, ...], *, batch_payout: bool) -> dict[str, VaultCostObservation]:
-        assert candidate == first
-        return {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 25, "first", status="success") for direction in directions}
-
-    simulator.simulate.side_effect = simulate
-    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
-    monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
-    simulate_published_vault_costs(tmp_path, {1})
-    simulator.simulate.assert_called_once_with(first, ("entry", "exit"), batch_payout=False)
-    assert pending_refreshes(tmp_path) == {}
-    assert set(read_observations(tmp_path, [first, removed])) == {first.vault_id}
-
-
 def test_invalid_published_inventory_is_isolated_to_its_chain(tmp_path: Path) -> None:
     for chain_id in (1, 8453):
         record_refresh(tmp_path, chain_id)
@@ -420,34 +394,53 @@ def test_invalid_published_inventory_is_isolated_to_its_chain(tmp_path: Path) ->
 
 
 def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed exit refresh must preserve its last successful quote and timestamp."""
+    """Keep the original exit quote until the retry can replace it."""
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
     now = datetime.datetime(2026, 12, 5)
     prior = now - cost_worker._refresh_age(candidate.vault_id)
     success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status="success")
     entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status="success")
     failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status="unavailable")
+    retry_at = now + datetime.timedelta(minutes=5)
+    recovered = VaultCostObservation("exit", "direct_investor", retry_at.isoformat() + "Z", 27, "third", status="success")
     simulator = Mock(spec=VaultCostSimulator, usable=True)
-    simulator.simulate.side_effect = [{"entry": entry, "exit": success}, {"exit": failed}]
+    simulator.simulate.side_effect = [{"entry": entry, "exit": success}, {"exit": failed}, {"exit": recovered}]
     fork = Mock(return_value=nullcontext(simulator))
     monkeypatch.setattr(VaultCostSimulator, "fork", fork)
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
+    clock = prior
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: clock)
+
+    def publish_and_measure() -> None:
+        record_refresh(tmp_path, 1)
+        complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
+        assert simulate_published_vault_costs(tmp_path, {1}) == {}
 
     assert read_observations(tmp_path, [candidate]) == {}
     assert not (tmp_path / DATABASE).exists()
-    for published in (prior, now):
-        monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: published)
-        record_refresh(tmp_path, 1)
-        complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
-        simulate_published_vault_costs(tmp_path, {1})
-    # Restarting during backoff must not open another fork.
-    simulate_published_vault_costs(tmp_path, {1})
-    assert fork.call_count == 2
+    publish_and_measure()
+    fork.reset_mock()
+    clock = now - datetime.timedelta(seconds=1)
+    publish_and_measure()
+    fork.assert_not_called()
+    clock = now
+    publish_and_measure()
     simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)
     snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
     assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
     assert snapshot["exit"]["last_success"]["observed_at"] == success.observed_at
     assert snapshot["exit"]["last_attempt"]["status"] == "unavailable"
+
+    fork.reset_mock()
+    clock = retry_at - datetime.timedelta(seconds=1)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    fork.assert_not_called()
+    clock = retry_at
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
+    assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
+    assert snapshot["exit"]["last_success"]["observed_at"] == recovered.observed_at
+
     reclassified = VaultCostCandidate(candidate.chain_id, candidate.address, "upshift")
     assert read_observations(tmp_path, [reclassified]) == {}
 

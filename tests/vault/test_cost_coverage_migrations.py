@@ -1,5 +1,7 @@
-"""Verify that cost coverage migrations refresh the published execution metadata."""
+"""Verify that cost migrations initialise the store and refresh execution metadata."""
 
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
@@ -10,6 +12,7 @@ from eth_typing import HexAddress
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import VECTIS_ULTRAX_SPEC, AccountableVault
 from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.cost_worker import DATABASE
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.vault_protocols.repairs import vault_onboarding
@@ -21,7 +24,7 @@ def test_cost_coverage_migrations_preview_and_apply(tmp_path: Path, monkeypatch:
     scripts_dir = tmp_path / "scripts"
     data_dir.mkdir()
     scripts_dir.mkdir()
-    names = ("123-eco-vault-cost-coverage.py", "124-morpho-vault-cost-coverage.py")
+    names = ("122-vault-cost-simulation.py", "123-eco-vault-cost-coverage.py", "124-morpho-vault-cost-coverage.py")
     for spec in discover_migrations():
         if spec.name in names:
             (scripts_dir / spec.name).write_bytes(spec.source)
@@ -41,6 +44,7 @@ def test_cost_coverage_migrations_preview_and_apply(tmp_path: Path, monkeypatch:
     path = data_dir / "vault-metadata-db.pickle"
     VaultDatabase(rows=rows, last_scanned_block={1: 123}).write(path)
     original = path.read_bytes()
+    monkeypatch.delenv("VAULT_COST_LOCAL_REPORT", raising=False)
     monkeypatch.setattr(vault_onboarding, "create_chain_web3", Mock())
     monkeypatch.setattr(AccountableVault, "fetch_minimum_redemption", Mock(return_value=Decimal(100)))
 
@@ -50,6 +54,8 @@ def test_cost_coverage_migrations_preview_and_apply(tmp_path: Path, monkeypatch:
     assert sorted(data_dir.iterdir()) == [path]
 
     assert run_pending_migrations(dry_run=False, **options) == list(names)
+    with closing(sqlite3.connect((data_dir / DATABASE).as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (0,)
     actual = VaultDatabase.read(path)
     both_directions = {"can_deposit": True, "can_redeem": True, "deposit_flow": "synchronous", "redemption_flow": "synchronous"}
     for spec in (hype, compounder, morpho_v1, morpho_v2):
