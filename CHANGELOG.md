@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: Measure vault costs for a chain from its first successful scan instead of waiting for its lead discovery cache to expire, and log per chain whether a cost inventory was recorded (2026-12-06, [#1864](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1864)).
+
 - chore: Remove the Xerberus integration after Xerberus discontinued its public REST API. Drops the `eth_defi.xerberus` module, the scanner step, the per-vault `xerberus` field and the `xerberus_protocols` and `xerberus_stats` keys from the vault JSON export (2026-12-06, [#1862](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1862)).
 
 - feat: Extend vault cost simulations to supported EVM vaults, including Morpho V1 and V2, with reusable Anvil workers and chain-by-protocol smoke reports (2026-12-06, [#1860](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860)).
