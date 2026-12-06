@@ -1,6 +1,8 @@
 Midas
 =====
 
+See `Midas vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/midas>`__ for the vault listing and performance data.
+
 `Midas <https://midas.app/>`__ issues tokenised investment products such as
 mTBILL and mBASIS. The official `Midas smart contracts registry
 <https://docs.midas.app/resources/smart-contracts-registry>`__ lists each

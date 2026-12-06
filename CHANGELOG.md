@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: List every supported vault protocol, integration, data source and chain with icons in the README and documentation landing page, and link each vault protocol documentation page to its Trading Strategy vault listing (2026-12-06).
+
 - fix: Measure vault costs for a chain from its first successful scan instead of waiting for its lead discovery cache to expire, and log per chain whether a cost inventory was recorded (2026-12-06, [#1864](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1864)).
 
 - chore: Remove the Xerberus integration after Xerberus discontinued its public REST API. Drops the `eth_defi.xerberus` module, the scanner step, the per-vault `xerberus` field and the `xerberus_protocols` and `xerberus_stats` keys from the vault JSON export (2026-12-06, [#1862](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1862)).
@@ -640,8 +642,8 @@
 - Migrate to Web3.py 7.x with the optional Web3 6.x dependency available. See [README](README.md) for updated installation instruction details.
 - Add: Support `swapExactTokensForTokensSupportingFeeOnTransferTokens` in GuardV0 and `swap_with_slippage_protection()`
 - Add: `VaultDepositManager` interface which abstracts deposit/redeem process over different vaults: ERC-4626, ERC-7540, Gains-like
-- Add: [Initial support for Gains](https://web3-ethereum-defi.readthedocs.io/api/gains/index.html)
-- Add: [Initial support for Ostium](https://web3-ethereum-defi.readthedocs.io/api/gains/index.html)
+- Add: [Initial support for Gains](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html)
+- Add: [Initial support for Ostium](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html)
 - Fix: Custom gas limit fixes needed for Base, Mantle
 
 # 0.32
@@ -993,7 +995,7 @@
 # 0.22.13
 
 - Allow passing `request_kwargs` to [create_multi_provider_web3](https://web3-ethereum-defi.readthedocs.io/api/provider/_autosummary_provider/eth_defi.provider.multi_provider.create_multi_provider_web3.html#eth_defi.provider.multi_provider.create_multi_provider_web3)
-- When setting up [TunedWeb3Factory](https://web3-ethereum-defi.readthedocs.io/api/event_reader/_autosummary_enzyne/eth_defi.event_reader.web3factory.TunedWeb3Factory.html?highlight=tunedweb3factory) use `create_multi_provider_web3` to set up the connections
+- When setting up [TunedWeb3Factory](https://web3-ethereum-defi.tradingstrategy.ai/api/event_reader/_autosummary_event_reader/eth_defi.event_reader.web3factory.TunedWeb3Factory.html) use `create_multi_provider_web3` to set up the connections
   instead pooled threads and processed
 - Switch to ujson for JSON-RPC decoding by default with `create_multi_provider_web3`
 - Fix `test_block_reader` tests
@@ -1039,7 +1041,7 @@
 
 # 0.22.4
 
-- [JSON-RPC fallback and MEV protection tutorial](https://web3-ethereum-defi.readthedocs.io/tutorials/multi-rpc-configuration.html)
+- [JSON-RPC fallback and MEV protection tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)
 - Added missing `sigfig` lib dependency
 
 # 0.22.3
@@ -1256,7 +1258,7 @@
 
 - Replace `ganache` with `anvil` as the mainnet fork solution. Anvil is much more stable
   than Ganache what comes to JSON-RPC. Anvil is much faster. You can now call
-  [fork_network_anvil](https://web3-ethereum-defi.readthedocs.io/api/_autosummary/eth_defi.anvil.html#module-eth_defi.anvil)
+  [fork_network_anvil](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.anvil.html)
   that is a drop-in replacement for old
   Ganache based `fork_network`.
 - Move internal test suite to use Anvil instead of Ganache. This allows us to remove
@@ -1373,9 +1375,9 @@
 # 0.9
 
 - Feature: [High speed Solidity events / eth_getLogs fetching and decoding](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/994647de416e4096b4ae910d2b51b16f11796bd1/scripts/read-uniswap-v2-pairs-and-swaps-concurrent.py)
-- Feature: [JSON-RPC retry middleware with sleep and backoff](https://web3-ethereum-defi.readthedocs.io/_autosummary/eth_defi.middleware.http_retry_request_with_sleep_middleware.html#eth_defi.middleware.http_retry_request_with_sleep_middleware)
+- Feature: [JSON-RPC retry middleware with sleep and backoff](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.middleware.html#eth_defi.middleware.http_retry_request_with_sleep_middleware)
 - Feature:
-  Added [decode_signed_transaction](https://web3-ethereum-defi.readthedocs.io/_autosummary/eth_defi.tx.decode_signed_transaction.html#eth_defi.tx.decode_signed_transaction)
+  Added [decode_signed_transaction](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.tx.html#eth_defi.tx.decode_signed_transaction)
   with EIP-2718 and EIP-2930 tx support
 - Feature: Added `estimate_buy_received_amount_raw` and `estimate_sell_received_amount_raw`
 - Fix: pairFor could give a wrong address for trading pair
@@ -1394,7 +1396,7 @@
   for [transfer fee, token tax and honeypot checks](https://tradingstrategy.ai/docs/programming/token-tax.html)
 - API change: Moved `get_amount_in` and `get_amount_out` to `UniswapV2FeeCalculator` class
 - Fix: Improve exception message when transactions timeout
-- Feature: [Added ERC-20 transfer tutorial](https://web3-ethereum-defi.readthedocs.io/transfer.html)
+- Feature: [Added ERC-20 transfer tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/transfer.html)
 
 # 0.7.1
 

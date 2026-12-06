@@ -20,7 +20,7 @@ analysis.
 
 - Slippage is assumed execution price vs. realised execution price
 
-- We also double check some other numbers like `TVL <https://tradingstrategy.ai/glossary/total-value-locked>`__
+- We also double check some other numbers like `TVL <https://tradingstrategy.ai/glossary/total-value-locked-tvl>`__
   and `mid price <https://tradingstrategy.ai/glossary/mid-price>`__ of the underlying Uniswap v3 pool
 
 - See :py:mod:`eth_defi.uniswap_v3.price` module for more information

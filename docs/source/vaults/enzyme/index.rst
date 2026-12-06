@@ -343,6 +343,7 @@ live USD exchange rate or guarantee that a pegged asset is worth one dollar.
 Links
 -----
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/enzyme>`__
 - `Discover Onyx Base vaults <https://app.enzyme.finance/discover/vaults?network=base>`__
 - `Base contract deployments <https://docs.enzyme.finance/onyx-protocol/contract-addresses>`__
 - `Onyx security information <https://docs.enzyme.finance/onyx-protocol/security>`__

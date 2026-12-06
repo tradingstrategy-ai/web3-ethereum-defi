@@ -27,7 +27,7 @@ links:
   defillama:
   audits:
   fees: https://app.vaultstreet.com/
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/vault-street
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/vault_street/index.html
 example_smart_contracts:
   - https://etherscan.io/token/0x7ea76108975ec0998b9bc2db04b4eca986400dd7

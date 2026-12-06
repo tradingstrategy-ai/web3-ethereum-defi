@@ -1,6 +1,8 @@
 Nest
 ====
 
+See `Nest vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/nest>`__ for the vault listing and performance data.
+
 `Nest <https://www.nest.credit/>`__ is real-world-asset vault
 infrastructure built by the team behind Plume. Its products provide routes
 for stablecoin deposits and redemptions into tokenised yield strategies. A

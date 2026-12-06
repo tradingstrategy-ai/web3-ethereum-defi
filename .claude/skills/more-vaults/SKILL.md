@@ -241,6 +241,8 @@ In `docs/source/vaults` include the newly created module alongside the existing 
 
 Remember to update `index.rst`.
 
+If the protocol's name, metadata links or logo changed, regenerate the supported protocol tables with `poetry run python scripts/docs/update-supported-protocols.py` and refresh the listing links on protocol pages with `poetry run python scripts/docs/add-listing-links.py`.
+
 ## Step 10: Verification checklist
 
 After implementation, verify:

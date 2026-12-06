@@ -1,6 +1,8 @@
 Antarctic
 =========
 
+See `Antarctic vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/antarctic>`__ for the vault listing and performance data.
+
 `Antarctic Exchange <https://www.antarctic.exchange/>`__ is a perpetual futures
 exchange. AMLP supplies market-making liquidity and AHLP supplies hedging
 liquidity on Arbitrum; both products issue ERC-20 LP tokens denominated in USDT.

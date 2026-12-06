@@ -1,0 +1,513 @@
+# Source data for the supported protocol, data source and chain tables.
+#
+# The tables appear in README.md and on the Sphinx landing page
+# (docs/source/index.rst). Vault protocols are read from the metadata files in
+# eth_defi/data/vaults/metadata/; this file lists everything else.
+#
+# After editing, regenerate the tables and icons:
+#
+#   poetry run python scripts/docs/update-supported-protocols.py
+#
+# Fields:
+#
+# - logo: path to the original logo, relative to the repository root.
+#   The script renders it onto a 64 x 64 icon tile under
+#   docs/source/_static/logos/.
+# - logo_source: where the original logo was downloaded from. Chain logos
+#   without a logo_source are the Trading Strategy website's own chain logos
+#   from https://tradingstrategy.ai/logos/blockchains/{name}.svg.
+# - links: link title -> target. A relative target is a page on the
+#   documentation site, for example api/safe/index.html. An absolute URL is
+#   used as is.
+# - trading_strategy: the matching page in the Trading Strategy vaults section.
+
+sections:
+  - title: Trading, swaps and bridges
+    entries:
+      - name: Uniswap
+        logo: docs/logos/original/integrations/uniswap.png
+        logo_source: https://github.com/Uniswap
+        description: Swaps, liquidity and price data for Uniswap v2, v3 and compatible forks
+        links:
+          Tutorial: tutorials/make-uniswap-v3-swap-in-python.html
+          API: api/uniswap_v3/index.html
+      - name: PancakeSwap
+        logo: docs/logos/original/integrations/pancakeswap.png
+        logo_source: https://github.com/pancakeswap
+        description: Swaps and price data
+        links:
+          Tutorial: tutorials/pancakeswap-live-minimal.html
+      - name: LFG
+        logo: docs/logos/original/integrations/lfg.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/lfgswap
+        description: Swaps and price data through the Uniswap v2 API
+        links:
+          API: api/uniswap_v2/index.html
+      - name: CoW Swap
+        logo: docs/logos/original/integrations/cow-swap.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/cowswap
+        description: Batch auction swaps, including swaps from Lagoon vaults
+        links:
+          Tutorial: tutorials/lagoon-cowswap.html
+          API: api/cowswap/index.html
+      - name: Velora
+        logo: docs/logos/original/integrations/velora.png
+        logo_source: https://github.com/VeloraDEX
+        description: Aggregated swaps, including swaps from Lagoon vaults
+        links:
+          Tutorial: tutorials/lagoon-velora.html
+          API: api/velora/index.html
+      - name: LI.FI
+        logo: docs/logos/original/integrations/lifi.png
+        logo_source: https://github.com/lifinance
+        description: Cross-chain swaps and native gas token top-ups
+        links:
+          Tutorial: tutorials/lifi-feed-crosschain.html
+          API: api/lifi/index.html
+      - name: Circle CCTP
+        logo: docs/logos/original/integrations/circle.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/circle
+        description: Cross-chain USDC transfers and USDC token helpers
+        links:
+          API: api/cctp/index.html
+          USDC API: api/usdc/index.html
+      - name: 1delta
+        logo: docs/logos/original/integrations/one-delta.png
+        logo_source: https://github.com/1delta-dao
+        description: Open and close leveraged long and short positions
+        links:
+          API: api/one_delta/index.html
+
+  - title: Perpetual futures and derivatives
+    entries:
+      - name: GMX
+        logo: eth_defi/data/vaults/formatted_logos/gmx/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/gmx
+        description: Perpetual futures and spot trading through a CCXT-compatible interface
+        links:
+          API: api/gmx/index.html
+          Tutorial: tutorials/gmx-ccxt-freqtrade.html
+      - name: Derive
+        logo: eth_defi/data/vaults/formatted_logos/derive/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/derive
+        description: Perpetual futures and options trading with session keys
+        links:
+          API: api/derive/index.html
+      - name: Hyperliquid
+        logo: eth_defi/data/vaults/formatted_logos/hyperliquid/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/hyperliquid
+        description: HyperCore trading and vault deposits from Lagoon vaults
+        links:
+          Tutorial: tutorials/lagoon-hyperliquid.html
+          API: api/hyperliquid/index.html
+      - name: Orderly
+        logo: docs/logos/original/integrations/orderly.png
+        logo_source: https://github.com/OrderlyNetwork
+        description: Order book perpetual futures and vault deposits
+        links:
+          API: api/orderly/index.html
+      - name: CCXT
+        logo: docs/logos/original/integrations/ccxt.png
+        logo_source: https://github.com/ccxt
+        description: CCXT exchange interface for onchain protocols
+        links:
+          API: api/ccxt/index.html
+
+  - title: Lending
+    entries:
+      - name: Aave
+        logo: eth_defi/data/vaults/formatted_logos/aave/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/aave
+        description: Supply, borrow, interest rates and liquidations for Aave v2 and v3
+        links:
+          Tutorial: tutorials/aave-v3-interest-analysis.html
+          API: api/aave_v3/index.html
+      - name: BENQI
+        logo: docs/logos/original/integrations/benqi.png
+        logo_source: https://github.com/Benqi-fi
+        description: Supply, borrow and interest rates through the Aave v2 API
+        links:
+          API: api/aave_v2/index.html
+      - name: Lendle
+        logo: docs/logos/original/integrations/lendle.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/lendle
+        description: Supply, borrow and interest rates through the Aave v2 API
+        links:
+          API: api/aave_v2/index.html
+
+  - title: Asset management and wallets
+    entries:
+      - name: Lagoon
+        logo: eth_defi/data/vaults/formatted_logos/lagoon-finance/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/lagoon-finance
+        description: Deploy vaults, settle deposits and redemptions, and trade through the guard
+        links:
+          Tutorial: tutorials/lagoon-multichain.html
+          API: api/lagoon/index.html
+      - name: Enzyme
+        logo: eth_defi/data/vaults/formatted_logos/enzyme/generic.png
+        logo_source: eth_defi/data/vaults/original_logos/enzyme
+        description: Deploy vaults, deposit and read vault data
+        links:
+          Tutorial: tutorials/enzyme-deploy.html
+          API: api/enzyme/index.html
+      - name: Velvet
+        logo: docs/logos/original/integrations/velvet.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/velvet-capital
+        description: Deposit to, redeem from and trade in Velvet portfolios
+        links:
+          API: api/velvet/index.html
+      - name: Safe
+        logo: docs/logos/original/integrations/safe.webp
+        logo_source: https://icons.llamao.fi/icons/protocols/safe
+        description: Safe deployments, modules and transaction signing
+        links:
+          API: api/safe/index.html
+      - name: Google Cloud
+        logo: docs/logos/original/integrations/google-cloud.png
+        logo_source: https://github.com/GoogleCloudPlatform
+        description: Hardware security module (HSM) wallets
+        links:
+          API: api/core/_autosummary_core/eth_defi.gcloud_hsm_wallet.html
+
+  - title: Data sources and risk ratings
+    entries:
+      - name: Hypersync
+        logo: docs/logos/original/integrations/envio.png
+        logo_source: https://github.com/enviodev
+        description: Fast historical event and block timestamp reads from Envio
+        links:
+          API: api/hypersync/index.html
+      - name: Chainlink
+        logo: docs/logos/original/integrations/chainlink.png
+        logo_source: https://github.com/smartcontractkit
+        description: Oracle price feeds
+        links:
+          Tutorial: tutorials/chainlink-price-feed.html
+          API: api/chainlink/index.html
+      - name: DefiLlama
+        logo: docs/logos/original/integrations/defillama.png
+        logo_source: https://github.com/DefiLlama
+        description: USD prices of native gas tokens
+        links:
+          API: api/gasd_price.html
+      - name: Etherscan
+        logo: docs/logos/original/integrations/etherscan.png
+        logo_source: https://www.google.com/s2/favicons?domain=etherscan.io&sz=256
+        description: Smart contract verification and source lookups
+        links:
+          API: api/etherscan/index.html
+      - name: Core3
+        logo: docs/logos/original/integrations/core3.png
+        logo_source: https://core3.io/images/fav-icon-32.png
+        description: Protocol risk ratings
+        links:
+          API: api/core3/index.html
+      - name: Glider Token Risk
+        logo: docs/logos/original/integrations/hexens.png
+        logo_source: https://github.com/hexens
+        description: Token scam and honeypot checks from Hexens
+        links:
+          API: api/token_analysis/index.html
+      - name: TokenSniffer
+        logo: docs/logos/original/integrations/tokensniffer.png
+        logo_source: https://www.google.com/s2/favicons?domain=tokensniffer.com&sz=256
+        description: Token risk scores and metrics
+        links:
+          API: api/token_analysis/index.html
+      - name: Currency API
+        logo: docs/logos/original/integrations/currency-api.monogram.png
+        logo_source: Generated monogram; the project publishes no logo
+        description: Historical fiat and crypto exchange rates
+        links:
+          API: api/currency_api/index.html
+
+  - title: Development and RPC infrastructure
+    entries:
+      - name: Foundry
+        logo: docs/logos/original/integrations/foundry.png
+        logo_source: https://github.com/foundry-rs
+        description: Compile, deploy and verify smart contracts
+        links:
+          API: api/foundry/index.html
+      - name: Anvil
+        logo: docs/logos/original/integrations/foundry.png
+        logo_source: https://github.com/foundry-rs
+        description: Mainnet forks for local testing
+        links:
+          API: api/provider/_autosummary_provider/eth_defi.provider.anvil.html
+      - name: MEV Blocker
+        logo: docs/logos/original/integrations/mev-blocker.png
+        logo_source: https://mevblocker.io/favicon.png
+        description: Frontrunning protection for broadcast transactions
+        links:
+          Tutorial: tutorials/mev-blocker.html
+      - name: Ankr
+        logo: docs/logos/original/integrations/ankr.png
+        logo_source: https://github.com/Ankr-network
+        description: RPC provider support
+        links:
+          API: api/provider/_autosummary_provider/eth_defi.provider.ankr.html
+      - name: dRPC
+        logo: docs/logos/original/integrations/drpc.png
+        logo_source: https://github.com/drpcorg
+        description: RPC provider support
+        links:
+          API: api/core/_autosummary_core/eth_defi.middleware.html
+      - name: LlamaNodes
+        logo: docs/logos/original/integrations/llamanodes.png
+        logo_source: https://github.com/llamanodes
+        description: RPC provider support
+        links:
+          API: api/provider/_autosummary_provider/eth_defi.provider.llamanodes.html
+      - name: QuickNode
+        logo: docs/logos/original/integrations/quicknode.png
+        logo_source: https://github.com/quiknode-labs
+        description: RPC provider support
+        links:
+          API: api/provider/_autosummary_provider/eth_defi.provider.quicknode.html
+      - name: Tenderly
+        logo: docs/logos/original/integrations/tenderly.png
+        logo_source: https://github.com/Tenderly
+        description: RPC provider and transaction debugger support
+        links:
+          API: api/provider/_autosummary_provider/eth_defi.provider.tenderly.html
+
+  - title: Ethereum standards and core tools
+    entries:
+      - name: ERC-20
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Token metadata, balances and transfers
+        links:
+          API: api/core/_autosummary_core/eth_defi.token.html
+      - name: ERC-4626
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Vault discovery, deposits, redemptions and historical data
+        links:
+          Tutorial: tutorials/erc-4626-scan-prices.html
+          API: api/erc_4626/index.html
+      - name: ERC-7540
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Asynchronous vault deposits and redemptions
+        links:
+          API: api/erc_7540/index.html
+      - name: EIP-712
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Typed message signing and decoding
+        links:
+          API: api/core/_autosummary_core/eth_defi.eip_712.html
+      - name: Multicall3
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Batched and historical smart contract reads
+        links:
+          Tutorial: tutorials/multicall3-with-python.html
+      - name: Transactions
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Revert reasons and stack traces
+        links:
+          API: api/core/_autosummary_core/eth_defi.revert_reason.html
+      - name: Gas
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Gas price estimation and management
+        links:
+          API: api/core/_autosummary_core/eth_defi.gas.html
+      - name: Hot wallet
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Hot wallet nonce management and signing
+        links:
+          API: api/core/_autosummary_core/eth_defi.hotwallet.html
+      - name: ABI
+        logo: docs/logos/original/chains/ethereum.svg
+        logo_source: https://tradingstrategy.ai/logos/blockchains/ethereum.svg
+        description: Smart contract ABI loading and encoding
+        links:
+          API: api/core/_autosummary_core/eth_defi.abi.html
+
+# Vault protocols that eth_defi.erc_4626.core.get_vault_protocol_name() can
+# identify, but which do not yet have a metadata file in
+# eth_defi/data/vaults/metadata/.
+vault_protocols_without_metadata:
+  - name: Astrolab
+    logo: docs/logos/original/integrations/astrolab.png
+    logo_source: https://github.com/AstrolabDAO
+  - name: Athena Finance
+    logo: docs/logos/original/integrations/athena-finance.monogram.png
+    logo_source: Generated monogram; no published logo could be verified
+  - name: Baklava
+    logo: docs/logos/original/integrations/baklava.webp
+    logo_source: https://icons.llamao.fi/icons/protocols/baklava-space
+  - name: Fidelity FDIT
+    logo: eth_defi/data/vaults/formatted_logos/fidelity/generic.png
+    logo_source: eth_defi/data/vaults/formatted_logos/fidelity
+  - name: Gyroscope
+    logo: docs/logos/original/integrations/gyroscope.png
+    logo_source: https://github.com/gyrostable
+    trading_strategy: https://tradingstrategy.ai/vaults/protocols/gyroscope
+  - name: KAIO
+    logo: docs/logos/original/integrations/kaio.png
+    logo_source: https://www.kaio.xyz/
+  - name: MAAT
+    logo: docs/logos/original/integrations/maat.monogram.png
+    logo_source: Generated monogram; no published logo could be verified
+    trading_strategy: https://tradingstrategy.ai/vaults/protocols/maat
+  - name: Reserve
+    logo: docs/logos/original/integrations/reserve.png
+    logo_source: https://github.com/reserve-protocol
+  - name: Return Finance
+    logo: docs/logos/original/integrations/return-finance.png
+    logo_source: https://return.finance/
+  - name: SATS Token
+    logo: docs/logos/original/integrations/sats-token.png
+    logo_source: https://github.com/satsDAO
+
+# chain_id is checked against eth_defi.chain.CHAIN_NAMES. Solana uses the
+# library's internal identifier because it is not an EVM chain.
+chains:
+  - name: Ethereum
+    chain_id: 1
+    logo: docs/logos/original/chains/ethereum.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/ethereum
+  - name: Arbitrum
+    chain_id: 42161
+    logo: docs/logos/original/chains/arbitrum.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/arbitrum
+  - name: Base
+    chain_id: 8453
+    logo: docs/logos/original/chains/base.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/base
+  - name: BNB Chain
+    chain_id: 56
+    logo: docs/logos/original/chains/binance.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/binance
+  - name: Polygon
+    chain_id: 137
+    logo: docs/logos/original/chains/polygon.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/polygon
+  - name: Avalanche
+    chain_id: 43114
+    logo: docs/logos/original/chains/avalanche.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/avalanche
+  - name: Optimism
+    chain_id: 10
+    logo: docs/logos/original/chains/optimism.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/optimism
+  - name: Hyperliquid (HyperEVM and HyperCore)
+    chain_id: 999
+    logo: docs/logos/original/chains/hyperliquid.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/hyperliquid
+  - name: Mantle
+    chain_id: 5000
+    logo: docs/logos/original/chains/mantle.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/mantle
+  - name: Sonic
+    chain_id: 146
+    logo: docs/logos/original/chains/sonic.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/sonic
+  - name: Berachain
+    chain_id: 80094
+    logo: docs/logos/original/chains/berachain.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/berachain
+  - name: Unichain
+    chain_id: 130
+    logo: docs/logos/original/chains/unichain.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/unichain
+  - name: Gnosis
+    chain_id: 100
+    logo: docs/logos/original/chains/gnosis.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/gnosis
+  - name: Linea
+    chain_id: 59144
+    logo: docs/logos/original/chains/linea.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/linea
+  - name: Katana
+    chain_id: 747474
+    logo: docs/logos/original/chains/katana.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/katana
+  - name: Monad
+    chain_id: 143
+    logo: docs/logos/original/chains/monad.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/monad
+  - name: Plasma
+    chain_id: 9745
+    logo: docs/logos/original/chains/plasma.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/plasma
+  - name: Plume
+    chain_id: 98866
+    logo: docs/logos/original/chains/plume.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/plume
+  - name: Mode
+    chain_id: 34443
+    logo: docs/logos/original/chains/mode.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/mode
+  - name: Blast
+    chain_id: 81457
+    logo: docs/logos/original/chains/blast.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/blast
+  - name: Soneium
+    chain_id: 1868
+    logo: docs/logos/original/chains/soneium.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/soneium
+  - name: Hemi
+    chain_id: 43111
+    logo: docs/logos/original/chains/hemi.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/hemi
+  - name: Worldchain
+    chain_id: 480
+    logo: docs/logos/original/chains/worldchain.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/worldchain
+  - name: Arc
+    chain_id: 5042
+    logo: docs/logos/original/chains/arc.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/arc
+  - name: Tempo
+    chain_id: 4217
+    logo: docs/logos/original/chains/tempo.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/tempo
+  - name: Robinhood Chain
+    chain_id: 4663
+    logo: docs/logos/original/chains/robinhood.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/robinhood
+  - name: MegaETH
+    chain_id: 4326
+    logo: docs/logos/original/chains/megaeth.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/megaeth
+  - name: Derive Chain
+    chain_id: 957
+    logo: docs/logos/original/chains/derive.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/derive
+  - name: Abstract
+    chain_id: 2741
+    logo: docs/logos/original/chains/abstract.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_abstract
+  - name: ZKsync
+    chain_id: 324
+    logo: docs/logos/original/chains/zksync.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_zksync%20era
+  - name: Celo
+    chain_id: 42220
+    logo: docs/logos/original/chains/celo.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_celo
+  - name: Zora
+    chain_id: 7777777
+    logo: docs/logos/original/chains/zora.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_zora
+  - name: Ink
+    chain_id: 57073
+    logo: docs/logos/original/chains/ink.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_ink
+  - name: TAC
+    chain_id: 239
+    logo: docs/logos/original/chains/tac.webp
+    logo_source: https://icons.llamao.fi/icons/chains/rsz_tac
+  - name: Solana
+    chain_id: 9992
+    logo: docs/logos/original/chains/solana.svg
+    trading_strategy: https://tradingstrategy.ai/vaults/chains/solana

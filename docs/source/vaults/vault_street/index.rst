@@ -1,6 +1,8 @@
 Vault Street
 ============
 
+See `Vault Street vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/vault-street>`__ for the vault listing and performance data.
+
 `Vault Street <https://vaultstreet.com/>`__ is an institutional platform from
 Resolv. Its first product, `primeUSD
 <https://docs.vaultstreet.com/overview/primeusd.md>`__, is a permissioned,

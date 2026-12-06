@@ -1,6 +1,8 @@
 Shift
 =====
 
+See `Shift vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/shift>`__ for the vault listing and performance data.
+
 `Shift <https://shiftprotocol.xyz/>`__ provides automated USDC yield strategies
 using perpetual-DEX funding, basis-trading and stablecoin positions. The
 reviewed vaults are custom ERC-20 ``ShiftVault`` share contracts: they do not

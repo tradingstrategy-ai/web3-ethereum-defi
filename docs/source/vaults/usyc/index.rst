@@ -1,6 +1,8 @@
 Circle USYC
 ===========
 
+See `Circle USYC vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/circle-usyc>`__ for the vault listing and performance data.
+
 `Circle USYC <https://www.circle.com/usyc>`__ is the on-chain representation
 of shares in the Hashnote International Short Duration Yield Fund Ltd. The fund
 invests in short-term U.S. government securities and reverse repurchase

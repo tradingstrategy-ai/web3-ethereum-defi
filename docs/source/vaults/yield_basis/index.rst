@@ -1,6 +1,8 @@
 YieldBasis
 ==========
 
+See `YieldBasis vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/yieldbasis>`__ for the vault listing and performance data.
+
 `YieldBasis <https://yieldbasis.com/>`__ provides leveraged liquidity-provider
 shares (yb-LP/LT) for Curve Cryptoswap markets. The reviewed Ethereum products
 in this dataset cover WBTC, cbBTC, tBTC and WETH, and are available through the

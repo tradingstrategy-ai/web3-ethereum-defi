@@ -1,6 +1,8 @@
 Sygnum
 ======
 
+See `Sygnum vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/sygnum>`__ for the vault listing and performance data.
+
 `Sygnum <https://www.sygnum.com/>`__ provides the Desygnate tokenisation and
 settlement platform used for `FILQ <https://www.sygnum.com/filq/>`__, Fidelity
 International's USD Digital Liquidity Fund. FILQ-A is an Ethereum,

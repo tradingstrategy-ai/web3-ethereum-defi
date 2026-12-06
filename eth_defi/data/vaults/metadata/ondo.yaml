@@ -50,7 +50,7 @@ links:
   defillama: https://defillama.com/protocol/ondo-finance
   audits: https://docs.ondo.finance/smart-contracts/audits
   fees: https://docs.ondo.finance/qualified-access-products/ousg/overview
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/ondo
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/ondo/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0x96f6ef951840721adbf46ac996b59e0235cb985c

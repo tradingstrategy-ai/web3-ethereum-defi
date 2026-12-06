@@ -1,6 +1,8 @@
 Nara
 ====
 
+See `Nara vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/nara>`__ for the vault listing and performance data.
+
 `Nara <https://www.nara.io/>`__ provides NaraUSD, a synthetic digital dollar,
 and NaraUSD+, its yield-accruing staking product. Nara says its products are
 backed by short-term payment-financing assets from cross-border transactions.

@@ -1,6 +1,8 @@
 Pear vaults
 -----------
 
+See `Pear vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/pear>`__ for the vault listing and performance data.
+
 `Pear <https://www.pear.garden/>`__ offers USDC trading vaults on HyperEVM.
 Vault managers trade long and short perpetual futures on HyperCore. Each
 vault has a reserve for immediate withdrawals and a queue for exits that need

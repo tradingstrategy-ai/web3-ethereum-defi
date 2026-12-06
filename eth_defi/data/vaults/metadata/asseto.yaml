@@ -34,7 +34,7 @@ links:
   defillama: https://defillama.com/protocol/asseto-aoabt
   audits: https://asseto.gitbook.io/asseto/technical-documentation/audits
   fees: https://asseto.gitbook.io/asseto/products/onboarding
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/asseto
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/asseto/index.html
 example_smart_contracts:
   - https://soneium.blockscout.com/address/0x2Ba3FC5BDbBE7BE2630fB71e759739625246bCd9

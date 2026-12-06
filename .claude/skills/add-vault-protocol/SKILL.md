@@ -536,6 +536,8 @@ Create `eth_defi/erc_4626/vault_protocol/{protocol_slug}/__init__.py`:
 - Check if DefiLLama has a page for this protocol
 - Add the new modules to the protocol index page TOC
 - Add the protocol to the master index in `docs/source/vaults/index.rst`
+- Regenerate the supported protocol tables in `README.md` and `docs/source/index.rst` with `poetry run python scripts/docs/update-supported-protocols.py`. It reads the new metadata YAML and formatted logo, so run it after both exist
+- Link the protocol documentation page to its Trading Strategy vault listing with `poetry run python scripts/docs/add-listing-links.py`. It uses the metadata `integration_documentation` and `trading_strategy` links
 
 Do not run a Sphinx documentation build as part of this skill. Verifying the
 new documentation source files, their index references, and metadata parsing

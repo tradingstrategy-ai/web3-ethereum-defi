@@ -9,6 +9,25 @@ vault protocols and curators.
 
 3. Each slug has a corresponding YAML file in [Strict YAML format](https://github.com/crdoconnor/strictyaml) stored in the `metadata` subfolder. E.g. for Lagoon Finance there is `metadata/lagoon-finance.yaml`
 
+## Supported protocol tables
+
+The supported protocol tables in the [project README](../../../README.md) and on
+the [documentation landing page](../../../docs/source/index.rst) are generated
+from these metadata files, their `trading_strategy` and
+`integration_documentation` links and their formatted logos. After adding a
+protocol or changing those fields, run:
+
+```shell
+poetry run python scripts/docs/update-supported-protocols.py
+poetry run python scripts/docs/add-listing-links.py
+```
+
+The second script links each protocol's documentation page to its Trading
+Strategy vault listing, and replaces listing links whose slug has changed.
+
+Integrations, data sources and chains that are not vault protocols are listed
+in [docs/supported-protocols.yaml](../../../docs/supported-protocols.yaml).
+
 ## Formatted logos
 
 Keep raw downloads and their sources under `original_logos/{slug}/`. Save

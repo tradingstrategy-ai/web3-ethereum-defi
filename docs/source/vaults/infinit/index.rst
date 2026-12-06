@@ -1,6 +1,8 @@
 Infinit
 ========
 
+See `Infinit vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/infinit>`__ for the vault listing and performance data.
+
 `Infinit <https://www.infinit.tech/>`__ publishes the
 `APEX MultiStrategy vault <https://app.infinit.tech/vaults/apex-multistrategy>`__,
 managed by `Apex Quant Capital <https://www.apexquants.xyz/>`__, identified through

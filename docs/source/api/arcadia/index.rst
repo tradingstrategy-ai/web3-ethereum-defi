@@ -1,6 +1,8 @@
 Arcadia API
 -----------
 
+See `Arcadia Finance vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/arcadia-finance>`__ for the vault listing and performance data.
+
 `Arcadia Finance <https://arcadia.finance/>`__ lending tranche metadata.
 
 The adapter reads descriptive fields from the official pool API and generates

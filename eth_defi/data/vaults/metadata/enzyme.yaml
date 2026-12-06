@@ -44,7 +44,7 @@ links:
   documentation: https://docs.enzyme.finance/onyx-protocol/onyx-overview
   audits:
   fees: https://docs.enzyme.finance/onyx-protocol/architecture/fees
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/enzyme
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/enzyme/index.html
 example_smart_contracts:
   - https://basescan.org/address/0xd3d5d4b2d7d935039ad3357132902c62bf5901a8

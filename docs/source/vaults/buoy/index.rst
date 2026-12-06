@@ -1,6 +1,8 @@
 Buoy
 ----
 
+See `Buoy vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/buoy>`__ for the vault listing and performance data.
+
 `Buoy <https://buoy.finance/>`__ offers USDC-denominated trading vaults on
 HyperEVM. Each vault is an ERC-20 share token and has a corresponding
 HyperCore trading account. Leaders trade spot assets or perpetual markets;

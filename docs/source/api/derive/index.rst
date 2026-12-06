@@ -258,6 +258,7 @@ web interface under Home → Developers.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/derive>`__
 - `Derive.xyz Platform <https://www.derive.xyz/>`__
 - `Testnet Interface <https://testnet.derive.xyz/>`__
 - `API Documentation <https://docs.derive.xyz/>`__

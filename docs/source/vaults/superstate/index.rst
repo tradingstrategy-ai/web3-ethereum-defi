@@ -20,6 +20,7 @@ an end-to-end lifecycle has been tested against the relevant systems.
 Links
 -----
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/superstate>`__
 - `USTB fund documentation <https://docs.superstate.com/superstate-funds/ustb>`__
 - `Superstate smart-contract registry <https://docs.superstate.com/welcome-to-superstate/smart-contracts>`__
 - `USTB redemption documentation <https://docs.superstate.com/ustb/redeeming-ustb>`__
