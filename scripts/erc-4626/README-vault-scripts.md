@@ -3872,6 +3872,24 @@ sqlite3 "$PIPELINE_DATA_DIR/vault-cost-simulations.sqlite" \
 mean measurements exist: the candidate list can be empty, and attempts can
 fail or wait in retry backoff.
 
+After the cost stage, the scanner logs one line per discovery chain, including
+chains without an inventory:
+
+```text
+Vault cost coverage chain=Base inventory=published candidates=606 entry_gas=412 exit_gas=301 failed=37 unavailable=150 not_attempted=24
+```
+
+`entry_gas` and `exit_gas` count vaults with a gas estimate, including one
+kept from an earlier success. `failed` and `unavailable` count the latest
+attempts across both directions, and `not_attempted` counts candidates not
+measured yet. `inventory` is `missing`, `pending` (waiting for its first
+upload) or `published`. The public listing picks these numbers up on its next
+upload, because the cost stage runs after the upload. To check coverage:
+
+```bash
+grep 'Vault cost coverage' scan-all-chains.log | tail -n 30
+```
+
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
 scan resumes due work and the next regular metadata export includes the
 observations. A failed attempt preserves the last success and its original UTC

@@ -473,6 +473,62 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
         return _read_observations(connection, candidates)
 
 
+def _published_candidates(chain_id: int, candidates: str) -> list[VaultCostCandidate]:
+    """Decode the candidate list that :func:`complete_publication` stored for a chain."""
+    return [VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"])) for row in json.loads(candidates)]
+
+
+def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, dict]:
+    """Count the gas estimates the next export will publish for each chain.
+
+    :func:`~eth_defi.vault.scan_all_chains.run_scan_tick` logs this after the
+    cost stage so a chain without estimates is visible in the scanner log
+    without querying SQLite. Chains without an inventory are included.
+
+    The counts describe the cost store. The public listing picks them up on
+    its next successful upload, because the cost stage runs after the upload.
+
+    :param data_dir: Scanner state directory containing the cost database.
+    :param chains: Chain IDs to report.
+    :return: Per chain: ``inventory`` (``missing``, ``pending`` until its first
+        upload, or ``published``), ``candidates``, vaults with an ``entry_gas``
+        and ``exit_gas`` estimate, ``failed`` and ``unavailable`` latest
+        attempts across both directions, and ``not_attempted`` candidates.
+        Estimates retained from an earlier success count even when the
+        latest attempt failed, as they do in the listing.
+    :raise sqlite3.Error: If the store cannot be read.
+    :raise ValueError: If a stored candidate list or observation is not valid JSON.
+    """
+    coverage = {chain_id: {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "not_attempted": 0} for chain_id in chains}
+    path = data_dir / DATABASE
+    if not path.exists():
+        return coverage
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        inventories = {chain_id: (published, candidates) for chain_id, published, candidates in connection.execute("SELECT chain_id, published, candidates FROM chain_inventory")}
+        for chain_id, summary in coverage.items():
+            if chain_id not in inventories:
+                continue
+            published, stored_candidates = inventories[chain_id]
+            if not published:
+                summary["inventory"] = "pending"
+                continue
+            summary["inventory"] = "published"
+            candidates = _published_candidates(chain_id, stored_candidates)
+            summary["candidates"] = len(candidates)
+            observations = _read_observations(connection, candidates)
+            for candidate in candidates:
+                default = observations.get(candidate.vault_id, {}).get("default", {})
+                if not default:
+                    summary["not_attempted"] += 1
+                for direction, outcome in default.items():
+                    success = outcome["last_success"]
+                    if success and sum(total["gas_used"] for total in success["totals"]) > 0:
+                        summary[f"{direction}_gas"] += 1
+                    if (status := outcome["last_attempt"]["status"]) in ("failed", "unavailable"):
+                        summary[status] += 1
+    return coverage
+
+
 def _read_observations(connection: sqlite3.Connection, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
     """Keep the export and local preview on the same observation schema."""
     revisions = {candidate.vault_id: _identity(candidate) for candidate in candidates}
@@ -602,7 +658,7 @@ def simulate_published_vault_costs(
             if row is None:
                 return None
             completed_at, candidates = row
-            return datetime.datetime.fromisoformat(completed_at), [VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"])) for row in json.loads(candidates)]
+            return datetime.datetime.fromisoformat(completed_at), _published_candidates(chain_id, candidates)
 
         return _simulate_inventories(connection, chains, load_inventory, max_workers=max_workers)
 
