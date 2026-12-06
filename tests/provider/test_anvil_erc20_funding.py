@@ -16,7 +16,7 @@ from eth_abi import decode
 from web3 import Web3
 from web3.providers.base import BaseProvider
 
-from eth_defi.provider.anvil import AnvilLaunch, ERC20BalanceSlotNotFound, ERC20BalanceStorage, set_erc20_balance_on_anvil
+from eth_defi.provider.anvil import AnvilLaunch, ERC20BalanceSlotNotFound, ERC20BalanceStorage, fund_erc20_on_anvil, set_erc20_balance_on_anvil
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
@@ -44,37 +44,35 @@ def restore_fork(fork_connection: tuple[Web3, AnvilLaunch]) -> Iterator[None]:
 @pytest.mark.xdist_group("fork:ethereum:midnight")
 @pytest.mark.usefixtures("restore_fork")
 def test_fund_tokens_with_any_balance_layout(fork_connection: tuple[Web3, AnvilLaunch]) -> None:
-    """Every common stablecoin storage layout gets a usable balance.
+    """Each kind of balance word the probe handles gets a usable balance.
 
-    Each token here failed with ``funding_balance_slot_unavailable`` before
-    (except USDC, the old probe's case), so a regression would bring back
-    hundreds of vaults without gas estimates.
+    Every token here failed with ``funding_balance_slot_unavailable`` before,
+    so a regression would bring back hundreds of vaults without gas
+    estimates. One token per code path: a plain word, a packed word, a
+    share-based word that needs the correction step, a separate storage
+    contract, and the fallback in :func:`fund_erc20_on_anvil` that the Anvil
+    settlement drivers use.
 
-    1. Fund 1,000 tokens of each layout.
+    1. Fund 1,000 tokens of each kind of balance word.
     2. Check the storage contract and key that were found.
-    3. Check the balance is exact, or at most rounding above for share-based tokens.
+    3. Check the balance is exact, or at most rounding above for a share-based token.
     4. Check the funded investor can transfer the tokens.
+    5. Fund a Vyper token through the old helper, whose slot probe cannot find it.
     """
     web3 = fork_connection[0]
     # (token, storage contract, storage key, rounding excess allowed in raw units)
     cases = {
-        # Solidity mapping at slot 9, the old probe's case.
-        "USDC": ("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "0xcb8911fb82c2d10f6cf1d31d1e521ad3f4e3f42615f6ba67c454a9a2fdb9b6a7", 0),
-        # OpenZeppelin upgradeable mapping at slot 51.
+        # Plain word: OpenZeppelin upgradeable mapping at slot 51.
         "USDA": ("0x0000206329b97DB379d5E1Bf586BbDB969C63274", "0x0000206329b97DB379d5E1Bf586BbDB969C63274", "0xf6d04bbe1a75429862aa97cc198c639a5559580c07ae94016a2b25986f2e3abd", 0),
-        # Vyper mapping, key order reversed.
-        "crvUSD": ("0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E", "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E", "0xadb56024c2d7229b9a604f1f03c2d3879a38c81047ea19d88728bbdabb9f3d92", 0),
         # Packed word: the balance shifted left by eight bits.
         "AUSD": ("0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", "0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", "0xde9225d66e9b1b434dc49256ceab265e6504c3cc2d588b28c1149de35a3750c7", 0),
-        # Rebasing credits.
-        "OUSD": ("0x2A8e1E676Ec238d8A992307B495b45B3fEAa5e86", "0x2A8e1E676Ec238d8A992307B495b45B3fEAa5e86", "0xc661f8596c361b5fc6ba7733d94eca47678e24bcf51dd3387b59030db837a6ec", 10**12),
         # Rebasing shares where the first write rounds short and needs the correction step.
         "USDN": ("0xde17a000BA631c5d7c2Bd9FB692EFeA52D90DEE2", "0xde17a000BA631c5d7c2Bd9FB692EFeA52D90DEE2", "0xcb8911fb82c2d10f6cf1d31d1e521ad3f4e3f42615f6ba67c454a9a2fdb9b6a7", 10**12),
         # Balances kept in a separate storage contract under an ERC-7201 namespace.
         "EURe": ("0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f", "0x39b8B6385416f4cA36a20319F70D28621895279D", "0x03b401b7b39ad5148aeb9ef28bef316a982c01bdaadee32abc45fed3bc7f4746", 0),
     }
     for symbol, (address, storage_address, storage_key, excess) in cases.items():
-        # 1. Fund 1,000 tokens of each layout.
+        # 1. Fund 1,000 tokens of each kind of balance word.
         token = fetch_erc20_details(web3, address)
         amount = token.convert_to_raw(1000)
         storage = set_erc20_balance_on_anvil(web3, address, HOLDER, amount)
@@ -82,11 +80,16 @@ def test_fund_tokens_with_any_balance_layout(fork_connection: tuple[Web3, AnvilL
         # 2. Check the storage contract and key that were found.
         assert (storage.address, storage.key) == (storage_address, storage_key), symbol
 
-        # 3. Check the balance is exact, or at most rounding above for share-based tokens.
+        # 3. Check the balance is exact, or at most rounding above for a share-based token.
         assert amount <= token.fetch_raw_balance_of(HOLDER) <= amount + excess, symbol
 
         # 4. Check the funded investor can transfer the tokens.
         assert token.contract.functions.transfer("0x000000000000000000000000000000000000bEEF", amount).call({"from": HOLDER}) is True, symbol
+
+    # 5. Fund a Vyper token through the old helper, whose slot probe cannot find it.
+    crvusd = fetch_erc20_details(web3, "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E")
+    assert fund_erc20_on_anvil(web3, crvusd.address, HOLDER, crvusd.convert_to_raw(1000)) is None
+    assert crvusd.fetch_raw_balance_of(HOLDER) == crvusd.convert_to_raw(1000)
 
 
 #: Token address served by :class:`FakeAnvilToken`.
