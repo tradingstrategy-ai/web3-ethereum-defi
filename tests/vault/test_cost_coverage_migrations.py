@@ -7,8 +7,10 @@ refreshes only the expected capability or redemption-minimum fields.
 
 Reloading the catalogue verifies what the next scanner would see. Running
 the migrations again checks that the journal recognises completed work.
+A later migration clears cost observations that failed on token funding.
 """
 
+import json
 import sqlite3
 from contextlib import closing
 from decimal import Decimal
@@ -21,7 +23,7 @@ from eth_typing import HexAddress
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import VECTIS_ULTRAX_SPEC, AccountableVault
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.cost_worker import DATABASE
+from eth_defi.vault.cost_worker import DATABASE, open_store
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.vault_protocols.repairs import vault_onboarding
@@ -73,4 +75,59 @@ def test_cost_coverage_migrations_preview_and_apply(tmp_path: Path, monkeypatch:
         assert actual.rows[spec] == rows[spec]
     assert actual.rows[VECTIS_ULTRAX_SPEC] == {**rows[VECTIS_ULTRAX_SPEC], "_minimum_redemption": Decimal(100)}
     assert actual.last_scanned_block == {1: 123}
+    assert run_pending_migrations(dry_run=False, **options) == []
+
+
+def test_invalidate_unfunded_vault_costs(tmp_path: Path) -> None:
+    """Funding failures from before #1869 are cleared so the scanner remeasures those vaults.
+
+    Without this, the failed attempts stay published and wait out their retry
+    backoff. Deleting the wrong rows would instead throw away valid gas
+    measurements, so other failures and successes must survive untouched.
+
+    1. Seed a store with funding failures, a funding failure over an earlier success, another failure and a success.
+    2. Preview and check the store is unchanged.
+    3. Apply and check the funding failures are gone or reset, the rest is untouched and a backup exists.
+    4. Run again and check the runner skips the completed migration.
+    """
+    # 1. Seed a store with funding failures, a funding failure over an earlier success, another failure and a success.
+    data_dir = tmp_path / "data"
+    scripts_dir = tmp_path / "scripts"
+    data_dir.mkdir()
+    scripts_dir.mkdir()
+    name = "125-invalidate-unfunded-vault-costs.py"
+    (scripts_dir / name).write_bytes(next(spec for spec in discover_migrations() if spec.name == name).source)
+    store = data_dir / DATABASE
+    success = json.dumps({"status": "success", "reason": None, "observed_at": "2026-11-01T00:00:00Z"})
+    rows = [
+        ("1-0x01", "entry", None, json.dumps({"status": "unavailable", "reason": "funding_balance_slot_unavailable"}), "2026-12-07T00:00:00", 3),
+        ("1-0x01", "exit", None, json.dumps({"status": "blocked_by_entry", "reason": "funding_balance_slot_unavailable"}), "2026-12-07T00:00:00", 3),
+        ("143-0x02", "exit", success, json.dumps({"status": "failed", "reason": "ERC20BalanceSlotNotFound"}), "2026-12-07T00:00:00", 1),
+        ("1-0x03", "entry", None, json.dumps({"status": "unavailable", "reason": "deposit_closed"}), "2026-12-07T00:00:00", 2),
+        ("1-0x04", "entry", success, success, None, 0),
+    ]
+    with closing(open_store(store)) as connection, connection:
+        connection.executemany("INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt, retry_at, failures) VALUES (?, 'r', 'default', ?, ?, ?, ?, ?)", rows)
+    original = store.read_bytes()
+    options = {"data_dir": data_dir, "scripts_dir": scripts_dir, "provenance": {"in_docker": False}}
+
+    # 2. Preview and check the store is unchanged.
+    assert run_pending_migrations(dry_run=True, **options) == [name]
+    assert store.read_bytes() == original
+    assert sorted(path.name for path in data_dir.iterdir()) == [DATABASE]
+
+    # 3. Apply and check the funding failures are gone or reset, the rest is untouched and a backup exists.
+    assert run_pending_migrations(dry_run=False, **options) == [name]
+    with closing(sqlite3.connect(store)) as connection:
+        remaining = connection.execute("SELECT vault_id, direction, success, attempt, retry_at, failures FROM observation ORDER BY vault_id").fetchall()
+    assert remaining == [
+        ("1-0x03", "entry", None, rows[3][3], "2026-12-07T00:00:00", 2),
+        ("1-0x04", "entry", success, success, None, 0),
+        ("143-0x02", "exit", success, success, None, 0),
+    ]
+    (backup,) = data_dir.glob(f"{DATABASE}.*.backup")
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (5,)
+
+    # 4. Run again and check the runner skips the completed migration.
     assert run_pending_migrations(dry_run=False, **options) == []
