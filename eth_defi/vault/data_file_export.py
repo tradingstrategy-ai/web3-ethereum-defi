@@ -27,7 +27,6 @@ from eth_defi.vault.settlement_data import (
     VAULT_SETTLEMENT_DATABASE_FILENAME,
 )
 from eth_defi.vault.vaultdb import get_pipeline_data_dir
-from eth_defi.xerberus.constants import resolve_xerberus_database_path
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +76,6 @@ def get_data_file_paths(
     base_path: Path,
     core3_db_path: Path | None = None,
     exchange_rate_db_path: Path | None = None,
-    xerberus_db_path: Path | None = None,
     *,
     exchange_rate_parquet_path: Path | None = None,
     include_exchange_rate_parquet: bool = True,
@@ -90,8 +88,6 @@ def get_data_file_paths(
         Optional Core3 DuckDB path override.
     :param exchange_rate_db_path:
         Optional exchange-rate DuckDB path override.
-    :param xerberus_db_path:
-        Optional Xerberus DuckDB path override.
     :param exchange_rate_parquet_path:
         Optional already materialised cleaned exchange-rate Parquet path.
     :param include_exchange_rate_parquet:
@@ -118,7 +114,6 @@ def get_data_file_paths(
         base_path / "hypercore-vault-permissions.parquet",
         base_path / VAULT_SETTLEMENT_DATABASE_FILENAME,
         core3_db_path or resolve_core3_database_path(),
-        xerberus_db_path or resolve_xerberus_database_path(),
         exchange_rate_path,
         *sticky_export_state_paths,
     ]

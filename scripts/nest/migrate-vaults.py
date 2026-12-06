@@ -582,7 +582,6 @@ def rebuild_nest_export(vault_db_path: Path, cleaned_price_path: Path, vault_ids
         parquet_path=cleaned_price_path,
         output_path=paths[0],
         core3_db_path=data_dir / "core3/core3.duckdb",
-        xerberus_db_path=data_dir / "xerberus/xerberus.duckdb",
         feed_db_path=data_dir / "vault-post-database.duckdb",
         force_vault_ids=vault_ids,
     )

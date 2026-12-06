@@ -49,7 +49,6 @@ def test_scan_loop_lighter_single_cycle(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setenv("SCAN_DERIVE_V3", "false")
     monkeypatch.setenv("SCAN_HIBACHI", "false")
     monkeypatch.setenv("SCAN_APEX", "false")
-    monkeypatch.setenv("SKIP_XERBERUS", "true")
     monkeypatch.setenv("SKIP_CORE3", "true")
     monkeypatch.setenv("SKIP_CURRENCY_RATES", "true")
     monkeypatch.setenv("SKIP_POST_PROCESSING", "true")

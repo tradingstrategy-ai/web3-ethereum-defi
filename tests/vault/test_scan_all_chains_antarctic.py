@@ -68,7 +68,7 @@ def test_antarctic_all_chain_tick_prices_and_publication(tmp_path: Path, monkeyp
         # enrichment and upload orchestration; separate tests cover live transport.
         def post_process(**kwargs: object) -> dict:
             assert clean_prices(vault_db_path=kwargs["vault_db_path"], uncleaned_path=kwargs["uncleaned_parquet_path"], cleaned_path=tmp_path / "cleaned-vault-prices-1h.parquet", settlement_db_path=tmp_path / "unused.duckdb")
-            top_vaults_json.main(data_dir=tmp_path, vault_db_path=tmp_path / "vault-metadata-db.pickle", parquet_path=tmp_path / "cleaned-vault-prices-1h.parquet", output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", xerberus_db_path=tmp_path / "unused-xerberus.duckdb", feed_db_path=tmp_path / "unused-feed.duckdb")
+            top_vaults_json.main(data_dir=tmp_path, vault_db_path=tmp_path / "vault-metadata-db.pickle", parquet_path=tmp_path / "cleaned-vault-prices-1h.parquet", output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", feed_db_path=tmp_path / "unused-feed.duckdb")
             return {"clean-prices": True, "export-top-vaults-json": True}
 
         monkeypatch.setattr(scan_all_chains, "run_post_processing", post_process)

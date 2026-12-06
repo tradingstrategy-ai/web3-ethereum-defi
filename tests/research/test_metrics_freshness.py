@@ -665,7 +665,6 @@ def test_top_vaults_json_freshness_gate_end_to_end(tmp_path: Path, monkeypatch: 
             parquet_path=parquet_path,
             output_path=output_path,
             core3_db_path=Path("/nonexistent"),
-            xerberus_db_path=Path("/nonexistent"),
             feed_db_path=Path("/nonexistent"),
         )
 
@@ -697,7 +696,6 @@ def test_top_vaults_json_freshness_gate_end_to_end(tmp_path: Path, monkeypatch: 
         parquet_path=parquet_path,
         output_path=output_path,
         core3_db_path=Path("/nonexistent"),
-        xerberus_db_path=Path("/nonexistent"),
         feed_db_path=Path("/nonexistent"),
         force_vault_ids={small_vault_id, "5042-address-with-no-price-history"},
     )

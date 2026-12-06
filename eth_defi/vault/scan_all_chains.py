@@ -176,9 +176,6 @@ from eth_defi.vault.settlement_data import (
 from eth_defi.vault.vaultdb import DEFAULT_READER_STATE_DATABASE, DEFAULT_UNCLEANED_PRICE_DATABASE, DEFAULT_VAULT_DATABASE, VaultDatabase, get_pipeline_data_dir
 from eth_defi.vault.withdrawal_capacity_refresh import refresh_withdrawal_capacity, select_due_capacity_vaults
 from eth_defi.version_info import VersionInfo
-from eth_defi.xerberus.constants import resolve_xerberus_api_email, resolve_xerberus_database_path
-from eth_defi.xerberus.scanner import scan_xerberus as xerberus_scan
-from eth_defi.xerberus.session import create_xerberus_session
 from eth_defi.yield_basis.historical_context import fetch_and_store_yield_basis_historical_context, get_yield_basis_historical_context_path
 from eth_defi.yield_basis.vault_catalog import YieldBasisScanPreparation, fetch_yield_basis_scan_preparation
 from eth_defi.yield_basis.vault_sync import YieldBasisCatalogueSyncResult, fetch_and_sync_yield_basis_vault_catalogue
@@ -187,7 +184,6 @@ from eth_defi.yield_basis.vault_sync import YieldBasisCatalogueSyncResult, fetch
 BACKUP_RETENTION_DAYS = int(os.environ.get("BACKUP_RETENTION_DAYS", "7"))
 
 CORE3_PROTOCOL_NAME = "Core3"
-XERBERUS_PROTOCOL_NAME = "Xerberus"
 CURRENCY_RATES_PROTOCOL_NAME = "CurrencyRates"
 CURRENCY_RATES_DEFAULT_CYCLE = datetime.timedelta(hours=24)
 
@@ -337,42 +333,6 @@ def should_scan_core3(skip_core3: bool, core3_api_key: str | None) -> bool:
     return True
 
 
-def should_scan_xerberus(
-    skip_xerberus: bool,
-    xerberus_api_key: str | None,
-    xerberus_api_email: str | None,
-) -> bool:
-    """Determine whether Xerberus enrichment scanning should run.
-
-    Xerberus is default-on enrichment when **both** the API key and the
-    registered email are configured. The email is part of the public REST
-    auth contract (``x-user-email``) and must be the address issued with the
-    key. Missing credentials degrade to a warning and disable Xerberus for
-    the current run. Agents must not invent or probe email values — only use
-    operator-supplied ``XERBERUS_API_EMAIL`` / explicit arguments.
-
-    :param skip_xerberus:
-        Whether the operator explicitly disabled Xerberus for this run.
-    :param xerberus_api_key:
-        API key from ``XERBERUS_API_KEY`` (or an explicit caller value).
-    :param xerberus_api_email:
-        Registered email from ``XERBERUS_API_EMAIL`` (or an explicit caller
-        value). Do not guess this string.
-    :return:
-        ``True`` if Xerberus should be scheduled.
-    """
-    if skip_xerberus:
-        logger.info("SKIP_XERBERUS=true - Xerberus enrichment scan disabled")
-        return False
-    if not xerberus_api_key:
-        logger.warning("XERBERUS_API_KEY is not set - Xerberus enrichment scan disabled for this run")
-        return False
-    if not xerberus_api_email:
-        logger.warning("XERBERUS_API_EMAIL is not set - Xerberus enrichment scan disabled for this run (set the email registered with the API key; do not invent candidates)")
-        return False
-    return True
-
-
 def should_scan_currency_rates(skip_currency_rates: bool) -> bool:
     """Determine whether currency rate scanning should run.
 
@@ -400,15 +360,14 @@ def build_active_protocols(
     scan_core3: bool,
     scan_currency_rates: bool,
     tokenised_fund_scanners: tuple[TokenisedFundPriceScanSpec, ...] = (),
-    scan_xerberus: bool = False,
     scan_derive_v3: bool = False,
     scan_neutral_trade: bool = False,
 ) -> list[str]:
     """Build scheduled non-EVM scan item names.
 
-    The existing cycle scheduler calls these items protocols. Core3 and
-    Xerberus reuse that path as cross-chain enrichment scans, not vault
-    sources, and therefore have no price merge step.
+    The existing cycle scheduler calls these items protocols. Core3 reuses
+    that path as a cross-chain enrichment scan, not a vault source, and
+    therefore has no price merge step.
 
     :param scan_hypercore:
         Include Hypercore native vaults.
@@ -429,8 +388,6 @@ def build_active_protocols(
         Include daily currency exchange rates.
     :param tokenised_fund_scanners:
         Include ready recurring tokenised-fund price feeds.
-    :param scan_xerberus:
-        Include Xerberus enrichment data.
     :return:
         Scheduled non-EVM scan item names.
     """
@@ -451,8 +408,6 @@ def build_active_protocols(
         all_protocols.append("Derive V3")
     if scan_core3:
         all_protocols.append(CORE3_PROTOCOL_NAME)
-    if scan_xerberus:
-        all_protocols.append(XERBERUS_PROTOCOL_NAME)
     if scan_currency_rates:
         all_protocols.append(CURRENCY_RATES_PROTOCOL_NAME)
     all_protocols.extend(scanner.dashboard_name for scanner in tokenised_fund_scanners)
@@ -2576,68 +2531,6 @@ def scan_core3_fn(
     return result
 
 
-def scan_xerberus_fn(
-    xerberus_db_path: Path,
-    fetch_vault_lists: bool = True,
-    fetch_reports: bool = True,
-    api_key: str | None = None,
-    api_email: str | None = None,
-) -> ChainResult:
-    """Scan Xerberus risk intelligence enrichment data.
-
-    Xerberus is not a vault source. It refreshes the DuckDB database
-    consumed by the top-vaults JSON export during post-processing.
-    The database handle is always closed before return.
-
-    Credentials may be passed explicitly via ``api_key`` / ``api_email``,
-    or read from ``XERBERUS_API_KEY`` and ``XERBERUS_API_EMAIL``. Do not
-    invent the email; only use operator-supplied values.
-
-    :param xerberus_db_path:
-        Path to the Xerberus DuckDB file.
-    :param fetch_vault_lists:
-        Whether to poll platform vault list endpoints.
-    :param fetch_reports:
-        Whether to backfill dendrogram report URLs.
-    :param api_key:
-        Optional explicit API key (else env ``XERBERUS_API_KEY``).
-    :param api_email:
-        Optional explicit registered email (else env ``XERBERUS_API_EMAIL``).
-        Required for authenticated API calls; do not guess.
-    :return:
-        Scan result with entity count and duration.
-    """
-    result = ChainResult(name=XERBERUS_PROTOCOL_NAME, status="running")
-    start_time = time.time()
-    db = None
-
-    try:
-        session = create_xerberus_session(api_key=api_key, api_email=api_email)
-        db = xerberus_scan(
-            session=session,
-            db_path=xerberus_db_path,
-            fetch_vault_lists=fetch_vault_lists,
-            fetch_reports=fetch_reports,
-        )
-        assert db is not None
-        counts = db.get_entity_counts()
-        result.vault_count = counts.get("distinct_pools", 0) + counts.get("distinct_protocols", 0)
-        result.vault_scan_ok = True
-        result.price_scan_ok = None
-        result.status = "success"
-    except Exception as e:
-        logger.exception("Xerberus scan failed")
-        result.status = "failed"
-        result.error = str(e)
-        result.traceback_str = traceback.format_exc()
-    finally:
-        if db is not None:
-            db.close()
-
-    result.duration = time.time() - start_time
-    return result
-
-
 def _parse_optional_date_env(name: str) -> datetime.date | None:
     """Parse an optional ``YYYY-MM-DD`` environment variable.
 
@@ -3144,10 +3037,6 @@ def run_scan_tick(
     publication_retry: bool = False,
     lead_discovery_state_timeout: datetime.timedelta = DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
     force_lead_discovery: bool = False,
-    xerberus_db_path: Path | None = None,
-    xerberus_fetch_vault_list: bool = True,
-    xerberus_fetch_reports: bool = True,
-    scan_xerberus: bool = False,
     price_scan_state_path: Path | None = None,
     on_price_scan_success: Callable[[str], None] | None = None,
 ) -> dict[str, ChainResult]:
@@ -3563,22 +3452,6 @@ def run_scan_tick(
             logger.error("Core3: FAILED - %s", r.error)
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
-    if scan_xerberus and XERBERUS_PROTOCOL_NAME in active_protocols:
-        logger.info("Scanning Xerberus (risk intelligence enrichment)")
-        results[XERBERUS_PROTOCOL_NAME] = scan_xerberus_fn(
-            xerberus_db_path=xerberus_db_path or resolve_xerberus_database_path(),
-            fetch_vault_lists=xerberus_fetch_vault_list,
-            fetch_reports=xerberus_fetch_reports,
-        )
-        r = results[XERBERUS_PROTOCOL_NAME]
-        if r.status == "success":
-            logger.info("Xerberus: SUCCESS - %d entities", r.vault_count or 0)
-            if on_item_success:
-                on_item_success(XERBERUS_PROTOCOL_NAME)
-        elif r.status == "failed":
-            logger.error("Xerberus: FAILED - %s", r.error)
-        print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
-
     if scan_currency_rates and CURRENCY_RATES_PROTOCOL_NAME in active_protocols:
         logger.info("Scanning CurrencyRates (daily exchange rates)")
         try:
@@ -3891,12 +3764,6 @@ def _main() -> None:
     scan_derive_v3 = os.environ.get("SCAN_DERIVE_V3", "true").lower() == "true"
     skip_core3 = os.environ.get("SKIP_CORE3", "false").lower() == "true"
     scan_core3 = should_scan_core3(skip_core3=skip_core3, core3_api_key=os.environ.get("CORE3_API_KEY"))
-    skip_xerberus = os.environ.get("SKIP_XERBERUS", "false").lower() == "true"
-    scan_xerberus = should_scan_xerberus(
-        skip_xerberus=skip_xerberus,
-        xerberus_api_key=os.environ.get("XERBERUS_API_KEY"),
-        xerberus_api_email=resolve_xerberus_api_email(),
-    )
     skip_currency_rates = os.environ.get("SKIP_CURRENCY_RATES", "false").lower() == "true"
     scan_currency_rates = should_scan_currency_rates(skip_currency_rates=skip_currency_rates)
     skip_tokenised_funds = os.environ.get("SKIP_TOKENISED_FUNDS", "false").lower() == "true"
@@ -3926,8 +3793,6 @@ def _main() -> None:
     core3_fetch_sections = os.environ.get("CORE3_FETCH_SECTIONS", "false").lower() == "true"
     core3_scan_scope = os.environ.get("CORE3_SCAN_SCOPE", "mapped").strip().lower()
     resolve_core3_scan_scope(core3_scan_scope)
-    xerberus_fetch_vault_list = os.environ.get("XERBERUS_FETCH_VAULT_LIST", "true").lower() == "true"
-    xerberus_fetch_reports = os.environ.get("XERBERUS_FETCH_REPORTS", "true").lower() == "true"
     currency_api_max_workers = int(os.environ.get("CURRENCY_API_MAX_WORKERS", "8"))
     frequency = os.environ.get("FREQUENCY", "1h")
     skip_post_processing = os.environ.get("SKIP_POST_PROCESSING", "false").lower() == "true"
@@ -3994,8 +3859,6 @@ def _main() -> None:
 
     # Core3 risk intelligence database path — resolved from env var or default constant.
     core3_db_path = resolve_core3_database_path()
-    # Xerberus risk intelligence database path.
-    xerberus_db_path = resolve_xerberus_database_path()
 
     # Vault post feed database path — resolved the same way as the post scanner
     # (FEED_DB_PATH/DB_PATH env var or default constant) so the top-vaults JSON
@@ -4018,7 +3881,6 @@ def _main() -> None:
         historical_context_db_path,
         settlement_db_path,
         core3_db_path,
-        xerberus_db_path,
         currency_api_db_path,
         crypto_paths.cleaned_price_path,
         crypto_paths.metadata_path,
@@ -4042,7 +3904,7 @@ def _main() -> None:
     version_info = VersionInfo.read_docker_version()
     logger.info("Docker image version: tag=%s, commit=%s", version_info.tag, version_info.commit_hash)
     logger.info(
-        "SCAN_PRICES: %s, SCAN_HYPERCORE: %s, SCAN_GRVT: %s, SCAN_LIGHTER: %s, SCAN_HIBACHI: %s, SCAN_APEX: %s, SCAN_DERIVE_V3: %s, SKIP_CORE3: %s, CORE3: %s, SKIP_XERBERUS: %s, XERBERUS: %s, SKIP_CURRENCY_RATES: %s, CURRENCY_RATES: %s, RETRY_COUNT: %d, MAX_WORKERS: %d, CORE3_MAX_WORKERS: %d, CURRENCY_API_MAX_WORKERS: %d, FREQUENCY: %s",
+        "SCAN_PRICES: %s, SCAN_HYPERCORE: %s, SCAN_GRVT: %s, SCAN_LIGHTER: %s, SCAN_HIBACHI: %s, SCAN_APEX: %s, SCAN_DERIVE_V3: %s, SKIP_CORE3: %s, CORE3: %s, SKIP_CURRENCY_RATES: %s, CURRENCY_RATES: %s, RETRY_COUNT: %d, MAX_WORKERS: %d, CORE3_MAX_WORKERS: %d, CURRENCY_API_MAX_WORKERS: %d, FREQUENCY: %s",
         scan_prices,
         scan_hypercore,
         scan_grvt,
@@ -4052,8 +3914,6 @@ def _main() -> None:
         scan_derive_v3,
         skip_core3,
         scan_core3,
-        skip_xerberus,
-        scan_xerberus,
         skip_currency_rates,
         scan_currency_rates,
         retry_count,
@@ -4154,7 +4014,6 @@ def _main() -> None:
         scan_core3=scan_core3,
         scan_currency_rates=scan_currency_rates,
         tokenised_fund_scanners=ready_tokenised_fund_scanners,
-        scan_xerberus=scan_xerberus,
     )
 
     # Pre-compute human-readable cycle intervals for all items
@@ -4187,7 +4046,6 @@ def _main() -> None:
         tokenised_fund_scheduling_enabled=tokenised_fund_scheduling_enabled,
         tokenised_fund_enabled_chain_ids=frozenset(chain_id for chain in chains if (chain_id := get_chain_id_by_name(chain.name)) is not None),
         disabled_items=tokenised_fund_disabled_items,
-        scan_xerberus=scan_xerberus,
         max_workers=max_workers,
         hypersync_concurrency=hypersync_concurrency,
         core3_max_workers=core3_max_workers,
@@ -4224,9 +4082,6 @@ def _main() -> None:
         core3_db_path=core3_db_path,
         core3_fetch_sections=core3_fetch_sections,
         core3_scan_scope=core3_scan_scope,
-        xerberus_db_path=xerberus_db_path,
-        xerberus_fetch_vault_list=xerberus_fetch_vault_list,
-        xerberus_fetch_reports=xerberus_fetch_reports,
         feed_db_path=feed_db_path,
         currency_api_db_path=currency_api_db_path,
         settlement_db_path=settlement_db_path,

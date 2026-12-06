@@ -173,7 +173,6 @@ def test_shift_defi_backfill_scan_and_export(web3: Mock, tmp_path: Path, monkeyp
     top_vaults_json.main(
         data_dir=tmp_path,
         core3_db_path=tmp_path / "core3.duckdb",
-        xerberus_db_path=tmp_path / "xerberus.duckdb",
         feed_db_path=tmp_path / "feed.duckdb",
     )
 

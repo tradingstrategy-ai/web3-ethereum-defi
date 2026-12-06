@@ -351,7 +351,7 @@ def test_nest_export_backup_and_pipeline_isolation(migration_module: ModuleType,
     monkeypatch.setattr(migration_module, "export_vaults", lambda **kwargs: calls.append(kwargs))
     vault_ids = {f"5042-{ARC_VAULT_ADDRESS}"}
     migration_module.rebuild_nest_export(metadata, prices, vault_ids)
-    assert calls == [{"data_dir": tmp_path, "vault_db_path": metadata, "parquet_path": prices, "output_path": tmp_path / "top_vaults_by_chain.json", "core3_db_path": tmp_path / "core3/core3.duckdb", "xerberus_db_path": tmp_path / "xerberus/xerberus.duckdb", "feed_db_path": tmp_path / "vault-post-database.duckdb", "force_vault_ids": vault_ids}]
+    assert calls == [{"data_dir": tmp_path, "vault_db_path": metadata, "parquet_path": prices, "output_path": tmp_path / "top_vaults_by_chain.json", "core3_db_path": tmp_path / "core3/core3.duckdb", "feed_db_path": tmp_path / "vault-post-database.duckdb", "force_vault_ids": vault_ids}]
     for name, content in originals.items():
         assert (tmp_path / name).read_bytes() == content
         assert (tmp_path / f"{name}.bak-nest-vaults").read_bytes() == content

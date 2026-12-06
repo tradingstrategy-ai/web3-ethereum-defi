@@ -56,7 +56,7 @@ def test_antarctic_parquet_and_vault_json_pipeline(tmp_path: Path, monkeypatch: 
         regular = calculate_hourly_returns_for_all_vaults(frame)
         assert len(regular) == len(frame)
         monkeypatch.setattr(top_vaults_json, "native_datetime_utc_now", lambda: datetime.datetime(2026, 9, 17))  # noqa: DTZ001
-        top_vaults_json.main(data_dir=tmp_path, vault_db_path=metadata, parquet_path=cleaned, output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", xerberus_db_path=tmp_path / "unused-xerberus.duckdb", feed_db_path=tmp_path / "unused-feeds.duckdb")
+        top_vaults_json.main(data_dir=tmp_path, vault_db_path=metadata, parquet_path=cleaned, output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", feed_db_path=tmp_path / "unused-feeds.duckdb")
         saved = json.loads((tmp_path / "top_vaults_by_chain.json").read_text())
         top_vaults_json.validate_strict_json_serialisable(saved)
         vaults = {row["id"]: row for row in saved["vaults"]}

@@ -292,7 +292,6 @@ def test_nest_public_export_selects_after_sticky_replay(tmp_path: Path, monkeypa
             parquet_path=parquet_path,
             output_path=output_path,
             core3_db_path=tmp_path / "absent-core3.duckdb",
-            xerberus_db_path=tmp_path / "absent-xerberus.duckdb",
             feed_db_path=tmp_path / "absent-feed.duckdb",
         )
         assert len(output["vaults"]) == 1
@@ -356,9 +355,7 @@ def test_nest_export_migration_preserves_source_and_is_idempotent(tmp_path: Path
         "metadata": {"version": {"commit_hash": "original-build"}},
         "vaults": [*nest_routes, unrelated],
         "categories": {},
-        "xerberus_stats": {},
         "core3_protocols": {"nest": {"risk": "original"}, "absent": {}},
-        "xerberus_protocols": {"nest": {"name": "Nest"}, "absent": {}},
         "curators": {"nest-dao": {"name": "Nest DAO"}, "old-curator": {}},
     }
     export_path = tmp_path / "top_vaults_by_chain.json"
@@ -395,9 +392,7 @@ def test_nest_export_migration_preserves_source_and_is_idempotent(tmp_path: Path
     assert migrated["generated_at"] == source["generated_at"]
     expected_tvl = preferred["current_nav"] + unrelated["current_nav"]
     assert migrated["categories"]["lending"]["tvl_usd"] == expected_tvl
-    assert migrated["xerberus_stats"]["total_vaults"] == len(migrated["vaults"])
     assert migrated["core3_protocols"] == {"nest": {"risk": "original"}}
-    assert migrated["xerberus_protocols"] == {"nest": {"name": "Nest"}}
     assert migrated["curators"] == {"nest-dao": {"name": "Nest DAO"}}
     backups = list(tmp_path.glob("*.before-nest-route-migration-*"))
     assert len(backups) == 1

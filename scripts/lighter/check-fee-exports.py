@@ -64,7 +64,6 @@ def _export_sample_json(output_dir: Path, spec: VaultSpec, filename: str) -> dic
         parquet_path=output_dir / "cleaned-vault-prices-1h.parquet",
         output_path=output_dir / filename,
         core3_db_path=output_dir / "unused-core3.duckdb",
-        xerberus_db_path=output_dir / "unused-xerberus.duckdb",
         feed_db_path=output_dir / "unused-feed.duckdb",
         force_vault_ids={spec.as_string_id()},
     )

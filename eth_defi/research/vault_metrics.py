@@ -59,12 +59,6 @@ from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.risk import VAULT_SPECIFIC_RISK, VaultTechnicalRisk, get_vault_risk
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase, VaultRow
-from eth_defi.xerberus.vault_export import (
-    XerberusPoolLookupRow,
-    XerberusProtocolExportRecord,
-    XerberusVaultSection,
-    resolve_xerberus_vault_section,
-)
 
 if TYPE_CHECKING:
     from eth_defi.vault.curator_export import CuratorExportRecord
@@ -592,12 +586,6 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: :py:class:`~eth_defi.core3.vault_protocol.Core3VaultSection`.
     core3: "Core3VaultSection | None"
 
-    #: Compact Xerberus risk summary for this vault (pool score preferred),
-    #: or ``None`` when no Xerberus data is available. Unlike ``core3``, this
-    #: is primarily a per-vault rating when the pool is scored.
-    #: See :py:class:`~eth_defi.xerberus.vault_export.XerberusVaultSection`.
-    xerberus: "XerberusVaultSection | None"
-
     #: Stablecoin rate data for the vault denomination token.
     denomination_token_rate: DenominationTokenRate
 
@@ -655,11 +643,6 @@ class VaultMetricsExport(TypedDict):
     #: Core3 risk intelligence keyed by protocol slug.
     #: Only protocols present in the exported vaults are included.
     core3_protocols: dict[str, Core3ExportRecord]
-
-    #: Xerberus protocol-level metadata keyed by our protocol slug.
-    #: Only protocols present in the exported vaults are included.
-    #: Per-vault scores live on each vault row under ``xerberus``.
-    xerberus_protocols: dict[str, XerberusProtocolExportRecord]
 
     #: Curator metadata and recent feed entries keyed by curator slug.
     #: Only curators present in the exported vaults are included.
@@ -3244,8 +3227,6 @@ def calculate_vault_record(
     vault_metadata_rows: dict[VaultSpec, VaultRow],
     vault_id: str | None = None,
     core3_protocols: dict[str, Core3ExportRecord] | None = None,
-    xerberus_pools: dict[tuple[int, str], XerberusPoolLookupRow] | None = None,
-    xerberus_protocols: dict[str, XerberusProtocolExportRecord] | None = None,
     stablecoin_rate_feeder: StablecoinRateFeeder | None = None,
     crypto_usd_conversion_context: CryptoUSDConversionContext | None = None,
     *,
@@ -3287,8 +3268,6 @@ def calculate_vault_record(
         vault_metadata_rows,
         vault_id=vault_id if vault_id is not None else prices_df["id"].iloc[0],
         core3_protocols=core3_protocols,
-        xerberus_pools=xerberus_pools,
-        xerberus_protocols=xerberus_protocols,
         stablecoin_rate_feeder=stablecoin_rate_feeder,
         crypto_usd_conversion_context=crypto_usd_conversion_context,
         price_observations=_select_vault_arrays(_prepare_vault_price_frame(price_observations), np.arange(len(price_observations))) if price_observations is not None else None,
@@ -3301,8 +3280,6 @@ def _calculate_vault_record_from_arrays(
     *,
     vault_id: str,
     core3_protocols: dict[str, Core3ExportRecord] | None = None,
-    xerberus_pools: dict[tuple[int, str], XerberusPoolLookupRow] | None = None,
-    xerberus_protocols: dict[str, XerberusProtocolExportRecord] | None = None,
     stablecoin_rate_feeder: StablecoinRateFeeder | None = None,
     crypto_usd_conversion_context: CryptoUSDConversionContext | None = None,
     price_observations: _VaultArrays | None = None,
@@ -3338,17 +3315,6 @@ def _calculate_vault_record_from_arrays(
         (:py:class:`~eth_defi.core3.vault_protocol.Core3VaultSection`) is
         attached to the record for the vault's protocol, or ``None`` if
         the protocol has no Core3 data.
-
-    :param xerberus_pools:
-        Optional preloaded Xerberus pool lookup keyed by
-        ``(chain_id, address_lower)``, from
-        :py:func:`eth_defi.xerberus.vault_export.build_xerberus_pool_lookup`.
-        Enables per-vault scores (unlike Core3, which is protocol-level only).
-
-    :param xerberus_protocols:
-        Optional Xerberus protocol export map for protocol-score fallback,
-        from
-        :py:func:`eth_defi.xerberus.vault_export.build_xerberus_protocols_for_export`.
 
     :param stablecoin_rate_feeder:
         Stablecoin rate/depeg lookup helper. If omitted, a default feeder using
@@ -3538,16 +3504,6 @@ def _calculate_vault_record_from_arrays(
     # the same summary. None when no Core3 records were supplied or the
     # protocol has no Core3 data.
     core3_section = build_core3_vault_section((core3_protocols or {}).get(protocol_slug))
-
-    # Xerberus is primarily per-vault (pool) by (chain_id, address); protocol
-    # score is only a fallback when the pool is unscored.
-    xerberus_section = resolve_xerberus_vault_section(
-        chain_id=chain_id,
-        address=vault_address,
-        protocol_slug=protocol_slug,
-        pools=xerberus_pools or {},
-        protocols=xerberus_protocols or {},
-    )
 
     curator_slug = identify_curator(
         chain_id=chain_id,
@@ -4204,8 +4160,6 @@ def _calculate_vault_record_from_arrays(
             # Compact per-vault Core3 risk summary (risk_score, market_cap, rating, etc.).
             # None when no Core3 data is available for the vault's protocol.
             "core3": core3_section,
-            # Compact Xerberus risk summary (pool-first, protocol fallback).
-            "xerberus": xerberus_section,
             "denomination_token_rate": denomination_token_rate,
             # Protocol-specific extension data; see other_data definition above for structure
             "other_data": other_data,
@@ -4219,8 +4173,6 @@ def calculate_lifetime_metrics(
     vault_db: VaultDatabase | dict[VaultSpec, VaultRow],
     returns_column: str = "returns_1h",
     core3_protocols: dict[str, Core3ExportRecord] | None = None,
-    xerberus_pools: dict[tuple[int, str], XerberusPoolLookupRow] | None = None,
-    xerberus_protocols: dict[str, XerberusProtocolExportRecord] | None = None,
     stablecoin_rate_feeder: StablecoinRateFeeder | None = None,
     crypto_usd_conversion_context: CryptoUSDConversionContext | None = None,
     *,
@@ -4285,14 +4237,6 @@ def calculate_lifetime_metrics(
         Threaded through to :py:func:`calculate_vault_record` to attach a
         per-vault ``core3`` summary. ``None`` to skip Core3 enrichment.
 
-    :param xerberus_pools:
-        Optional preloaded Xerberus pool lookup for per-vault scores.
-        ``None`` to skip pool-level Xerberus enrichment.
-
-    :param xerberus_protocols:
-        Optional Xerberus protocol map for fallback scores and context.
-        ``None`` to skip protocol-level Xerberus enrichment.
-
     :param stablecoin_rate_feeder:
         Stablecoin rate/depeg lookup helper shared across all vault rows in
         this calculation. If omitted, one default feeder is constructed.
@@ -4346,8 +4290,6 @@ def calculate_lifetime_metrics(
                 vaults_by_id,
                 vault_id=vault_id,
                 core3_protocols=core3_protocols,
-                xerberus_pools=xerberus_pools,
-                xerberus_protocols=xerberus_protocols,
                 stablecoin_rate_feeder=stablecoin_rate_feeder,
                 crypto_usd_conversion_context=crypto_usd_conversion_context,
                 price_observations=_select_vault_arrays(observation_price_frame, observation_positions[vault_id]) if observation_price_frame is not None else None,
@@ -4918,7 +4860,6 @@ def format_lifetime_table(df: pd.DataFrame, add_index: bool = False, add_address
     _del("deposit_manager")
     _del("other_data")
     _del("core3")
-    _del("xerberus")
     _del("denomination_token_rate")
 
     # Metadata timestamp, not relevant for human-readable table
