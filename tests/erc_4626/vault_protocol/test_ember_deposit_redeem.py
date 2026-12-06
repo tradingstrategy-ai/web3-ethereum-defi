@@ -1,4 +1,14 @@
-"""Exercise Ember deposit and operator-finalised redemption on an Ethereum fork."""
+"""Exercise Ember's queued redemption on an Ethereum fork.
+
+The investor deposits USDC, approves the share transfer and submits
+a withdrawal request. The operator then pays the receiver. The lifecycle
+case uses the ticket and the operator receipt to check both the identity
+of the payout and the amount received.
+
+A snapshot around each case keeps pause state, balances and queue entries
+independent. The preflight and ticket checks cover conditions that a
+successful round trip alone would miss.
+"""
 
 import datetime
 import os
@@ -183,6 +193,18 @@ def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: Tok
     assert usdc.fetch_raw_balance_of(owner) > usdc_before
     assert manager.get_redemption_request_status(ticket) is AsyncVaultRequestStatus.none
     assert manager.fetch_completed_redemption_tx_hash(ticket) == settlement.transaction_hashes[0]
+
+
+def test_ember_deposit_preflight_refuses_a_paused_vault(web3: Web3, vault: EmberVault, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = vault.get_deposit_manager()
+    owner = web3.eth.accounts[0]
+    assert manager.get_max_deposit(owner) is not None
+    monkeypatch.setattr(manager, "_deposits_paused", lambda: True)
+
+    with pytest.raises(VaultFlowUnavailable) as failure:
+        manager.create_deposit_request(owner, amount=Decimal("100"))
+    assert failure.value.preflight_result == "deposit_closed"
+    assert failure.value.decoded_error == "OperationPaused"
 
 
 def test_ember_redemption_minimum_is_checked_before_call_binding(web3: Web3, vault: EmberVault, ember_snapshot: None) -> None:

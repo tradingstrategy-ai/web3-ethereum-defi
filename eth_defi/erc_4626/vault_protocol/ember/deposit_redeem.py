@@ -4,6 +4,19 @@ Ember deposits follow ERC-4626 ``deposit(uint256,address)`` semantics, while
 withdrawals use ``redeemShares(uint256,address)`` and are later paid directly
 to the requested receiver by the vault operator. See the `Ember vault
 contracts <https://github.com/ember-protocol/Ember-Vaults-EVM>`__.
+
+.. code-block:: text
+
+    investor: approve shares -> redeemShares -> ticket (sequence number)
+                                                     |
+    operator:                    processWithdrawalRequests -> receiver paid
+
+The share approval supplies the allowance consumed by the request. Both
+receipts contribute to the investor's exit gas. The operator can process
+several requests in one transaction. :class:`EmberRedemptionTicket` keeps
+the sequence number so :meth:`EmberDepositManager.fetch_completed_redemption_tx_hash`
+can find the receipt for this payout. The investor has no further claim
+to send.
 """
 
 import datetime
@@ -260,6 +273,18 @@ class EmberDepositManager(ERC4626DepositManager):
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
             raise ValueError("Ember deposit amount must be positive")
+        # A paused vault can still return a positive ERC-4626 maxDeposit.
+        if self._deposits_paused():
+            raise VaultFlowUnavailable(
+                "Ember deposits are paused",
+                protocol=self.vault.get_protocol_name(),
+                vault_address=self.vault.address,
+                caller=owner,
+                direction="deposit",
+                phase="preflight",
+                preflight_result="deposit_closed",
+                decoded_error="OperationPaused",
+            )
 
         func = deposit_4626(
             self.vault,

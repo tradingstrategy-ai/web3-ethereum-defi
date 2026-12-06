@@ -1,4 +1,16 @@
-"""IPOR vault reading implementation."""
+"""Read IPOR Fusion Plasma Vaults and resolve account-specific execution access.
+
+:class:`IPORVaultHistoricalReader` combines ERC-4626 prices with Fusion
+utilisation and fee reads. For execution, the vault may delegate admission
+to an AccessManager that checks the caller and function selector. A
+deployment can therefore implement synchronous deposits and redemptions
+while admitting only certain accounts.
+
+:meth:`IPORVault.get_deposit_manager` selects the IPOR manager when the
+AccessManager is available. Deployments without a readable AccessManager
+use the generic ERC-4626 manager. The simulator exercises that manager
+with its funded investor so the result reflects the account and fork block.
+"""
 
 import datetime
 from collections.abc import Iterable
@@ -348,8 +360,6 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
     - `FeeManager.sol <https://github.com/IPOR-Labs/ipor-fusion/blob/main/contracts/managers/fee/FeeManager.sol>`__
     - `FeeAccount.sol <https://github.com/IPOR-Labs/ipor-fusion/blob/main/contracts/managers/fee/FeeAccount.sol>`__
     """
-
-    cost_simulation_routes = ("default",)
 
     def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
         """Read block-pinned assets while preserving unknown route constraints.

@@ -14,6 +14,24 @@ price scanning coordinate their API quota.
 Hypersync stream concurrency defaults to 1 (sequential) in this
 pipeline to avoid overwhelming the API when scanning many chains.
 Override with ``HYPERSYNC_CONCURRENCY`` for higher throughput.
+
+In :func:`run_scan_tick`, the stablecoin upload is the point at which the
+cost worker can use a refreshed chain inventory. The price manifest may
+already be visible while that inventory is still being published.
+
+.. code-block:: text
+
+    chain discovery -> catalogue refresh -> stablecoin metadata upload
+                                                       |
+                                               upload succeeds
+                                                       |
+                                        measure due vaults on forks
+                                                       |
+                                    SQLite observations -> next export
+
+:func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` runs in
+the final phase of the tick. Its fork jobs use the published candidates
+and can resume from saved attempts across scanner restarts.
 """
 
 import datetime
@@ -3768,8 +3786,8 @@ def run_scan_tick(
             cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
             try:
                 simulate_published_vault_costs(vault_db_path.parent, cost_chains)
-            except (OSError, sqlite3.Error):
-                logger.exception("Could not open the vault cost store after publication")
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("Could not start vault cost simulation after publication")
             timings.finish("vault_costs")
 
     # Final summary

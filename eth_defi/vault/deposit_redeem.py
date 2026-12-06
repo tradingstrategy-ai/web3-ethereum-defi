@@ -1,4 +1,27 @@
-"""Abstraction over different deposit/redeem flows of vaults."""
+"""Describe the lifecycle of an investor deposit or redemption across vault protocols.
+
+:class:`VaultDepositManager` builds the ordered contract calls.
+The caller executes them and uses the manager to interpret the receipts.
+For queued flows the ticket identifies the investor's outstanding request,
+so a later process can check its status and match the payout to its owner.
+
+.. code-block:: text
+
+    ordered calls -> mined receipts --+-> synchronous payout
+                                      |
+                                      +-> ticket -> pending
+                                                      |
+                                            +---------+---------+
+                                            |                   |
+                                        claimable         direct payout
+                                            |                   |
+                                      investor claim       payout evidence
+
+:class:`VaultDepositManagerCapability` describes which flows an adapter
+implements. Admission and liquidity can still change at the execution
+block. Fork callers use the manager's settlement hooks to advance queues
+and distinguish operator actions from calls that the investor must pay for.
+"""
 
 import datetime
 import enum
@@ -1725,6 +1748,19 @@ class VaultDepositManager(ABC):
         Vault can be full?
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement can_create_deposit_request()")
+
+    def fetch_denomination_balance_reserve(self, owner: HexAddress) -> int:  # noqa: PLR6301
+        """Return the raw denomination balance an investor must retain after deposit.
+
+        :class:`~eth_defi.vault.cost_simulation.VaultCostSimulator` funds this
+        amount alongside the deposit so balance-gated redemptions run with the
+        same eligible investor. The reserve is neither spent nor approved.
+
+        :param owner: Investor whose eligibility is checked.
+        :return: Additional denomination balance in raw token units.
+        """
+        del owner
+        return 0
 
     def get_deposit_approval_target(self) -> HexAddress:
         """Return the ERC-20 spender required for a deposit request.

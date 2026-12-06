@@ -225,8 +225,9 @@ during the test, so a seed captured from an isolated mutating fork group can
 hold almost no storage. For such a fixed-block group, run one warm-up pass with
 the module's snapshot fixture temporarily yielding without a revert, ignore the
 resulting cross-test failures, restore the fixture and rerun the group from an
-empty live cache to confirm the seed. The Atoma `arbitrum/520900000` seed went
-from 4 to 2,139 storage slots this way.
+empty live cache to confirm the seed. An earlier Atoma seed at block 520900000
+grew from 4 to 2,139 storage slots this way. See the
+[seed inventory](rpc_cache_seed/README.md) for the current fork block.
 
 Network directory names are Foundry's own (`mainnet`, `arbitrum`, `base`, `bsc`,
 `avalanche`, `plasma`, `hyperliquid`, `sonic`, `berachain`, `polygon`, …) — copy

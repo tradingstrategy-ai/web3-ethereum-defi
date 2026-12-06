@@ -1,4 +1,21 @@
-"""ERC-4626 deposit and redeem requests."""
+"""Build and interpret synchronous ERC-4626 deposit and redemption calls.
+
+:class:`ERC4626DepositManager` binds calls for the investor or its custodian
+to execute. Amounts cross the contract boundary in two different tokens.
+
+.. code-block:: text
+
+    deposit:  denomination token (assets) -> deposit -> vault shares
+    redeem:   vault shares                -> redeem  -> denomination token
+
+A redemption constructed from a previous deposit can carry the exact raw
+share amount all the way to calldata. Protocol managers with known
+capacity-rounding behaviour can check the original request against the
+contract. Silently shrinking the order would leave the caller's position
+different from the one it asked to redeem. Subclasses with queued exits
+supply the request and settlement steps through
+:mod:`eth_defi.vault.deposit_redeem`.
+"""
 
 import datetime
 from decimal import Decimal
@@ -154,6 +171,16 @@ class ERC4626DepositManager(VaultDepositManager):
 
         return None if max_deposit == 0 else max_deposit
 
+    def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
+        """Reuse the request's capacity preflight when sizing a fork deposit.
+
+        :param owner: Prospective deposit receiver.
+        :return: Available amount in denomination tokens, or None when no
+            bound is advertised by :meth:`fetch_depositable_raw_assets`.
+        """
+        raw_assets = self.fetch_depositable_raw_assets(owner)
+        return self.vault.denomination_token.convert_to_decimals(raw_assets) if raw_assets is not None else None
+
     def create_deposit_request(
         self,
         owner: HexAddress,
@@ -308,6 +335,7 @@ class ERC4626DepositManager(VaultDepositManager):
                         caller=owner,
                         direction="redeem",
                         phase="preflight",
+                        preflight_result="redemption_capacity_limited",
                         requested_raw_amount=raw_shares,
                         available_raw_amount=maximum,
                     )

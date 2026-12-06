@@ -494,25 +494,27 @@ fork block. The artefact is historical compatibility evidence, not a promise
 that a live vault remains open, liquid, unpaused or permissionless; production
 callers still need a current-state preflight and must handle a live revert.
 
-Morpho V1 and V2 intentionally have no synchronous public capability metadata
-until a guarded full lifecycle is fork-proven. At Arbitrum block ``483532847``,
-Gauntlet USDC Core (``0x7e97fa6893871a2751b5fe961978dccb2c201e65``) minted
-``9625543470030157637`` shares for the guarded 10-USDC deposit, but its
-owner-specific ``maxRedeem`` permitted only ``9625542507475810634`` shares.
-The standard ``Withdraw`` event and analyser both reported that lower amount;
-the ``962554347003`` remaining shares were real residual capacity, not an
-event-decoding error. Steakhouse Prime USDC
-(``0x250cf7c82bac7cb6cf899b6052979d4b5ba1f9ca`` at block ``483531638``)
-exhibited the same ``maxRedeem`` epsilon clamp. Its direct full redemption can
-succeed at that state, but another V1 vault reverts a full request, so a generic
-manager must remain conservative rather than bypassing ``maxRedeem``. Morpho
-V2 Steakhouse High Yield Turbo
-(``0xbeefff13dd098de415e07f033dae65205b31a894`` at block ``420581609``)
-accepted a deposit but returned ``maxRedeem == 0`` and reverted a full
-redemption with custom selector ``0xe65b7a77`` without emitting ``Withdraw``.
-The generic manager remains available for explicit caller-controlled use; its
-absence from the certified capability list prevents public metadata from
-claiming immediate, complete redemption.
+Morpho V1 and V2 advertise a synchronous direct route after guarded full
+lifecycle tests at the canonical Arbitrum block. Both ordinary redemptions
+dispose of the requested raw shares through a single `redeem` call.
+
+- V1 can report a lower `maxRedeem` than the full position. The
+  `MorphoV1DepositManager` allows an exact-call check when the difference
+  is worth at most one raw asset unit. A larger shortfall or a reverted
+  contract check still refuses the requested redemption.
+- The [Morpho V2 ERC-4626 implementation](https://github.com/morpho-org/vault-v2#erc-4626-compliance)
+  deliberately returns zero from its maximum functions. The
+  `MorphoV2DepositManager` simulates the exact call from the share owner to
+  check gates, allocation and liquidity before submitting the transaction.
+  Cost simulation uses the direct route with observed liquidity. The public
+  recovery route remains separately configured by the caller.
+- The distinct, capped VaultMorpho implementation has its own classification
+  and remains outside this capability.
+
+[Migration 124](../../migration/scripts/124-morpho-vault-cost-coverage.py)
+refreshes existing catalogue rows. Preview and apply it through
+`vault-migrate` with scanner writers stopped. The normal scanner publication
+makes the updated rows available to cost simulation.
 
 ## Coverage matrix
 
@@ -596,7 +598,7 @@ GuardV0 simulation evidence for every protocol named in that comment.
 | Lagoon Finance | Non-governance guarded Base-fork request, real settlement and claim in both directions | A selected vault may require whitelisting. |
 | T3tris | Non-governance guarded Arbitrum-fork request, real curator settlement and claim in both directions, through `SimpleVaultV0` and a Safe module | Closed mode only. Fork redemption settlement needs curator liquidity. No Solidity mock, as for Atoma. |
 | Accountable, Ember, Plutus Hedge, Ostium V1.5, Upshift | Guarded request/claim simulation with stateful protocol mocks; settlement event and raw payout are parsed | Operator settlement is intentionally not granted to the asset manager. Some production forks cannot be advanced safely. |
-| Morpho V1/V2 | Guarded standard deposit and bounded ``maxRedeem`` path remain callable | The tested V1 states intentionally retain the protocol's max-redeem epsilon; the V2 state had zero redeem capacity. Do not advertise a complete immediate redemption. |
+| Morpho V1/V2 | Non-governance guarded Arbitrum-fork approval, deposit and full direct redemption | V1 bounds share-rounding discrepancies. V2 checks the exact redemption and current vault state. |
 | YieldNest | Guarded standard deposit and redemption-refusal preflight, plus a dedicated mock-only ``ignore_liquidity`` guarded redemption | Tested ``ynRWAx`` states have zero ``maxRedeem`` and no buffer, including after maturity; it remains deposit-only until a real redemption lifecycle is evidenced. |
 
 Accordingly, an outcome such as ``simulation unsupported async`` in the

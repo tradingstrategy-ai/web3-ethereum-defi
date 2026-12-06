@@ -110,13 +110,13 @@ impersonates the actual operator, funds native gas and settles the whole epoch.
 It does not alter protocol storage, NAV or vault liquidity. Other users' pending
 requests in that epoch are settled too.
 
-The real guarded lifecycle tests use the shared fork pool at block 520900000,
-after the fee-split upgrade, for both deployments and both SimpleVault and Safe
-custody. A separate test restores the previous implementation through the real
-owner, requests a withdrawal, repeats the upgrade, then settles and claims. The normal Arbitrum
-fork block 487039644 predates this implementation and is used for historical
-readers. Owner-wide progress diagnosis scans every possible epoch in bounded
-Multicall batches; use ticket-specific status calls for routine polling.
+The guarded lifecycle tests use the shared fork pool at block 529403969, after
+the operator capital-withdrawal upgrade, for both deployments and both
+SimpleVault and Safe custody. The upgrade tests start a pending withdrawal
+before the fee-split and operator capital-withdrawal upgrades, then settle and
+claim after the owner replays each upgrade. Historical readers use Arbitrum
+block 487039644. Owner-wide progress scans every possible epoch in bounded
+Multicall batches. Routine polling can check a single ticket.
 
 See ``docs/README-atoma-execution.md`` in the repository for focused test commands
 and the recorded integration evidence. No funded production round trip is

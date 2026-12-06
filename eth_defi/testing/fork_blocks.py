@@ -48,6 +48,13 @@ Arbitrum GMX v2.2.1 constant below is a deliberate exception: its first block
 at or after 2026-11-10 00:00 UTC is needed to include the pinned deployment.
 Most shared chain constants use ``2026-07-24T00:00:00Z``; Robinhood Chain uses
 a later block because the first reviewed pTokens were deployed after that date.
+
+:data:`ATOMA_LIFECYCLE_FORK_BLOCK` selects the reviewed Atoma proxy
+implementation, :data:`D2_HYPE_FUNDING_FORK_BLOCK` an open D2 funding
+window, and :data:`ACCOUNTABLE_VECTIS_FORK_BLOCK` the Vectis strategy
+with its share-denominated redemption floor. The cost and execution
+fixtures use these blocks because a change in contract version or epoch
+changes which investor transactions can succeed.
 """
 
 # NOTE: these block heights are arbitrary — the last block before
@@ -57,6 +64,9 @@ a later block because the first reviewed pTokens were deployed after that date.
 
 #: Ethereum mainnet (chain id 1).
 ETHEREUM_MIDNIGHT_BLOCK = 25_598_869
+
+#: Ethereum block with the reviewed Vectis UltraX strategy and 100-share redemption floor.
+ACCOUNTABLE_VECTIS_FORK_BLOCK: int = 26_567_252
 
 #: Arbitrum One (chain id 42161).
 ARBITRUM_MIDNIGHT_BLOCK = 487_039_644
@@ -73,8 +83,11 @@ ARBITRUM_MIDNIGHT_BLOCK = 487_039_644
 #: :mod:`eth_defi.testing`.
 ARBITRUM_GMX_V221_FORK_BLOCK = 522_823_868
 
-#: Arbitrum block at which the Atoma guard and cost tests can deposit and settle an exit.
-ATOMA_LIFECYCLE_FORK_BLOCK: int = 520_900_000
+#: Arbitrum block after both Atoma proxies adopted the operator-capital implementation.
+ATOMA_LIFECYCLE_FORK_BLOCK: int = 529_403_969
+
+#: Arbitrum HYPE++ funding window when both deposit and redemption were open.
+D2_HYPE_FUNDING_FORK_BLOCK: int = 510_668_056
 
 #: Base (chain id 8453).
 BASE_MIDNIGHT_BLOCK = 49_030_926

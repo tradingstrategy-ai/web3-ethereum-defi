@@ -59,6 +59,16 @@ At Monad block 127247435, the strategy proxy resolved to the verified
 Its `onDeposit` hook still checks `loan().minDeposit`, and the tuple's deposit
 minimum field is compatible with the existing read interface.
 
+## Vectis UltraX redemption threshold
+
+At Ethereum block 26567252 the vault's strategy proxy
+`0x1Bf9863234168844A14D9dC3Df5cfae104A34262` used the verified
+[AccountableYield implementation](https://eth.blockscout.com/address/0xC1671cAac96a342D518c615606391015870F576C?tab=contract).
+Its `onRequestRedeem()` compares raw shares with `loan().minRedeem`. The
+complete getter tuple matches the existing `AccountableStrategy.json`
+reader. At that block the strategy required 100 shares and the vault's own
+dust floor was 0.01 shares.
+
 ## Fee-manager interfaces
 
 The interfaces cover only the read functions used by the Accountable vault
