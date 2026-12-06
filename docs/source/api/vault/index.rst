@@ -82,6 +82,7 @@ add deposit rules.
    :maxdepth: 1
 
    cost_simulation
+   cost_report
    cost_worker
 
 .. autosummary::

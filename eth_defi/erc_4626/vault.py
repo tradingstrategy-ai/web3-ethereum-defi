@@ -117,10 +117,8 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.goat.vault.GoatVault",
         "eth_defi.erc_4626.vault_protocol.ipor.vault.IPORVault",
         "eth_defi.erc_4626.vault_protocol.kiln.vault.KilnVault",
-        # Morpho V1/V2 retain the callable generic manager, but are not
-        # lifecycle-certified: V1 maxRedeem() can leave material share dust and
-        # V2 has no fork-proven immediate redemption. See the vault-protocol
-        # support README before restoring public capability metadata.
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v1.MorphoV1Vault",
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v2.MorphoV2Vault",
         # PlutusVault declares its capability explicitly (async redemption for
         # the ERC-7540-upgraded Hedge deployment, synchronous otherwise), so it
         # is intentionally not certified here.
@@ -129,6 +127,7 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.summer.vault.SummerVault",
         "eth_defi.erc_4626.vault_protocol.superform.vault.SuperformVault",
         "eth_defi.erc_4626.vault_protocol.usdx_money.vault.USDXMoneyVault",
+        "eth_defi.erc_4626.vault_protocol.yearn.compounder.YearnCompounderVault",
         "eth_defi.erc_4626.vault_protocol.yearn.vault.YearnV3Vault",
         "eth_defi.erc_4626.vault_protocol.yo.vault.YoVault",
     }
@@ -1796,10 +1795,22 @@ class ERC4626Vault(VaultBase):
             Synchronous two-way capability for the exact base class, otherwise
             ``None``.
         """
-        class_name = f"{type(self).__module__}.{type(self).__qualname__}"
-        if type(self) is not ERC4626Vault and class_name not in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES:
+        if not type(self).has_certified_synchronous_deposit_manager():
             return None
         return self.get_synchronous_deposit_manager_capability()
+
+    @classmethod
+    def has_certified_synchronous_deposit_manager(cls) -> bool:
+        """Check the certification used by the inherited ERC-4626 manager.
+
+        :func:`~eth_defi.vault.cost_simulation.get_cost_simulation_adapters`
+        can rule out uncertified subclasses before opening a fork. Protocol
+        overrides can advertise a different lifecycle on the instance.
+
+        :return: Whether this exact class can use the certified synchronous manager.
+        """
+        class_name = f"{cls.__module__}.{cls.__qualname__}"
+        return cls is ERC4626Vault or class_name in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
 
     def get_synchronous_deposit_manager_capability(self) -> VaultDepositManagerCapability:
         """Build static metadata for a verified synchronous manager.

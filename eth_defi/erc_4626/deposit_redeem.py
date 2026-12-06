@@ -154,6 +154,16 @@ class ERC4626DepositManager(VaultDepositManager):
 
         return None if max_deposit == 0 else max_deposit
 
+    def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
+        """Reuse the request's capacity preflight when sizing a fork deposit.
+
+        :param owner: Prospective deposit receiver.
+        :return: Available amount in denomination tokens, or None when no
+            bound is advertised by :meth:`fetch_depositable_raw_assets`.
+        """
+        raw_assets = self.fetch_depositable_raw_assets(owner)
+        return self.vault.denomination_token.convert_to_decimals(raw_assets) if raw_assets is not None else None
+
     def create_deposit_request(
         self,
         owner: HexAddress,
@@ -308,6 +318,7 @@ class ERC4626DepositManager(VaultDepositManager):
                         caller=owner,
                         direction="redeem",
                         phase="preflight",
+                        preflight_result="redemption_capacity_limited",
                         requested_raw_amount=raw_shares,
                         available_raw_amount=maximum,
                     )

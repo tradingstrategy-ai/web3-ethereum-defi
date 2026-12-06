@@ -260,6 +260,18 @@ class EmberDepositManager(ERC4626DepositManager):
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
             raise ValueError("Ember deposit amount must be positive")
+        # A paused vault can still return a positive ERC-4626 maxDeposit.
+        if self._deposits_paused():
+            raise VaultFlowUnavailable(
+                "Ember deposits are paused",
+                protocol=self.vault.get_protocol_name(),
+                vault_address=self.vault.address,
+                caller=owner,
+                direction="deposit",
+                phase="preflight",
+                preflight_result="deposit_closed",
+                decoded_error="OperationPaused",
+            )
 
         func = deposit_4626(
             self.vault,

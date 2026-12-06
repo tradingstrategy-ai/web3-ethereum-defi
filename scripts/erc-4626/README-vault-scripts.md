@@ -3837,10 +3837,17 @@ redemption route.
 
 As its final stage, `scan-vaults-all-chains.py` measures costs for the configured
 discovery chains after post-processing successfully uploads the top-vaults JSON.
-It runs serially on the scanner’s main thread and opens a local Anvil fork
-only when a measurement is missing or at least 30 days old at inventory
-publication. A failed or skipped top-vaults upload skips the stage. The first
-scan can take longer because every eligible vault is due.
+The scanner dispatches due routes to four worker processes by default. Each
+worker owns a local Anvil fork and restores its snapshot between vaults.
+Workers share the same source block and fee quote for each chain. A timeout,
+transport failure or failed snapshot restore replaces the affected fork and
+retries the route once at the same block. Set `VAULT_COST_MAX_WORKERS` to a
+lower positive count for constrained RPC providers. The override applies to
+the scanner and the local preview.
+
+Only missing measurements and those at least 30 days old at inventory
+publication are due. A failed or skipped top-vaults upload skips the stage.
+The first scan can take longer because every eligible vault is due.
 
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
 scan resumes due work and the next regular metadata export includes the
@@ -3848,23 +3855,76 @@ observations. A failed attempt preserves the last success and its original UTC
 `observed_at`. Build the scanner image with `scripts/build-container.sh` to
 include Anvil. Local runs need `anvil` on `PATH`.
 
+For an existing catalogue, preview and apply
+[migration 123](../../migration/scripts/123-eco-vault-cost-coverage.py) and
+[migration 124](../../migration/scripts/124-morpho-vault-cost-coverage.py) using
+the [production migration runbook](../../.claude/docs/migration-scripts.md#production-runbook).
+They refresh the saved capabilities and Vectis UltraX redemption minimum.
+These metadata changes leave price history intact and require no backfill.
+
 For local inspection, set `PIPELINE_DATA_DIR` to a directory containing a
-matching catalogue, cleaned price Parquet and sticky state. The preview copies
-its inputs and runs only the packaged cost-store migration. A saved
-`top_vaults_by_chain.json` can also supply the already-published candidates for
-a smoke test. The preview accepts `VAULT_COST_CHAINS` or
-`VAULT_COST_VAULT_IDS` (space-separated `chain_id-address` values).
+matching catalogue, cleaned price Parquet and sticky state, or an already
+published `top_vaults_by_chain.json`. The preview copies its inputs, runs
+the packaged cost-store migration in dry-run mode and keeps simulation results
+in memory until it writes the report. It uses the publisher's
+stablecoin and TVL scope, including prior qualifications retained by the
+publisher. Set the required chain RPCs in the local test environment. The
+report names missing RPC variables, excludes non-EVM venues from fork
+simulation and lists configured scanner chains absent from the input.
+
+An unfiltered preview attempts every eligible vault in the inventory. Use a
+positive `VAULT_COST_MAX_PER_GROUP` for a deterministic sample per chain and
+protocol. Set `VAULT_COST_CHAINS` to space-separated numeric chain IDs, or
+`VAULT_COST_VAULT_IDS` to space-separated `chain_id-address` values. Explicit
+vault IDs bypass the cap and still respect the chain filter.
 
 ```bash
 source .local-test.env
-PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_CHAINS=1 \
+PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_REPORT=/tmp/vault-cost-all.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_MAX_PER_GROUP=3 \
+  VAULT_COST_REPORT=/tmp/vault-cost-sample.json \
   poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
 ```
 
-The preview prints gas by direction and writes an export-shaped JSON report at
-the printed path. Set `VAULT_COST_REPORT` to choose that path. The report
-includes failed attempts and the preview exits with status 1 when any
-candidate fails. Gas units are fork receipt measurements. Reference execution
-costs use the fork-block base fee plus a source priority-fee quote when
-available. Rollup data fees and Monad native costs can be unknown. Operator settlement and
-third-party payouts carry no investor gas.
+For a long run, put one saved `top_vaults_by_chain.json` in a directory of its
+own and generate a separate unpriced report for each chain. A catalogue in
+that directory triggers a fresh export with a different timestamp for each
+slice, so the reports cannot share an inventory. List retries after the
+reports they supersede. Merge coverage includes every eligible vault in the
+shared snapshot and retains earlier attempts and recovered chain errors. The
+merge prices the combined report using one quote per native asset.
+
+```bash
+PIPELINE_DATA_DIR=/tmp/vault-cost-snapshot VAULT_COST_CHAINS=1 \
+  VAULT_COST_PRICE_USD=false VAULT_COST_REPORT=/tmp/vault-cost-1.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+PIPELINE_DATA_DIR=/tmp/vault-cost-snapshot VAULT_COST_CHAINS=8453 \
+  VAULT_COST_PRICE_USD=false VAULT_COST_REPORT=/tmp/vault-cost-8453.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+VAULT_COST_MERGE_REPORTS='/tmp/vault-cost-1.json /tmp/vault-cost-8453.json' \
+  VAULT_COST_REPORT=/tmp/vault-cost-combined.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+```
+
+The terminal table and JSON report show entry and exit min, median and max
+by chain and protocol. Upshift batch exits have their own row. Gas is the
+investor's fork receipt gas, including approvals and claims. Setup deposits
+and operator settlement do not contribute to exit gas. The report retains
+observation timestamps, fork blocks, per-vault outcomes and coverage counts.
+
+The standalone preview uses the current DefiLlama quote through
+`eth_defi.gasd_price.get_current_gas_token_price()`. Execution and full-route
+USD statistics include their own priced sample counts. The full route
+requires every applicable gas fee component, including rollup data fees.
+Native fees and USD estimates can be unavailable, including for standard
+Anvil on Monad. USD fields live in the preview’s `observations` and aggregate
+rows. They describe gas only and leave fixed protocol fees separate. `VAULT_COST_PRICE_USD=false` skips quote lookups. The report is
+still written when a selected simulation fails or has missing results, and
+the preview exits with status 1. HyperEVM quotes use the upstream small-block
+market as a reference. Calls above the fast-block gas limit retain their
+fork gas measurements with the reference quote unavailable. USD quote failures leave the simulation
+exit status unchanged.

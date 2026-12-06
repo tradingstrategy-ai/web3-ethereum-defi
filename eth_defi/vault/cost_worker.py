@@ -11,27 +11,33 @@ import logging
 import os
 import sqlite3
 import traceback
-from collections import Counter
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, closing
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from hashlib import file_digest
+from multiprocessing import get_context
+from multiprocessing.util import Finalize
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from eth_typing import HexAddress, HexStr
 from eth_utils import is_address
-from tabulate import tabulate
 from tqdm_loggable.auto import tqdm
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.perp_dex.parquet import PERP_DEX_NATIVE_CHAIN_IDS
-from eth_defi.provider.env import read_json_rpc_url
+from eth_defi.provider.anvil import ArchiveNodeRequired
+from eth_defi.provider.env import get_json_rpc_env, read_json_rpc_url
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.solana import SOLANA_CHAIN_ID
 from eth_defi.token import is_stablecoin_like
 from eth_defi.vault.backup import write_json_atomic
-from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VaultCostCandidate, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_adapters, get_cost_simulation_routes
+from eth_defi.vault.cost_report import SCHEMA_VERSION, summarise_cost_report
+from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_routes
+from eth_defi.vault.deposit_redeem import VaultRequestInvariantViolation
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
@@ -42,8 +48,102 @@ DATABASE: str = "vault-cost-simulations.sqlite"
 #: A measurement is due when its age at inventory publication reaches this interval.
 REFRESH_AGE: datetime.timedelta = datetime.timedelta(days=30)
 
-#: Format version of the JSON report written by :py:func:`inspect_inventory`.
-SCHEMA_VERSION: int = 1
+#: Default number of concurrent Anvil forks. Lower it for constrained RPCs.
+DEFAULT_MAX_WORKERS: int = 4
+
+
+@dataclass(slots=True)
+class _ForkResult:
+    """Return observations and worker status without serialising provider exceptions."""
+
+    #: Completed direction results from the last attempt.
+    observations: dict[str, VaultCostObservation]
+    #: Whether a verified local fork was available during the job.
+    started: bool
+    #: Exception class when the remaining jobs on this chain must stop.
+    chain_error: str | None = None
+
+
+class _ForkWorker:
+    """Keep one private Anvil fork alive across jobs on the same chain."""
+
+    def __init__(self) -> None:
+        self.stack = ExitStack()
+        self.simulator: VaultCostSimulator | None = None
+        self.fork_key: tuple[int, VaultCostForkPoint] | None = None
+
+    def close(self) -> None:
+        """Release the worker's fork before changing chain or retrying."""
+        self.simulator = None
+        self.fork_key = None
+        self.stack.close()
+
+    def run(self, rpc_url: str, point: VaultCostForkPoint, candidate: VaultCostCandidate, scenario: str, directions: tuple[str, ...]) -> _ForkResult:
+        """Measure one route, retrying broken infrastructure once at the same block.
+
+        The second attempt starts from a clean fork. A normal adapter refusal
+        leaves a healthy fork available for the next vault.
+
+        :param rpc_url: Upstream RPC configuration used only for chain reads.
+        :param point: Common source block and fee quote for this chain.
+        :param candidate: Vault to measure.
+        :param scenario: Default investor path or third-party batch exit.
+        :param directions: Due directions for this scenario.
+        :return: Results or a chain-level failure for the scanner to record.
+        """
+        started = False
+        observations = {}
+        fork_key = (candidate.chain_id, point)
+        try:
+            if self.fork_key != fork_key:
+                self.close()
+            for attempt in range(2):
+                if self.simulator is None:
+                    try:
+                        self.simulator = self.stack.enter_context(VaultCostSimulator.fork(rpc_url, candidate.chain_id, point=point))
+                    except (ArchiveNodeRequired, OSError, RuntimeError, ValueError, *VAULT_COST_FORK_ERRORS):
+                        if attempt == 1:
+                            raise
+                        logger.warning("Could not start the Anvil fork for %s. Retrying at block %d.", candidate.vault_id, point.number)
+                        continue
+                    self.fork_key = fork_key
+                started = True
+                try:
+                    observations = self.simulator.simulate(candidate, directions, batch_payout=scenario == "third_party_batch")
+                except VaultRequestInvariantViolation:
+                    raise
+                except Exception:
+                    # The next vault needs a known-good fork even if an adapter
+                    # raised outside the simulator's normal failure handling.
+                    logger.error("Cost simulation failed for %s\n%s", candidate.vault_id, redact_rpc_urls(traceback.format_exc()))
+                    self.close()
+                    return _ForkResult({}, started)
+                if self.simulator.usable:
+                    return _ForkResult(observations, started)
+                self.close()
+                if attempt == 0:
+                    logger.warning("Replacing the unusable Anvil fork for %s and retrying at block %d.", candidate.vault_id, point.number)
+                else:
+                    logger.error("Anvil fork for %s was unusable after retry at block %d.", candidate.vault_id, point.number)
+        except Exception as error:
+            logger.error("Cost simulation interrupted for %s\n%s", candidate.vault_id, redact_rpc_urls(traceback.format_exc()))
+            return _ForkResult(observations, started, type(error).__name__)
+        return _ForkResult(observations, started)
+
+
+# Each spawned process imports its own fork owner.
+_fork_worker = _ForkWorker()
+
+
+def _initialise_fork_worker(log_level: int) -> None:
+    """Close each worker's persistent fork when its process exits."""
+    Finalize(None, _fork_worker.close, exitpriority=10)
+    logging.basicConfig(level=log_level, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+
+def _simulate_in_worker(rpc_url: str, point: VaultCostForkPoint, candidate: VaultCostCandidate, scenario: str, directions: tuple[str, ...]) -> _ForkResult:
+    """Use the pool process's fork. SQLite state stays in the scanner."""
+    return _fork_worker.run(rpc_url, point, candidate, scenario, directions)
 
 
 def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | None = None) -> list[VaultCostCandidate]:
@@ -52,7 +152,8 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
     The publisher can retain previously qualified rows after their TVL falls.
     :func:`~eth_defi.vault.top_vaults_json.main` passes the current catalogue
     so a retained row still has to resolve to the published protocol. Local
-    previews from saved JSON have only the slug and check detection on the fork.
+    previews from saved JSON can check published flags before scheduling live
+    detection on the fork.
 
     :param records: Published, TVL-qualified vault records.
     :param catalogue: Current stablecoin catalogue keyed by canonical vault ID.
@@ -60,10 +161,9 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
     """
 
     candidates = {}
-    supported_protocols = get_cost_simulation_adapters()
     for record in records:
         slug = record.get("protocol_slug")
-        if slug not in supported_protocols or not is_stablecoin_like(record.get("denomination") or "") or not is_address(record.get("address")):
+        if not isinstance(slug, str) or not is_stablecoin_like(record.get("denomination") or "") or not is_address(record.get("address")) or not get_cost_simulation_routes(slug):
             continue
         # Current exports include the manager capability. Older saved exports
         # can omit it, so let live detection check those rows on the fork.
@@ -74,15 +174,24 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
             continue
         address = HexAddress(HexStr(record["address"].lower()))
         candidate = VaultCostCandidate(chain_id, address, slug)
+        features = None
         if catalogue is not None:
             row = catalogue.get(candidate.vault_id)
             if row is None:
                 continue
             detection = row.get("_detection_data")
             features = row.get("features") or getattr(detection, "features", None) or set()
+        elif (saved_features := record.get("features")) is not None:
+            try:
+                features = {ERC4626Feature(feature) for feature in saved_features}
+            except (TypeError, ValueError):
+                # Older exports can use retired flags. Resolve those on the fork.
+                pass
+        if features is not None:
             if get_cost_simulation_adapter(slug, features) is None:
                 continue
-            candidate = VaultCostCandidate(candidate.chain_id, candidate.address, slug, tuple(sorted(feature.value for feature in features)))
+            # Keep catalogue-only flags such as Yearn registry exclusions.
+            candidate = VaultCostCandidate(chain_id, address, slug, tuple(sorted(feature.value for feature in features)))
         candidates[candidate.vault_id] = candidate
     return list(candidates.values())
 
@@ -155,10 +264,10 @@ def complete_publication(data_dir: Path, pending: dict[int, int], candidates: li
             )
 
 
-def open_store(path: Path) -> sqlite3.Connection:
+def open_store(path: Path | str) -> sqlite3.Connection:
     """Open the cost store and create missing tables without changing existing observations.
 
-    :param path: SQLite store for the scanner’s cost simulation stage.
+    :param path: SQLite store for the scanner, or ``:memory:`` for a disposable preview.
     :return: Open database connection. The caller must close it.
     """
     connection = sqlite3.connect(path)
@@ -198,16 +307,17 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
     if not steps:
         output["totals"] = []
         return output
-    native_cost = sum(int(step.gas_cost_raw) for step in steps) if all(step.gas_cost_raw is not None for step in steps) else None
-    rollup_fee = None
-    if all(step.rollup_data_fee_raw is not None for step in steps):
-        rollup_fee = sum(int(step.rollup_data_fee_raw) for step in steps)
-    total = None
-    if native_cost is not None and observation.status == "success":
-        if chain_id == 1:
-            total = native_cost
-        elif rollup_fee is not None:
-            total = native_cost + rollup_fee
+    native_cost = rollup_fee = total = None
+    if observation.status == "success":
+        if all(step.gas_cost_raw is not None for step in steps):
+            native_cost = sum(int(step.gas_cost_raw) for step in steps)
+        if all(step.rollup_data_fee_raw is not None for step in steps):
+            rollup_fee = sum(int(step.rollup_data_fee_raw) for step in steps)
+        if native_cost is not None:
+            if chain_id == 1:
+                total = native_cost
+            elif rollup_fee is not None:
+                total = native_cost + rollup_fee
     output["totals"] = [
         {
             "chain_id": chain_id,
@@ -260,15 +370,8 @@ def _measure_batch_route(connection: sqlite3.Connection, candidate: VaultCostCan
     return bool(row and row[0] and json.loads(row[0])["route"] == "direct_investor_claim")
 
 
-def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator, candidate: VaultCostCandidate, scenario: str, due: dict[str, int]) -> None:
-    """Commit a retry deadline before execution, then persist the resulting attempt.
-
-    Save the retry deadline before calling :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
-    so an interrupted attempt also backs off. Delays start at five minutes
-    and double up to one day. A successful direction replaces
-    its saved result. A failed direction updates only its latest attempt,
-    preserving the date and cost of the last successful measurement.
-    """
+def _reserve_attempt(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, due: dict[str, int]) -> None:
+    """Commit the retry deadline before dispatch so interrupted jobs back off."""
     key = (candidate.vault_id, _identity(candidate), scenario)
     with connection:
         for direction, previous_failures in due.items():
@@ -281,7 +384,11 @@ def _run_candidate(connection: sqlite3.Connection, simulator: VaultCostSimulator
             """,
                 (*key, direction, retry_at.isoformat(), previous_failures + 1),
             )
-    results = simulator.simulate(candidate, tuple(due), batch_payout=scenario == "third_party_batch")
+
+
+def _store_attempt(connection: sqlite3.Connection, candidate: VaultCostCandidate, scenario: str, results: dict[str, VaultCostObservation]) -> None:
+    """Save completed directions while preserving earlier successful measurements."""
+    key = (candidate.vault_id, _identity(candidate), scenario)
     with connection:
         for direction, observation in results.items():
             body = json.dumps(observation_json(observation, candidate.chain_id))
@@ -300,114 +407,322 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
     :return: Export-ready costs keyed by vault ID. A missing store yields an empty mapping.
     """
     path = data_dir / DATABASE
+    if not path.exists():
+        return {}
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        return _read_observations(connection, candidates)
+
+
+def _read_observations(connection: sqlite3.Connection, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
+    """Keep the export and local preview on the same observation schema."""
     revisions = {candidate.vault_id: _identity(candidate) for candidate in candidates}
     vaults = {}
-    if path.exists() and revisions:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
-                if revisions.get(vault_id) == revision:
-                    directions = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
-                    directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": json.loads(attempt)}
+    if revisions:
+        for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
+            if revisions.get(vault_id) == revision:
+                directions = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
+                directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": json.loads(attempt)}
     return vaults
 
 
-def _process_inventory(connection: sqlite3.Connection, chain_id: int, inventory_time: datetime.datetime, rows: list[dict]) -> None:
-    """Share one pinned fork across due vaults on this chain and skip startup when all routes are fresh."""
-    with ExitStack() as stack:
-        simulator = None
-        for row in tqdm(rows, desc=f"Vault cost simulation on chain {chain_id}"):
-            candidate = VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]))
-            features = {ERC4626Feature(feature) for feature in candidate.features} if candidate.features else None
-            if features is None:
-                routes = sorted(get_cost_simulation_routes(candidate.protocol))
-            else:
-                adapter = get_cost_simulation_adapter(candidate.protocol, features)
-                if adapter is None:
-                    continue
-                routes = adapter.cost_simulation_routes
-            for scenario in routes:
-                if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):
-                    continue
-                due = _due_directions(connection, candidate, scenario, native_datetime_utc_now(), inventory_time)
-                if not due:
-                    continue
-                if simulator is None:
-                    simulator = stack.enter_context(VaultCostSimulator.fork(read_json_rpc_url(chain_id), chain_id))
-                logger.info("Measuring %s %s for %s", scenario, ", ".join(due), candidate.vault_id)
-                _run_candidate(connection, simulator, candidate, scenario, due)
-                if not simulator.usable:
-                    raise RuntimeError("Anvil snapshot restoration failed")
+def _due_routes(connection: sqlite3.Connection, candidate: VaultCostCandidate, inventory_time: datetime.datetime) -> Iterator[tuple[str, dict[str, int]]]:
+    """Plan a batch payout after its default exit observation has been saved."""
+    for scenario in candidate.routes:
+        if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):
+            continue
+        if due := _due_directions(connection, candidate, scenario, native_datetime_utc_now(), inventory_time):
+            yield scenario, due
 
 
-def simulate_published_vault_costs(data_dir: Path, chains: set[int]) -> dict[int, str]:
-    """Measure due vaults from the latest published inventories once, on the scanner’s main thread.
+def _process_inventory(
+    connection: sqlite3.Connection,
+    chain_id: int,
+    inventory_time: datetime.datetime,
+    candidates: list[VaultCostCandidate],
+    *,
+    forks_started: set[int] | None,
+    pool: ProcessPoolExecutor | None,
+    worker: _ForkWorker,
+    max_workers: int,
+) -> str | None:
+    """Dispatch one route per vault at a time and commit results as they arrive."""
+    active: dict[Future[_ForkResult], tuple[VaultCostCandidate, str, Iterator[tuple[str, dict[str, int]]]]] = {}
+    fork: tuple[str, VaultCostForkPoint] | None = None
+    chain_error = None
+    pool_error: BrokenProcessPool | None = None
 
-    :func:`~eth_defi.vault.scan_all_chains.run_scan_tick` calls this after the
-    top-vaults upload, while it holds the pipeline writer lock. Each vault's
-    attempt commits separately. If a fork becomes unusable, subsequent chains
-    can still run, and the next scan can resume from the saved attempts.
+    def submit(candidate: VaultCostCandidate, routes: Iterator[tuple[str, dict[str, int]]]) -> None:
+        """Pull the next due route only once a worker slot is available."""
+        nonlocal fork, pool_error
+        if (route := next(routes, None)) is None:
+            return
+        scenario, due = route
+        if fork is None:
+            rpc_url = read_json_rpc_url(chain_id)
+            fork = rpc_url, VaultCostSimulator.fetch_fork_point(rpc_url, chain_id)
+        _reserve_attempt(connection, candidate, scenario, due)
+        logger.info("Measuring %s %s for %s", scenario, ", ".join(due), candidate.vault_id)
+        if pool is None:
+            future: Future[_ForkResult] = Future()
+            future.set_result(worker.run(*fork, candidate, scenario, tuple(due)))
+        else:
+            try:
+                future = pool.submit(_simulate_in_worker, *fork, candidate, scenario, tuple(due))
+            except BrokenProcessPool as error:
+                pool_error = error
+                return
+        active[future] = candidate, scenario, routes
+
+    with tqdm(candidates, desc=f"Vault cost simulation on chain {chain_id}") as progress:
+        inventory = iter(progress)
+        while True:
+            if chain_error is None:
+                while pool_error is None and len(active) < max_workers and (candidate := next(inventory, None)) is not None:
+                    submit(candidate, _due_routes(connection, candidate, inventory_time))
+            if not active:
+                break
+            finished, _ = wait(active, timeout=60, return_when=FIRST_COMPLETED)
+            if not finished:
+                logger.info("Waiting for %d vault simulations on chain %d", len(active), chain_id)
+                continue
+            continuations = []
+            for future in finished:
+                candidate, scenario, routes = active.pop(future)
+                try:
+                    result = future.result()
+                except BrokenProcessPool as error:
+                    pool_error = error
+                    continue
+                if result.started and forks_started is not None:
+                    forks_started.add(chain_id)
+                if result.observations:
+                    _store_attempt(connection, candidate, scenario, result.observations)
+                if result.chain_error is not None:
+                    chain_error = chain_error or result.chain_error
+                else:
+                    continuations.append((candidate, routes))
+            # Stop dispatch on an ambiguous ticket or a crashed worker.
+            # Results already received from other forks can still be saved.
+            if chain_error is None:
+                for candidate, routes in continuations:
+                    if pool_error is not None:
+                        break
+                    submit(candidate, routes)
+    if pool_error is not None:
+        raise pool_error
+    return chain_error
+
+
+def simulate_published_vault_costs(
+    data_dir: Path,
+    chains: set[int],
+    *,
+    max_workers: int | None = None,
+) -> dict[int, str]:
+    """Measure due vaults on isolated, reusable Anvil workers.
+
+    The scanner holds the pipeline writer lock and owns the SQLite connection.
+    Workers fork the same source block and reuse their own snapshots between
+    vaults. A worker replaces its fork and retries once after an infrastructure
+    failure. The persisted retry schedule still applies to unsuccessful jobs.
 
     :param data_dir: Scanner state directory containing the cost database.
     :param chains: Configured discovery chain IDs to process.
-    :return: Failure type by interrupted chain, suitable for a local preview report.
+    :param max_workers: Worker count, defaulting to ``VAULT_COST_MAX_WORKERS``
+        or four. A count of one runs the same worker on the current thread.
+    :return: Failure type by interrupted chain.
     """
-    errors = {}
     if not chains or not (data_dir / DATABASE).exists():
-        return errors
+        return {}
+
     with closing(open_store(data_dir / DATABASE)) as connection:
+
+        def load_inventory(chain_id: int) -> tuple[datetime.datetime, list[VaultCostCandidate]] | None:
+            row = connection.execute("SELECT completed_at, candidates FROM chain_inventory WHERE chain_id=? AND published > 0", (chain_id,)).fetchone()
+            if row is None:
+                return None
+            completed_at, candidates = row
+            return datetime.datetime.fromisoformat(completed_at), [VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"])) for row in json.loads(candidates)]
+
+        return _simulate_inventories(connection, chains, load_inventory, max_workers=max_workers)
+
+
+def _simulate_inventories(
+    connection: sqlite3.Connection,
+    chains: Iterable[int],
+    load_inventory: Callable[[int], tuple[datetime.datetime, list[VaultCostCandidate]] | None],
+    *,
+    max_workers: int | None = None,
+    forks_started: set[int] | None = None,
+) -> dict[int, str]:
+    """Run the same scheduler for published inventories and local previews.
+
+    Load each inventory inside its chain's error boundary so one damaged
+    record cannot interrupt the rest of the batch.
+
+    :param connection: Caller-owned connection for attempt history.
+    :param chains: Chain IDs to measure.
+    :param load_inventory: Read the cutoff and eligible vaults for one chain.
+    :param max_workers: Pool size override, as in :func:`simulate_published_vault_costs`.
+    :param forks_started: Optional set of chains with at least one verified fork.
+    :return: Failure type by interrupted chain.
+    """
+    if max_workers is None:
+        max_workers = int(os.environ.get("VAULT_COST_MAX_WORKERS", DEFAULT_MAX_WORKERS))
+    if max_workers < 1:
+        message = "VAULT_COST_MAX_WORKERS must be a positive integer"
+        raise ValueError(message)
+
+    errors = {}
+    with ExitStack() as stack:
+        worker = _ForkWorker()
+        stack.callback(worker.close)
+        pool = None
         for chain_id in sorted(chains):
             try:
-                inventory = connection.execute("SELECT completed_at, candidates FROM chain_inventory WHERE chain_id=? AND published > 0", (chain_id,)).fetchone()
-                if inventory:
-                    completed_at, candidates = inventory
-                    _process_inventory(connection, chain_id, datetime.datetime.fromisoformat(completed_at), json.loads(candidates))
+                if (inventory := load_inventory(chain_id)) is not None:
+                    if pool is None and max_workers > 1:
+                        # Spawn avoids inheriting DB handles, signals and RPC threads.
+                        pool = stack.enter_context(
+                            ProcessPoolExecutor(
+                                max_workers=max_workers,
+                                mp_context=get_context("spawn"),
+                                initializer=_initialise_fork_worker,
+                                initargs=(logging.getLogger().getEffectiveLevel(),),
+                            )
+                        )
+                    error = _process_inventory(
+                        connection,
+                        chain_id,
+                        *inventory,
+                        forks_started=forks_started,
+                        pool=pool,
+                        worker=worker,
+                        max_workers=max_workers,
+                    )
+                    if error is not None:
+                        errors[chain_id] = error
             except Exception as error:
                 logger.error("Cost simulation interrupted for chain %d\n%s", chain_id, redact_rpc_urls(traceback.format_exc()))
                 errors[chain_id] = type(error).__name__
+                if isinstance(error, BrokenProcessPool):
+                    stack.close()
+                    pool = None
     return errors
 
 
 def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
-    """Measure the selected vaults from a local snapshot and write their export records.
+    """Measure published vaults on disposable forks for local inspection.
 
     Use the catalogue and cleaned price Parquet to reproduce publisher
     qualification, or read the eligible rows from a saved public export.
-    :func:`simulate_published_vault_costs` runs against a disposable store so
-    an operator can repeat the measurements independently of scanner retries.
+    The local report retains the coverage denominator before filters so a
+    missing RPC or ineligible group remains visible.
 
     :param data_dir: Disposable copy of pipeline data.
     :param report_path: Destination for the local JSON inspection report.
     :return: Counts of vaults that completed all expected routes and vaults with a failed or missing result.
+    :raises ValueError: If the sample cap is invalid.
     """
-
     chain_filter = {int(value) for value in os.environ.get("VAULT_COST_CHAINS", "").split()}
+    addresses = set(os.environ.get("VAULT_COST_VAULT_IDS", "").lower().split())
+    cap_setting = os.environ.get("VAULT_COST_MAX_PER_GROUP", "")
+    cap = int(cap_setting) if cap_setting else None
+    if cap is not None and cap < 1:
+        raise ValueError("VAULT_COST_MAX_PER_GROUP must be a positive integer")
+
     public_export = data_dir / "top_vaults_by_chain.json"
     catalogue_path = data_dir / "vault-metadata-db.pickle"
-    candidates: list[VaultCostCandidate] = []
+    eligible: list[VaultCostCandidate] = []
     if catalogue_path.exists():
         # The exporter imports this module for the normal cost join.
         from eth_defi.vault.top_vaults_json import main as export_vaults  # noqa: PLC0415
 
-        records = export_vaults(data_dir=data_dir, output_path=public_export, simulation_candidates=candidates)["vaults"]
+        records = export_vaults(data_dir=data_dir, output_path=public_export, simulation_candidates=eligible)["vaults"]
+        mode = "catalogue"
     else:
         records = json.loads(public_export.read_text())["vaults"]
-        candidates = make_candidates(records)
+        eligible = make_candidates(records)
+        mode = "saved_export"
 
-    addresses = set(os.environ.get("VAULT_COST_VAULT_IDS", "").lower().split())
-    candidates = [candidate for candidate in candidates if (not chain_filter or candidate.chain_id in chain_filter) and (not addresses or candidate.vault_id in addresses)]
-    chains = {candidate.chain_id for candidate in candidates}
-    with TemporaryDirectory(prefix="vault-cost-store-") as directory:
-        scratch = Path(directory)
-        for chain_id in chains:
-            record_refresh(scratch, chain_id)
-        complete_publication(scratch, pending_refreshes(scratch), candidates)
-        errors = simulate_published_vault_costs(scratch, chains)
-        costs = read_observations(scratch, candidates)
+    with public_export.open("rb") as file:
+        fingerprint = file_digest(file, "sha256").hexdigest()
+    records_by_id = {f"{int(row['chain_id'])}-{row['address'].lower()}": row for row in records}
+    eligible_ids = {candidate.vault_id for candidate in eligible}
+    evm_chains = set()
+    non_evm_chains = Counter()
+    inventory = []
+    for vault_id, row in sorted(records_by_id.items()):
+        chain_id = int(row["chain_id"])
+        if chain_id in PERP_DEX_NATIVE_CHAIN_IDS or chain_id == SOLANA_CHAIN_ID:
+            non_evm_chains[chain_id] += 1
+            continue
+        evm_chains.add(chain_id)
+        if is_stablecoin_like(row.get("denomination") or ""):
+            inventory.append({"vault_id": vault_id, "chain_id": chain_id, "protocol": row.get("protocol_slug") or "(unlabelled)", "eligible": vault_id in eligible_ids})
+
+    candidates = [candidate for candidate in eligible if (not chain_filter or candidate.chain_id in chain_filter) and (not addresses or candidate.vault_id in addresses)]
+    capped_out = []
+    if cap is not None and not addresses:
+        ranked = sorted(
+            candidates,
+            key=lambda candidate: (
+                records_by_id[candidate.vault_id].get("deposit_permission") != "permissionless",
+                -(records_by_id[candidate.vault_id].get("current_nav") or 0),
+                candidate.vault_id,
+            ),
+        )
+        group_counts = Counter()
+        candidates = []
+        for candidate in ranked:
+            pair = candidate.chain_id, candidate.protocol
+            if group_counts[pair] < cap:
+                candidates.append(candidate)
+                group_counts[pair] += 1
+            else:
+                capped_out.append(candidate.vault_id)
+
+    selected_ids = {candidate.vault_id for candidate in candidates}
+    omitted_ids = {}
+    for vault_id in sorted(addresses - selected_ids):
+        if vault_id not in records_by_id:
+            omitted_ids[vault_id] = "absent"
+        elif vault_id not in eligible_ids:
+            omitted_ids[vault_id] = "ineligible"
+        else:
+            omitted_ids[vault_id] = "chain_filter"
+
+    candidates_by_chain = defaultdict(list)
+    for candidate in candidates:
+        candidates_by_chain[candidate.chain_id].append(candidate)
+
+    inventories = {}
+    blockers = {}
+    preview_time = native_datetime_utc_now()
+    for chain_id, group in sorted(candidates_by_chain.items()):
+        try:
+            rpc_env = get_json_rpc_env(chain_id)
+        except AssertionError:
+            blockers[chain_id] = {"status": "unsupported_rpc_chain"}
+            continue
+        try:
+            read_json_rpc_url(chain_id)
+        except ValueError:
+            blockers[chain_id] = {"status": "missing_rpc", "rpc_env": rpc_env}
+            logger.warning("Skipping chain %d because %s is missing", chain_id, rpc_env)
+        else:
+            inventories[chain_id] = preview_time, group
+
+    forks_started = set()
+    with closing(open_store(":memory:")) as connection:
+        errors = _simulate_inventories(connection, inventories, inventories.get, forks_started=forks_started) if inventories else {}
+        costs = _read_observations(connection, candidates)
+
+    for chain_id, error in errors.items():
+        blockers[chain_id] = {"status": "interrupted" if chain_id in forks_started else "fork_failed", "error": error}
 
     details = []
     exports = []
-    counts = Counter()
-    records_by_id = {f"{r['chain_id']}-{r['address'].lower()}": r for r in records}
     for candidate in candidates:
         routes = costs.get(candidate.vault_id, {})
         default = routes.get("default", {})
@@ -416,31 +731,31 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
         if batch := routes.get("third_party_batch"):
             row["third_party_batch"] = batch["exit"]["last_attempt"]
         exit_success = default.get("exit", {}).get("last_success")
-        queued_exit = "third_party_batch" in get_cost_simulation_routes(candidate.protocol) and exit_success and exit_success["route"] == "direct_investor_claim"
-        if not all(direction in default for direction in DIRECTIONS) or (queued_exit and not batch):
-            row["error"] = errors.get(candidate.chain_id, "Missing measurement")
-        succeeded = "error" not in row and all(outcome["last_success"] for route in routes.values() for outcome in route.values())
-        counts["succeeded" if succeeded else "failed"] += 1
+        row["batch_expected"] = bool(exit_success and exit_success["route"] == "direct_investor_claim" and "third_party_batch" in candidate.routes)
+        row["round_trip"] = all(row.get(direction, {}).get("status") == "success" for direction in DIRECTIONS)
+        if not all(direction in default for direction in DIRECTIONS) or (row["batch_expected"] and not batch):
+            blocker = blockers.get(candidate.chain_id, {})
+            row["missing_reason"] = blocker.get("status", "missing_measurement")
+            row["error"] = blocker.get("error", row["missing_reason"])
         details.append(row)
-        if record := records_by_id.get(candidate.vault_id):
-            exports.append({**record, "transaction_costs": routes or {"default": {}}})
+        exports.append({**records_by_id[candidate.vault_id], "transaction_costs": routes or {"default": {}}})
 
-    protocol_counts = dict(sorted(Counter(row["protocol"] for row in details).items()))
-    write_json_atomic(report_path, {"schema_version": SCHEMA_VERSION, "counts": dict(counts), "protocol_counts": protocol_counts, "observations": details, "vaults": exports})
-    logger.info("\n%s", tabulate(list(protocol_counts.items()), headers=["Protocol", "Eligible vaults"]))
-    logger.info(
-        "\n%s",
-        tabulate(
-            [
-                (
-                    row["protocol"],
-                    row["vault_id"],
-                    *[f"{item['status']} ({sum(step['gas_used'] for step in item['steps']):,} gas)" if (item := row.get(direction)) else row.get("error", "") for direction in DIRECTIONS],
-                )
-                for row in details
-            ],
-            headers=["Protocol", "Vault", "Entry", "Exit"],
-        ),
-    )
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "inventory": {
+            "mode": mode,
+            "sha256": fingerprint,
+            "evm_chain_ids": sorted(evm_chains),
+            "non_evm_chains": [{"chain_id": chain_id, "published": count} for chain_id, count in sorted(non_evm_chains.items())],
+            "vaults": inventory,
+        },
+        "filters": {"chains": sorted(chain_filter), "vault_ids": sorted(addresses), "max_per_group": cap, "omitted_ids": omitted_ids},
+        "capped_out": sorted(capped_out),
+        "chain_errors": [{"chain_id": chain_id, **blocker} for chain_id, blocker in sorted(blockers.items())],
+        "observations": details,
+        "vaults": exports,
+    }
+    summarise_cost_report(report)
+    write_json_atomic(report_path, report)
     logger.info("Vault cost inspection report saved to %s", report_path)
-    return dict(counts)
+    return report["counts"]

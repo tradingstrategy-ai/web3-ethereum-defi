@@ -3768,8 +3768,8 @@ def run_scan_tick(
             cost_chains = {chain_id for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
             try:
                 simulate_published_vault_costs(vault_db_path.parent, cost_chains)
-            except (OSError, sqlite3.Error):
-                logger.exception("Could not open the vault cost store after publication")
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("Could not start vault cost simulation after publication")
             timings.finish("vault_costs")
 
     # Final summary

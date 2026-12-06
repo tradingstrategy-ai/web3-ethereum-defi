@@ -8,11 +8,11 @@ from eth_typing import HexAddress
 
 from eth_defi.abi import get_topic_signature_from_event
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaFlowAnalysis
-from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
-from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK, ATOMA_LIFECYCLE_FORK_BLOCK
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, VaultFlowUnavailable
 from eth_defi.vault.flow_events import fetch_vault_flow_logs_hypersync
@@ -49,9 +49,9 @@ def test_atoma_manager_min_deposit(anvil_fork_pool: AnvilForkPool, address: HexA
 
 
 @pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
-@pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION)])
+@pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION), (ATOMA_LIFECYCLE_FORK_BLOCK, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION)])
 def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) -> None:
-    """Real authenticated archive RPC validates both reviewed implementations and the upgrade block."""
+    """Real authenticated archive RPC validates reviewed implementations and the ambiguous upgrade block."""
     w = create_multi_provider_web3(JSON_RPC_ARBITRUM)
     vault = AtomaVault(w, VaultSpec(42161, address))
     assert w.eth.chain_id == 42161
@@ -66,19 +66,6 @@ def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) ->
             vault.fetch_receipt_contract(block)
     else:
         assert vault.fetch_receipt_contract(block)[1] == implementation
-
-
-@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
-def test_atoma_upgraded_minimum_deposit_reader(address: HexAddress) -> None:
-    """Read the floor on the upgraded vault while its execution review is pending."""
-
-    block = 529_403_969
-    web3 = create_multi_provider_web3(JSON_RPC_ARBITRUM)
-    vault = AtomaVault(web3, VaultSpec(42161, address))
-
-    assert vault.fetch_minimum_deposit(block) == Decimal(100)
-    with pytest.raises(VaultFlowUnavailable, match="Unreviewed"):
-        vault.check_execution_version(block)
 
 
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="HYPERSYNC_API_KEY required for real indexed requests")

@@ -28,18 +28,20 @@ source .local-test.env && PYTHONPATH="$PWD" timeout 600 poetry run pytest \
 make guard safe-integration
 ```
 
-The current lifecycle requires block **520900000**, after both proxies were
-upgraded to the fee-split implementation at block **519510080**. The previous
-reviewed implementation was used at block **519150162** for the evidence below
-and is still accepted. The canonical Arbitrum block **487039644** predates
-both implementations; generic Guard rejection tests
-and legacy reader tests use the canonical block. Neither test forks at latest
-or changes the global chain constant. Both use the shared Anvil pool and
-matching xdist groups. The repository includes a warmed current-block cache
-with 43 accounts and 2,139 storage slots. Custody deployment is shared across
-the session and protocol changes are reverted between tests.
+The guarded lifecycle uses block **529403969**, when both proxies had
+adopted the reviewed operator capital-withdrawal implementation.
+The canonical Arbitrum block **487039644** precedes the execution releases
+and remains the fixture for Guard selector policy and legacy readers. Forks
+come from the shared Anvil pool, and protocol changes are reverted between tests.
 
 ## Recorded evidence
+
+On **2026-12-05**, Index and RWA passed deposit, request, operator
+settlement and claim through SimpleVault and Safe at block **529403969**.
+A request made on the preceding `0x027b4590…` release also survived the
+upgrade. The fee-recipient exemption and Guard policy passed their focused
+checks. A separate gas smoke test at block **530598220** measured
+**262,400** entry and **208,596** exit gas for each vault.
 
 On **2026-11-03**, after the fee-split upgrade, the focused commands above passed
 123 cases locally with the same redacted providers and Anvil 1.8.6. At block
@@ -112,9 +114,9 @@ Guard/module replaced, before relying on the narrow Atoma policy. No share
 transfer/approval, direct redemption, settlement or administrative permission
 is added by this whitelist.
 
-Only the three documented implementations are recognised for receipt decoding,
-and only the two reviewed current ones are permitted for execution. Other historical
-implementations exist, including `0xfe1630da561e82fefb56e37796faee917331215f`.
+The ABI provenance lists the implementations recognised for receipt decoding and
+execution. Other historical implementations exist, including
+`0xfe1630da561e82fefb56e37796faee917331215f`.
 Their requests retain evidence with reconciliation required; their flow
 receipts are returned as structured failures rather than assigned accounting
 values. A mined upgrade ambiguity requires a new reviewed decoder, not a

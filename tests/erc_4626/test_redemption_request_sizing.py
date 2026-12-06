@@ -1,6 +1,6 @@
 """Shared redemption sizing used by strategies and manual test trades."""
 
-from decimal import Decimal, ROUND_DOWN
+from decimal import ROUND_DOWN, Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,8 +13,8 @@ from eth_defi.erc_4626.vault_protocol.euler.vault import EulerEarnVault
 from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV1DepositManager
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 from eth_defi.token import TokenDetails
+from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 
 OWNER = "0x0000000000000000000000000000000000000001"
 
@@ -124,8 +124,9 @@ def test_redemption_rounding_refuses_shortfalls_and_failed_calls(manager_class: 
     funcs.maxRedeem.return_value.call.return_value = 9_998
     funcs.previewRedeem.return_value.call.return_value = 2
     manager = manager_class(vault)
-    with pytest.raises(VaultFlowUnavailable):
+    with pytest.raises(VaultFlowUnavailable) as failure:
         manager.create_redemption_request(owner=OWNER, raw_shares=10_000)
+    assert failure.value.preflight_result == "redemption_capacity_limited"
     funcs.redeem.assert_not_called()
 
     # 2. Refuse a zero-payout or reverting exact simulation for bounded rounding.

@@ -11,7 +11,7 @@ import datetime
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import eth_abi
 from eth_typing import BlockIdentifier, HexAddress
@@ -54,7 +54,9 @@ if TYPE_CHECKING:
 
 
 #: ``InsufficientAmount()`` from the verified AccountableAsyncRedeemVault ABI.
-ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR = HexBytes("0x5945ea56")
+ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR: Final[HexBytes] = HexBytes("0x5945ea56")
+#: ``InsufficientShares()`` from the vault and AccountableYield strategy ABIs.
+ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR: Final[HexBytes] = HexBytes("0x39996567")
 
 
 @dataclass(slots=True)
@@ -412,10 +414,9 @@ class AccountableDepositManager(ERC4626DepositManager):
         minimum = self.vault.fetch_minimum_redemption()
         minimum_raw = self.vault.share_token.convert_to_raw(minimum) if minimum is not None else None
         if minimum_raw is not None and raw_shares < minimum_raw:
-            # Strategy-level minRedeem is intentionally not applied here: its
-            # unit (shares vs assets) is not confirmed for this deployment, and
-            # a mis-scaled comparison would false-block. The shared vault
-            # accessor exposes only the source-proven requestRedeem threshold.
+            # The vault checks the dust floor before invoking the strategy hook.
+            vault_minimum = self.vault._fetch_vault_minimum_raw("latest")
+            amount_error = vault_minimum is not None and raw_shares < vault_minimum
             raise VaultFlowUnavailable(
                 f"Accountable redemption shares {raw_shares} are below minimum {minimum_raw}",
                 protocol="Accountable",
@@ -423,11 +424,11 @@ class AccountableDepositManager(ERC4626DepositManager):
                 caller=owner,
                 direction="redeem",
                 phase="preflight",
-                decoded_error="InsufficientAmount",
+                decoded_error="InsufficientAmount" if amount_error else "InsufficientShares",
                 preflight_result="below_minimum",
                 requested_raw_amount=raw_shares,
                 minimum_raw_amount=minimum_raw,
-                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR,
+                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR if amount_error else ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR,
             )
         if self.is_redemption_in_progress(owner):
             raise VaultFlowUnavailable(

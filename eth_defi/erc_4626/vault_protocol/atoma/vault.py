@@ -19,7 +19,7 @@ withdrawal fee.
 - App: https://app.atoma.fi/
 - AVS proxy: https://arbiscan.io/address/0xCC56410e1a136aF0eCEb7241c6aE394F4d8b581c
 - AVS2 proxy: https://arbiscan.io/address/0x1C788E14d8e5B446e3F71B5142e2edaBcAB36da1
-- Current implementation reported for both proxies by Sourcify: https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=sources
+- Operator capital-withdrawal implementation tested on both proxies at block 529403969: https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=sources
 - Fee-split implementation tested for execution at block 520900000: https://arbiscan.io/address/0x153b97751f8979deea74506ea6b0be3c59dbd527#code
 - Earlier execution-reviewed implementation: https://arbiscan.io/address/0x9161be115867c347adfb4c88a80e759920de86dc#code
 """
@@ -46,41 +46,31 @@ from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
 
-#: Reviewed fee-split execution implementation, live on both proxies from Arbitrum block 519510080.
-ATOMA_FEE_SPLIT_IMPLEMENTATION = "0x153b97751f8979deea74506ea6b0be3c59dbd527"
-#: Reviewed execution implementation, live from Arbitrum block 518873875 until the fee-split upgrade.
-ATOMA_IMPLEMENTATION = "0x9161be115867c347adfb4c88a80e759920de86dc"
-#: Historical decoding implementation at the shared July fork block.
-ATOMA_LEGACY_IMPLEMENTATION = "0x9521b08303ae010e85e24fc15d5334a0e506641e"
-#: Implementations reviewed for execution.
-#:
-#: Their deposit, withdrawal-request, settlement and NAV paths are identical and
-#: their claim accounting is compatible, so a request made under one can be
-#: followed up and claimed under the other. Only the claimant's withdrawal fee
-#: depends on the implementation, see :py:meth:`AtomaVault.fetch_withdrawal_fee_bps`.
-#: Reviewed fee-split upgrade with the same request, claim and fee-account ABI.
-ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION = "0x027b459075f93537381f401874a8480f887228a1"
+#: First fee-split implementation. Fee recipients become exempt from withdrawal fees.
+ATOMA_FEE_SPLIT_IMPLEMENTATION: Final[HexAddress] = HexAddress("0x153b97751f8979deea74506ea6b0be3c59dbd527")
+#: Earlier execution implementation. All claimants pay the withdrawal fee.
+ATOMA_IMPLEMENTATION: Final[HexAddress] = HexAddress("0x9161be115867c347adfb4c88a80e759920de86dc")
+#: July fork implementation. Claims transfer fees immediately instead of accruing them.
+ATOMA_LEGACY_IMPLEMENTATION: Final[HexAddress] = HexAddress("0x9521b08303ae010e85e24fc15d5334a0e506641e")
+#: Keeps the stored shortfall index after the last settled claim pays out.
+#: Later epochs snapshot the current index, so quotes use both onchain index reads.
+ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION: Final[HexAddress] = HexAddress("0x027b459075f93537381f401874a8480f887228a1")
+#: Allows the operator as well as the owner to call capitalWithdraw. The ABI,
+#: storage layout and investor flow match the preceding fee-split release.
+ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION: Final[HexAddress] = HexAddress("0x8c348fc2391b9544924e62f16230957054a22f1c")
 
-ATOMA_EXECUTION_IMPLEMENTATIONS: frozenset[str] = frozenset((ATOMA_IMPLEMENTATION, ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION))
+#: Fee-split releases share the receipt ABI and claimant exemption.
+ATOMA_FEE_SPLIT_IMPLEMENTATIONS: Final[frozenset[HexAddress]] = frozenset((ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION))
+#: The reviewed investor paths can carry pending requests across these upgrades.
+ATOMA_EXECUTION_IMPLEMENTATIONS: Final[frozenset[HexAddress]] = ATOMA_FEE_SPLIT_IMPLEMENTATIONS | {ATOMA_IMPLEMENTATION}
 #: Verified ABI used to decode receipts mined under each recognised implementation.
-ATOMA_RECEIPT_INTERFACES: Final[dict[str, str]] = {
-    ATOMA_FEE_SPLIT_IMPLEMENTATION: "atoma/AtomaVaultFeeSplit.json",
-    ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION: "atoma/AtomaVaultFeeSplit.json",
+ATOMA_RECEIPT_INTERFACES: Final[dict[HexAddress, str]] = {
+    **dict.fromkeys(ATOMA_FEE_SPLIT_IMPLEMENTATIONS, "atoma/AtomaVaultFeeSplit.json"),
     ATOMA_IMPLEMENTATION: "atoma/AtomaVault.json",
     ATOMA_LEGACY_IMPLEMENTATION: "atoma/AtomaVaultLegacy.json",
 }
-#: Implementation verified for minimum-deposit reads on the two supported proxies.
-ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATION = "0x8c348fc2391b9544924e62f16230957054a22f1c"
 #: Implementations whose deployed deposit entry points were checked for the same amount floor.
-ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset(
-    (
-        ATOMA_IMPLEMENTATION,
-        ATOMA_FEE_SPLIT_IMPLEMENTATION,
-        ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION,
-        ATOMA_LEGACY_IMPLEMENTATION,
-        ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATION,
-    )
-)
+ATOMA_MINIMUM_DEPOSIT_IMPLEMENTATIONS: Final[frozenset[HexAddress]] = ATOMA_EXECUTION_IMPLEMENTATIONS | {ATOMA_LEGACY_IMPLEMENTATION}
 #: ERC-1967 implementation storage slot.
 IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
 
@@ -177,9 +167,9 @@ class AtomaVault(ERC4626Vault):
     def vault_contract(self) -> Contract:
         """Bind the stored fee-split interface at the proxy address.
 
-        The ABI is verified for ``ATOMA_FEE_SPLIT_IMPLEMENTATION`` and its
-        ``MIN_DEPOSIT()`` getter matches the newly observed implementation.
-        Execution methods verify the active implementation independently.
+        The fee-split ABI covers current state reads. Execution methods verify
+        the implementation independently, and :meth:`fetch_receipt_contract`
+        binds the appropriate historical interface for mined events.
 
         :return: Bound Atoma contract.
         """
@@ -265,9 +255,8 @@ class AtomaVault(ERC4626Vault):
         * `0x9521b08303ae010e85e24fc15d5334a0e506641e <https://sourcify.dev/server/v2/contract/42161/0x9521b08303ae010e85e24fc15d5334a0e506641e?fields=all>`_
         * `0x8c348fc2391b9544924e62f16230957054a22f1c <https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=all>`_
 
-        This is a read-only review of the minimum. The reader calls the
-        existing ABI's matching ``MIN_DEPOSIT()`` getter at the block used to
-        resolve the implementation and converts the amount to token units.
+        The reader calls the shared ``MIN_DEPOSIT()`` getter at the block used
+        to resolve the implementation and converts the amount to token units.
 
         :param block_identifier: State block for both implementation and getter reads.
         :return: Decimal denomination-token minimum, or ``None`` for an unknown implementation.
@@ -344,7 +333,7 @@ class AtomaVault(ERC4626Vault):
         :return: Withdrawal fee in basis points.
         """
         f = self.vault_contract.functions
-        if implementation in (ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION):
+        if implementation in ATOMA_FEE_SPLIT_IMPLEMENTATIONS:
             recipients, _ = f.feeSplit().call(block_identifier=block_identifier)
             fee_accounts = {f.feeRecipient().call(block_identifier=block_identifier).lower(), *(r.lower() for r in recipients)}
             if claimant.lower() in fee_accounts:

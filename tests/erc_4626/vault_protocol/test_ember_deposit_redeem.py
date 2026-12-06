@@ -185,6 +185,18 @@ def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: Tok
     assert manager.fetch_completed_redemption_tx_hash(ticket) == settlement.transaction_hashes[0]
 
 
+def test_ember_deposit_preflight_refuses_a_paused_vault(web3: Web3, vault: EmberVault, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = vault.get_deposit_manager()
+    owner = web3.eth.accounts[0]
+    assert manager.get_max_deposit(owner) is not None
+    monkeypatch.setattr(manager, "_deposits_paused", lambda: True)
+
+    with pytest.raises(VaultFlowUnavailable) as failure:
+        manager.create_deposit_request(owner, amount=Decimal("100"))
+    assert failure.value.preflight_result == "deposit_closed"
+    assert failure.value.decoded_error == "OperationPaused"
+
+
 def test_ember_redemption_minimum_is_checked_before_call_binding(web3: Web3, vault: EmberVault, ember_snapshot: None) -> None:
     """Expose and enforce Ember's configured minimum redemption shares.
 

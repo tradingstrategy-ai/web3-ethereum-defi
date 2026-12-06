@@ -7,13 +7,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
+from typing import Final
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.accountable.deposit_redeem import AccountableDepositManager
@@ -25,13 +26,19 @@ from eth_defi.erc_4626.vault_protocol.accountable.tags import get_strategy_tags 
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.types import Percent
-from eth_defi.vault.base import VaultHistoricalRead, VaultHistoricalReader
+from eth_defi.vault.base import VaultHistoricalRead, VaultHistoricalReader, VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_curator_strategy_tags
 
 logger = logging.getLogger(__name__)
+
+
+#: Vectis UltraX Arbitrum strategy vault on Ethereum.
+VECTIS_ULTRAX_SPEC: Final[VaultSpec] = VaultSpec(1, HexAddress("0x05ed3da1deeaaa57c8e09986e95ac271572dcf89"))
+#: AccountableYield hook verifies loan.minRedeem against raw shares.
+_ACCOUNTABLE_YIELD_IMPLEMENTATION: Final[HexAddress] = HexAddress("0xc1671caac96a342d518c615606391015870f576c")
 
 
 class AccountablePermissionLevel(enum.IntEnum):
@@ -741,19 +748,29 @@ class AccountableVault(ERC4626Vault):  # noqa: PLR0904
         return self.denomination_token.convert_to_decimals(minimum_raw)
 
     def fetch_minimum_redemption(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Fetch Accountable's request-redemption dust threshold in shares.
+        """Fetch the request-redemption threshold in share units.
 
-        ``loan().minRedeem`` intentionally remains excluded until its unit is
-        source-proven for the selected strategy deployment.
+        The verified Vectis UltraX ``AccountableYield.onRequestRedeem()``
+        compares raw shares to ``loan().minRedeem``. Other strategies can
+        interpret the loan term differently. Restrict the extra read to the
+        reviewed vault and implementation so :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        can size the round trip in the same units as the contract. See the
+        `verified AccountableYield implementation
+        <https://eth.blockscout.com/address/0xC1671cAac96a342D518c615606391015870F576C?tab=contract>`__.
 
-        :param block_identifier:
-            Block at which to read the threshold.
-        :return:
-            Decimal share minimum, or ``None`` when unavailable.
+        :param block_identifier: Block at which to read the thresholds.
+        :return: Decimal share minimum, or None when unavailable.
         """
-        minimum_raw = self._fetch_vault_minimum_raw(block_identifier)
+        is_reviewed_vault = self.spec == VECTIS_ULTRAX_SPEC
+        block = self.web3.eth.block_number if is_reviewed_vault and block_identifier == "latest" else block_identifier
+        minimum_raw = self._fetch_vault_minimum_raw(block)
         if minimum_raw is None or self.share_token is None:
             return None
+        if is_reviewed_vault:
+            strategy, contract = self._fetch_strategy_contract(block)
+            if fetch_eip1967_implementation(self.web3, strategy, block) == _ACCOUNTABLE_YIELD_IMPLEMENTATION:
+                loan = contract.functions.loan().call(block_identifier=block)
+                minimum_raw = max(minimum_raw, loan[1])
         return self.share_token.convert_to_decimals(minimum_raw)
 
     def fetch_accountable_fees(self, block_identifier: BlockIdentifier = "latest", *, include_deposit_minimum: bool = True) -> AccountableFeeData:  # noqa: PLR0914
