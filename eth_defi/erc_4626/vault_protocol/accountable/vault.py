@@ -1,4 +1,17 @@
-"""Accountable Capital vault support."""
+"""Read Accountable vault assets, loan terms, fees and investor permissions.
+
+:class:`AccountableHistoricalReader` extends the ERC-4626 readings with
+Accountable-specific state. :class:`AccountableVault` also resolves the
+strategy attached to the vault when a limit depends on its loan terms.
+For Vectis UltraX the reviewed strategy checks the requested share count
+against the loan's minimum redemption. The simulator therefore needs the
+threshold in shares even though it funds the entry in denomination tokens.
+
+:meth:`AccountableVault.fetch_minimum_redemption` checks the deployment
+and strategy implementation before interpreting that loan field. The
+investor transaction sequence and attribution of queued withdrawals
+belong to :mod:`eth_defi.erc_4626.vault_protocol.accountable.deposit_redeem`.
+"""
 
 import datetime
 import enum

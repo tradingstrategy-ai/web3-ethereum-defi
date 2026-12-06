@@ -4,6 +4,19 @@ Ember deposits follow ERC-4626 ``deposit(uint256,address)`` semantics, while
 withdrawals use ``redeemShares(uint256,address)`` and are later paid directly
 to the requested receiver by the vault operator. See the `Ember vault
 contracts <https://github.com/ember-protocol/Ember-Vaults-EVM>`__.
+
+.. code-block:: text
+
+    investor: approve shares -> redeemShares -> ticket (sequence number)
+                                                     |
+    operator:                    processWithdrawalRequests -> receiver paid
+
+The share approval supplies the allowance consumed by the request. Both
+receipts contribute to the investor's exit gas. The operator can process
+several requests in one transaction. :class:`EmberRedemptionTicket` keeps
+the sequence number so :meth:`EmberDepositManager.fetch_completed_redemption_tx_hash`
+can find the receipt for this payout. The investor has no further claim
+to send.
 """
 
 import datetime

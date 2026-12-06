@@ -1,4 +1,14 @@
-"""Regression coverage for vault cost publication and retry timing."""
+"""Exercise vault cost scheduling across publication, interruption and restart.
+
+The scanner records a refresh, the exporter acknowledges the generation it
+uploaded, and the final scan phase reads the published inventory. Tests
+drive those boundaries with temporary SQLite state so a later invocation
+sees the same attempts, timestamps and last successful measurements.
+
+Controlled fork results and clocks make out-of-order completion, worker
+loss and retry deadlines reproducible. Protocol receipts themselves are
+exercised on pinned forks in :file:`tests/vault/test_cost_simulation.py`.
+"""
 
 import datetime
 import json

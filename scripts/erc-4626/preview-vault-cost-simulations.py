@@ -1,12 +1,31 @@
-"""Inspect vault transaction costs using a disposable numbered migration preview.
+"""Inspect investor gas costs across chains using a disposable scanner snapshot.
 
-Set PIPELINE_DATA_DIR to the local catalogue and cleaned price snapshot.
-VAULT_COST_CHAINS and VAULT_COST_VAULT_IDS optionally limit a smoke run.
-VAULT_COST_MAX_PER_GROUP limits eligible vaults per chain and protocol.
-VAULT_COST_MAX_WORKERS controls the reusable Anvil pool, default four.
-VAULT_COST_PRICE_USD=false disables USD enrichment for intermediate reports.
-VAULT_COST_MERGE_REPORTS combines unpriced reports from the same inventory.
-VAULT_COST_REPORT overrides the destination of the export-shaped JSON report.
+.. code-block:: text
+
+    new run                             merge saved runs
+    -------                             ----------------
+    catalogue + prices or saved JSON    unpriced reports from one inventory
+                  |                                        |
+       copy inputs to scratch space                merge_cost_reports
+                  |                                        |
+       run migration 122 preview                           |
+                  +-------------------+--------------------+
+                                      |
+                            optional USD pricing
+                                      |
+                           JSON and terminal tables
+
+Set ``PIPELINE_DATA_DIR`` to the input directory. The preview copies
+publisher inputs and redirects the publisher caches to scratch space.
+Set ``VAULT_COST_CHAINS`` or ``VAULT_COST_VAULT_IDS`` to select vaults,
+``VAULT_COST_MAX_PER_GROUP`` to cap each chain/protocol pair, and
+``VAULT_COST_MAX_WORKERS`` to change the four-worker default.
+
+For a split run, set ``VAULT_COST_PRICE_USD=false`` on each slice. Pass the
+saved report paths in order through ``VAULT_COST_MERGE_REPORTS`` to combine
+them and price the native costs with a common set of current quotes.
+``VAULT_COST_REPORT`` selects the output path. The report is written even
+when a selected vault fails, so the operator can inspect individual routes.
 """
 
 import json

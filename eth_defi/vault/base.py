@@ -1,16 +1,23 @@
-"""Generic Vault adapter base classes.
+"""Shared interfaces for reading vault state and managing investor flows.
 
-- Create unified interface across different vault protocols and their investment flows
+:class:`VaultSpec` identifies a deployment by chain and address.
+:class:`VaultBase` is the point at which scanners and traders obtain the
+protocol-specific reader or deposit manager. A scanner can price a vault
+whose adapter has no executable investor route. Asset managers also use the
+adapter to inspect the vault's portfolio and its underlying trading universe.
 
-- Helps to create automated trading agents against any vault easily
+.. code-block:: text
 
-- Handle both trading (asset management role) and investor management (deposits/redemptions)
+    VaultSpec -> protocol adapter (VaultBase)
+                     |
+                     +-- historical reader -> prices, assets and supply
+                     +-- metadata          -> limits, fees and capabilities
+                     +-- deposit manager   -> investor requests and settlement
 
-- See :py:class:`VaultBase` to get started
-
-- See :py:class:`RawVaultPriceRow` for the raw scanner parquet row schema
-  and :py:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
-  for the enriched cleaned format
+:class:`RawVaultPriceRow` describes the raw scanner Parquet row.
+:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
+describes its enriched counterpart. Investor execution and fork settlement
+use the contracts in :mod:`eth_defi.vault.deposit_redeem`.
 """
 
 import dataclasses

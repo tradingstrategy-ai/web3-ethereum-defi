@@ -1,4 +1,27 @@
-"""Abstraction over different deposit/redeem flows of vaults."""
+"""Describe the lifecycle of an investor deposit or redemption across vault protocols.
+
+:class:`VaultDepositManager` builds the ordered contract calls.
+The caller executes them and uses the manager to interpret the receipts.
+For queued flows the ticket identifies the investor's outstanding request,
+so a later process can check its status and match the payout to its owner.
+
+.. code-block:: text
+
+    ordered calls -> mined receipts --+-> synchronous payout
+                                      |
+                                      +-> ticket -> pending
+                                                      |
+                                            +---------+---------+
+                                            |                   |
+                                        claimable         direct payout
+                                            |                   |
+                                      investor claim       payout evidence
+
+:class:`VaultDepositManagerCapability` describes which flows an adapter
+implements. Admission and liquidity can still change at the execution
+block. Fork callers use the manager's settlement hooks to advance queues
+and distinguish operator actions from calls that the investor must pay for.
+"""
 
 import datetime
 import enum

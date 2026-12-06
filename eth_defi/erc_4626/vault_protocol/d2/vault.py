@@ -1,4 +1,17 @@
-"""D2 Finance vault support."""
+"""Read D2 Finance epoch state and build investor calls for open windows.
+
+A D2 epoch is a vault-wide trading period. Funding and redemption windows
+determine when an otherwise synchronous ERC-4626 transaction can settle.
+:class:`D2HistoricalReader` samples the epoch alongside the vault price.
+:class:`D2DepositManager` checks the live window and the investor's
+eligibility before constructing a deposit or redemption.
+
+HYPE++ also admits a public investor whose token balance is above a
+threshold. If that token is the denomination asset, spending the whole
+balance on entry would make the same investor ineligible to exit.
+:meth:`D2DepositManager.fetch_denomination_balance_reserve` tells the
+fork simulator how much extra to fund so both calls use the public route.
+"""
 
 import datetime
 import logging

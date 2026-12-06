@@ -1,4 +1,30 @@
-"""Summarise and combine reports from the local vault cost preview."""
+"""Reconcile a local vault cost smoke run against the published inventory.
+
+The inventory supplies the coverage denominator. An observation supplies
+the outcome for one selected vault, which can have a successful entry and
+a failed or missing exit. :func:`summarise_cost_report` groups these rows
+by chain and by (chain, protocol), retaining a separate distribution for
+each direction and the optional third-party batch exit.
+
+.. code-block:: text
+
+    same inventory + unpriced chain slices or retries
+                       |
+                merge_cost_reports
+                       |
+              per-vault observations ----> gas units by group
+                       |
+              optional CLI USD quotes ---> priced costs by group
+
+Gas statistics use successful routes. Each USD distribution also requires
+every component of that particular amount to be priced, so execution and
+full-cost medians can have different sample counts. An empty sample has a
+count of zero and null extrema and median.
+
+:func:`merge_cost_reports` takes slices in invocation order, keeps retry
+evidence and rebuilds statistics from individual observations. Combining
+precomputed medians would give a small slice the same weight as a large one.
+"""
 
 from collections import Counter, defaultdict
 from decimal import Decimal, localcontext

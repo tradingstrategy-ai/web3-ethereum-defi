@@ -1,4 +1,14 @@
-"""Exercise Ember deposit and operator-finalised redemption on an Ethereum fork."""
+"""Exercise Ember's queued redemption on an Ethereum fork.
+
+The investor deposits USDC, approves the share transfer and submits
+a withdrawal request. The operator then pays the receiver. The lifecycle
+case uses the ticket and the operator receipt to check both the identity
+of the payout and the amount received.
+
+A snapshot around each case keeps pause state, balances and queue entries
+independent. The preflight and ticket checks cover conditions that a
+successful round trip alone would miss.
+"""
 
 import datetime
 import os

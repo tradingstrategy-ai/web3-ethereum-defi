@@ -1,4 +1,21 @@
-"""ERC-4626 deposit and redeem requests."""
+"""Build and interpret synchronous ERC-4626 deposit and redemption calls.
+
+:class:`ERC4626DepositManager` binds calls for the investor or its custodian
+to execute. Amounts cross the contract boundary in two different tokens.
+
+.. code-block:: text
+
+    deposit:  denomination token (assets) -> deposit -> vault shares
+    redeem:   vault shares                -> redeem  -> denomination token
+
+A redemption constructed from a previous deposit can carry the exact raw
+share amount all the way to calldata. Protocol managers with known
+capacity-rounding behaviour can check the original request against the
+contract. Silently shrinking the order would leave the caller's position
+different from the one it asked to redeem. Subclasses with queued exits
+supply the request and settlement steps through
+:mod:`eth_defi.vault.deposit_redeem`.
+"""
 
 import datetime
 from decimal import Decimal

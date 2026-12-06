@@ -8,6 +8,17 @@ a distinct asset-manager wallet. Keep one generic manager, a generic rounding
 case and the custom managers rather than repeating the same lifecycle for every
 protocol. Receiver and owner substitution checks live separately in
 ``test_guard_standard_erc4626_rejection.py`` on the canonical fork.
+
+.. code-block:: text
+
+    asset manager -> SimpleVault / GuardV0 -> protocol vault
+                            ^                       |
+                            +--- shares or assets --+
+
+The custody contract holds the tokens while the manager authorises calls.
+This matters for ERC-4626 methods whose owner and receiver are explicit
+arguments: the contract receiving the shares must also be able to redeem
+them through the guard.
 """
 
 import os

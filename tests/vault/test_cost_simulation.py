@@ -1,4 +1,16 @@
-"""Exercise the vault cost simulator through real protocol adapters."""
+"""Measure complete investor routes against deployed vaults at fixed fork blocks.
+
+Each round trip goes through :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`.
+Its assertions follow the assets from the original deposit through minted
+shares to the redemption payout. Checking the ordered receipts catches
+missing approvals, extra claims and operator transactions charged to the
+investor. Restoring the original block makes the fork reusable by another
+case.
+
+The gas-market and balance-slot tests vary provider responses separately.
+These cases distinguish a usable gas measurement with an unavailable price
+from an RPC fault that calls for a new fork.
+"""
 
 import os
 from decimal import Decimal

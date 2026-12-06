@@ -1,4 +1,17 @@
-"""Generic ECR-4626 vault reader implementation."""
+"""Read ERC-4626 vaults and expose their investor capabilities to the scanner.
+
+:class:`ERC4626Vault` resolves the denomination and share tokens and reads
+assets, supply and share price. :class:`ERC4626HistoricalReader` builds
+multicalls so the scanner can sample many vaults at the same block.
+:class:`VaultReaderState` tracks which reads to schedule on later samples.
+
+Implementing the read interface establishes that a vault can be priced.
+Execution has an additional contract. Consumers inspect
+:meth:`ERC4626Vault.get_deposit_manager_capability` and obtain the manager
+from :meth:`ERC4626Vault.get_deposit_manager`. Protocol adapters override
+these when admission, a non-standard share token or a settlement queue
+changes the calls the investor needs.
+"""
 
 import datetime
 import logging

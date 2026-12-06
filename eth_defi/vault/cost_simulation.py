@@ -1,11 +1,39 @@
-"""Measure the transactions an investor pays for when entering or leaving a vault.
+"""Measure the investor transactions needed to enter and exit an EVM vault.
 
-:class:`VaultCostSimulator` executes the adapter's calls in order on a fork.
-For example, Ember's redemption consumes the allowance set by the preceding
-share approval. Each receipt therefore reflects the state left by earlier
-calls. Where the chain's chargeable gas is known, the simulator prices each
-step at the fork's reference gas price. :func:`~eth_defi.vault.cost_worker.observation_json`
-combines those step costs for publication."""
+:class:`VaultCostSimulator` gives the vault's deposit manager a funded
+investor on a local Anvil fork. Mining the calls in order matters. Ember's
+redemption request, for example, spends the share allowance created by the
+preceding transaction. Estimating both against the starting block would
+miss that dependency.
+
+.. code-block:: text
+
+    snapshot
+      |
+      +-- fund investor -> approve assets -> deposit -> shares received
+      |                                                    |
+      |                   redeem these shares <------------+
+      |                      |                  |
+      |                  immediate payout   queued request
+      |                                         |
+      |                                   operator settlement
+      |                                         |
+      |                               payout or investor claim
+      |
+    restore snapshot before the next vault
+
+The manager supplies the actual calls, including any queued deposit or
+share approval. Even an exit-only measurement needs a deposit to establish
+the investor's share balance. Investor receipts populate :class:`VaultCostStep`.
+Fork-only settlement actions are recorded separately so operator gas is
+excluded from the investor's bill.
+
+:class:`VaultCostObservation` carries the observation time, fork block,
+input and output units, route and outcome for one direction. Gas units
+remain useful when the chain's charging rule, reference gas price or
+rollup data fee is unavailable. :func:`~eth_defi.vault.cost_worker.observation_json`
+derives the native totals that the available evidence supports.
+"""
 
 import datetime
 import logging

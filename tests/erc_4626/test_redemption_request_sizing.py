@@ -1,4 +1,15 @@
-"""Shared redemption sizing used by strategies and manual test trades."""
+"""Check the share amount passed from a redemption request to contract calldata.
+
+Strategies may supply decimal shares while a manual round trip already
+has a raw onchain balance. Both inputs must produce a consistent request
+and calldata at the share token's precision. Mocked contract reads let
+the suite move the reported redemption limit one raw unit either side of
+the requested amount.
+
+For adapters with a known rounding exception, the exact call must still
+produce a positive payout. A larger shortfall, revert or insufficient
+owner balance is grounds to refuse the order.
+"""
 
 from decimal import ROUND_DOWN, Decimal
 from unittest.mock import MagicMock

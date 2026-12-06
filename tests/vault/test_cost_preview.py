@@ -1,4 +1,13 @@
-"""Exercise the local vault cost report with offline fork and market quotes."""
+"""Check the coverage and pricing reported by the local vault cost preview.
+
+Controlled fork results, token quotes and publisher inputs let the tests vary
+which vaults qualified, which routes completed, and which native fees can
+be priced. A failed quote must leave a successful gas measurement in the report.
+
+The merge cases replay chain slices and retries from the same inventory.
+They check that the latest observations determine current coverage while
+earlier failures remain available to diagnose an interrupted run.
+"""
 
 import json
 from collections.abc import Iterator

@@ -1,9 +1,36 @@
-"""Measure costs for vaults admitted by the stablecoin publisher.
+"""Schedule and store investor cost measurements after a stablecoin inventory is published.
 
-:func:`~eth_defi.vault.post_processing.export_top_vaults_json` records which
-chain inventories reached publication. At the end of the scan,
-:func:`simulate_published_vault_costs` measures due routes on those chains.
-The next export uses :func:`read_observations` to attach the saved results."""
+A chain refresh and its upload can finish at different times.
+:func:`record_refresh` marks the discovery generation. On successful upload,
+:func:`complete_publication` commits that generation's candidate list and
+completion time together, even when the list is empty. This gives
+:func:`simulate_published_vault_costs` a reproducible set of vaults to resume.
+
+.. code-block:: text
+
+    Scanner process (owns SQLite)                  Worker processes
+    -----------------------------                  ----------------
+    published candidates for one chain
+                 |
+         select and reserve due routes  -------->  worker 1 / private Anvil
+                 |                                 worker 2 / private Anvil
+                 |                                 ... up to max_workers
+         commit each completed attempt  <--------  receipts or failure
+                 |
+         next metadata export reads last_attempt and last_success
+
+The pool processes one chain at a time. Its workers share a source block and
+gas quote, and each restores its own fork between vaults. A worker retries a
+broken fork once at the same block. SQLite records retry times before dispatch
+so an interrupted job can be retried. A failed attempt leaves the previous
+successful observation and its measurement time available to the exporter.
+
+A vault's identity determines a stable refresh interval between 30 and 60
+days. Eligibility uses the inventory's publication time so restarting the
+same inventory does not make more successful measurements fall due.
+:func:`inspect_inventory` uses the same scheduler with an in-memory store
+for a local preview.
+"""
 
 import datetime
 import json

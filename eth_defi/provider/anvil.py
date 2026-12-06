@@ -1,23 +1,33 @@
 """Anvil integration.
 
-_ ..anvil:
+.. _anvil:
 
-This module provides Python integration for Anvil.
+`Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
+is the local EVM node supplied by Foundry and used by the fork tests.
+It can also serve as the backend for integration tests that would otherwise
+use :class:`eth_tester.main.EthereumTester` or :mod:`eth_defi.ganache`.
 
-- `Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
-  is a blazing-fast local testnet node implementation in Rust from
-  `Foundry project <https://github.com/foundry-rs/foundry>`__
+:func:`launch_anvil` starts the local process and returns an
+:class:`AnvilLaunch` handle. For a fork, the remote endpoint supplies
+the state at the selected block. Transactions sent to the local endpoint
+advance the fork independently.
 
-- Anvil can replace :py:class:`eth_tester.main.EthereumTester` as the unit/integration test backend.
+.. code-block:: text
 
-- Anvil is mostly used in mainnet fork test cases.
+    test or worker -- transactions --> local Anvil
+                                            |
+                                     missing fork state
+                                            |
+                                            v
+                                     upstream read RPC
 
-- Anvil is a more stable alternative to Ganache (:py:mod:`eth_defi.ganache`)
+:func:`snapshot` and :func:`revert` isolate successive jobs on a
+reusable fork. The owner closes the launch handle when switching chains
+or disposing of an unhealthy fork. See :mod:`eth_defi.vault.cost_worker`
+for a caller that owns one such process per simulation worker.
 
-- Anvil is part of `Foundry <https://github.com/foundry-rs/foundry>`__,
-  a toolkit for Ethereum application development.
-
-To install Anvil on:
+Installing Anvil
+----------------
 
 .. code-block:: shell
 
@@ -48,7 +58,7 @@ section in :file:`eth_defi/testing/README.md`. The observed Foundry-version
 failures and the successful pinned-release combination are recorded in `PR
 #1589 <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
 
-The code was originally lifted from Brownie project.
+The integration was originally adapted from Brownie.
 """
 
 import collections

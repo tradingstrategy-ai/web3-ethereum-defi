@@ -1,4 +1,14 @@
-"""Read-only Atoma RPC and credential-backed Hypersync integration checks."""
+"""Read Atoma proxy versions and reconcile historical withdrawal evidence.
+
+The Arbitrum fork and archive RPC cases check which implementation was
+active on each reviewed deployment. The upgrade-block case exercises
+the ambiguity that arises when a block contains a proxy upgrade and a
+receipt must be decoded with the correct ABI.
+
+The Hypersync case follows an indexed request to its claim and checks the
+fee against the transfers in that receipt. The guarded transaction lifecycle
+for both proxies is covered in :file:`tests/guard/test_guard_atoma.py`.
+"""
 
 import os
 from decimal import Decimal

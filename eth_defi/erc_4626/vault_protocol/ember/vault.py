@@ -15,6 +15,13 @@ and distributing traditional and onchain financial products through crypto capit
 - Management and performance fees are set per curator and embedded in the vault rate (internalised skimming)
 - Fee parameters are available from the offchain API (see :py:mod:`~eth_defi.erc_4626.vault_protocol.ember.offchain_metadata`)
 - Withdrawal requests go through a pending queue (``redeemShares`` -> ``processWithdrawalRequests``)
+
+:class:`EmberVault` reads deposit limits in assets and redemption limits
+in shares. The cost simulator uses both when sizing a round trip, then
+obtains the queue-aware manager through :meth:`EmberVault.get_deposit_manager`.
+The manager matches a later operator payout to the investor's ticket.
+See :mod:`eth_defi.erc_4626.vault_protocol.ember.deposit_redeem` for the
+distinction between the last investor transaction and the final payout.
 """
 
 import datetime

@@ -1,4 +1,13 @@
-"""Verify that cost migrations initialise the store and refresh execution metadata."""
+"""Exercise the packaged vault cost migrations through the scanner's runner.
+
+A temporary pre-migration catalogue contains eligible protocols and
+lookalikes with overlapping detection flags. The preview must leave its
+files intact. Applying the same scripts creates the cost store and
+refreshes only the expected capability or redemption-minimum fields.
+
+Reloading the catalogue verifies what the next scanner would see. Running
+the migrations again checks that the journal recognises completed work.
+"""
 
 import sqlite3
 from contextlib import closing

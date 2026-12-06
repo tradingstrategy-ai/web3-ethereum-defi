@@ -22,6 +22,22 @@ withdrawal fee.
 - Operator capital-withdrawal implementation tested on both proxies at block 529403969: https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=sources
 - Fee-split implementation tested for execution at block 520900000: https://arbiscan.io/address/0x153b97751f8979deea74506ea6b0be3c59dbd527#code
 - Earlier execution-reviewed implementation: https://arbiscan.io/address/0x9161be115867c347adfb4c88a80e759920de86dc#code
+
+The vault is a proxy. Historical reads and receipt decoding must use the
+implementation active at the block being examined. In particular, a
+withdrawal can span an upgrade between these two investor transactions.
+
+.. code-block:: text
+
+    requestWithdrawal in epoch N -> ticket for epoch N+1
+                                            |
+                                    operator settles epoch
+                                            |
+                                     claimWithdrawal
+
+:meth:`AtomaVault.fetch_receipt_contract` checks the implementation at
+the receipt boundary. :meth:`AtomaVault.get_deposit_manager` provides the
+execution path for the reviewed versions.
 """
 
 import datetime

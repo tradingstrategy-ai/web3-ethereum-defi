@@ -1,4 +1,14 @@
-"""Unit tests for guarded vault-deposit probe selection and local state."""
+"""Check how the guarded deposit probe selects vaults and records outcomes.
+
+Catalogue fixtures vary NAV, denomination, protocol and recorded manager
+capability. Probe fixtures then vary the investor's permissions and the
+availability of each direction. This covers the case where a deposit
+succeeds but the probe cannot redeem the resulting shares.
+
+These tests exercise request construction and local status persistence.
+The deployed guard and its custody checks are exercised on forked chains
+under :file:`tests/guard/`.
+"""
 
 import json
 import logging

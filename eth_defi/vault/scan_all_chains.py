@@ -14,6 +14,24 @@ price scanning coordinate their API quota.
 Hypersync stream concurrency defaults to 1 (sequential) in this
 pipeline to avoid overwhelming the API when scanning many chains.
 Override with ``HYPERSYNC_CONCURRENCY`` for higher throughput.
+
+In :func:`run_scan_tick`, the stablecoin upload is the point at which the
+cost worker can use a refreshed chain inventory. The price manifest may
+already be visible while that inventory is still being published.
+
+.. code-block:: text
+
+    chain discovery -> catalogue refresh -> stablecoin metadata upload
+                                                       |
+                                               upload succeeds
+                                                       |
+                                        measure due vaults on forks
+                                                       |
+                                    SQLite observations -> next export
+
+:func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` runs in
+the final phase of the tick. Its fork jobs use the published candidates
+and can resume from saved attempts across scanner restarts.
 """
 
 import datetime

@@ -48,6 +48,13 @@ Arbitrum GMX v2.2.1 constant below is a deliberate exception: its first block
 at or after 2026-11-10 00:00 UTC is needed to include the pinned deployment.
 Most shared chain constants use ``2026-07-24T00:00:00Z``; Robinhood Chain uses
 a later block because the first reviewed pTokens were deployed after that date.
+
+:data:`ATOMA_LIFECYCLE_FORK_BLOCK` selects the reviewed Atoma proxy
+implementation, :data:`D2_HYPE_FUNDING_FORK_BLOCK` an open D2 funding
+window, and :data:`ACCOUNTABLE_VECTIS_FORK_BLOCK` the Vectis strategy
+with its share-denominated redemption floor. The cost and execution
+fixtures use these blocks because a change in contract version or epoch
+changes which investor transactions can succeed.
 """
 
 # NOTE: these block heights are arbitrary — the last block before

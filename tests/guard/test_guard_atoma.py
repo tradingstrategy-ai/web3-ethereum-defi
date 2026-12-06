@@ -6,6 +6,16 @@ under the operator capital-withdrawal implementation. See
 Funding is a real USDC transfer on the fork. Settlement impersonates the real
 operator and affects all requests in the chosen epoch, without changing NAV,
 protocol storage or idle assets.
+
+.. code-block:: text
+
+    asset manager -> guarded custody -> Atoma request -> epoch ticket
+                                                             |
+                      custody receives claim <---- operator settles
+
+A request can outlive a proxy implementation. The upgrade cases keep
+the ticket across that boundary and exercise the claim under the new
+implementation.
 """
 
 import datetime

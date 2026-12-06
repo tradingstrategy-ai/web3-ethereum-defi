@@ -5,6 +5,18 @@ requested with ``requestRedeem`` and later become claimable through the normal
 ERC-4626 ``redeem`` entry point.  The contract exposes aggregate pending and
 claimable share balances per controller, rather than an independently
 claimable balance per request id.
+
+.. code-block:: text
+
+    investor requestRedeem -> pending shares -> claimable shares -> investor redeem
+                                   |                 ^
+                                   +-- settlement ---+
+
+:class:`AccountableRedemptionTicket` identifies the controller.
+:meth:`AccountableDepositManager.finish_redemption` claims its currently
+claimable aggregate only when the owner, controller and receiver match.
+A partial settlement can leave more shares to claim later. The simulator
+records the request and investor claim as separate steps.
 """
 
 import datetime
