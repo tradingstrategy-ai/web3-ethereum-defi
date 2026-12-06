@@ -106,7 +106,6 @@ def test_idle_loop_refreshes_capacity_without_scan_or_publication(tmp_path: Path
         "MAX_CYCLES": "1",
         "TEST_CHAINS": "Ethereum",
         "SKIP_CORE3": "true",
-        "SKIP_XERBERUS": "true",
         "SKIP_CURRENCY_RATES": "true",
         "SKIP_POST_PROCESSING": "false",
         "FORCE_LEAD_DISCOVERY": "false",

@@ -86,13 +86,6 @@ from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase, get_pipeline_data_dir
 from eth_defi.vault.withdrawal_capacity import configured_capacity_threshold, enrich_withdrawal_capacity
 from eth_defi.version_info import VersionInfo
-from eth_defi.xerberus.constants import resolve_xerberus_database_path
-from eth_defi.xerberus.database import XerberusDatabase
-from eth_defi.xerberus.vault_export import (
-    build_xerberus_pool_lookup,
-    build_xerberus_protocols_for_export,
-    compute_xerberus_export_stats,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -1323,7 +1316,6 @@ def main(
     parquet_path: Path | None = None,
     output_path: Path | None = None,
     core3_db_path: Path | None = None,
-    xerberus_db_path: Path | None = None,
     feed_db_path: Path | None = None,
     force_vault_ids: set[str] | None = None,
 ) -> VaultMetricsExport:
@@ -1367,11 +1359,6 @@ def main(
         When ``None``, resolved from ``CORE3_DATABASE_PATH`` env var,
         then the default constant. The database is only opened if the
         resolved file exists on disk.
-
-    :param xerberus_db_path:
-        Path to the Xerberus risk DuckDB database.
-        When ``None``, resolved from ``XERBERUS_DATABASE_PATH`` env var,
-        then the default constant. Opened read-only when the file exists.
 
     :param feed_db_path:
         Path to the vault post feed DuckDB database.
@@ -1513,30 +1500,10 @@ def main(
         finally:
             core3_db.close()
 
-    # Xerberus: per-vault pool scores + top-level protocol metadata.
-    # Open read-only so export never contends with a concurrent writer.
-    xerberus_pools = {}
-    xerberus_protocols = {}
-    if xerberus_db_path is None:
-        xerberus_db_path = resolve_xerberus_database_path()
-    else:
-        xerberus_db_path = Path(xerberus_db_path)
-    if xerberus_db_path.exists():
-        xerberus_db = XerberusDatabase(xerberus_db_path, read_only=True)
-        try:
-            counts = xerberus_db.get_entity_counts()
-            logger.info("Opened Xerberus risk database at %s with %d pools and %d protocols", xerberus_db_path, counts["distinct_pools"], counts["distinct_protocols"])
-            xerberus_pools = build_xerberus_pool_lookup(xerberus_db)
-            xerberus_protocols = build_xerberus_protocols_for_export(xerberus_db, all_protocol_slugs)
-        finally:
-            xerberus_db.close()
-
     lifetime_data_df = calculate_lifetime_metrics(
         returns_df,
         vault_db,
         core3_protocols=core3_protocols,
-        xerberus_pools=xerberus_pools,
-        xerberus_protocols=xerberus_protocols,
         price_observations=price_observations,
     )
 
@@ -1574,8 +1541,6 @@ def main(
     exported_slugs = {v.get("protocol_slug") for v in vaults if v.get("protocol_slug")}
     exported_slugs.discard(None)
     core3_protocols = {slug: record for slug, record in core3_protocols.items() if slug in exported_slugs}
-    xerberus_protocols = {slug: record for slug, record in xerberus_protocols.items() if slug in exported_slugs}
-    xerberus_stats = compute_xerberus_export_stats(vaults)
 
     # 6b. Build curator metadata and recent feed entries for the export.
     # Curator data is per-curator (not per-vault), keyed by curator slug.
@@ -1624,7 +1589,6 @@ def main(
         "generated_at": format_state_timestamp(now),
         "metadata": export_metadata,
         "core3_protocols": dict(sorted(core3_protocols.items())),
-        "xerberus_protocols": dict(sorted(xerberus_protocols.items())),
         "curators": dict(sorted(curators_export.items())),
         "vaults": vaults,
     }
@@ -1633,9 +1597,6 @@ def main(
         logger.info("Built strategy category export for %d tags", len(output_data["categories"]))
     else:
         logger.info("Skipped strategy category export; publishing vault JSON without categories")
-    # Optional coverage stats: not on VaultMetricsExport TypedDict (extra key for consumers).
-    output_data["xerberus_stats"] = xerberus_stats  # type: ignore[typeddict-unknown-key]
-    logger.info("Xerberus coverage: %d pool / %d protocol / %d unmatched (%s%% of %d)", xerberus_stats["pool_matches"], xerberus_stats["protocol_fallbacks"], xerberus_stats["unmatched"], xerberus_stats["coverage_pct"], xerberus_stats["total_vaults"])
 
     # The state file is published with the other scanner data files. Keep its
     # timestamp and build provenance available for incident investigation.

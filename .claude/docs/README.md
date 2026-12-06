@@ -94,7 +94,6 @@ See the [project README](../../README.md) for installation and the [development 
 - [Lighter guard integration architecture](../../eth_defi/lighter/README-lighter-guard.md)
 - [Neutral Trade vault data](../../eth_defi/neutral_trade/README-delta-neutral.md)
 - [Pacifica API](../../eth_defi/pacifica/README-pacifica.md)
-- [Xerberus vault risk classification](../../eth_defi/xerberus/README-xerberus.md)
 - [YieldBasis liquidity-provider vaults](../../eth_defi/yield_basis/README-YieldBasis.md)
 - [ApeX native vault metrics](../../scripts/apex/README-apex-vaults.md)
 - [Base scripts](../../scripts/base/README.md)

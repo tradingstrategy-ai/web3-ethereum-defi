@@ -2,8 +2,8 @@
 
 Use the recurring exporter's chain preference: Plume, Ethereum, then other
 chains alphabetically. Within the chosen chain prefer USDC, USDT, then pUSD.
-Each share token appears once. Recalculate category and risk-coverage aggregates
-using the selected records' own TVL and returns; balances on omitted chains
+Each share token appears once. Recalculate category aggregates using the
+selected records' own TVL and returns; balances on omitted chains
 are not included. Scanner metadata, price histories, reader state and sticky
 qualification records retain all legitimate chain and deposit routes.
 
@@ -42,7 +42,6 @@ from pathlib import Path
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.top_vaults_json import build_strategy_categories_for_export, select_preferred_nest_routes, validate_strict_json_serialisable, write_strict_json
 from eth_defi.vault.vaultdb import get_pipeline_data_dir
-from eth_defi.xerberus.vault_export import compute_xerberus_export_stats
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +83,7 @@ def migrate_nest_export(data_dir: Path, *, dry_run: bool, export_path: Path | No
         document["vaults"] = selected
         if "categories" in document:
             document["categories"] = build_strategy_categories_for_export(selected)
-        if "xerberus_stats" in document:
-            document["xerberus_stats"] = compute_xerberus_export_stats(selected)
-        for field, slug_field in (("core3_protocols", "protocol_slug"), ("xerberus_protocols", "protocol_slug"), ("curators", "curator_slug")):
+        for field, slug_field in (("core3_protocols", "protocol_slug"), ("curators", "curator_slug")):
             if field in document:
                 slugs = {record.get(slug_field) for record in selected}
                 document[field] = {slug: metadata for slug, metadata in document[field].items() if slug in slugs}

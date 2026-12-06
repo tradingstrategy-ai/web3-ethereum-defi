@@ -83,7 +83,7 @@ def test_antarctic_live_events_to_prices_and_json(tmp_path: Path, monkeypatch: p
         assert raw["total_supply"].isna().all()
         assert clean_prices(vault_db_path=tmp_path / "vault-metadata-db.pickle", uncleaned_path=tmp_path / "vault-prices-1h.parquet", cleaned_path=tmp_path / "cleaned-vault-prices-1h.parquet", settlement_db_path=tmp_path / "unused.duckdb")
         monkeypatch.setattr(top_vaults_json, "native_datetime_utc_now", lambda: datetime.datetime(2026, 9, 17))  # noqa: DTZ001
-        top_vaults_json.main(data_dir=tmp_path, vault_db_path=tmp_path / "vault-metadata-db.pickle", parquet_path=tmp_path / "cleaned-vault-prices-1h.parquet", output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", xerberus_db_path=tmp_path / "unused-xerberus.duckdb", feed_db_path=tmp_path / "unused-feeds.duckdb")
+        top_vaults_json.main(data_dir=tmp_path, vault_db_path=tmp_path / "vault-metadata-db.pickle", parquet_path=tmp_path / "cleaned-vault-prices-1h.parquet", output_path=tmp_path / "top_vaults_by_chain.json", core3_db_path=tmp_path / "unused-core3.duckdb", feed_db_path=tmp_path / "unused-feeds.duckdb")
         saved = json.loads((tmp_path / "top_vaults_by_chain.json").read_text())
         vaults = {row["id"]: row for row in saved["vaults"]}
         for deployment, expected in zip(ANTARCTIC_DEPLOYMENTS, LIVE_SETTLEMENTS, strict=True):

@@ -319,7 +319,6 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
         parquet_path=cleaned_path,
         output_path=tmp_path / "vaults.json",
         core3_db_path=tmp_path / "missing-core3.duckdb",
-        xerberus_db_path=tmp_path / "missing-xerberus.duckdb",
         feed_db_path=tmp_path / "missing-feed.duckdb",
     )
     exported = next(item for item in output["vaults"] if item["address"] == spec.vault_address)

@@ -669,12 +669,6 @@ poetry run python scripts/erc-4626/scan-vaults-all-chains.py
 | `CURRENCY_API_DB_PATH` / `CURRENCY_API_DATABASE_PATH` | Optional. Exchange-rate DuckDB bundle path. Default: `$PIPELINE_DATA_DIR/exchange-rates.duckdb`. |
 | `CORE3_MAX_WORKERS` | Optional. Core3 API worker threads. Default: 8. |
 | `CORE3_FETCH_SECTIONS` | Optional. Fetch detailed Core3 section endpoints. Default: true. Set to `false` to skip. |
-| `SKIP_XERBERUS` | Optional. Skip Xerberus risk enrichment. Default: false. |
-| `XERBERUS_API_KEY` | Optional for pipeline. Xerberus API key. If missing, Xerberus is disabled with a warning. |
-| `XERBERUS_API_EMAIL` | Optional for pipeline, **required with the key** for live API calls. Email registered with the key when it was issued (sent as `x-user-email`). **Agents must not guess this value** — only use operator-supplied env/secrets. |
-| `XERBERUS_DATABASE_PATH` | Optional. Xerberus DuckDB path. Default: `~/.tradingstrategy/vaults/xerberus/xerberus.duckdb`. |
-| `XERBERUS_FETCH_VAULT_LIST` | Optional. Poll platform vault lists. Default: true. |
-| `XERBERUS_FETCH_REPORTS` | Optional. Backfill dendrogram report URLs. Default: true. |
 
 #### Published price readiness
 
@@ -722,13 +716,14 @@ bucket variable may select an equivalent private test destination with
 `MANIFEST_SMOKE_BUCKET_NAME`; the production alternative bucket remains the
 default.
 
-### Xerberus risk enrichment
+### Removed Xerberus risk enrichment
 
-Xerberus composite vault/protocol scores are stored in
-`~/.tradingstrategy/vaults/xerberus/xerberus.duckdb`. Manual scan and backfill
-scripts live under `scripts/xerberus/`. See
-[`README-xerberus.md`](../../eth_defi/xerberus/README-xerberus.md) for dual-auth
-details (`XERBERUS_API_KEY` + `XERBERUS_API_EMAIL`).
+Xerberus discontinued the public REST API that supplied pool and protocol risk
+scores, so the scanner no longer fetches or exports them. See
+[issue #1862](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1862).
+The `XERBERUS_*` and `SKIP_XERBERUS` variables are ignored. An existing
+`~/.tradingstrategy/vaults/xerberus/` directory is no longer read or backed up
+and can be deleted.
 | `SKIP_SAMPLES` | Optional. Skip Ethereum-only sample file export. Default: false. |
 | `HYPERSYNC_RPM` | Optional. Hypersync API requests-per-minute limit. Default: 80. Set below your API key's actual quota, leaving room for other scanners sharing the key. A local Monad check on 2026-10-01 reported a 30-request quota and used 20 RPM. |
 | `HYPERSYNC_CONCURRENCY` | Optional. Hypersync stream concurrency. Default: 1 (sequential) in the all-chains scanner to avoid API pressure when scanning many chains. Set higher for faster throughput. See [Envio StreamConfig tuning](https://docs.envio.dev/docs/HyperSync/stream-config-tuning). |
@@ -1435,7 +1430,7 @@ price history or TVL remain absent from the public export. This repairs Arc's
 classification; it does not establish parity with Nest's product-level TVL.
 If a preferred chain already represents the product, the repaired Arc route
 keeps its metadata and history without receiving a separate public listing.
-The rebuild covers the entire stablecoin export. Optional Core3, Xerberus and
+The rebuild covers the entire stablecoin export. Optional Core3 and
 feed databases are read from this pipeline directory, never from a different
 checkout's default state. Copy those databases too when testing a complete
 export with risk scores and feed metadata; absent databases omit their optional
@@ -1474,8 +1469,7 @@ are preserved; TVL is not summed across chains. Public Nest TVL therefore falls
 when other chain balances are omitted, and should not be interpreted as total
 product assets across every deployment. The preview logs both listing counts
 and selected-chain TVL before and after the repair.
-Existing category TVL and Xerberus coverage totals are recalculated for the
-selected records, and unused curator/protocol metadata is removed from the
+Existing category TVL totals are recalculated for the selected records, and unused curator/protocol metadata is removed from the
 export. An export without categories keeps that optional field absent.
 
 The scanner metadata pickle contains legitimate contracts on different chains
