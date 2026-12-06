@@ -37,6 +37,7 @@ Verified sources:
 
 - https://monadscan.com/address/0x7Cd231120a60F500887444a9bAF5e1BD753A5e59#code
 - https://monadscan.com/address/0x647c9584072a4f1c96d5f82a7133af5642f39402#code
+- https://monadscan.com/address/0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c#code
 
 `OpenTermCompoundV1.json` is the verified implementation ABI of the Accountable
 strategy contract that the vault delegates deposits to via `strategy()`. It
@@ -52,6 +53,21 @@ implementation `0x647c9584072a4f1c96d5f82a7133af5642f39402`
 Neutral vault `0x7cd231120a60f500887444a9baf5e1bd753a5e59`. Monad retains only a
 moving recent historical-state window, so the Accountable fork test uses
 current-head / state-relative assertions rather than a fixed historical block.
+
+At Monad block 127247435, the strategy proxy resolved to the verified
+[`OpenTermCompoundV1` implementation `0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c`](https://monadscan.com/address/0x24457b1d9d457c24d9c239fff8bdc68f89e1aa1c#code).
+Its `onDeposit` hook still checks `loan().minDeposit`, and the tuple's deposit
+minimum field is compatible with the existing read interface.
+
+## Vectis UltraX redemption threshold
+
+At Ethereum block 26567252 the vault's strategy proxy
+`0x1Bf9863234168844A14D9dC3Df5cfae104A34262` used the verified
+[AccountableYield implementation](https://eth.blockscout.com/address/0xC1671cAac96a342D518c615606391015870F576C?tab=contract).
+Its `onRequestRedeem()` compares raw shares with `loan().minRedeem`. The
+complete getter tuple matches the existing `AccountableStrategy.json`
+reader. At that block the strategy required 100 shares and the vault's own
+dust floor was 0.01 shares.
 
 ## Fee-manager interfaces
 

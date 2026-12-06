@@ -38,13 +38,39 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import encode_multicalls, get_deployed_contract
 from eth_defi.deploy import deploy_contract
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_USDC_ETHEREUM
+from eth_defi.lighter.constants import LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID, LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_USDC_ETHEREUM
 from eth_defi.trace import assert_transaction_success_with_explanation
 
 logger = logging.getLogger(__name__)
+
+#: The two custody contracts share the withdrawal selector across the upgrade.
+LIGHTER_WITHDRAW_SELECTOR = Web3.keccak(text="withdraw(uint48,uint16,uint8,uint64)")[:4]
+#: Deposit and pending-balance claims remain on ZkLighter.
+LIGHTER_DEPOSIT_SELECTOR = Web3.keccak(text="deposit(address,uint16,uint8,uint256)")[:4]
+LIGHTER_CLAIM_SELECTOR = Web3.keccak(text="withdrawPendingBalance(address,uint16,uint128)")[:4]
+
+
+def fetch_lighter_priority_contract(web3: Web3, zk_lighter: HexAddress | str = LIGHTER_L1_CONTRACT) -> Contract:
+    """Resolve the caller's contract for withdrawal requests and key registration.
+
+    The canonical Ethereum proxy forwarded both calls before the upgrade at
+    block 26,370,475. Use its historical ABI on earlier forks and preserve
+    explicitly configured noncanonical deployments. Current Ethereum requests
+    use the separate L1CoreMessaging proxy.
+
+    :param web3: Connection used to determine the chain and current block.
+    :param zk_lighter: Custody proxy or explicitly selected priority contract.
+    :return: The priority request target bound to its ABI.
+    """
+    zk_lighter = Web3.to_checksum_address(zk_lighter)
+    if zk_lighter == LIGHTER_L1_CORE_MESSAGING or (zk_lighter == LIGHTER_L1_CONTRACT and web3.eth.chain_id == LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID and web3.eth.block_number >= LIGHTER_L1_CORE_MESSAGING_BLOCK):
+        if not web3.eth.get_code(LIGHTER_L1_CORE_MESSAGING):
+            raise RuntimeError("Lighter L1CoreMessaging has no code at the configured chain head")
+        return get_deployed_contract(web3, "lighter/L1CoreMessaging.json", LIGHTER_L1_CORE_MESSAGING)
+    return get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
 
 
 @dataclass(slots=True)
@@ -138,6 +164,71 @@ def _default_broadcast(web3: Web3, owner: HexAddress | str) -> Callable[[Contrac
     return broadcast
 
 
+def build_lighter_whitelist_call(
+    web3: Web3,
+    module: Contract,
+    deployment: LighterDeployment,
+    notes: str,
+    *,
+    fresh_guard: bool = False,
+) -> tuple[ContractFunction, list[LighterWhitelistEntry]]:
+    """Prepare the guard owner's atomic Lighter custody policy update.
+
+    The original whitelist function configures both the library's target
+    mapping and the guard's call sites. Register L1CoreMessaging through
+    that function and remove its deposit, claim and spender grants in the
+    same transaction. The legacy custody proxy retains deposits and claims.
+    Use the returned call for a fresh guard or submit it through an existing
+    guard's owner Safe to migrate its policy.
+
+    :param web3: Connection to the guard and Lighter contracts.
+    :param module: Trading module or standalone guard whose owner executes the call.
+    :param deployment: ZkLighter and USDC addresses.
+    :param fresh_guard: Install the full initial policy. For migration, preserve the existing custody and token restrictions.
+    :param notes: Reason recorded in the guard events.
+    :return: Bound guard call and entries for the deployment report.
+    """
+    zk_lighter = Web3.to_checksum_address(deployment.zk_lighter)
+    usdc = Web3.to_checksum_address(deployment.usdc)
+    zk = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
+    asset_index = zk.functions.USDC_ASSET_INDEX().call()
+    priority = fetch_lighter_priority_contract(web3, zk_lighter).address
+    functions = module.functions
+    whitelist = functions.whitelistLighter(zk_lighter, usdc, asset_index, notes)
+    entries = [
+        LighterWhitelistEntry("Lighter", "ZkLighter contract", zk_lighter),
+        LighterWhitelistEntry("Lighter", "USDC", usdc),
+    ]
+    if priority == zk_lighter:
+        if not fresh_guard:
+            raise ValueError("Lighter withdrawal requests already use the custody contract on this chain")
+        return whitelist, entries
+
+    if not fresh_guard and not functions.isAllowedCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR).call():
+        raise ValueError("The guard has no legacy Lighter withdrawal permission to migrate")
+
+    calls = [
+        functions.whitelistLighter(priority, usdc, asset_index, notes),
+        functions.removeCallSite(priority, LIGHTER_DEPOSIT_SELECTOR, notes),
+        functions.removeCallSite(priority, LIGHTER_CLAIM_SELECTOR, notes),
+        functions.removeApprovalDestination(priority, notes),
+        functions.removeCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR, notes),
+    ]
+    if fresh_guard:
+        calls.insert(0, whitelist)
+    else:
+        # whitelistLighter also grants USDC transfer, approval and asset permissions.
+        # Undo any of those grants the owner had previously removed in this same batch.
+        for signature in ("transfer(address,uint256)", "approve(address,uint256)"):
+            selector = Web3.keccak(text=signature)[:4]
+            if not functions.isAllowedCallSite(usdc, selector).call():
+                calls.append(functions.removeCallSite(usdc, selector, notes))
+        if not functions.allowedAssets(usdc).call():
+            calls.append(functions.removeAsset(usdc, notes))
+    entries.append(LighterWhitelistEntry("Lighter", "L1CoreMessaging withdrawal requests", priority))
+    return functions.multicall(encode_multicalls(calls)), entries
+
+
 def setup_lighter_whitelisting(
     web3: Web3,
     module: Contract,
@@ -149,15 +240,9 @@ def setup_lighter_whitelisting(
 ) -> list[LighterWhitelistEntry]:
     """Whitelist the Lighter L1 contract on a guard / module.
 
-    Reads the USDC asset index from the ``ZkLighter`` contract
-    (``USDC_ASSET_INDEX()``) and calls
-    ``whitelistLighter(zkLighter, usdc, assetIndex, notes)``.
-
-    **USDC-only:** a single deposit asset (USDC) is whitelisted. Multiple asset
-    indexes are not supported yet (see :class:`LighterDeployment`). Unlike
-    ``setup_hypercore_whitelisting`` this issues sequential transactions rather
-    than a single multicall — there is only ever one ``whitelistLighter`` call
-    (plus an optional ``allowReceiver``), so batching buys little here.
+    Read the USDC asset index from ZkLighter and use
+    :py:func:`build_lighter_whitelist_call` to install the policy for the
+    chain's current Lighter contracts.
 
     The Safe must be an allowed receiver (for ``deposit._to`` /
     ``withdrawPendingBalance._owner``). In the Lagoon flow ``setup_guard``
@@ -197,26 +282,9 @@ def setup_lighter_whitelisting(
     if broadcast is None:
         broadcast = _default_broadcast(web3, owner)
 
-    zk_lighter = Web3.to_checksum_address(deployment.zk_lighter)
-    usdc = Web3.to_checksum_address(deployment.usdc)
     safe_address = Web3.to_checksum_address(safe_address)
-
-    # Read the USDC asset index from the live ZkLighter contract.
-    zk = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
-    asset_index = zk.functions.USDC_ASSET_INDEX().call()
-    logger.info(
-        "Whitelisting Lighter %s (USDC %s, asset index %d)",
-        zk_lighter,
-        usdc,
-        asset_index,
-    )
-
-    broadcast(module.functions.whitelistLighter(zk_lighter, usdc, asset_index, notes))
-
-    entries = [
-        LighterWhitelistEntry("Lighter", "ZkLighter contract", zk_lighter),
-        LighterWhitelistEntry("Lighter", "USDC", usdc),
-    ]
+    whitelist, entries = build_lighter_whitelist_call(web3, module, deployment, notes, fresh_guard=True)
+    broadcast(whitelist)
 
     # Only add the Safe as a receiver if it is not already whitelisted, to avoid
     # emitting a duplicate receiver event (setup_guard does this globally).

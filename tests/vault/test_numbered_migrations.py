@@ -4,6 +4,7 @@ import datetime
 import os
 import pickle
 import runpy
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,28 +13,39 @@ from unittest.mock import Mock
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from eth_typing import HexAddress
 from web3 import Web3
 
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address
+from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626 import scan as vault_scan
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.arcadia import offchain_metadata as arcadia
 from eth_defi.erc_4626.vault_protocol.buoy.deployments import BUOY_REVIEW_BLOCK, BUOY_REVIEWED_LEADS
 from eth_defi.erc_4626.vault_protocol.buoy.vault import BuoyVault
+from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SSFTUSD_DESCRIPTION, FLYING_TULIP_SSFTUSD_NOTES, FLYING_TULIP_SSFTUSD_SHORT_DESCRIPTION
 from eth_defi.erc_4626.vault_protocol.gains.metadata import REVIEWED_GAINS_VAULTS
 from eth_defi.erc_4626.vault_protocol.gains.vault import GainsHistoricalReader
+from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_POOL_ADDRESS
 from eth_defi.erc_4626.vault_protocol.nova_markets.vault import NovaMarketsVault
+from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.shift_defi.historical import ShiftDeFiHistoricalReader
+from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
 from eth_defi.hyperliquid import tags as hyperliquid_tags
+from eth_defi.hypersync import hypersync_timestamp
+from eth_defi.hypersync import utils as hypersync_utils
 from eth_defi.lighter import tags as lighter_tags
 from eth_defi.neutral_trade import metrics as neutral_trade_metrics
 from eth_defi.neutral_trade.api import parse_vault
-from eth_defi.provider import env as provider_env, multi_provider
+from eth_defi.provider import broken_provider, multi_provider
+from eth_defi.provider import env as provider_env
 from eth_defi.vault import post_processing
-from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
-from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_notes
+from eth_defi.vault.base import VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.flag import BAD_FLAGS, MISSING_IN_PROTOCOL_FRONTEND, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, ALPHAPING_IPOR_VAULT_METADATA, ALPHAPING_VAULT_METADATA, NEUTRAL_AUTOPILOT_NOTE, NEUTRAL_AUTOPILOT_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -59,10 +71,15 @@ PEAPODS_USDC = tuple(VaultSpec(8453, address) for address in ("0x2e5109aa82a4ebc
 
 #: Peapods metavault deployment required by migration 105.
 PEAPODS_USDC_METAVAULT = VaultSpec(8453, "0x0887354c58af4392f6012c8cb96354342912902c")
+PEAPODS_USDC_73 = VaultSpec(8453, "0xf0de996292a195dbb5fc94ff1899781c874a9750")
+PEAPODS_USDC_200 = VaultSpec(8453, "0x3e681f4a56c10d98757af0ead523978cbd25c841")
 
 
 #: Llama Lend market onboarded by migration 082.
 LLAMA_LEND_WSTGBP = VaultSpec(1, "0xe279c1c1c246b6f8f32c55b7820c2164151c5570")
+
+#: Liquid USDC deployment onboarded by migration 111.
+SHIFT_DEFI_LIQUID_USDC = VaultSpec(1, SHIFT_DEFI_VAULT_ADDRESS)
 
 #: Euler deployment required by migration 040.
 K3_CLUSTER = VaultSpec(43114, "0x6fc9b3a52944a577cd8971fd8fde0819001bc595")
@@ -72,6 +89,9 @@ VALUATION_TARGETS = runpy.run_path(str(Path(__file__).parents[2] / "migration/sc
 
 #: Existing Lagoon and Morpho deployments required by the Sigma Labs backfill.
 SIGMA_BACKFILL_SPECS = {target.as_spec() for target in runpy.run_path(str(Path(__file__).parents[2] / "migration/scripts/104-sigma-labs-price-backfill.py"))["TARGETS"]}
+
+#: The seven previously unidentified vaults refreshed by migration 114.
+EMBER_RECLASSIFICATION_SPECS = runpy.run_path(str(Path(__file__).parents[2] / "migration/scripts/114-ember-vault-classification.py"))["TARGETS"]
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -274,7 +294,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for chain, address in TRAVESSIA_TAURI_VAULT_METADATA | ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA:
         rows[VaultSpec(chain, address)] = {"Protocol": "Accountable", "_manager_name": "Existing attribution", "_detection_data": detection(VaultSpec(chain, address), ERC4626Feature.accountable_like)}
     rows[WRAPPED] = {"Protocol": "Hyperlend", "_flags": {VaultFlag.paused}, "_notes": "old"}
-    for spec in (*PEAPODS_USDC, PEAPODS_USDC_METAVAULT):
+    for spec in (*PEAPODS_USDC, PEAPODS_USDC_METAVAULT, PEAPODS_USDC_73, PEAPODS_USDC_200):
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
@@ -307,6 +327,10 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         morpho = spec.vault_address == "0x6b833881a9f083ad2ccacf8c10abc0dc151cbf32"
         feature = ERC4626Feature.morpho_v2_like if morpho else ERC4626Feature.lagoon_like
         rows[spec] = {"Protocol": "Morpho" if morpho else "Lagoon Finance", "_detection_data": detection(spec, feature)}
+    for spec in EMBER_RECLASSIFICATION_SPECS:
+        rows[spec] = {"Protocol": "<unknown>", "_detection_data": detection(spec, ERC4626Feature.broken)}
+    zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
+    rows[zodiac].update(_description="Previously published description.", _strategy_tags={StrategyTag.podcast_available})
     VaultDatabase(rows=rows, last_scanned_block={1: 12345, 42161: 67890}).write(tmp_path / "vault-metadata-db.pickle")
     return tmp_path
 
@@ -344,10 +368,49 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(wildcat, "check_registry_coverage", lambda web3, cursor_block: None)
     monkeypatch.setattr(wildcat, "build_market_rows", lambda web3, candidates, block: {VaultSpec(c.chain, c.address): {"Protocol": "Wildcat", "_detection_data": c} for c in candidates})
     monkeypatch.setattr(wildcat, "read_price_cursor", lambda data_dir, chain_id: 26_000_000)
-    # Vault onboarding reads are covered by tests/vault/test_vault_onboarding_migration.py.
-    monkeypatch.setattr(vault_onboarding, "create_chain_web3", lambda chain_id: SimpleNamespace(eth=SimpleNamespace(block_number=26_500_000)))
-    monkeypatch.setattr(vault_onboarding, "build_vault_row", lambda web3, target, block: {"Protocol": target.expected_protocol, "_detection_data": detection(target.as_spec(), ERC4626Feature.llamma_like)})
+    # Vault onboarding and migration 112 share chain connections. Their dedicated
+    # tests cover provider reads. Supply one known minimum for batch composition.
+    onboarding_providers: dict[int, SimpleNamespace] = {}
+    classify_vault = classification.create_vault_instance
+    detect_features = classification.detect_vault_features
+    minimum_deposit_vault = Mock(spec=VaultBase)
+    minimum_deposit_vault.fetch_minimum_deposit.return_value = Decimal("12.5")
+
+    def create_onboarding_web3(chain_id: int) -> SimpleNamespace:
+        """Provide chain identity and a fixed head without a network connection."""
+        return onboarding_providers.setdefault(chain_id, SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id, block_number=26_500_000)))
+
+    def classify_batch_vault(web3: Web3, address: HexAddress, *args: object, **kwargs: object) -> VaultBase | None:
+        """Resolve the controlled minimum on the batch's mock chain connection."""
+        if any(web3 is provider for provider in onboarding_providers.values()):
+            return minimum_deposit_vault if address == NOVA.vault_address else None
+        return classify_vault(web3, address, *args, **kwargs)
+
+    monkeypatch.setattr(vault_onboarding, "create_chain_web3", create_onboarding_web3)
+    monkeypatch.setattr(classification, "create_vault_instance", classify_batch_vault)
+
+    def detect_batch_features(web3: Web3, address: HexAddress, **kwargs: object) -> set[ERC4626Feature]:
+        """Return the reviewed Ember classification on the fixture chains."""
+        if VaultSpec(web3.eth.chain_id, address) in EMBER_RECLASSIFICATION_SPECS:
+            return {ERC4626Feature.ember_like}
+        return detect_features(web3, address, **kwargs)
+
+    monkeypatch.setattr(classification, "detect_vault_features", detect_batch_features)
+
+    def build_onboarded_vault(_web3: object, target: vault_onboarding.VaultOnboardingTarget, _block: int) -> dict:
+        """Return the reviewed catalogue rows required by the onboarding migrations."""
+        if target.as_spec() == SHIFT_DEFI_LIQUID_USDC:
+            return {"Protocol": "Shift DeFi", "Denomination": "USDC", "NAV": 1, "_detection_data": detection(target.as_spec(), ERC4626Feature.shift_defi_like)}
+        return {"Protocol": target.expected_protocol, "_detection_data": detection(target.as_spec(), ERC4626Feature.llamma_like)}
+
+    monkeypatch.setattr(vault_onboarding, "build_vault_row", build_onboarded_vault)
     monkeypatch.setattr(vault_onboarding, "read_price_cursor", lambda data_dir, chain_id: 26_500_000)
+    # Migration 111 has dedicated raw settlement tests. Keep the batch price
+    # file unchanged by supplying a quiet indexed range.
+    monkeypatch.setattr(broken_provider, "get_almost_latest_block_number", lambda web3: web3.eth.block_number)
+    monkeypatch.setattr(hypersync_utils, "configure_hypersync_from_env", lambda *_args, **_kwargs: SimpleNamespace(hypersync_client=object()))
+    monkeypatch.setattr(hypersync_timestamp, "get_hypersync_block_height_with_retries", lambda _client: 26_500_000)
+    monkeypatch.setattr(ShiftDeFiHistoricalReader, "fetch_contextual_historical_reads", lambda *_args, **_kwargs: ())
     # Veranta live reads are separately fork-tested; the batch checks composition.
     provider = Mock()
     provider.eth.chain_id = 8453
@@ -367,15 +430,17 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     connect = multi_provider.create_multi_provider_web3
     scan_record = vault_scan.create_vault_scan_record
 
-    def rebuild_buoy(web3: object, detection: ERC4262VaultDetection, block: int, token_cache: object) -> dict:
-        """Supply the Buoy catalogue fixture while routing other adapters normally."""
+    def rebuild_batch_row(web3: object, detection: ERC4262VaultDetection, block: int | str, token_cache: object, **kwargs: object) -> dict:
+        """Supply Buoy and Ember observations while routing other adapters normally."""
         if web3 is buoy_provider:
             return {"Protocol": "Buoy", "Name": "Buoy fixture", "_denomination_token": {"symbol": "USDC"}, "_detection_data": detection}
-        return scan_record(web3, detection, block, token_cache)
+        if detection.get_spec() in EMBER_RECLASSIFICATION_SPECS:
+            return {"Protocol": "Ember", "Name": "Ember fixture", "_detection_data": detection}
+        return scan_record(web3, detection, block, token_cache, **kwargs)
 
     monkeypatch.setattr(provider_env, "read_json_rpc_url", lambda chain: "buoy-fixture" if chain == 999 else read_rpc_url(chain))
     monkeypatch.setattr(multi_provider, "create_multi_provider_web3", lambda url, *args, **kwargs: buoy_provider if url == "buoy-fixture" else connect(url, *args, **kwargs))
-    monkeypatch.setattr(vault_scan, "create_vault_scan_record", rebuild_buoy)
+    monkeypatch.setattr(vault_scan, "create_vault_scan_record", rebuild_batch_row)
     monkeypatch.setattr(BuoyVault, "fetch_accounting", lambda *_args: SimpleNamespace(nav_timestamp=1, supply=100))
     path = batch_database / "vault-metadata-db.pickle"
     # Migration 018 validates the price file even when no reviewed vault has rows.
@@ -388,6 +453,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
                 "block_number": [12345],
                 "timestamp": pa.array([datetime.datetime(2026, 11, 20)], type=pa.timestamp("ms")),
                 "share_price": [1.25],
+                "total_assets": [125.0],
                 "available_liquidity": [123.0],
             }
         ),
@@ -406,6 +472,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert database.last_scanned_block == {1: 12345, 42161: 67890}
     assert database.rows[NOVA]["Protocol"] == "Nova Markets"
     assert database.rows[NOVA]["_manager_name"] == "Preserve manager"
+    assert database.rows[NOVA]["_minimum_deposit"] == Decimal("12.5")
+    minimum_deposit_vault.fetch_minimum_deposit.assert_called_with(26_500_000)
     adapter = NovaMarketsVault(web3=Web3(), spec=NOVA, features={ERC4626Feature.nova_markets_like})
     assert database.rows[NOVA]["_strategy_tags"] == adapter.get_strategy_tags()
     assert database.rows[NOVA]["_notes"] == adapter.get_notes()
@@ -432,6 +500,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
         assert database.rows[spec]["_flags"] == {VaultFlag.paused, VaultFlag.illiquid}
         assert database.rows[spec]["_notes"] == "Peapods vault is illiquid"
     assert database.rows[PEAPODS_USDC_METAVAULT] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault is illiquid."}
+    assert database.rows[PEAPODS_USDC_73] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault has been flagged as illiquid."}
+    assert database.rows[PEAPODS_USDC_200] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault has been flagged as illiquid."}
     senior, junior = THREEJANE_TRANCHES
     tranche_tags = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing}
     assert database.rows[senior]["_strategy_tags"] == tranche_tags
@@ -451,8 +521,14 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     applied = path.read_bytes()
     # No reviewed Wildcat market is registered by the batch's lead cursor at block 12,345
     buoy_specs = {VaultSpec(999, address) for address, _, _ in BUOY_REVIEWED_LEADS}
-    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS
-    assert set(database.leads) == {LLAMA_LEND_WSTGBP} | buoy_specs
+    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS)
+    assert all(database.rows[spec]["Protocol"] == "Ember" and database.rows[spec]["_detection_data"].features == {ERC4626Feature.ember_like} for spec in EMBER_RECLASSIFICATION_SPECS)
+    zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
+    assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() == zodiac} == {(109_915_307, 112_802_140)}
+    assert database.rows[zodiac]["_strategy_tags"] == {StrategyTag.rwa, StrategyTag.rwa_credit, StrategyTag.rwa_lending, StrategyTag.podcast_available}
+    assert database.rows[zodiac]["_description"] == "Previously published description."
+    assert set(database.leads) == {LLAMA_LEND_WSTGBP, SHIFT_DEFI_LIQUID_USDC} | buoy_specs
+    assert database.rows[SHIFT_DEFI_LIQUID_USDC]["protocol_slug"] == "shift-defi"
     assert all(database.rows[spec]["Protocol"] == "Buoy" for spec in buoy_specs)
     assert runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version) == []
     assert path.read_bytes() == applied
@@ -471,7 +547,7 @@ def test_nova_reader_retains_existing_cursor() -> None:
     assert reader.reader_state.last_block == 518876926
 
 
-@pytest.mark.parametrize("number,target", [(1, FT), (2, NOVA), (7, WRAPPED), (40, K3_CLUSTER), (105, PEAPODS_USDC_METAVAULT), *((36, spec) for spec in PEAPODS_USDC)])
+@pytest.mark.parametrize("number,target", [(1, FT), (2, NOVA), (7, WRAPPED), (40, K3_CLUSTER), (105, PEAPODS_USDC_METAVAULT), (114, EMBER_RECLASSIFICATION_SPECS[0]), (120, PEAPODS_USDC_73), *((36, spec) for spec in PEAPODS_USDC)])
 def test_missing_required_single_target_fails(batch_database: Path, tmp_path: Path, number: int, target: VaultSpec) -> None:
     """Absent reviewed targets remain pending instead of being marked complete."""
     path = batch_database / "vault-metadata-db.pickle"
@@ -662,3 +738,140 @@ def test_podcast_available_migration_preserves_saved_tags(tmp_path: Path) -> Non
     repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
     runner._execute(migration, repeated)
     assert repeated.other_data["updated_fields"] == 0
+
+
+def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
+    """Preview and apply the looping tag through the numbered migration runner.
+
+    Verify that the same six deployments receive the tag through the public
+    adapters. The persisted refresh preserves existing tags and unrelated rows.
+
+    :param tmp_path: Isolated pipeline and migration inventory directory.
+    :return: None after verifying preview, persistence and repeat execution.
+    """
+    targets = (
+        (VaultSpec(1, "0xf373a4d4d200d709aa73d4e0be49b822b0cc866d"), "IPOR Fusion", IPORVault, ERC4626Feature.ipor_like),
+        (VaultSpec(1, "0xf8f226da66244f89e70c5b5d1a5c5b0d505eb1d8"), "IPOR Fusion", IPORVault, ERC4626Feature.ipor_like),
+        (VaultSpec(143, "0x42b3b62a6685e3a3f93483715ef4300f5e7336cc"), "Upshift", UpshiftVault, ERC4626Feature.upshift_like),
+        (VaultSpec(1, "0xd000e6bcad5457e8f4de67eddefe50bcc4b3d743"), "Upshift", UpshiftVault, ERC4626Feature.upshift_like),
+        (VaultSpec(1, "0xda89af5bf2eb0b225d787abfa9095610f2e79e7d"), "Upshift", UpshiftVault, ERC4626Feature.upshift_like),
+        (VaultSpec(1, "0x373152feef81cc59502da2c8de877b3d5ae2e342"), "Ember", EmberVault, ERC4626Feature.ember_like),
+    )
+    looping_tags = {StrategyTag.lending_looping}
+    unspecified = VaultSpec(1, "0x0000000000000000000000000000000000000001")
+    web3 = Web3()
+    for spec, _, adapter, feature in targets:
+        expected = looping_tags | {StrategyTag.arbitrage, StrategyTag.carry_trade, StrategyTag.lending, StrategyTag.multistrategy} if feature == ERC4626Feature.ember_like else looping_tags
+        assert adapter(web3, spec, features={feature}).get_strategy_tags() == expected
+        assert adapter(web3, unspecified, features={feature}).get_strategy_tags() is None
+
+    rows = {spec: {"Protocol": protocol, "_detection_data": detection(spec, feature), "_strategy_tags": None, "_notes": "Preserve this note"} for spec, protocol, _, feature in targets}
+    first = targets[0][0]
+    rows[first]["_strategy_tags"] = {StrategyTag.carry_trade}
+    other_chain = VaultSpec(8453, first.vault_address)
+    rows[other_chain] = {"Protocol": "IPOR Fusion", "_detection_data": detection(other_chain, ERC4626Feature.ipor_like), "_strategy_tags": None}
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "109-reviewed-looping-vault-tags.py")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / migration.name).write_bytes(migration.source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    updated = VaultDatabase.read(path).rows
+    for spec, _, _, _ in targets:
+        assert updated[spec] == rows[spec] | {"_strategy_tags": (rows[spec]["_strategy_tags"] or set()) | looping_tags}
+    assert updated[other_chain] == rows[other_chain]
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
+
+
+def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
+    """Preview and apply the scoped Derive metadata refresh through discovery.
+
+    :param tmp_path: Isolated migration inventory and metadata database.
+    :return: None after verifying the stored descriptions and strategy tags.
+    """
+    reviewed = VaultSpec(DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address(123282))
+    unreviewed = VaultSpec(DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address(12345))
+    rows = {
+        spec: {
+            "Protocol": "Derive",
+            "_detection_data": detection(spec, ERC4626Feature.derive_v3_native),
+            "_strategy_tags": None,
+            "_description": "Original description",
+            "_notes": "Original notes",
+        }
+        for spec in (reviewed, unreviewed)
+    }
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "113-derive-vault-metadata.py")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / migration.name).write_bytes(migration.source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    updated = VaultDatabase.read(path).rows
+    row = updated[reviewed]
+    assert row["_strategy_tags"] == {StrategyTag.options, StrategyTag.btc_only, StrategyTag.negative_convexity}
+    assert row["_short_description"] == "The vault holds wrapped bitcoin and seeks additional income by selling short-dated bitcoin calls and puts."
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert "https://app.derive.xyz/vaults/123282" in row["_description"]
+    assert row["_notes"] == "Original notes"
+    assert updated[unreviewed] == rows[unreviewed]
+
+
+def test_regime_vault_metadata_migrations(tmp_path: Path) -> None:
+    """Preview and apply the reviewed metadata for this exact deployment."""
+    reviewed = VaultSpec(8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d")
+    other_chain = VaultSpec(1, reviewed.vault_address)
+    rows = {
+        spec: {
+            "Protocol": "Lagoon Finance",
+            "Link": f"https://app.lagoon.finance/vault/{spec.chain_id}/{spec.vault_address}",
+            "_flags": {VaultFlag.unofficial, VaultFlag.illiquid},
+            "_notes": MISSING_IN_PROTOCOL_FRONTEND,
+            "_description": "Reviewed operator strategy.",
+            "_detection_data": detection(spec, ERC4626Feature.lagoon_like),
+            "_strategy_tags": {StrategyTag.algorithmic_trading, StrategyTag.directional_trading, StrategyTag.lending, StrategyTag.multistrategy},
+        }
+        for spec in (reviewed, other_chain)
+    }
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    names = ["117-regime-vault-verification.py", "118-regime-vault-strategy-tags.py"]
+    migrations = {spec.name: spec for spec in runner.discover_migrations()}
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    for name in names:
+        (scripts_dir / name).write_bytes(migrations[name].source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == names
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == names
+    updated = VaultDatabase.read(path).rows
+    row = updated[reviewed]
+    assert row["Link"] == "https://regimevault.com"
+    assert row["_flags"] == {VaultFlag.illiquid}
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert row["_short_description"] == "The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave."
+    assert row["_notes"] == row["_description"]
+    assert row["_strategy_tags"] == rows[reviewed]["_strategy_tags"] | {StrategyTag.btc_only, StrategyTag.discretionary_trading}
+    assert updated[other_chain] == rows[other_chain]

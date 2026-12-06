@@ -15,7 +15,7 @@ from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -47,7 +47,7 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 def custody(web3: Web3) -> tuple[Contract, Contract, HexAddress]:
     """Deploy expensive guarded custody once before taking test snapshots."""
     owner, manager = web3.eth.accounts[:2]
-    vault = deploy_contract(web3, "guard/SimpleVaultV0.json", owner, manager, libraries=GUARD_LIBRARIES)
+    vault = deploy_contract(web3, "guard/SimpleVaultV0.json", owner, manager, libraries=deploy_vault_guard_libraries(web3, owner))
     assert_transaction_success_with_explanation(web3, vault.functions.initialiseOwnership(owner).transact({"from": owner}))
     guard = get_deployed_contract(web3, "guard/GuardV0.json", vault.functions.guard().call())
     return vault, guard, manager
@@ -95,7 +95,7 @@ def test_guarded_upshift_round_trip(web3: Web3, custody: tuple[Contract, Contrac
         # Exercise address-only deployment through the shared guard setup.
         # Only the receiver's address is needed; custody is the real SimpleVault.
         descriptor = ERC4626Vault(web3, vault.spec)
-        setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[custody[2]], vault=None, module=guard, broadcast_func=lambda function: function.transact({"from": web3.eth.accounts[0]}), erc_4626_vaults=[descriptor], hack_sleep=0)
+        setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[custody[2]], vault=None, module=guard, broadcast_func=lambda function: function.transact({"from": web3.eth.accounts[0]}), group_generic_vaults=True, erc_4626_vaults=[descriptor], hack_sleep=0)
     else:
         for function in fetch_upshift_guard_calls(guard, vault, "Upshift integration"):
             assert_transaction_success_with_explanation(web3, function.transact({"from": web3.eth.accounts[0]}))
@@ -231,7 +231,7 @@ def test_shared_guard_preserves_other_protocol_descriptors(web3: Web3, custody: 
     """
     simple, guard, manager = custody
     descriptor = ERC4626Vault(web3, VaultSpec(1, "0xe9b725010a9e419412ed67d0fa5f3a5f40159d32"), features={ERC4626Feature.mellow_like})
-    setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[manager], vault=None, module=guard, broadcast_func=lambda function: function.transact({"from": web3.eth.accounts[0]}), erc_4626_vaults=[descriptor], hack_sleep=0)
+    setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[manager], vault=None, module=guard, broadcast_func=lambda function: function.transact({"from": web3.eth.accounts[0]}), group_generic_vaults=True, erc_4626_vaults=[descriptor], hack_sleep=0)
     assert guard.functions.isAllowedCallSite(descriptor.address, Web3.keccak(text="deposit(uint256,address)")[:4]).call() is True
     assert guard.functions.isAllowedCallSite(descriptor.address, Web3.keccak(text="claim(uint256,uint256,uint256,address)")[:4]).call() is False
     assert guard.functions.isAllowedAsset(descriptor.address).call() is True
@@ -250,5 +250,5 @@ def test_shared_guard_resolves_conflicts_before_broadcast(web3: Web3, custody: t
     descriptor = ERC4626Vault(web3, VaultSpec(1, "0xe9b725010a9e419412ed67d0fa5f3a5f40159d32"), features={ERC4626Feature.mellow_like, ERC4626Feature.upshift_like})
     broadcast = Mock()
     with pytest.raises(AssertionError, match="Conflicting guard policy features"):
-        setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[manager], vault=None, module=guard, broadcast_func=broadcast, erc_4626_vaults=[descriptor], hack_sleep=0)
+        setup_guard(web3=web3, safe=SimpleNamespace(address=simple.address), deployer=HotWallet.from_private_key(ANVIL_PRIVATE_KEY), owner=web3.eth.accounts[0], asset_managers=[manager], vault=None, module=guard, broadcast_func=broadcast, group_generic_vaults=True, erc_4626_vaults=[descriptor], hack_sleep=0)
     broadcast.assert_not_called()

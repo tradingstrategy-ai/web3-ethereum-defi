@@ -100,6 +100,7 @@ def test_sygnum_vault_blocks_public_flows_and_decodes_bundle_nav() -> None:
     assert vault.fetch_scan_record_extra_data()["_curator_slug"] == "fidelity"
     assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager().get_min_deposit() is None
     bundle = (192).to_bytes(32, "big") + (1_006_781).to_bytes(32, "big")
     assert vault.decode_bundle_nav(bundle) == Decimal("100.6781")
     info = vault.fetch_info()

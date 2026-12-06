@@ -17,7 +17,7 @@ from eth_defi.provider.anvil import AnvilLaunch
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
-from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK, ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.token import USDC_WHALE
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import VaultSpec
@@ -211,6 +211,8 @@ def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
     assert public_vault.is_account_whitelisted(REPORT_CALLER) is True
     assert restricted_vault.is_whitelisted_deposit() is True
     assert restricted_vault.is_account_whitelisted(REPORT_CALLER) is False
+    assert restricted_vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal("0.000001")
+    assert public_vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) is None
 
     manager = restricted_vault.get_deposit_manager()
     assert isinstance(manager, IPORDepositManager)

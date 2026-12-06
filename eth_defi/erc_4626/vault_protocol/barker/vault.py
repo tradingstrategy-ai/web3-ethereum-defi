@@ -17,6 +17,8 @@ reads, but advertises no deposit-manager capability.
 - H1 vault: https://hyperevmscan.io/address/0x54251e24e7e5dfc66c02ea02f41bcb2419380bad
 """
 
+from decimal import Decimal
+
 from eth_typing import BlockIdentifier
 
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -51,6 +53,21 @@ class BarkerVault(ERC4626Vault):
 
         if self.vault_address.lower() != BARKER_H1_VAULT_ADDRESS:
             raise NotImplementedError(f"Barker adapter supports only {BARKER_H1_VAULT_ADDRESS}")
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301
+        """Return the unknown amount floor for H1 deposit requests.
+
+        The `H1 proxy <https://hyperevmscan.io/address/0x54251e24e7e5dfc66c02ea02f41bcb2419380bad#code>`__
+        uses an `implementation without available verified source <https://sourcify.dev/server/v2/contract/999/0x99c40583843817018d8522aa862215d2242d8c94?fields=sources>`__.
+        The public `Barker contract reference <https://docs.barker.money/contracts-reference.md>`__
+        covers a different product.
+        H1's request amount checks and share conversion remain unknown.
+
+        :param block_identifier: Observation block for the shared accessor.
+        :return: ``None`` because the H1 deposit floor is unverified.
+        """
+        del block_identifier
+        return None
 
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
         """Report that Barker's epoch flow has no certified transaction adapter.

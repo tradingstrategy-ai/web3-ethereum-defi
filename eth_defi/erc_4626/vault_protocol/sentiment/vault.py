@@ -9,15 +9,21 @@ across multiple underlying pools with configurable allocation strategies.
 
 import datetime
 import logging
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier, HexAddress
-from web3 import Web3
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Supported HyperEVM SuperPool used to verify the minimum-deposit rule.
+_REVIEWED_MINIMUM_DEPOSIT_VAULT = HexAddress("0xe45e7272da7208c7a137505dfb9491e330bf1a4e")
+#: Its immutable Pool address and the reviewed EIP-1967 implementation.
+_REVIEWED_POOL_PROXY = HexAddress("0x36bfd6b40e2c9bbcfd36a6b1f1aa65974f4ffa5d")
+_REVIEWED_POOL_IMPLEMENTATION = HexAddress("0x36c41ef34231a9b2ecfe24caa62869b836fd0538")
 
 
 class SentimentVault(ERC4626Vault):
@@ -47,6 +53,46 @@ class SentimentVault(ERC4626Vault):
             "sentiment/SuperPool.json",
             self.vault_address,
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the rate-dependent one-raw-share floor for the reviewed SuperPool.
+
+        The `verified HyperEVM SuperPool <https://hyperevmscan.io/address/0xe45e7272da7208c7a137505dfb9491e330bf1a4e#code>`__
+        accrues first, rounds assets to shares down and rejects zero shares.
+        ``previewMint(1)`` simulates the same accrual and fee-share supply, then
+        rounds the inverse up to give the minimum raw asset amount.
+
+        The singleton `Pool implementation <https://hyperevmscan.io/address/0x36c41ef34231a9b2ecfe24caa62869b836fd0538#code>`__
+        can also reject zero-share deposits. ``_supplyToPools()`` catches that
+        failure and leaves the assets idle, so the pool adds no deposit floor.
+        The reader checks the configured Pool proxy and implementation before
+        applying that result. The SuperPool's immutable asset sets the
+        denomination.
+
+        :param block_identifier: Block at which the pool implementation,
+            denomination and conversion are read.
+        :return: Minimum in denomination-token units, or ``None`` outside the
+            reviewed deployment or when its implementation or token metadata
+            is unavailable. RPC failures propagate to the caller.
+        """
+        if self.chain_id != 999 or self.vault_address.lower() != _REVIEWED_MINIMUM_DEPOSIT_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        super_pool = self.get_super_pool_contract()
+        pool_address = super_pool.functions.POOL().call(block_identifier=block).lower()
+        if pool_address != _REVIEWED_POOL_PROXY:
+            return None
+        pool_implementation = fetch_eip1967_implementation(self.web3, pool_address, block)
+        if pool_implementation != _REVIEWED_POOL_IMPLEMENTATION:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.decimals is None:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum)
 
     def has_custom_fees(self) -> bool:
         """Sentiment has a configurable fee on interest earned."""

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 
 """Calculate and publish stablecoin vault metrics as strict JSON.
 
@@ -33,6 +32,7 @@ import logging
 import math
 import os
 import resource
+import sqlite3
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -44,14 +44,15 @@ import psutil
 import pyarrow.parquet as pq
 from atomicwrites import atomic_write
 
-from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_MIN_TVL_USD
 from eth_defi.chain import CHAIN_NAMES
-from eth_defi.neutral_trade.constants import SOLANA_DATASET_CHAIN_ID, is_public_metadata as is_neutral_trade_public_metadata
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.constants import CORE3_DATABASE_PATH
 from eth_defi.core3.database import Core3Database
 from eth_defi.core3.vault_protocol import build_core3_protocols_for_export
+from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_MIN_TVL_USD
 from eth_defi.feed.database import DEFAULT_VAULT_POST_DATABASE, VaultPostDatabase
+from eth_defi.neutral_trade.constants import SOLANA_DATASET_CHAIN_ID
+from eth_defi.neutral_trade.constants import is_public_metadata as is_neutral_trade_public_metadata
 from eth_defi.research.metrics_freshness import (
     clear_period_rankings,
     compute_vault_tvl_observations,
@@ -75,9 +76,9 @@ from eth_defi.research.vault_metrics import (
 )
 from eth_defi.token import is_stablecoin_like, normalise_token_symbol
 from eth_defi.utils import setup_console_logging
-
-# Import core TradingStrategy / eth_defi modules
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.cost_simulation import VaultCostCandidate
+from eth_defi.vault.cost_worker import make_candidates, read_observations
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
 from eth_defi.vault.export_post_processing import run_vault_export_post_processors
@@ -1318,6 +1319,8 @@ def main(
     core3_db_path: Path | None = None,
     feed_db_path: Path | None = None,
     force_vault_ids: set[str] | None = None,
+    *,
+    simulation_candidates: list[VaultCostCandidate] | None = None,
 ) -> VaultMetricsExport:
     """Main execution function for vault analysis and JSON export.
 
@@ -1372,6 +1375,11 @@ def main(
         ``chain_id-address``. Recalculate their existing price observations
         even when the metrics freshness cache would otherwise replay an old
         classification. Normal TVL qualification still applies.
+    :param simulation_candidates:
+        Optional caller-owned list to extend with the vaults eligible for
+        cost simulation. :func:`~eth_defi.vault.post_processing.export_top_vaults_json`
+        uses these rows after upload so its inventory follows the same TVL
+        and sticky publication rules as this export.
     """
     defaults = _resolve_default_paths(data_dir)
     data_dir = defaults["data_dir"]
@@ -1522,7 +1530,17 @@ def main(
         threshold_tvl=THRESHOLD_TVL,
         stale_warning_age_days=stale_warning_age_days,
     )
+    cost_candidates = make_candidates(sticky_result.vaults, usd_vaults_by_id)
+    if simulation_candidates is not None:
+        simulation_candidates.extend(cost_candidates)
     vaults = list(select_preferred_nest_routes(sticky_result.vaults))
+    try:
+        costs = read_observations(vault_db_path.parent, cost_candidates)
+        for record in vaults:
+            if cost := costs.get(make_vault_export_state_key_from_record(record)):
+                record["transaction_costs"] = cost
+    except (ValueError, sqlite3.Error, OSError):
+        logger.exception("Could not read the vault cost observation store")
     enrich_withdrawal_capacity(vaults, vault_db, threshold=configured_capacity_threshold(), now=now)
     omitted_routes = len(sticky_result.vaults) - len(vaults)
     if omitted_routes:

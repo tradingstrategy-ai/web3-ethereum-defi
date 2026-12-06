@@ -1,11 +1,25 @@
-"""Generic ECR-4626 vault reader implementation."""
+"""Read ERC-4626 vaults and expose their investor capabilities to the scanner.
+
+:class:`ERC4626Vault` resolves the denomination and share tokens and reads
+assets, supply and share price. :class:`ERC4626HistoricalReader` builds
+multicalls so the scanner can sample many vaults at the same block.
+:class:`VaultReaderState` tracks which reads to schedule on later samples.
+
+Implementing the read interface establishes that a vault can be priced.
+Execution has an additional contract. Consumers inspect
+:meth:`ERC4626Vault.get_deposit_manager_capability` and obtain the manager
+from :meth:`ERC4626Vault.get_deposit_manager`. Protocol adapters override
+these when admission, a non-standard share token or a settlement queue
+changes the calls the investor needs.
+"""
 
 import datetime
 import logging
 import threading
+from collections.abc import Iterable
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Iterable, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import eth_abi
 from eth_typing import HexAddress
@@ -15,7 +29,7 @@ from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, BlockNumberOutOfRange, ContractLogicError, Web3Exception
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.balances import fetch_erc20_balances_fallback, fetch_erc20_balances_multicall
 from eth_defi.erc_4626.core import ERC4626Feature, get_deployed_erc_4626_contract
 from eth_defi.erc_4626.tags import lookup_erc4626_strategy_tags
@@ -57,6 +71,49 @@ UNKNOWN_EXCHANGE_RATE = Decimal(0.99)
 #: Missing token metadata, distinct from a resolved but unsupported symbol.
 DENOMINATION_UNAVAILABLE_EXCHANGE_RATE = Decimal(0)
 
+#: Official Satoshi vault address shared by its reviewed chains.
+SATOSHI_VAULT_ADDRESS = HexAddress("0x9d36f8f62347538440a212e9162f534f797542df")
+
+#: Chains where the direct Satoshi deployment has an exact verified source match.
+SATOSHI_VAULT_CHAIN_IDS = frozenset({1, 10, 137, 8453, 42161, 11155111})
+
+#: Ethereum Vote-Locked Reserve Rights ERC-4626 proxy.
+RESERVE_VLRSR_VAULT_ADDRESS = HexAddress("0xabbdd9ac016e43c7ca85e2258e669948f029bc0c")
+
+#: Reviewed StakingVault versions observed behind the Ethereum vlRSR proxy.
+_RESERVE_VLRSR_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x0de3528e03041f0de929b4c2487e92b45faf09fb"),
+        HexAddress("0xe5c008a545206df87f5323f12dbb96282f3aecc1"),
+    }
+)
+
+#: Verified public Arbitrum MaatVaultV1 using the shared ERC-4626 reader.
+ARBITRUM_MAAT_PUBLIC_VAULT = VaultSpec(42161, "0x6bccf39ddc5f71b559b5fada94330eec6945ee2b")
+
+#: Verified direct Ethereum Peapods FraxlendPair for USDC.
+ETHEREUM_PEAPODS_FRAXLEND_PAIR = VaultSpec(1, "0x06dfe4ee5f971521216ef3e075d4595cf8a8b57c")
+
+#: Keccak-256 of the deployed Peapods implementation, including its immutables.
+_PEAPODS_FRAXLEND_PAIR_CODE_HASH = bytes.fromhex("55d16abb8f41012dc01bcb8c628a7609f2a4bdfc574089d18982426bdbd08663")
+
+#: Verified direct Arbitrum StaticATokenV3LM vault using the shared ERC-4626 reader.
+ARBITRUM_STATIC_ATOKEN_VAULT = VaultSpec(42161, "0x030cdecbdca6a34e8de3f49d1798d5f70e3a3414")
+
+#: The vault's immutable Aave Pool and its reviewed USDC reserve.
+_ARBITRUM_AAVE_POOL = HexAddress("0x794a61358d6845594f94dc1db02a252b5b4814ad")
+_ARBITRUM_AAVE_USDC = HexAddress("0xaf88d065e77c8cc2239327c5edb3a432268e5831")
+_ARBITRUM_AAVE_USDC_ATOKEN = HexAddress("0x724dc807b04555b71ed48a6896b6f41593b8c637")
+
+#: Pool and reserve-token implementations that use the reviewed liquidity-index rounding.
+_ARBITRUM_AAVE_POOL_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0xf05fd3cc911b4c5e36e53c00354f645e22922c9a"),
+        HexAddress("0xa6e7d235a5b2fc7811d10669bbe20fa14b658a1e"),
+    }
+)
+_ARBITRUM_AAVE_USDC_ATOKEN_IMPLEMENTATION = HexAddress("0xadcb7e98a462aa2375d03145083ee68a2148f077")
+
 #: Protocol reader classes whose guarded fork probes completed a deposit using
 #: their implemented deposit manager.
 #:
@@ -73,10 +130,8 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.goat.vault.GoatVault",
         "eth_defi.erc_4626.vault_protocol.ipor.vault.IPORVault",
         "eth_defi.erc_4626.vault_protocol.kiln.vault.KilnVault",
-        # Morpho V1/V2 retain the callable generic manager, but are not
-        # lifecycle-certified: V1 maxRedeem() can leave material share dust and
-        # V2 has no fork-proven immediate redemption. See the vault-protocol
-        # support README before restoring public capability metadata.
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v1.MorphoV1Vault",
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v2.MorphoV2Vault",
         # PlutusVault declares its capability explicitly (async redemption for
         # the ERC-7540-upgraded Hedge deployment, synchronous otherwise), so it
         # is intentionally not certified here.
@@ -85,6 +140,7 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.summer.vault.SummerVault",
         "eth_defi.erc_4626.vault_protocol.superform.vault.SuperformVault",
         "eth_defi.erc_4626.vault_protocol.usdx_money.vault.USDXMoneyVault",
+        "eth_defi.erc_4626.vault_protocol.yearn.compounder.YearnCompounderVault",
         "eth_defi.erc_4626.vault_protocol.yearn.vault.YearnV3Vault",
         "eth_defi.erc_4626.vault_protocol.yo.vault.YoVault",
     }
@@ -1022,7 +1078,8 @@ class ERC4626Vault(VaultBase):
             Reduces the number of RPC calls when scanning multiple vaults.
 
         :param features:
-            Pass vault feature flags along, externally detected.
+            Detected feature flags. An empty set represents generic ERC-4626.
+            Use None when features have yet to be determined.
 
         :param default_block_identifier:
             Override block identifier for on-chain metadata reads.
@@ -1034,9 +1091,6 @@ class ERC4626Vault(VaultBase):
             If ``True``, accessing :py:attr:`denomination_token` will raise
             :py:exc:`RuntimeError` when the on-chain lookup returns ``None``.
         """
-
-        if isinstance(features, set):
-            assert len(features) >= 1, "If given, the vault features set should contain at least one feature"
 
         super().__init__(token_cache=token_cache, require_denomination_token=require_denomination_token)
         self.web3 = web3
@@ -1141,7 +1195,7 @@ class ERC4626Vault(VaultBase):
             )
             erc_7540_call.call(self.web3, block_identifier=block_identifier)
             return True
-        except (ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
+        except (ContractLogicError, ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
             return False
 
     def fetch_denomination_token_address(self) -> HexAddress | None:
@@ -1338,6 +1392,11 @@ class ERC4626Vault(VaultBase):
                 # Could not read ERC4626Vault 0x0271353E642708517A07985eA6276944A708dDd1 (set()):
                 share_token_address = self.vault_address
             is_conclusive_classification = True
+
+        except ContractLogicError:
+            # A vault can revert on the optional share() selector. Use the
+            # ERC-4626 vault address for this read and allow a later probe to retry.
+            share_token_address = self.vault_address
 
         except ProbablyNodeHasNoBlock as e:
             # Transient node issue — fall back but do NOT cache.
@@ -1614,6 +1673,124 @@ class ERC4626Vault(VaultBase):
     def get_flow_manager(self) -> VaultFlowManager:
         return NotImplementedError()
 
+    def _fetch_minimum_deposit_for_share_supply(self, minimum_supply: int, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Invert a reviewed post-deposit share supply floor.
+
+        For adapters whose deposit hook rejects zero assets and shares and
+        checks total supply after minting, read the missing share amount and
+        its ceiling-rounded mint cost at the same block.
+
+        :param minimum_supply: Required total supply after depositing, in raw shares.
+        :param block_identifier: Block for both the supply and mint-rate reads.
+        :return: Minimum in denomination-token units, or None without token metadata.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        functions = self.vault_contract.functions
+        supply = functions.totalSupply().call(block_identifier=block)
+        shares_needed = max(1, minimum_supply - supply)
+        raw_minimum = functions.previewMint(shares_needed).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(max(1, raw_minimum)) if denomination else None
+
+    def _fetch_static_atoken_minimum_deposit(self, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Read the USDC floor for the reviewed Arbitrum static aToken.
+
+        The `direct StaticATokenV3LM deployment
+        <https://sourcify.dev/server/v2/contract/42161/0x030cdecbdca6a34e8de3f49d1798d5f70e3a3414?fields=sources>`__
+        rejects deposits that round to zero shares, then supplies USDC to its
+        immutable Aave Pool. The `earlier Pool implementation
+        <https://sourcify.dev/server/v2/contract/42161/0xf05fd3cc911b4c5e36e53c00354f645e22922c9a?fields=sources>`__
+        and `later implementation
+        <https://sourcify.dev/server/v2/contract/42161/0xa6e7d235a5b2fc7811d10669bbe20fa14b658a1e?fields=sources>`__
+        scale the `reserve aToken mint
+        <https://sourcify.dev/server/v2/contract/42161/0xadcb7e98a462aa2375d03145083ee68a2148f077?fields=sources>`__
+        down with the same liquidity index as the wrapper's share conversion.
+        ``previewMint(1)`` rounds up to the raw asset cost of one share.
+
+        :param block_identifier: Block for reserve association and price reads.
+        :return: Decimal USDC, or ``None`` for an unresolved reserve or rate.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+        if fetch_eip1967_implementation(self.web3, _ARBITRUM_AAVE_POOL, block) not in _ARBITRUM_AAVE_POOL_IMPLEMENTATIONS:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address_lower != _ARBITRUM_AAVE_USDC:
+            return None
+        pool = get_deployed_contract(self.web3, "aave_v3/AaveV3PoolInstance.json", _ARBITRUM_AAVE_POOL)
+        reserve_token = pool.functions.getReserveAToken(denomination.address).call(block_identifier=block)
+        if reserve_token.lower() != _ARBITRUM_AAVE_USDC_ATOKEN:
+            return None
+        if fetch_eip1967_implementation(self.web3, reserve_token, block) != _ARBITRUM_AAVE_USDC_ATOKEN_IMPLEMENTATION:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum else None
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read amount floors for reviewed deployments using the shared reader.
+
+        The directly deployed `Satoshi vault
+        <https://sourcify.dev/server/v2/contract/1/0x9d36f8f62347538440a212e9162f534f797542df?fields=sources>`__
+        maintains ``totalSupply == netFlow * 10**8`` across deposits, mints,
+        withdrawals and redemptions. It measures assets through ``netFlow``.
+        Each positive raw tBTC unit deposits for positive shares, meeting the
+        inherited `Solmate deposit check
+        <https://github.com/transmissions11/solmate/blob/3998897acb502fa7b480f505138a6ae1842e8d10/src/mixins/ERC4626.sol>`__.
+        The verified implementations on the `official deployment chains
+        <https://github.com/satsDAO/Satoshi/blob/main/README.md>`__ use this rule.
+
+        Ethereum vlRSR's `earlier StakingVault implementation
+        <https://etherscan.io/address/0x0de3528e03041f0de929b4c2487e92b45faf09fb#code>`__
+        and `later implementation
+        <https://etherscan.io/address/0xe5c008a545206df87f5323f12dbb96282f3aecc1#code>`__
+        accrue rewards and update tracked balances before the inherited
+        ERC-4626 asset transfer and mint. Both permit zero-share deposits.
+
+        The Arbitrum static aToken amount depends on the share conversion
+        and the reviewed Aave reserve at the observation block. The reviewed
+        public MAAT vault reads its configurable asset floor through
+        :func:`~eth_defi.erc_4626.vault_protocol.maat.vault.fetch_maat_public_vault_v1_minimum_deposit`.
+
+        The `direct Ethereum Peapods FraxlendPair
+        <https://etherscan.io/address/0x06dfe4ee5f971521216ef3e075d4595cf8a8b57c#code>`__
+        accrues interest and checks a deposit cap. Its deposit path permits
+        amounts that round to zero shares. The verified pair has no floor
+        when the configurable external asset vault is unset. The separate
+        `Peapods LendingAssetVault family
+        <https://sourcify.dev/server/v2/contract/1/0x3717e340140d30f3a077dd21fac39a86ace873aa?fields=sources>`__
+        updates its lending positions before deposit and rejects zero shares.
+        Its stateful amount boundary remains unknown.
+
+        :param block_identifier: Block for checking deployment existence or
+            proxy implementation.
+        :return: Decimal denomination-token amount or ``None`` for an
+            unresolved route. Zero indicates no amount floor.
+        """
+        if self.vault_address_checksumless == SATOSHI_VAULT_ADDRESS and self.chain_id in SATOSHI_VAULT_CHAIN_IDS:
+            code = self.web3.eth.get_code(self.address, block_identifier=block_identifier)
+            return Decimal(0) if code else None
+        if self.vault_address_checksumless == RESERVE_VLRSR_VAULT_ADDRESS and self.chain_id == 1:
+            implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+            return Decimal(0) if implementation in _RESERVE_VLRSR_IMPLEMENTATIONS else None
+        if self.spec == ARBITRUM_STATIC_ATOKEN_VAULT:
+            return self._fetch_static_atoken_minimum_deposit(block_identifier)
+        if self.spec == ARBITRUM_MAAT_PUBLIC_VAULT:
+            from eth_defi.erc_4626.vault_protocol.maat.vault import fetch_maat_public_vault_v1_minimum_deposit
+
+            return fetch_maat_public_vault_v1_minimum_deposit(self, block_identifier)
+        if self.spec == ETHEREUM_PEAPODS_FRAXLEND_PAIR:
+            block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+            code = self.web3.eth.get_code(self.address, block_identifier=block)
+            if Web3.keccak(code) != _PEAPODS_FRAXLEND_PAIR_CODE_HASH:
+                return None
+            pair = get_deployed_contract(self.web3, "peapods/FraxlendPair.json", self.address)
+            external_vault = pair.functions.externalAssetVault().call(block_identifier=block)
+            return Decimal(0) if external_vault == ZERO_ADDRESS_STR else None
+        return super().fetch_minimum_deposit(block_identifier)
+
     def get_deposit_manager(self) -> "ERC4626DepositManager":
         from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 
@@ -1631,10 +1808,22 @@ class ERC4626Vault(VaultBase):
             Synchronous two-way capability for the exact base class, otherwise
             ``None``.
         """
-        class_name = f"{type(self).__module__}.{type(self).__qualname__}"
-        if type(self) is not ERC4626Vault and class_name not in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES:
+        if not type(self).has_certified_synchronous_deposit_manager():
             return None
         return self.get_synchronous_deposit_manager_capability()
+
+    @classmethod
+    def has_certified_synchronous_deposit_manager(cls) -> bool:
+        """Check the certification used by the inherited ERC-4626 manager.
+
+        :func:`~eth_defi.vault.cost_simulation.get_cost_simulation_adapters`
+        can rule out uncertified subclasses before opening a fork. Protocol
+        overrides can advertise a different lifecycle on the instance.
+
+        :return: Whether this exact class can use the certified synchronous manager.
+        """
+        class_name = f"{cls.__module__}.{cls.__qualname__}"
+        return cls is ERC4626Vault or class_name in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
 
     def get_synchronous_deposit_manager_capability(self) -> VaultDepositManagerCapability:
         """Build static metadata for a verified synchronous manager.

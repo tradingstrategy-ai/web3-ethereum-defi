@@ -2,22 +2,51 @@
 
 Exporters do not select protocols: adapters opt into these readers only when
 their verified withdrawal path matches the measurement. Contract bindings use
-complete verified ABI files; fetch provenance is recorded in the Euler, Fluid
-and IPOR ABI-folder README inventories, never in hand-declared view stubs.
+complete verified ABI files with provenance in the corresponding ABI-folder
+README inventories.
 """
 
+import logging
 from concurrent.futures import Future
 from decimal import Decimal
 from typing import Any
 
+from eth_typing import BlockIdentifier, ChecksumAddress, HexAddress
+from requests.exceptions import RequestException
 from web3 import Web3
-from web3.contract.contract import ContractFunction
-from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError
+from web3.contract.contract import Contract, ContractFunction
+from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError, Web3Exception
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.token import BRIDGED_USDC_TOKEN, USDC_NATIVE_TOKEN, USDT_NATIVE_TOKEN, WRAPPED_NATIVE_TOKEN, TokenDetails
 from eth_defi.vault.base import VaultBase
+
+logger = logging.getLogger(__name__)
+
+#: Storage slot used by the reviewed Harvest and Staked USDS proxies.
+_EIP1967_IMPLEMENTATION_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation")) - 1
+
+#: Staked USDS proxy on Ethereum.
+STAKED_USDS_ADDRESS: HexAddress = "0x99cd4ec3f88a45940936f469e4bb72a2a701eeb9"
+
+#: Reviewed implementation and its immutable accounting dependencies.
+_STAKED_USDS_IMPLEMENTATION = "0x7A61B7adCFD493f7CF0F86dFCECB94b72c227F22"
+_STAKED_USDS_VAT = "0x35D1b3F3D7966A1DFe207aa4514C12a259A0492B"
+_STAKED_USDS_JUG = "0x19c0976f590D67707E62397C87829d896Dc0f1F1"
+_STAKED_USDS_CLIPPER = "0x836F56750517b1528B5078Cba4Ac4B94fBE4A399"
+
+#: Maker/Sky rate scale. Multiplying a raw asset amount by this scale gives the debt accounting unit.
+_SKY_RAY = 10**27
+
+#: Runtime code identities checked against Base block 62,552,749.
+_HARVEST_VAULT_PROXY_HASH = "fbc60368b1ab806d8f3620062d3ed319bb66d2ecfe9ee92e3d5c29438fc6ee1f"
+_HARVEST_VAULT_IMPL_HASH = "b58f9758249024b060c49151103446b2aad64a814b23c9c7d8b64f0fb5e8e5ac"
+_HARVEST_STRATEGY = "0x1d59868D7767d703929393bDaB313302840f533c"
+_HARVEST_STRATEGY_PROXY_HASH = "936ab4e26dfce3cfa33ba0cc75ba979985c7758682f996fe8752f64af3882e5c"
+_HARVEST_STRATEGY_IMPL_HASH = "9bef50734fbf017647ac67d6d81fb6845c063a8956973dfc112efb3d0867c1ee"
+_HARVEST_FORTY_ACRES_POOL = "0xB99B6dF96d4d5448cC0a5B3e0ef7896df9507Cf5"
+_HARVEST_FORTY_ACRES_POOL_HASH = "c4e71555e8031fe5cf27f448779deb40893c85f1f27fe9f0873cf0892346adcf"
 
 #: Verified fToken configuration tuple length.
 FLUID_DATA_FIELDS = 9
@@ -40,6 +69,148 @@ def direct_cash_observation(vault: VaultBase, block: int) -> dict[str, Any]:
     data = erc4626_observation(vault, block)
     data.update(status="measured", current_capacity=data.pop("idle_assets"), reason="Withdrawals pay directly from the vault denomination-token balance")
     return data
+
+
+def _reviewed_harvest_proxy(web3: Web3, address: ChecksumAddress, proxy_hash: str, implementation_hash: str, block: int) -> bool:
+    """Match both the Harvest forwarding code and its current implementation."""
+    if Web3.keccak(web3.eth.get_code(address, block)).hex() != proxy_hash:
+        return False
+    slot = web3.eth.get_storage_at(address, _EIP1967_IMPLEMENTATION_SLOT, block)
+    implementation = Web3.to_checksum_address(slot[-20:])
+    return Web3.keccak(web3.eth.get_code(implementation, block)).hex() == implementation_hash
+
+
+def _harvest_route_mismatch(web3: Web3, wrapper: Contract, strategy: Contract, pool: Contract, block: int) -> str | None:
+    """Identify changed code or configuration before using reviewed cash semantics."""
+    if not _reviewed_harvest_proxy(web3, wrapper.address, _HARVEST_VAULT_PROXY_HASH, _HARVEST_VAULT_IMPL_HASH, block):
+        return "Harvest vault code changed"
+    if _read(web3, wrapper.functions.strategy(), block) != strategy.address:
+        return "Harvest active strategy changed"
+    if not _reviewed_harvest_proxy(web3, strategy.address, _HARVEST_STRATEGY_PROXY_HASH, _HARVEST_STRATEGY_IMPL_HASH, block):
+        return "Harvest strategy code changed"
+    # Harvest's 40 Acres strategy inherits the lending integration from Euler.
+    if _read(web3, strategy.functions.eulerVault(), block) != pool.address or _read(web3, strategy.functions.vault(), block) != wrapper.address:
+        return "Harvest strategy parent vault or lending pool changed"
+    if Web3.keccak(web3.eth.get_code(pool.address, block)).hex() != _HARVEST_FORTY_ACRES_POOL_HASH:
+        return "40 Acres pool code changed"
+    usdc = Web3.to_checksum_address(USDC_NATIVE_TOKEN[8453])
+    if any(_read(web3, call, block) != usdc for call in (wrapper.functions.asset(), strategy.functions.underlying(), pool.functions.asset())):
+        return "Harvest route denomination changed"
+    return None
+
+
+def harvest_forty_acres_observation(vault: VaultBase, block_identifier: BlockIdentifier) -> dict[str, Any]:  # ruff: ignore[too-many-locals] - Keep same-block cash and entitlement reads together.
+    """Read the reviewed Harvest Base strategy's gross USDC withdrawal buffer.
+
+    The strategy uses its idle USDC first, then withdraws the shortfall from
+    40 Acres. Cap the pool contribution by both the strategy's share
+    entitlement and the pool's reported assets. Report gross USDC before the
+    holder's share rounding and fee accrual. The in-kind path pays separately
+    in pool shares. Code pinning guards these assumptions against upgrades.
+
+    :param vault: Harvest USDC vault with the reviewed deployment address.
+    :param block_identifier: Block for verifying the route and reading balances.
+    :return: Capacity observation with structural warning for a verified route.
+    """
+    web3 = vault.web3
+    block = block_identifier if isinstance(block_identifier, int) else web3.eth.get_block(block_identifier)["number"]
+    address = Web3.to_checksum_address(vault.address)
+    pool = get_deployed_contract(web3, "forty_acres/Vault.json", _HARVEST_FORTY_ACRES_POOL)
+    wrapper = get_deployed_contract(web3, "harvest/VaultV2InKind.json", address)
+    strategy = get_deployed_contract(web3, "harvest/FortyAcresLendStrategy.json", _HARVEST_STRATEGY)
+    try:
+        mismatch = _harvest_route_mismatch(web3, wrapper, strategy, pool, block)
+    except (Web3Exception, ExtraValueError, RequestException) as error:
+        logger.warning("Harvest 40 Acres route verification inconclusive for %s at block %d (%s)", address, block, type(error).__name__)
+        return {"status": "failed", "reason": "Harvest 40 Acres route could not be verified at the observation block"}
+    if mismatch:
+        logger.warning("Harvest Base withdrawal notice needs review for %s at block %d: %s", address, block, mismatch)
+        return {"status": "unsupported", "structural_warning": False, "reason": mismatch}
+
+    data = {"status": "partial", "structural_warning": True, "reason": "Harvest 40 Acres cash withdrawal capacity is unknown"}
+    try:
+        data.update(erc4626_observation(vault, block))
+        data["redeem_in_kind_enabled"] = _read(web3, wrapper.functions.redeemInKindEnabled(), block)
+        if _read(web3, wrapper.functions.compoundOnWithdraw(), block):
+            data["reason"] = "Harvest compounds before withdrawal, which can change the cash available for redemption"
+            return data
+
+        token = vault.denomination_token
+        balance_of = token.contract.functions.balanceOf
+        pool_cash = _read(web3, balance_of(pool.address), block)
+        pool_assets = _read(web3, pool.functions.totalAssets(), block)
+        pool_shares = _read(web3, pool.functions.balanceOf(strategy.address), block)
+        position = _read(web3, pool.functions.convertToAssets(pool_shares), block)
+        strategy_cash = _read(web3, balance_of(strategy.address), block)
+    except (Web3Exception, ExtraValueError, RequestException) as error:
+        logger.warning("Harvest 40 Acres capacity read failed for %s at block %d (%s)", address, block, type(error).__name__)
+        data["reason"] = "Harvest 40 Acres route verified but cash withdrawal capacity could not be read"
+        return data
+
+    total = token.convert_to_raw(Decimal(data["current_tvl"]))
+    idle = token.convert_to_raw(Decimal(data["idle_assets"]))
+    capacity = min(total, idle + strategy_cash + min(pool_cash, pool_assets, position))
+    data.update(
+        status="measured",
+        current_capacity=str(token.convert_to_decimals(capacity)),
+        reason="Gross USDC before fee accrual and share rounding: Harvest and strategy idle cash plus the share of available 40 Acres cash accessible to the strategy",
+    )
+    return data
+
+
+def fetch_staked_usds_observation(vault: VaultBase, block: int) -> dict[str, Any]:  # ruff: ignore[too-many-locals] - Keep the same-block accounting and cash values named.
+    """Measure immediate USDS withdrawals from the reviewed Sky deployment.
+
+    Reuse the accounting from the contract's withdrawal path, which deducts
+    accrued SKY-backed debt and USDS still due from collateral auctions.
+    Simulate the borrow interest update at the observation block using
+    `eth_call` and limit the result to the USDS payable after yield accrual.
+    See the `stUSDS contract <https://github.com/sky-ecosystem/stusds/blob/master/src/StUsds.sol>`__.
+
+    :param vault: The Ethereum Staked USDS vault.
+    :param block: Numeric block for the implementation check and all contract reads.
+    :return: Capacity and TVL in USDS, or an unknown observation if the route changed or a read failed.
+    """
+    web3 = vault.web3
+    address = Web3.to_checksum_address(vault.address)
+    try:
+        slot = web3.eth.get_storage_at(address, _EIP1967_IMPLEMENTATION_SLOT, block)
+        if Web3.to_checksum_address(slot[-20:]) != _STAKED_USDS_IMPLEMENTATION:
+            logger.warning("Staked USDS withdrawal-capacity reader needs review after an implementation change at block %d", block)
+            return {"status": "unsupported", "reason": "Staked USDS implementation differs from the reviewed withdrawal route"}
+
+        stusds = get_deployed_contract(web3, "sky/StUsds.json", address).functions
+        vat = get_deployed_contract(web3, "sky/Vat.json", _STAKED_USDS_VAT).functions
+        jug = get_deployed_contract(web3, "sky/Jug.json", _STAKED_USDS_JUG).functions
+        clipper = get_deployed_contract(web3, "sky/LockstakeClipper.json", _STAKED_USDS_CLIPPER).functions
+        token = vault.denomination_token
+
+        # Passing exactly one rate-scale unit to convertToAssets reads the
+        # accrued share rate without truncating it to asset precision.
+        supply = _read(web3, stusds.totalSupply(), block)
+        total = supply * _read(web3, stusds.convertToAssets(_SKY_RAY), block)
+        ilk = _read(web3, stusds.ilk(), block)
+        normalised_debt = _read(web3, vat.ilks(ilk), block)[0]
+        debt = normalised_debt * _read(web3, jug.drip(ilk), block)
+        auction_due = _read(web3, clipper.Due(), block)
+
+        # Withdrawal accrues new USDS into the vault before paying the holder.
+        tvl = total // _SKY_RAY
+        stored_tvl = supply * _read(web3, stusds.chi(), block) // _SKY_RAY
+        cash = _read(web3, token.contract.functions.balanceOf(address), block) + tvl - stored_tvl
+    except (Web3Exception, ExtraValueError, RequestException) as error:
+        logger.warning("Staked USDS withdrawal-capacity read failed at block %d (%s)", block, type(error).__name__)
+        return {"status": "failed", "reason": "Staked USDS withdrawal capacity could not be read"}
+
+    capacity = min(max(0, total - debt - auction_due) // _SKY_RAY, cash)
+    return {
+        "status": "measured",
+        "current_tvl": str(token.convert_to_decimals(tvl)),
+        "current_capacity": str(token.convert_to_decimals(capacity)),
+        "denomination_symbol": token.symbol,
+        "denomination_address": token.address,
+        "reason": "Staked USDS withdrawal liquidity after outstanding SKY-backed debt and active auctions",
+    }
 
 
 def morpho_v1_capacity(web3: Web3, address: str, block: int, token: TokenDetails) -> int:

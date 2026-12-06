@@ -86,6 +86,8 @@ def create_deploy_info() -> LagoonAutomatedDeployment:
         safe_address=SAFE,
         beacon_proxy_factory=None,
         gas_used=Decimal("0.01"),
+        group_generic_vaults=True,
+        erc4626_lib_linked=False,
         whitelisted_items=(WhitelistEntry(kind="Lighter", name="ZkLighter", address=MODULE),),
         lighter_account_setup=LighterAccountSetup(
             account_index=ACCOUNT_INDEX,
@@ -112,6 +114,13 @@ def test_lagoon_automated_deployment_json_roundtrip(monkeypatch: pytest.MonkeyPa
 
     hydrated = LagoonAutomatedDeployment.from_json_friendly_dict(FakeWeb3(), decoded)
 
+    assert hydrated.get_deployment_data()["Group generic vaults"] is True
+    assert hydrated.get_deployment_data()["ERC4626Lib linked"] is False
+    assert any(line.split() == ["ERC4626Lib", "linked", "False"] for line in hydrated.pformat().splitlines())
+    legacy = decoded.copy()
+    legacy.pop("group_generic_vaults")
+    legacy.pop("erc4626_lib_linked")
+    assert LagoonAutomatedDeployment.from_json_friendly_dict(FakeWeb3(), legacy).erc4626_lib_linked is None
     assert hydrated.chain_id == CHAIN_ID
     assert hydrated.vault.address == VAULT
     assert hydrated.safe_address == SAFE

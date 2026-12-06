@@ -5,13 +5,25 @@ requested with ``requestRedeem`` and later become claimable through the normal
 ERC-4626 ``redeem`` entry point.  The contract exposes aggregate pending and
 claimable share balances per controller, rather than an independently
 claimable balance per request id.
+
+.. code-block:: text
+
+    investor requestRedeem -> pending shares -> claimable shares -> investor redeem
+                                   |                 ^
+                                   +-- settlement ---+
+
+:class:`AccountableRedemptionTicket` identifies the controller.
+:meth:`AccountableDepositManager.finish_redemption` claims its currently
+claimable aggregate only when the owner, controller and receiver match.
+A partial settlement can leave more shares to claim later. The simulator
+records the request and investor claim as separate steps.
 """
 
 import datetime
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import eth_abi
 from eth_typing import BlockIdentifier, HexAddress
@@ -54,7 +66,9 @@ if TYPE_CHECKING:
 
 
 #: ``InsufficientAmount()`` from the verified AccountableAsyncRedeemVault ABI.
-ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR = HexBytes("0x5945ea56")
+ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR: Final[HexBytes] = HexBytes("0x5945ea56")
+#: ``InsufficientShares()`` from the vault and AccountableYield strategy ABIs.
+ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR: Final[HexBytes] = HexBytes("0x39996567")
 
 
 @dataclass(slots=True)
@@ -321,8 +335,11 @@ class AccountableDepositManager(ERC4626DepositManager):
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
             raise ValueError("Accountable deposit amount must be positive")
-        minimum = self.vault.fetch_minimum_deposit()
-        minimum_raw = self.vault.denomination_token.convert_to_raw(minimum) if minimum is not None else 0
+        # A known threshold can reject an undersized request even when a
+        # legacy strategy exposes no loan terms. The contract still checks
+        # all applicable thresholds when executing the deposit.
+        vault_minimum, strategy_minimum = self.vault._fetch_deposit_thresholds("latest", raise_on_error=False)
+        minimum_raw = max(vault_minimum or 0, strategy_minimum or 0)
         if raw_amount < minimum_raw:
             raise VaultFlowUnavailable(
                 f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}",
@@ -409,10 +426,9 @@ class AccountableDepositManager(ERC4626DepositManager):
         minimum = self.vault.fetch_minimum_redemption()
         minimum_raw = self.vault.share_token.convert_to_raw(minimum) if minimum is not None else None
         if minimum_raw is not None and raw_shares < minimum_raw:
-            # Strategy-level minRedeem is intentionally not applied here: its
-            # unit (shares vs assets) is not confirmed for this deployment, and
-            # a mis-scaled comparison would false-block. The shared vault
-            # accessor exposes only the source-proven requestRedeem threshold.
+            # The vault checks the dust floor before invoking the strategy hook.
+            vault_minimum = self.vault._fetch_vault_minimum_raw("latest")
+            amount_error = vault_minimum is not None and raw_shares < vault_minimum
             raise VaultFlowUnavailable(
                 f"Accountable redemption shares {raw_shares} are below minimum {minimum_raw}",
                 protocol="Accountable",
@@ -420,11 +436,11 @@ class AccountableDepositManager(ERC4626DepositManager):
                 caller=owner,
                 direction="redeem",
                 phase="preflight",
-                decoded_error="InsufficientAmount",
+                decoded_error="InsufficientAmount" if amount_error else "InsufficientShares",
                 preflight_result="below_minimum",
                 requested_raw_amount=raw_shares,
                 minimum_raw_amount=minimum_raw,
-                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR,
+                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR if amount_error else ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR,
             )
         if self.is_redemption_in_progress(owner):
             raise VaultFlowUnavailable(

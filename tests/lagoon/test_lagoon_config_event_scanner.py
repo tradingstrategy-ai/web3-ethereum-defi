@@ -173,6 +173,7 @@ def multichain_deployment(
         any_asset=True,
         safe_salt_nonce=salt_nonce,
         cctp_deployment=arb_cctp,
+        group_generic_vaults=True,
     )
 
     # Base: satellite chain with CCTP back to Arbitrum + Uniswap V3
@@ -188,6 +189,8 @@ def multichain_deployment(
         satellite_chain=True,
         uniswap_v3=uniswap_v3_base,
         cctp_deployment=base_cctp,
+        group_generic_vaults=True,
+        link_erc4626_lib=True,  # Reserve support for external vaults on Base alone.
     )
 
     chain_web3 = {"arbitrum": web3_arbitrum, "base": web3_base}
@@ -201,6 +204,8 @@ def multichain_deployment(
 
     assert isinstance(result.deployments["arbitrum"].vault, LagoonVault)
     assert isinstance(result.deployments["base"].vault, LagoonSatelliteVault)
+    assert not result.deployments["arbitrum"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
+    assert result.deployments["base"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
 
     return result
 
@@ -634,3 +639,20 @@ def test_symbolic_address_resolution(
     assert "Arbitrum" in full_report
     assert "<our multisig>" in full_report
     assert "<unknown>" not in full_report
+
+
+def test_generic_group_replay_preserves_explicit_deposit() -> None:
+    vault = "0x1111111111111111111111111111111111111111"
+    deposit = "0x6e553f65"
+    events = [
+        DecodedGuardEvent("CallSiteApproved", {"target": vault, "selector": deposit}, 1, "0x01", 0),
+        DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 1, "enabled": True}, 1, "0x01", 1),
+    ]
+    grouped = build_multichain_guard_config({1: events}, vault, {1: vault}).chains[1]
+    assert (vault, "0xba087652") in grouped.call_sites
+    events.append(DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 1, "enabled": False}, 2, "0x02", 0))
+    removed = build_multichain_guard_config({1: events}, vault, {1: vault}).chains[1]
+    assert removed.call_sites == ((vault, deposit),)
+    events.append(DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 2, "enabled": True}, 3, "0x03", 0))
+    with pytest.raises(ValueError, match="Unknown generic vault policy"):
+        build_multichain_guard_config({1: events}, vault, {1: vault})

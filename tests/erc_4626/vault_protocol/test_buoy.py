@@ -21,7 +21,7 @@ from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import create_vault_scan_record, fetch_deposit_permission
 from eth_defi.erc_4626.hypersync_discovery import HypersyncVaultDiscover
-from eth_defi.erc_4626.discovery_base import LeadScanReport, PotentialVaultMatch, _prepare_probe_leads
+from eth_defi.erc_4626.discovery_base import LeadScanReport
 from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_FACTORY, BUOY_CREATED_TOPICS
 from eth_defi.erc_4626.vault_protocol.buoy import offchain_metadata
 from eth_defi.erc_4626.vault_protocol.buoy.discovery import fetch_buoy_implementation, fetch_buoy_vaults
@@ -179,6 +179,7 @@ def test_buoy_real_registry_and_published_accounting(live_web3: Web3, tmp_path: 
     assert record["Protocol"] == "Buoy"
     assert record["_nav_timestamp"] == row.nav_timestamp
     assert record["_deposit_manager"] is None
+    assert record["_minimum_deposit"] == Decimal(1)
     assert record["_description"] is None
     assert record["_deposit_permission"] == "permissionless"
     assert record["_fees"].fee_mode == VaultFeeMode.internalised_minting
@@ -196,6 +197,7 @@ def test_buoy_real_registry_and_published_accounting(live_web3: Web3, tmp_path: 
     monkeypatch.setattr(vault_metrics, "native_datetime_utc_now", lambda: timestamp)
     metrics = calculate_lifetime_metrics(prices, {vault.get_spec(): record}).iloc[0]
     exported = export_lifetime_row(metrics)
+    assert exported["minimum_deposit"] == 1
     expected_gross = {"fee_mode": "internalised_minting", "management": 0.0, "performance": 0.1, "deposit": 0.0, "withdraw": 0.0, "protocol": 0.0}
     assert exported["gross_fees"] == expected_gross
     assert exported["net_fees"] == expected_gross | {"performance": 0.0}
@@ -320,29 +322,20 @@ def test_buoy_policy_failure_is_not_permissionless(monkeypatch: pytest.MonkeyPat
     assert fetch_deposit_permission(vault).value == "unknown"
 
 
-def test_buoy_factory_events_both_versions_and_spoof_rejection() -> None:
-    """Both official creation signatures seed leads without ERC-4626 flows.
-
-    A matching topic emitted outside the registry cannot create a Buoy lead.
-    """
+@pytest.mark.parametrize("extra_topics", [("0x" + "00" * 32, "0x" + "11" * 32), (None, None)], ids=["extra-indexed-topic", "missing-indexed-topic"])
+def test_buoy_rejects_malformed_factory_topics(extra_topics: tuple[str | None, str | None]) -> None:
+    """The fourth slot may be padding, but indexed topics must be populated."""
     scanner = object.__new__(HypersyncVaultDiscover)
     scanner.buoy_factories = (BUOY_FACTORY,)
     scanner.buoy_vaults = {ADDRESS}
-    report = LeadScanReport(backend=scanner)
-    leads = {}
-    for topic in BUOY_CREATED_TOPICS:
-        log = SimpleNamespace(address=BUOY_FACTORY, topics=[topic, "0x" + "00" * 12 + ADDRESS[2:], "0x" + "00" * 32], block_number=100)
-        scanner.process_log(report, leads, {}, 999, log, datetime.datetime(2026, 8, 1), set())
-    assert len(leads) == 1
-    assert leads[ADDRESS].buoy_factory == BUOY_FACTORY
-    assert leads[ADDRESS].is_candidate()
-    addresses, by_address, count = _prepare_probe_leads(leads)
-    assert addresses == []
-    assert count == 1
-    assert ADDRESS in by_address
-    scanner.buoy_vaults.clear()
-    with pytest.raises(ValueError, match="not registered"):
-        scanner.process_log(report, {}, {}, 999, log, datetime.datetime(2026, 8, 1), set())
+    log = SimpleNamespace(
+        address=BUOY_FACTORY,
+        topics=[BUOY_CREATED_TOPICS[0], "0x" + "00" * 12 + ADDRESS[2:], *extra_topics],
+        block_number=100,
+    )
+
+    with pytest.raises(ValueError, match="Malformed Buoy creation topics"):
+        scanner.process_log(LeadScanReport(backend=scanner), {}, {}, 999, log, datetime.datetime(2026, 8, 1), set())
 
 
 def test_buoy_metadata_incomplete_refresh_keeps_whole_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -485,31 +478,55 @@ def test_invalid_buoy_observation_does_not_advance_chain_reader(fault: str, monk
     assert ADDRESS not in scanner.latest_observed_at
 
 
-def test_buoy_factory_lead_reaches_detection_without_generic_probing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Carry an official factory lead through the full classification boundary.
-
-    Buoy's non-standard execution surface must never depend on a successful
-    generic ERC-4626 probe or invented deposit counts.
-
-    :param monkeypatch: Supply indexed leads and inspect probe inputs.
-    :return: None after checking the canonical detection and creation boundary.
-    """
+@pytest.mark.parametrize(
+    ("topic", "padding"),
+    [(BUOY_CREATED_TOPICS[0], ()), (BUOY_CREATED_TOPICS[1], (None,))],
+    ids=["compact", "hypersync-padded"],
+)
+def test_buoy_factory_event_reaches_detection_without_generic_probing(
+    monkeypatch: pytest.MonkeyPatch,
+    topic: str,
+    padding: tuple[None, ...],
+) -> None:
+    """Registered Buoy factory events become detections at their creation block."""
     scanner = HypersyncVaultDiscover(Mock(), None, None)
     scanner.web3.eth.chain_id = 999
+    scanner.buoy_factories = (BUOY_FACTORY,)
+    scanner.buoy_vaults = {ADDRESS}
     created_at = datetime.datetime(2026, 8, 1)
-    lead = PotentialVaultMatch(chain=999, address=ADDRESS, first_seen_at_block=100, first_seen_at=created_at, deposit_count=0, withdrawal_count=0, buoy_factory=BUOY_FACTORY)
-    report = LeadScanReport(backend=scanner, leads={ADDRESS: lead})
+    log = SimpleNamespace(
+        address=BUOY_FACTORY,
+        topics=[topic, "0x" + "00" * 12 + ADDRESS[2:], "0x" + "00" * 32, *padding],
+        block_number=100,
+    )
+    report = LeadScanReport(backend=scanner)
+    scanner.process_log(report, report.leads, {}, 999, log, created_at, set())
+    if padding:
+        later_log = SimpleNamespace(
+            address=BUOY_FACTORY,
+            topics=[BUOY_CREATED_TOPICS[0], *log.topics[1:3]],
+            block_number=101,
+        )
+        scanner.process_log(report, report.leads, {}, 999, later_log, created_at + datetime.timedelta(seconds=1), set())
+        assert report.new_leads == len(report.leads) == 1
+    assert report.leads[ADDRESS].buoy_factory == BUOY_FACTORY
+
     monkeypatch.setattr(scanner, "clip_end_block_to_available_height", lambda start, end: end)
     monkeypatch.setattr(scanner, "fetch_leads", lambda *args: report)
     probe = Mock(return_value=iter(()))
     monkeypatch.setattr("eth_defi.erc_4626.discovery_base.probe_vaults", probe)
     result = scanner.scan_vaults(100, 200, display_progress=False, hardcoded_lead_sources=())
+
     assert probe.call_args.args[2] == []
     detection = result.detections[ADDRESS]
     assert detection.features == {ERC4626Feature.buoy_like}
     assert detection.first_seen_at_block == 100
     assert detection.first_seen_at == created_at
     assert detection.deposit_count == detection.redeem_count == 0
+
+    scanner.buoy_vaults.clear()
+    with pytest.raises(ValueError, match="not registered"):
+        scanner.process_log(report, {}, {}, 999, log, created_at, set())
 
 
 def test_buoy_registry_keeps_retired_factories_and_deduplicates_vaults(monkeypatch: pytest.MonkeyPatch) -> None:

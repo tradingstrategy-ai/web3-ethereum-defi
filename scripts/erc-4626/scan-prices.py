@@ -106,7 +106,7 @@ except ImportError as e:
     raise ImportError("Install the library with optional HyperSync dependency to use this module") from e
 
 from eth_defi.chain import get_chain_name
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS, create_vault_instance
+from eth_defi.erc_4626.classification import create_vault_instance, is_hardcoded_vault
 from eth_defi.erc_4626.core import ERC4262VaultDetection, passes_price_scan_activity_filter
 from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID, get_multicall_batch_size_from_env
 from eth_defi.hyperliquid.constants import HYPEREVM_MULTICALL_GREYLIST
@@ -235,7 +235,7 @@ def _run_scan(stats: RPCRequestStats, metrics: dict) -> None:
 
         # Use the shared filter because some protocol features provide activity
         # evidence without ERC-4626 deposit events at the canonical vault address.
-        if address.lower() not in HARDCODED_PROTOCOLS and not passes_price_scan_activity_filter(detection, min_deposit_threshold):
+        if not is_hardcoded_vault(address, detection.chain) and not passes_price_scan_activity_filter(detection, min_deposit_threshold):
             # print(f"Vault does not have enough deposits: {address}, has: {detection.deposit_count}, threshold {min_deposit_threshold}")
             continue
 

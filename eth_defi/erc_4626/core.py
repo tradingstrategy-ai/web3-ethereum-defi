@@ -641,6 +641,9 @@ class ERC4626Feature(enum.Enum):
     #: https://shiftprotocol.gitbook.io/shift/resources/addresses
     shift_like = "shift_like"
 
+    #: Shift DeFi Vault V1, a custom batch-settled ERC-20 share vault.
+    shift_defi_like = "shift_defi_like"
+
     #: Sky (formerly MakerDAO)
     #:
     #: stUSDS vault for USDS staking.
@@ -1157,7 +1160,9 @@ def is_activity_filter_exempt(detection: "ERC4262VaultDetection") -> bool:
     a recorded configuration event instead of broadly exempting the protocol.
     Nest routes can be imported from the first-party catalogue without observed
     deposit counts. They must keep their published historical lower bound;
-    zero observed events must not move them into a recent-only bootstrap.
+    zero observed events must not move them into a recent-only bootstrap. Shift
+    DeFi uses custom batch events, so the public Liquid USDC vault is priced
+    from onchain settlement events independently of the generic deposit count.
 
     :param detection:
         Shared vault detection envelope.
@@ -1183,6 +1188,7 @@ def is_activity_filter_exempt(detection: "ERC4262VaultDetection") -> bool:
             ERC4626Feature.asseto_royalty_like,
             ERC4626Feature.infinit_like,
             ERC4626Feature.nest_like,
+            ERC4626Feature.shift_defi_like,
         )
     )
     kamui_exempt = ERC4626Feature.lagoon_like in detection.features and is_kamui_lagoon_vault(detection.chain, detection.address)
@@ -1472,6 +1478,8 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "Upshift"
     elif ERC4626Feature.shift_like in features:
         return "Shift"
+    elif ERC4626Feature.shift_defi_like in features:
+        return "Shift DeFi"
     elif ERC4626Feature.sky_like in features:
         return "Sky"
 

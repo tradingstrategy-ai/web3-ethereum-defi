@@ -7,7 +7,7 @@ Creating a Lighter API key is two steps:
    key is needed. Use indices 4-254 for automated keys; Lighter's dedicated
    API-key documentation reserves indices 0-3 for the web/mobile UI.
 2. **Register** its public key with the Lighter account on L1 via
-   ``ZkLighter.changePubKey(accountIndex, apiKeyIndex, pubKey)``. For a Gnosis
+   ``L1CoreMessaging.changePubKey(accountIndex, apiKeyIndex, pubKey)``. For a Gnosis
    Safe / Lagoon vault this is done as a **Safe transaction** — Lighter
    explicitly recommends the onchain ``ChangePubKey`` "if you're running a
    multi-sig" (the SDK's EOA ``sign_change_api_key`` path needs a raw private
@@ -44,7 +44,8 @@ from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING
+from eth_defi.lighter.deployment import fetch_lighter_priority_contract
 from eth_defi.safe.execute import execute_safe_tx
 from eth_defi.trace import assert_transaction_success_with_explanation
 
@@ -74,7 +75,7 @@ MIN_API_KEY_INDEX = 4
 def validate_lighter_pubkey(pubkey: bytes) -> None:
     """Validate a Lighter API-key public key client-side.
 
-    Mirrors the onchain checks in ``ZkLighter.changePubKey`` so callers fail
+    Mirrors the onchain checks in ``changePubKey`` so callers fail
     fast before submitting a transaction: the pubkey must be exactly
     :py:data:`PUB_KEY_BYTES_SIZE` bytes, each 8-byte little-endian limb must be
     strictly below :py:data:`GOLDILOCKS_MODULUS`, and it must not be all-zero.
@@ -106,9 +107,9 @@ def encode_change_pubkey(
     account_index: int,
     api_key_index: int,
     pubkey: bytes,
-    zk_lighter: HexAddress | str = LIGHTER_L1_CONTRACT,
+    zk_lighter: HexAddress | str = LIGHTER_L1_CORE_MESSAGING,
 ) -> tuple[HexAddress, HexBytes]:
-    """Encode a ``ZkLighter.changePubKey(accountIndex, apiKeyIndex, pubKey)`` call.
+    """Encode an offline ``changePubKey(accountIndex, apiKeyIndex, pubKey)`` call.
 
     Validates ``api_key_index`` and ``pubkey`` before encoding.
 
@@ -125,18 +126,20 @@ def encode_change_pubkey(
         The API-key public key (see :py:func:`validate_lighter_pubkey`).
 
     :param zk_lighter:
-        The ``ZkLighter`` L1 contract address.
+        The priority request target. Defaults to L1CoreMessaging. Use
+        ZkLighter explicitly when encoding for a historical fork.
 
     :return:
-        ``(zk_lighter_address, calldata)``.
+        ``(target, calldata)``.
     """
     if not (MIN_API_KEY_INDEX <= api_key_index <= MAX_API_KEY_INDEX):
         raise ValueError(f"api_key_index must be {MIN_API_KEY_INDEX}..{MAX_API_KEY_INDEX} (0-3 reserved for web/mobile), got {api_key_index}")
     validate_lighter_pubkey(pubkey)
 
     zk_lighter = Web3.to_checksum_address(zk_lighter)
-    zk = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
-    data = zk.functions.changePubKey(account_index, api_key_index, pubkey)._encode_transaction_data()
+    abi = "lighter/L1CoreMessaging.json" if zk_lighter == LIGHTER_L1_CORE_MESSAGING else "lighter/ZkLighter.json"
+    priority = get_deployed_contract(web3, abi, zk_lighter)
+    data = priority.functions.changePubKey(account_index, api_key_index, pubkey)._encode_transaction_data()
     return zk_lighter, HexBytes(data)
 
 
@@ -148,7 +151,7 @@ def build_change_pubkey_safe_tx(  # noqa: PLR0917
     pubkey: bytes,
     zk_lighter: HexAddress | str = LIGHTER_L1_CONTRACT,
 ) -> SafeTx:
-    """Build an (unsigned) Safe transaction calling ``ZkLighter.changePubKey``.
+    """Build an unsigned Safe transaction calling the chain's Lighter key registry.
 
     The Safe is the Lighter account's L1 owner. Sign and execute the result with
     the Safe owners, or submit the encoded transaction through the Safe
@@ -157,8 +160,9 @@ def build_change_pubkey_safe_tx(  # noqa: PLR0917
     :return:
         An unsigned :class:`~safe_eth.safe.safe_tx.SafeTx`.
     """
-    zk_lighter, data = encode_change_pubkey(web3, account_index, api_key_index, pubkey, zk_lighter)
-    return safe.build_multisig_tx(zk_lighter, 0, bytes(data))
+    target = fetch_lighter_priority_contract(web3, zk_lighter).address
+    target, data = encode_change_pubkey(web3, account_index, api_key_index, pubkey, target)
+    return safe.build_multisig_tx(target, 0, bytes(data))
 
 
 def execute_change_pubkey(  # noqa: PLR0917

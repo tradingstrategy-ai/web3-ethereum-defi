@@ -65,6 +65,7 @@ def test_autopool(
     assert vault.get_management_fee("latest") == 0.00
     assert vault.get_performance_fee("latest") == 0.00
     assert vault.get_fee_mode() == VaultFeeMode.internalised_minting
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000001")
 
     # Check maxDeposit and maxRedeem with address(0)
     max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()

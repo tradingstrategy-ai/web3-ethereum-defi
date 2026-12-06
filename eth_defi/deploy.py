@@ -29,6 +29,7 @@ GUARD_LIBRARIES: dict[str, str] = {
     "GmxLib": ZERO_ADDRESS,
     "HypercoreVaultLib": ZERO_ADDRESS,
     "LagoonLib": ZERO_ADDRESS,
+    "ERC4626Lib": ZERO_ADDRESS,
     "MorphoLib": ZERO_ADDRESS,
     "LighterLib": ZERO_ADDRESS,
     "UniswapLib": ZERO_ADDRESS,
@@ -43,6 +44,7 @@ GUARD_FORGE_LIBRARY_SOURCES: dict[str, str] = {
     "GmxLib": "src/lib/GmxLib.sol:GmxLib",
     "HypercoreVaultLib": "src/lib/HypercoreVaultLib.sol:HypercoreVaultLib",
     "LagoonLib": "src/lib/LagoonLib.sol:LagoonLib",
+    "ERC4626Lib": "src/lib/ERC4626Lib.sol:ERC4626Lib",
     "MorphoLib": "src/lib/MorphoLib.sol:MorphoLib",
     "LighterLib": "src/lib/LighterLib.sol:LighterLib",
     "UniswapLib": "src/lib/UniswapLib.sol:UniswapLib",
@@ -58,11 +60,23 @@ SAFE_INTEGRATION_FORGE_LIBRARY_SOURCES: dict[str, str] = {
     "GmxLib": "../guard/src/lib/GmxLib.sol:GmxLib",
     "HypercoreVaultLib": "../guard/src/lib/HypercoreVaultLib.sol:HypercoreVaultLib",
     "LagoonLib": "../guard/src/lib/LagoonLib.sol:LagoonLib",
+    "ERC4626Lib": "../guard/src/lib/ERC4626Lib.sol:ERC4626Lib",
     "MorphoLib": "../guard/src/lib/MorphoLib.sol:MorphoLib",
     "LighterLib": "../guard/src/lib/LighterLib.sol:LighterLib",
     "UniswapLib": "../guard/src/lib/UniswapLib.sol:UniswapLib",
     "VeloraLib": "../guard/src/lib/VeloraLib.sol:VeloraLib",
 }
+
+
+def deploy_vault_guard_libraries(web3: Web3, deployer: str | LocalAccount | HotWallet) -> dict[str, str]:
+    """Deploy the vault calldata validator for standalone GuardV0 and SimpleVaultV0 deployments.
+
+    :param web3: Chain on which the guard will execute.
+    :param deployer: Account paying for the linked library.
+    :return: Guard library addresses suitable for deploy_contract.
+    """
+    library = deploy_contract(web3, "guard/ERC4626Lib.json", deployer)
+    return {**GUARD_LIBRARIES, "ERC4626Lib": library.address}
 
 
 def build_guard_forge_libraries(

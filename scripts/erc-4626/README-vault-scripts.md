@@ -651,7 +651,7 @@ poetry run python scripts/erc-4626/scan-vaults-all-chains.py
 | `SCAN_CYCLES` | Optional. Per-item cycle intervals, e.g. `Ethereum=8h,Base=8h,Arbitrum=8h,Lighter Ethereum=4h,Lighter Robinhood=4h,GRVT=4h,Hypercore=4h,Hibachi=4h,ApeX=4h,Derive V3=24h,Core3=24h`. Legacy `Lighter=4h` applies to both Lighter deployments. |
 | `DEFAULT_CYCLE` | Optional. Default cycle for items not in `SCAN_CYCLES`. Default: `24h`. |
 | `MAX_CYCLES` | Optional. Exit after N cycles (for testing). Default: 0 (unlimited). |
-| `LEAD_DISCOVERY_STATE_TIMEOUT` | Optional. Lead-discovery cache lifetime. A matching per-chain JSON state skips the incremental lead scan and metadata refresh until it expires. An expiry resumes from the saved cursor and refreshes all vault metadata. Default: `7d`. |
+| `LEAD_DISCOVERY_STATE_TIMEOUT` | Optional. Lead-discovery cache lifetime. A matching per-chain JSON state skips the incremental lead scan until it expires. An expiry resumes from the saved cursor and refreshes due vault metadata. Default: `7d`. |
 | `FORCE_LEAD_DISCOVERY` | Optional. Bypass a valid lead-discovery cache for this invocation. In looped mode, it makes all configured EVM chains due in the next tick, then resets. It resumes from saved cursors while refreshing all vault classifications and metadata; replacement state is written only after persistence succeeds. Default: false. |
 | `SCAN_HYPERCORE` | Optional. Enable Hyperliquid native vault scanning. Default: false. |
 | `SCAN_GRVT` | Optional. Enable GRVT native vault scanning. Default: false. |
@@ -1123,6 +1123,14 @@ require them. Missing catalogue rows are rebuilt even if a metadata sidecar
 still marks them fresh. The cache can therefore delay
 a new lead by up to the configured timeout, but it never resets price Parquet
 or reader-state data.
+
+Minimum deposits use a separate 30-day metadata tier in the existing vault
+catalogue. A live metadata rebuild reuses these fields until 30 days have
+elapsed since the last successful read. The first rebuild at or after expiry
+refreshes them. A failed read retains the previous value so the next rebuild
+can retry. Classification or denomination changes trigger a fresh read.
+`FORCE_LEAD_DISCOVERY=true` bypasses the deadline. A failed forced read
+clears the date so the next rebuild retries.
 
 The initial discovery for a chain requires HyperSync. The scanner refuses a
 genesis-to-head JSON-RPC event read rather than putting uncontrolled load on an
@@ -3809,3 +3817,111 @@ native-HYPE denomination metadata failed.
 with a four-hour scheduling default. See the
 [operator guide](../../eth_defi/neutral_trade/README-delta-neutral.md) for manual
 collection, resumable backfills, data-quality review and migration 066.
+
+## Vault transaction cost simulation
+
+The stablecoin vault export publishes `transaction_costs` for eligible EVM
+vaults with a deposit manager. Candidates follow the stablecoin publisher’s
+peak NAV and sticky qualification rules. The simulator checks the adapter’s
+deposit, redemption and Anvil settlement capabilities on the fork. A failed
+or unsupported direction can therefore leave a separately successful direction
+available. Unsupported protocols and native data sources lack measurements.
+Upshift also measures a third-party batch payout for vaults with a claimable
+redemption route.
+
+As its final stage, `scan-vaults-all-chains.py` measures costs for the configured
+discovery chains after post-processing successfully uploads the top-vaults JSON.
+The scanner dispatches due routes to four worker processes by default. Each
+worker owns a local Anvil fork and restores its snapshot between vaults.
+Workers share the same source block and fee quote for each chain. A timeout,
+transport failure or failed snapshot restore replaces the affected fork and
+retries the route once at the same block. Set `VAULT_COST_MAX_WORKERS` to a
+lower positive count for constrained RPC providers. The override applies to
+the scanner and the local preview.
+
+The first measurement is due immediately. Successful measurements come due
+30 to 60 days after observation, depending on a stable offset derived from
+the vault ID. The scanner applies that cutoff at inventory publication so
+vaults measured together come due over several scans. Failed attempts follow
+the retry backoff. A failed or skipped top-vaults upload skips the stage.
+The first scan can take longer because every eligible vault is due.
+
+The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
+scan resumes due work and the next regular metadata export includes the
+observations. A failed attempt preserves the last success and its original UTC
+`observed_at`. Build the scanner image with `scripts/build-container.sh` to
+include Anvil. Local runs need `anvil` on `PATH`.
+
+For an existing catalogue, preview and apply
+[migration 123](../../migration/scripts/123-eco-vault-cost-coverage.py) and
+[migration 124](../../migration/scripts/124-morpho-vault-cost-coverage.py) using
+the [production migration runbook](../../.claude/docs/migration-scripts.md#production-runbook).
+They refresh the saved capabilities and Vectis UltraX redemption minimum.
+These metadata changes leave price history intact and require no backfill.
+
+For local inspection, set `PIPELINE_DATA_DIR` to a directory containing a
+matching catalogue, cleaned price Parquet and sticky state, or an already
+published `top_vaults_by_chain.json`. The preview copies its inputs, runs
+the packaged cost-store migration in dry-run mode and keeps simulation results
+in memory until it writes the report. It uses the publisher's
+stablecoin and TVL scope, including prior qualifications retained by the
+publisher. Set the required chain RPCs in the local test environment. The
+report names missing RPC variables, excludes non-EVM venues from fork
+simulation and lists configured scanner chains absent from the input.
+
+An unfiltered preview attempts every eligible vault in the inventory. Use a
+positive `VAULT_COST_MAX_PER_GROUP` for a deterministic sample per chain and
+protocol. Set `VAULT_COST_CHAINS` to space-separated numeric chain IDs, or
+`VAULT_COST_VAULT_IDS` to space-separated `chain_id-address` values. Explicit
+vault IDs bypass the cap and still respect the chain filter.
+
+```bash
+source .local-test.env
+PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_REPORT=/tmp/vault-cost-all.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+PIPELINE_DATA_DIR=/tmp/vault-cost-dev VAULT_COST_MAX_PER_GROUP=3 \
+  VAULT_COST_REPORT=/tmp/vault-cost-sample.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+```
+
+For a long run, put one saved `top_vaults_by_chain.json` in a directory of its
+own and generate a separate unpriced report for each chain. A catalogue in
+that directory triggers a fresh export with a different timestamp for each
+slice, so the reports cannot share an inventory. List retries after the
+reports they supersede. Merge coverage includes every eligible vault in the
+shared snapshot and retains earlier attempts and recovered chain errors. The
+merge prices the combined report using one quote per native asset.
+
+```bash
+PIPELINE_DATA_DIR=/tmp/vault-cost-snapshot VAULT_COST_CHAINS=1 \
+  VAULT_COST_PRICE_USD=false VAULT_COST_REPORT=/tmp/vault-cost-1.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+PIPELINE_DATA_DIR=/tmp/vault-cost-snapshot VAULT_COST_CHAINS=8453 \
+  VAULT_COST_PRICE_USD=false VAULT_COST_REPORT=/tmp/vault-cost-8453.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+
+VAULT_COST_MERGE_REPORTS='/tmp/vault-cost-1.json /tmp/vault-cost-8453.json' \
+  VAULT_COST_REPORT=/tmp/vault-cost-combined.json \
+  poetry run python scripts/erc-4626/preview-vault-cost-simulations.py
+```
+
+The terminal table and JSON report show entry and exit min, median and max
+by chain and protocol. Upshift batch exits have their own row. Gas is the
+investor's fork receipt gas, including approvals and claims. Setup deposits
+and operator settlement do not contribute to exit gas. The report retains
+observation timestamps, fork blocks, per-vault outcomes and coverage counts.
+
+The standalone preview uses the current DefiLlama quote through
+`eth_defi.gasd_price.get_current_gas_token_price()`. Execution and full-route
+USD statistics include their own priced sample counts. The full route
+requires every applicable gas fee component, including rollup data fees.
+Native fees and USD estimates can be unavailable, including for standard
+Anvil on Monad. USD fields live in the preview’s `observations` and aggregate
+rows. They describe gas only and leave fixed protocol fees separate. `VAULT_COST_PRICE_USD=false` skips quote lookups. The report is
+still written when a selected simulation fails or has missing results, and
+the preview exits with status 1. HyperEVM quotes use the upstream small-block
+market as a reference. Calls above the fast-block gas limit retain their
+fork gas measurements with the reference quote unavailable. USD quote failures leave the simulation
+exit status unchanged.

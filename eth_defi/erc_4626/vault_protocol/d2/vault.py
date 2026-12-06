@@ -1,4 +1,17 @@
-"""D2 Finance vault support."""
+"""Read D2 Finance epoch state and build investor calls for open windows.
+
+A D2 epoch is a vault-wide trading period. Funding and redemption windows
+determine when an otherwise synchronous ERC-4626 transaction can settle.
+:class:`D2HistoricalReader` samples the epoch alongside the vault price.
+:class:`D2DepositManager` checks the live window and the investor's
+eligibility before constructing a deposit or redemption.
+
+HYPE++ also admits a public investor whose token balance is above a
+threshold. If that token is the denomination asset, spending the whole
+balance on entry would make the same investor ineligible to exit.
+:meth:`D2DepositManager.fetch_denomination_balance_reserve` tells the
+fork simulator how much extra to fund so both calls use the public route.
+"""
 
 import datetime
 import logging
@@ -6,7 +19,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
-from typing import Literal
+from typing import Final, Literal
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
@@ -25,13 +38,20 @@ from eth_defi.vault.base import (
     REDEMPTION_CLOSED_FUNDS_CUSTODIED,
     VaultHistoricalRead,
     VaultHistoricalReader,
+    VaultSpec,
     WithdrawalDelayType,
     WithdrawalPeriod,
     normalise_vault_description,
 )
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, WhitelistingRequired
+from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability, VaultFlowUnavailable, WhitelistingRequired
 
 logger = logging.getLogger(__name__)
+
+#: Verified non-proxy Arbitrum vault with no amount floor.
+_REVIEWED_HYPE_SPEC: Final[VaultSpec] = VaultSpec(42161, HexAddress("0x75288264fdfea8ce68e6d852696ab1ce2f3e5004"))
+
+#: First block containing the reviewed vault deployment.
+_REVIEWED_HYPE_VAULT_BLOCK: Final[int] = 276_124_793
 
 
 class D2DepositManager(ERC4626DepositManager):
@@ -87,20 +107,26 @@ class D2DepositManager(ERC4626DepositManager):
 
     **Deposit eligibility**
 
-    The historical ``onlyWhitelisted`` modifier is not an identity/KYC gate:
-    it also admits any account holding more than the public minimum balance of
-    ``whitelistAsset``. The lifecycle experiment funds that eligibility asset
-    where necessary and reports a failed balance condition as flow
-    availability, never as ``whitelisting-needed``.
+    The historical ``onlyWhitelisted`` modifier also admits any account
+    holding more than the public minimum balance of ``whitelistAsset``.
+    The HYPE++ simulation keeps the required USDC in the investor's balance
+    after the deposit so the same public account can redeem.
 
     **Anvil settlement (force_settle)**
 
     The standard ``deposit`` and ``redeem`` calls complete in their originating
-    transaction, so the inherited :meth:`force_settle` accepts ``None`` and
-    performs the Anvil-validated shared no-op. This adapter improves preflight
-    estimation and phase gating only; a successful D2 transaction path has not
-    been fork-proven.
+    transaction, so the inherited :meth:`force_settle` needs no ticket.
+    Both paths were exercised on the reviewed HYPE++ deployment during a
+    funding window. The simulator preserves the observed custody and epoch
+    state.
     """
+
+    def fetch_denomination_balance_reserve(self, owner: HexAddress) -> int:
+        f = self.vault.vault_contract.functions
+        if not f.whitelisted(owner).call() and f.whitelistAsset().call().lower() == self.vault.denomination_token.address_lower:
+            # Solidity uses a strict comparison on both deposit and redeem.
+            return f.whitelistBalance().call() + 1
+        return 0
 
     def estimate_deposit(
         self,
@@ -1106,7 +1132,9 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
     def vault_contract(self) -> Contract:
         """Get vault deployment.
 
-        - Example impl https://arbiscan.io/address/0x350856A672e7bF7D7327c8a5e72Ac49833DBfB75#code
+        The stored ``VaultV1Whitelisted`` ABI is an exact match for the
+        verified direct Arbitrum deployment
+        `0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004 <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__.
         """
         return get_deployed_erc_4626_contract(
             self.web3,
@@ -1117,6 +1145,34 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
     def get_historical_reader(self, stateful) -> VaultHistoricalReader:
         return D2HistoricalReader(self, stateful)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the absence of an amount floor on the reviewed D2 Arbitrum vault.
+
+        The exact-match, direct Arbitrum ``VaultV1Whitelisted`` source
+        (`Sourcify <https://sourcify.dev/server/v2/contract/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004?fields=all>`__)
+        and Base ``VaultV3`` source
+        (`Sourcify <https://sourcify.dev/server/v2/contract/8453/0x2406aacbdF8463176DeB285AdAa81768415B6c7E?fields=all>`__)
+        gate ``deposit()`` by funding phase, custody and sender eligibility,
+        then enforce ``assets <= maxDeposit(receiver)`` as an availability
+        cap. Both delegate to OpenZeppelin ERC-4626, whose share preview rounds
+        down. Their ``_deposit()`` hooks only forward the transfer/mint and
+        update ``totalDeposits``. Neither path rejects zero assets or zero
+        shares, burns first-deposit shares, or checks a minimum resulting
+        supply. This static zero is limited to the tested Arbitrum deployment.
+        The Base contract is a separate VaultV3 family not detected by this
+        adapter, and other D2 addresses remain unknown. Phase, custody and
+        sender-eligibility gates can reject transactions but do not impose an
+        amount floor for an admitted sender.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero in denomination units, or None outside the verified scope.
+        """
+        if self.spec != _REVIEWED_HYPE_SPEC:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_HYPE_VAULT_BLOCK):
+            return None
+        return Decimal(0)
+
     def get_deposit_manager(self) -> D2DepositManager:
         """Create the D2 phase-aware lifecycle manager.
 
@@ -1124,6 +1180,19 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
             D2 manager that avoids returning a zero share estimate.
         """
         return D2DepositManager(self)
+
+    def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
+        """Advertise the fork-tested two-way HYPE++ lifecycle.
+
+        :meth:`D2DepositManager._assert_flow_open` still checks the current
+        epoch and :meth:`D2DepositManager._assert_account_eligible` checks the
+        investor. Other D2 deployments can use different contract versions.
+
+        :return: Synchronous capability for the reviewed Arbitrum deployment.
+        """
+        if self.spec != _REVIEWED_HYPE_SPEC:
+            return None
+        return self.get_synchronous_deposit_manager_capability()
 
     def is_whitelisted_deposit(self) -> bool:
         """Report whether D2 uses a mapping-only identity gate.

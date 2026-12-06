@@ -62,6 +62,8 @@ def test_tori_staking_vault(web3: Web3) -> None:
     assert vault.get_withdrawal_period() == WithdrawalPeriod(datetime.timedelta(days=7), datetime.timedelta(days=7), WithdrawalDelayType.delay)
     assert vault.get_deposit_manager_capability() is None
     assert vault.get_fee_data().performance is None
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal("2e-18")
+    assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=ETHEREUM_MIDNIGHT_BLOCK) == 0
 
     timestamp = datetime.datetime.fromtimestamp(web3.eth.get_block(ETHEREUM_MIDNIGHT_BLOCK)["timestamp"], datetime.UTC).replace(tzinfo=None)
     detection = ERC4262VaultDetection(1, TORI_VAULT_ADDRESS, ETHEREUM_MIDNIGHT_BLOCK, timestamp, vault.features, timestamp, 1, 0)
@@ -73,6 +75,7 @@ def test_tori_staking_vault(web3: Web3) -> None:
     assert row["_strategy_tags"] == vault.get_strategy_tags()
     assert row["_withdrawal_period"] == vault.get_withdrawal_period()
     assert row["_deposit_manager"] is None
+    assert row["_minimum_deposit"] == Decimal("2e-18")
     assert row["Perf fee"] is None
 
 

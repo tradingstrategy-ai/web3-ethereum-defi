@@ -49,3 +49,25 @@ On 9 November 2026 the maintainer requested the high-frequency, high-win-rate
 category for both branded vaults. This is a maintained classification, not a
 measured win-rate or latency claim. Migration 052 refreshes their stored tags
 after migration 051; Breaking retains its breakout classification.
+
+## Medium Volatility strategy change
+
+The [Medium Volatility vault](https://tradingstrategy.ai/vaults/futurai-labs-high-sharpe-medium-volatility)
+first showed material simultaneous long and short exposure on 5 November 2026.
+Each side reached at least 5% of equity in all 40 complete archive snapshots
+from that point through 12 November. Median gross exposure was 31% of equity
+during that period. The [Hyperliquid description](https://app.hyperliquid.xyz/vaults/0x53375ca9a649f337d83d0834fec0db97640a2a06)
+still stated long-only on 5 December.
+
+Using [Hyperliquid account state, fills, hourly candle closes and equity checkpoints](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint),
+we reconstructed 41 exposure observations from 30 November to 5 December.
+Median gross exposure was 268% of equity over that window. The live 5 December
+snapshot held 18 longs and 21 shorts at 255% gross exposure. The
+[previous classification review](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1794)
+sets a 120% median threshold for Leveraged portfolio.
+
+Multi-market sessions started around 08:01 UTC daily from 6 November to
+4 December. Applying the earlier review's burst rule to fills from 5 November
+through 4 December produced 46 qualifying sessions with a median gap of
+19.1 hours. The maintainer assigned Daily rebalance for the visible daily
+schedule despite the shorter median produced by additional intraday sessions.

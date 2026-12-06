@@ -1,4 +1,14 @@
-"""Read-only Atoma RPC and credential-backed Hypersync integration checks."""
+"""Read Atoma proxy versions and reconcile historical withdrawal evidence.
+
+The Arbitrum fork and archive RPC cases check which implementation was
+active on each reviewed deployment. The upgrade-block case exercises
+the ambiguity that arises when a block contains a proxy upgrade and a
+receipt must be decoded with the correct ABI.
+
+The Hypersync case follows an indexed request to its claim and checks the
+fee against the transfers in that receipt. The guarded transaction lifecycle
+for both proxies is covered in :file:`tests/guard/test_guard_atoma.py`.
+"""
 
 import os
 from decimal import Decimal
@@ -8,11 +18,11 @@ from eth_typing import HexAddress
 
 from eth_defi.abi import get_topic_signature_from_event
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaFlowAnalysis
-from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
-from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK, ATOMA_LIFECYCLE_FORK_BLOCK
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, VaultFlowUnavailable
 from eth_defi.vault.flow_events import fetch_vault_flow_logs_hypersync
@@ -35,10 +45,23 @@ def test_atoma_legacy_readers(anvil_fork_pool: AnvilForkPool, address: HexAddres
         vault.get_deposit_manager().create_deposit_request(w.eth.accounts[1], amount=Decimal(100))
 
 
+@pytest.mark.xdist_group("fork:arbitrum:midnight")
 @pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
-@pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION)])
+def test_atoma_manager_min_deposit(anvil_fork_pool: AnvilForkPool, address: HexAddress) -> None:
+    """Read the minimum in USDC through the public deposit manager."""
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ARBITRUM_MIDNIGHT_BLOCK)
+    vault = AtomaVault(web3, VaultSpec(42161, address))
+
+    minimum = vault.get_deposit_manager().get_min_deposit()
+
+    assert isinstance(minimum, Decimal)
+    assert minimum == Decimal("100")
+
+
+@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
+@pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION), (ATOMA_LIFECYCLE_FORK_BLOCK, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION)])
 def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) -> None:
-    """Real authenticated archive RPC validates both reviewed implementations and the upgrade block."""
+    """Real authenticated archive RPC validates reviewed implementations and the ambiguous upgrade block."""
     w = create_multi_provider_web3(JSON_RPC_ARBITRUM)
     vault = AtomaVault(w, VaultSpec(42161, address))
     assert w.eth.chain_id == 42161
@@ -56,6 +79,8 @@ def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) ->
 
 
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="HYPERSYNC_API_KEY required for real indexed requests")
+# 2026-12-03: CI run 47131336002 exhausted the shared Hypersync quota. Attempt 2 and the focused local test passed.
+@pytest.mark.hypersync_retry
 def test_atoma_live_request_and_claim_discovery() -> None:
     """Bounded real indexed reads recover request evidence and a completed claim."""
     w = create_multi_provider_web3(JSON_RPC_ARBITRUM)

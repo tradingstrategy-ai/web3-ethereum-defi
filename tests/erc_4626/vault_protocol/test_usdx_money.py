@@ -1,6 +1,7 @@
 """Test USDX Money vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,9 @@ def test_usdx_money(
     assert isinstance(vault, USDXMoneyVault)
     assert vault.get_protocol_name() == "USDX Money"
     assert vault.features == {ERC4626Feature.usdx_money_like}
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal("2e-18")
+    assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=ETHEREUM_MIDNIGHT_BLOCK) == 0
+    assert vault.fetch_minimum_deposit(1) is None
 
     # Check vault metadata
     assert "sUSDX" in vault.name or "Staked USDX" in vault.name

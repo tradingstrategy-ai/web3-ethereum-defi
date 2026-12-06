@@ -2,6 +2,13 @@
 
 from eth_typing import HexAddress
 
+#: Operator sites that identify the exact Lagoon deployment independently of
+#: its inclusion in Lagoon's public catalogue.
+LAGOON_VERIFIED_OPERATOR_SITES: dict[tuple[int, HexAddress], str] = {
+    # Regime Vault links this Base address on BaseScan and in the Lagoon app.
+    (8453, HexAddress("0x87b433543660001cf64ad50afc51cc2a27e73e1d")): "https://regimevault.com",
+}
+
 #: Kamui's three permissioned Ethereum Lagoon vaults.
 #:
 #: These vaults are absent from Lagoon's paginated public catalogue and their

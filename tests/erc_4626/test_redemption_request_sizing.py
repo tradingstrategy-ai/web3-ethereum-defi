@@ -1,6 +1,17 @@
-"""Shared redemption sizing used by strategies and manual test trades."""
+"""Check the share amount passed from a redemption request to contract calldata.
 
-from decimal import Decimal, ROUND_DOWN
+Strategies may supply decimal shares while a manual round trip already
+has a raw onchain balance. Both inputs must produce a consistent request
+and calldata at the share token's precision. Mocked contract reads let
+the suite move the reported redemption limit one raw unit either side of
+the requested amount.
+
+For adapters with a known rounding exception, the exact call must still
+produce a positive payout. A larger shortfall, revert or insufficient
+owner balance is grounds to refuse the order.
+"""
+
+from decimal import ROUND_DOWN, Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,8 +24,8 @@ from eth_defi.erc_4626.vault_protocol.euler.vault import EulerEarnVault
 from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV1DepositManager
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 from eth_defi.token import TokenDetails
+from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 
 OWNER = "0x0000000000000000000000000000000000000001"
 
@@ -124,8 +135,9 @@ def test_redemption_rounding_refuses_shortfalls_and_failed_calls(manager_class: 
     funcs.maxRedeem.return_value.call.return_value = 9_998
     funcs.previewRedeem.return_value.call.return_value = 2
     manager = manager_class(vault)
-    with pytest.raises(VaultFlowUnavailable):
+    with pytest.raises(VaultFlowUnavailable) as failure:
         manager.create_redemption_request(owner=OWNER, raw_shares=10_000)
+    assert failure.value.preflight_result == "redemption_capacity_limited"
     funcs.redeem.assert_not_called()
 
     # 2. Refuse a zero-payout or reverting exact simulation for bounded rounding.

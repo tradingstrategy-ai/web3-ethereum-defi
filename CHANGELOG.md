@@ -2,6 +2,38 @@
 
 - chore: Remove the Xerberus integration after Xerberus discontinued its public REST API. Drops the `eth_defi.xerberus` module, the scanner step, the per-vault `xerberus` field and the `xerberus_protocols` and `xerberus_stats` keys from the vault JSON export (2026-12-06, [#1862](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1862)).
 
+- feat: Extend vault cost simulations to supported EVM vaults, including Morpho V1 and V2, with reusable Anvil workers and chain-by-protocol smoke reports (2026-12-06, [#1860](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860)).
+
+- feat: Look up the current USD market price of native gas tokens on 34 EVM mainnets (2026-12-05).
+
+- feat: Publish simulated vault entry and exit costs as the final stage of the all-chains vault scan (2026-12-05, [#1857](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1857)).
+
+- feat: Classify FuturAI Labs - High Sharpe, Medium Volatility as a leveraged long-short Hyperliquid portfolio with daily rebalancing (2026-12-05, [#1856](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1856)).
+
+- feat: Attribute BTC DCA - Regime Vault on Base to ark2042 in vault exports (2026-12-04, [#1853](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1853)).
+
+- feat: Detect Ember vaults across EVM chains and restore catalogue data and early price history for seven reviewed deployments (2026-12-02, [#1845](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845)).
+
+- feat: Identify the curators of five Derive mainnet vaults in catalogue exports (2026-12-02, [#1843](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1843)).
+
+- feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02, [#1842](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1842)).
+
+- feat: Export source-backed minimum deposits and exact raw amounts, including Hyperliquid and Lighter investor app minimums. Cache onchain reads for 30 days and refresh existing catalogue rows with migration 112 (2026-12-01, [#1841](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841)).
+
+- feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
+
+- feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).
+
+- feat: Add grouped ERC-4626 registration on Lagoon guards and link vault calldata validation through ERC4626Lib (2026-12-01).
+
+- feat: Measure Staked USDS withdrawal capacity on Ethereum and surface low liquidity through the shared catalogue warning (2026-11-27).
+
+- feat: Publish a withdrawal notice and measure immediate USDC capacity for the Harvest 40 Acres vault on Base (2026-11-26).
+
+- feat: Pin GMX to the v2.2.1 contracts and vendored ABIs, read Reader results by field name, decode v2.2.1 custom errors, refuse orders when the resolved ExchangeRouter is not whitelisted on the vault guard, and run GMX fork tests at a fixed post-deployment Arbitrum block (2026-11-17, [#1789](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1789)).
+
+- fix: Install the sparkline PNG encoder and Pillow with core eth-defi so vault metadata loading works without the data extra (2026-11-24).
+
 - feat: Reduce sparkline R2 requests for changed images, use 16 upload workers by default, and log upload wall time (2026-11-24).
 
 - fix: Decode the Lagoon Safe trading module's Solidity version string when selecting its `performCall` signature (2026-11-24, [#1823](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1823)).

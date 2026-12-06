@@ -1,0 +1,36 @@
+name: Shift DeFi
+slug: shift-defi
+short_description: Shift DeFi manages the Liquid USDC vault, which earns borrower interest, trading fees and rewards from stablecoin strategies.
+long_description: |
+  [Shift DeFi](https://shiftdefi.com/) invests deposits from its Liquid USDC
+  vault in stablecoin lending on [Morpho](https://morpho.org/) and liquidity
+  pools on [Curve](https://www.curve.finance/). The
+  [portfolio](https://api.shiftdefi.com/vault-service/vault/1/0x1d71c888961c4600cf0e31f6196b4da7fe72e4b3)
+  earns borrower interest, trading fees and token rewards.
+
+  Shift DeFi processes deposits and
+  [withdrawals](https://docs.shiftdefi.com/user-docs/invest-with-confidence/the-platform/how-withdrawals-work)
+  in batches. Withdrawals can take longer when Shift DeFi needs to close
+  positions, swap assets or move funds back to Ethereum. A stablecoin losing
+  its dollar peg can reduce the value of the vault's holdings.
+
+  [Shift Protocol](https://tradingstrategy.ai/vaults/protocols/shift) is a
+  separate project. Its USDC vaults on Base and Arbitrum include strategies
+  that earn income from perpetual futures markets.
+fee_description: |
+  Shift DeFi takes a [performance fee](https://docs.shiftdefi.com/user-docs/invest-with-confidence/the-platform/fees)
+  from rewards collected by the strategies before reinvesting the rest.
+  The rate can change with market conditions.
+links:
+  homepage: https://shiftdefi.com/
+  app: https://app.shiftdefi.com/
+  twitter: https://x.com/Shift_DeFi
+  github: https://github.com/ShiftDeFi/shift-defi-platform
+  documentation: https://docs.shiftdefi.com/
+  defillama: https://defillama.com/protocol/shift-defi
+  audits: https://docs.shiftdefi.com/security/audits
+  fees: https://docs.shiftdefi.com/user-docs/invest-with-confidence/the-platform/fees
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/shift-defi
+  integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/shift_defi/index.html
+example_smart_contracts:
+  - https://etherscan.io/address/0x1d71c888961c4600cf0e31f6196b4da7fe72e4b3

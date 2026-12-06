@@ -4,7 +4,7 @@
 
 - Before invoking an external agent CLI (Claude, Codex, Grok, Kimi or an equivalent wrapper), read and follow [agent CLI instructions](.claude/docs/agent-tricks-and-troubleshooting.md) in the current session.
 - When the user names a skill or the task matches a directory in [.claude/skills](.claude/skills), read its `SKILL.md` first. Use its scripts, templates and checklists. Open additional references as needed.
-- After a feature, bug fix or maintained content change, run [clean-up-for-pr](.claude/skills/clean-up-for-pr/SKILL.md) once before review handoff. Delegated reviewers must not start another cleanup review.
+- Run [clean-up-for-pr](.claude/skills/clean-up-for-pr/SKILL.md) only when the user explicitly invokes it.
 - Use the [repository guide](.claude/docs/README.md) to find component READMEs, runbooks and research. If a web fetch returns HTTP 403, retry in Chrome when the browser integration is available.
 
 ## Writing and documentation
@@ -36,10 +36,12 @@
 
 ## Tests
 
+- Use [remove-slop-tests](.claude/skills/remove-slop-tests/SKILL.md) only when the user explicitly requests it for a component or subarea.
 - Run only the relevant tests with `source .local-test.env && poetry run pytest <test-path-or-node-id>`. Allow at least 180 seconds. Add `--log-cli-level=info` for diagnostics.
 - Use pytest functions and fixtures. Put shared helpers under `eth_defi/testing/`. Avoid test classes, stdout prints and imports from `tests`. Use `pytest.approx()` for float comparisons. Close DuckDB connections with a fixture or `finally`.
 - Test repository behaviour with representative raw inputs and explicit expected results. Cover calculations, fees, NAV, filtering, pagination, resume, persistence, exports and permissions. Exercise public dispatch contracts when callers rely on them.
 - Avoid adding tests that only confirm provider responses, network timing, dataclass mechanics, private imports, literal registry sizes or precomputed fixture arithmetic. An integration change alone does not require an authenticated smoke test or PR comment.
+- Skip tests for basic curator metadata such as names, descriptions, links and logos. Use at most one happy-path example per curator when it exercises attribution, export or another shared behaviour that needs coverage. Use representative inputs to test the framework.
 - Keep representative registry cases for distinct outcomes, chain-specific mappings, overrides and edge cases. Preserve unique assertions before removing duplicate tests. Use unique function names and remove unused fixtures. When reporting reductions, give the suite scope and collection environment and distinguish functions from parametrised cases. See [PR #1767](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1767) and [PR #1769](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1769).
 - Before writing an Anvil mainnet-fork test, read the [shared fork module docstring](eth_defi/testing/anvil_fork_pool.py). Use the session pool, canonical chain block, matching xdist group and snapshot/revert isolation. Deploy expensive fixtures once per session. Assert exact outcomes at fixed blocks. On Monad, use current-state or state-relative assertions.
 - Mark new multi-minute Hypersync scan tests with `skip_hypersync_scan_on_ci`. They still run locally. Follow [Hypersync CI instructions](docs/README-hypersync-tests.md) when changing discovery code.

@@ -3,8 +3,8 @@
 - Ember stores vault descriptions, fees, and manager info in their web app, not on-chain
 - `Official API spec <https://app.swaggerhub.com/apis/emberprotocol/vaults/1.0.5>`__
 - `Open-source contracts <https://github.com/ember-protocol/Ember-Vaults-EVM>`__
-- The vault listing endpoint ``/api/v2/vaults?chain=ethereum`` returns all EVM vaults
-  with metadata including descriptions, fee parameters, APY, tags, and manager info
+- The vault listing endpoint ``/api/v2/vaults?chain=ethereum`` returns Ethereum
+  products. Query the corresponding chain for other deployments.
 - We fetch and cache this data locally to avoid repeated API calls
 - Two-level caching: disk (2-day TTL) + in-process dictionary
 
@@ -23,22 +23,33 @@ import logging
 from json import JSONDecodeError
 from pathlib import Path
 from typing import TypedDict
+from urllib.parse import quote
 
 import requests
-
+from atomicwrites import atomic_write
 from eth_typing import HexAddress
 from web3 import Web3
 
-from eth_defi.compat import native_datetime_utc_now, native_datetime_utc_fromtimestamp
+from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.disk_cache import DEFAULT_CACHE_ROOT
 from eth_defi.utils import wait_other_writers
-
 
 #: Where we cache fetched Ember metadata files
 DEFAULT_CACHE_PATH = DEFAULT_CACHE_ROOT / "ember"
 
-#: Ember vault API base URL, reverse-engineered from the Vite+React SPA at ember.so
+#: Ember catalogue API. The Ember-branded vaults.api.prod.ember.so host serves
+#: the same chain-filtered catalogue.
 DEFAULT_API_BASE_URL = "https://vaults.api.sui-prod.bluefin.io/api/v2"
+
+#: Ember API identifiers for EVM chains in the published vault catalogue.
+EMBER_CHAIN_NAMES = {
+    1: "ethereum",
+    56: "bsc",
+    143: "monad",
+    1672: "pharos",
+    8453: "base",
+    42161: "arbitrum",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +158,7 @@ def _fetch_ember_vaults(
 ) -> list[dict]:
     """Fetch vaults from the Ember API for a given chain.
 
-    Single GET request, no pagination needed (~9 EVM vaults).
+    Single GET request for the requested chain, without pagination.
 
     :param api_base_url:
         API base URL
@@ -158,10 +169,10 @@ def _fetch_ember_vaults(
     :return:
         List of raw vault dicts from the API
     """
-    url = f"{api_base_url}/vaults?chain={chain}"
-    logger.debug("Fetching Ember vault listing from %s", url)
+    url = f"{api_base_url}/vaults"
+    logger.debug("Fetching Ember vault listing for %s from %s", chain, url)
     try:
-        resp = requests.get(url, timeout=30, headers={"Accept": "application/json"})
+        resp = requests.get(url, params={"chain": chain}, timeout=30, headers={"Accept": "application/json"})
         resp.raise_for_status()
         return resp.json()
     except (requests.RequestException, JSONDecodeError) as e:
@@ -308,7 +319,7 @@ def fetch_ember_vaults(
     """Fetch and cache all Ember offchain vault metadata.
 
     - Fetches vaults for the given chain from a single API call
-    - Single JSON cache file for all Ember EVM vaults (~9 total)
+    - Separate JSON cache file for each chain
     - Multiprocess safe via file lock
 
     :param cache_path:
@@ -333,15 +344,14 @@ def fetch_ember_vaults(
     assert isinstance(cache_path, Path), "cache_path must be Path instance"
 
     cache_path.mkdir(parents=True, exist_ok=True)
-    file = cache_path / "ember_vaults.json"
-    file = file.resolve()
-
-    file_size = file.stat().st_size if file.exists() else 0
+    filename = "ember_vaults.json" if chain == "ethereum" else f"ember_vaults_{quote(chain, safe='')}.json"
+    file = (cache_path / filename).resolve()
 
     if not now_:
         now_ = native_datetime_utc_now()
 
     with wait_other_writers(file):
+        file_size = file.stat().st_size if file.exists() else 0
         if not file.exists() or (now_ - native_datetime_utc_fromtimestamp(file.stat().st_mtime)) > max_cache_duration or file_size == 0:
             logger.info("Re-fetching Ember vaults metadata from %s", api_base_url)
 
@@ -367,7 +377,7 @@ def fetch_ember_vaults(
                 logger.warning("Ember API returned 0 EVM vaults, skipping cache write to avoid poisoning the cache")
                 return {}
 
-            with file.open("wt") as f:
+            with atomic_write(str(file), mode="w", overwrite=True, encoding="utf-8") as f:
                 json.dump(result, f, indent=2)
 
             logger.info("Wrote Ember cache %s", file)
@@ -376,27 +386,25 @@ def fetch_ember_vaults(
             return result
 
         else:
-            timestamp = datetime.datetime.fromtimestamp(file.stat().st_mtime, tz=None)
+            timestamp = native_datetime_utc_fromtimestamp(file.stat().st_mtime)
             ago = now_ - timestamp
             logger.info("Using cached Ember vaults file from %s, last fetched at %s, ago %s", file, timestamp.isoformat(), ago)
 
-            if file_size == 0:
-                return {}
-
+            content = file.read_text(encoding="utf-8")
             try:
-                return json.load(open(file, "rt"))
+                return json.loads(content)
             except JSONDecodeError as e:
-                content = open(file, "rt").read()
                 raise RuntimeError(f"Could not parse Ember vaults file at {file}, length {len(content)} content starts with {content[:100]!r}") from e
 
 
 def fetch_ember_vault_metadata(web3: Web3, vault_address: HexAddress) -> EmberVaultMetadata | None:
     """Fetch vault metadata from Ember's offchain API.
 
-    - Do both in-process and disk cache to avoid repeated fetches
+    Look up the address in the catalogue for the vault's own chain. Unlisted
+    chains retain onchain detection and have no offchain metadata.
 
     :param web3:
-        Web3 instance (used to checksum address)
+        Web3 instance connected to the vault's chain.
 
     :param vault_address:
         Vault contract address
@@ -404,17 +412,18 @@ def fetch_ember_vault_metadata(web3: Web3, vault_address: HexAddress) -> EmberVa
     :return:
         Metadata dict or None if the vault is not in Ember's database
     """
-    global _cached_vaults
+    chain = EMBER_CHAIN_NAMES.get(web3.eth.chain_id)
+    if chain is None:
+        return None
 
-    if _cached_vaults is None:
-        _cached_vaults = fetch_ember_vaults()
+    vaults = _cached_vaults.get(chain)
+    if vaults is None:
+        vaults = fetch_ember_vaults(chain=chain)
+        # A failed request should not hold up every vault on this chain.
+        _cached_vaults[chain] = vaults
 
-    if _cached_vaults:
-        vault_address = Web3.to_checksum_address(vault_address)
-        return _cached_vaults.get(vault_address)
-
-    return None
+    return vaults.get(Web3.to_checksum_address(vault_address))
 
 
-#: In-process cache of fetched vaults (single dict for all chains)
-_cached_vaults: dict[HexAddress, EmberVaultMetadata] | None = None
+#: In-process caches partitioned by Ember's chain identifier.
+_cached_vaults: dict[str, dict[str, EmberVaultMetadata]] = {}

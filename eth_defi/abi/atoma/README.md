@@ -17,6 +17,25 @@ Both Arbitrum proxies use the corresponding implementation at these blocks:
 - [Atoma Index, `0xcc56410e1a136af0eceb7241c6ae394f4d8b581c`](https://arbiscan.io/address/0xcc56410e1a136af0eceb7241c6ae394f4d8b581c#code).
 - [Atoma RWA, `0x1c788e14d8e5b446e3f71b5142e2edabcab36da1`](https://arbiscan.io/address/0x1c788e14d8e5b446e3f71b5142e2edabcab36da1#code).
 
+## Operator capital-withdrawal review
+
+At Arbitrum block 529403969 both proxies used
+[implementation `0x8c348fc2391b9544924e62f16230957054a22f1c`](https://sourcify.dev/server/v2/contract/42161/0x8c348fc2391b9544924e62f16230957054a22f1c?fields=all).
+The Sourcify exact-match bundles, compared on 2026-12-05, show the same
+compiler settings, ABI and storage layout as
+[the preceding `0x027b4590…` release](https://sourcify.dev/server/v2/contract/42161/0x027b459075f93537381f401874a8480f887228a1?fields=all).
+The complete verified ABI matches the packaged `AtomaVaultFeeSplit.json`.
+
+The preceding release removed the index reset after the final settled claim.
+Later epochs record the index at settlement, so claim accounting still reads
+the epoch index and the current index.
+
+The only code change in the operator capital-withdrawal release permits the operator as well as the owner to call
+`capitalWithdraw()`. The destination delay and reserved-asset checks still
+apply. Deposits, withdrawal requests, settlements, claims and fee-recipient
+exemptions use the preceding release's logic. The Guard policy still restricts
+the investor to its deposit, request and claim selectors.
+
 Both proxies were upgraded from `0x9161be11…` to `0x153b9775…` in one
 transaction at block 519510080 (2026-10-29). Execution is restricted to these
 two addresses and to the reviewed `AtomaVaultFeeSplit.json` and
@@ -26,8 +45,8 @@ certification. Resolve ERC-1967 storage at the operation block; do not infer a
 version from a failed getter.
 
 The verified source is `src/AtomaVault.sol` in each explorer's source bundle.
-`WithdrawalClaimed.assets` is **net** USDC in every version. The two reviewed
-execution versions retain the exit fee in `accruedWithdrawalFees`; the legacy
+`WithdrawalClaimed.assets` is **net** USDC in every version. The reviewed
+execution implementations retain the exit fee in `accruedWithdrawalFees`; the legacy
 version transfers it to the operator during the claim. In the reviewed
 versions, deposits lock only newly minted shares, and settled claims are
 subject to `shortfallIndexWad` haircuts.
@@ -66,7 +85,7 @@ blocks exits from held positions as well as new deposits, so review it promptly:
    settings with the last reviewed implementation.
 2. Check the deposit, request, settlement, claim and NAV paths, storage-layout
    compatibility and any new external functions that the Guard could expose.
-3. Commit the verified interface here, add its row above, and add it to
+3. Record the verified source and reuse the packaged interface if it matches. Add the implementation to
    `ATOMA_RECEIPT_INTERFACES` and, if approved for execution,
    `ATOMA_EXECUTION_IMPLEMENTATIONS`.
 4. Move the guarded fork tests to a block after the upgrade, update their

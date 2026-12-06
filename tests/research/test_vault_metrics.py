@@ -19,13 +19,15 @@ import pytest
 import zstandard as zstd
 from plotly.graph_objects import Figure
 
+from eth_defi.derive.v3_vault_data_export import create_derive_v3_vault_row
 from eth_defi.erc_4626 import scan as scan_module
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2_PROTOCOL_NAME, D2Vault, format_d2_vault_note
-from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_VAULT_PRODUCTS, ShiftVaultProduct
 from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_VAULT_ADDRESS, VERANTA_VAULT_MANAGER_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
+from eth_defi.grvt.vault_data_export import create_grvt_vault_row
+from eth_defi.hibachi.vault_data_export import create_hibachi_vault_row
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.lighter.constants import LIGHTER_ETHEREUM, LIGHTER_ROBINHOOD, LighterAPIConfig
@@ -1732,49 +1734,13 @@ def test_calculate_lifetime_metrics_exports_deposit_permission(
 
     metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
 
-    assert metrics.iloc[0]["deposit_manager"] == stored_manager | {"deposit_permission": "whitelisted"}
+    assert metrics.iloc[0]["deposit_manager"] == stored_manager | {"deposit_permission": "whitelisted", "min_deposit": None, "min_deposit_raw": None}
     assert metrics.iloc[0]["deposit_permission"] == "whitelisted"
     assert metrics.iloc[0]["whitelist"] == {
         "status": "whitelisted",
         "notes": "No permissioned hook checks were performed",
     }
     assert stored_manager == {"can_deposit": True, "can_redeem": True, "deposit_flow": "synchronous", "redemption_flow": "synchronous"}
-
-
-@pytest.mark.parametrize("product", SHIFT_VAULT_PRODUCTS.values(), ids=lambda product: product.product_name)
-def test_calculate_lifetime_metrics_exports_corrected_shift_classification(vault_db: VaultDatabase, price_df: pd.DataFrame, product: ShiftVaultProduct) -> None:
-    """Export Shift admission independently of unsupported transaction automation."""
-
-    source_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
-    spec = VaultSpec(product.chain_id, product.vault_address)
-    row = dict(vault_db.rows[VaultSpec.parse_string(source_id)])
-    row.update(
-        {
-            "Protocol": "Shift",
-            "Address": product.vault_address,
-            "Name": product.product_name,
-            "features": {ERC4626Feature.shift_like},
-            "_flags": set(),
-            "_deposit_permission": "permissionless",
-            "_whitelist_notes": ShiftVault.whitelist_notes,
-            "_deposit_manager": {"can_deposit": False, "can_redeem": False},
-            "_deposit_closed_reason": None,
-            "_redemption_closed_reason": None,
-            "_deposits_open": None,
-        }
-    )
-    prices = price_df.loc[price_df["id"] == source_id].copy()
-    prices["id"] = spec.as_string_id()
-    prices["chain"] = spec.chain_id
-    prices["address"] = spec.vault_address
-    metrics = calculate_lifetime_metrics(prices, {spec: row})
-    exported = export_lifetime_row(metrics.iloc[0])
-    assert "tokenised_fund" not in exported["flags"]
-    assert exported["deposit_permission"] == "permissionless"
-    assert exported["whitelist"] == {"status": "permissionless", "notes": ShiftVault.whitelist_notes}
-    assert exported["deposit_manager"] == {"can_deposit": False, "can_redeem": False, "deposit_permission": "permissionless"}
-    assert exported["deposit_closed_reason"] is None
-    assert exported["redemption_closed_reason"] is None
 
 
 def test_calculate_lifetime_metrics_exports_withdrawal_period(
@@ -1837,6 +1803,8 @@ def test_calculate_lifetime_metrics_exports_permission_for_refusing_manager(
         "can_deposit": False,
         "can_redeem": False,
         "deposit_permission": "whitelisted",
+        "min_deposit": None,
+        "min_deposit_raw": None,
     }
     assert metrics.iloc[0]["deposit_permission"] == "whitelisted"
     assert metrics.iloc[0]["whitelist"] == {"status": "whitelisted", "notes": None}
@@ -1846,18 +1814,23 @@ def test_calculate_lifetime_metrics_preserves_null_deposit_manager(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
 ) -> None:
-    """Permission reporting does not fabricate an unsupported manager object."""
+    """Keep admission and minimum metadata available without a manager."""
     vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     vault_spec = VaultSpec.parse_string(vault_id)
     vault_row = dict(vault_db.rows[vault_spec])
     vault_row["_deposit_manager"] = None
     vault_row["_deposit_permission"] = "permissionless"
+    vault_row["_minimum_deposit"] = Decimal("12.5")
+    vault_row["_denomination_token"] = (vault_row.get("_denomination_token") or {}) | {"decimals": 6}
 
     metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
 
-    assert metrics.iloc[0]["deposit_manager"] is None
-    assert metrics.iloc[0]["deposit_permission"] == "permissionless"
-    assert metrics.iloc[0]["whitelist"] == {"status": "permissionless", "notes": None}
+    exported = export_lifetime_row(metrics.iloc[0])
+    assert exported["deposit_manager"] is None
+    assert exported["minimum_deposit"] == pytest.approx(12.5)
+    assert exported["minimum_deposit_raw"] == "12500000"
+    assert exported["deposit_permission"] == "permissionless"
+    assert exported["whitelist"] == {"status": "permissionless", "notes": None}
 
 
 @pytest.mark.parametrize(
@@ -1913,18 +1886,31 @@ def test_calculate_lifetime_metrics_exports_lighter_deployment_chain(
     assert exported["deployment_chain_id"] == expected_deployment_chain_id
     assert exported["deposit_permission"] == expected_whitelist["status"]
     assert exported["whitelist"] == expected_whitelist
+    assert exported["minimum_deposit"] == pytest.approx(5)
+    assert exported["minimum_deposit_raw"] == "5000000"
+    assert exported["deposit_manager"] is None
 
 
-def test_calculate_lifetime_metrics_exports_closed_hyperliquid_vault_as_whitelisted(price_df: pd.DataFrame) -> None:
-    """Carry Hyperliquid's closed public-deposit status through the JSON export."""
+@pytest.mark.parametrize(
+    ("tvl", "relationship_type", "expected_amount", "expected_raw"),
+    [
+        (100_000_000, "normal", 5, "5000000"),
+        (100_000_001, "parent", 10, "10000000"),
+        (100_000_001, "child", None, None),
+        (None, "normal", None, None),
+    ],
+)
+def test_calculate_lifetime_metrics_exports_hyperliquid_deposit_metadata(price_df: pd.DataFrame, tvl: float | None, relationship_type: str, expected_amount: int | None, expected_raw: str | None) -> None:
+    """Export Hyperliquid's amount floor independently of deposit availability."""
     source_vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     spec, vault_row = create_hyperliquid_vault_row(
         vault_address="0x1111111111111111111111111111111111111111",
         name="Closed Hyperliquid vault",
         description=None,
-        tvl=1_000_000.0,
+        tvl=tvl,
         create_time=None,
         is_closed=True,
+        relationship_type=relationship_type,
     )
     vault_prices = price_df.loc[price_df["id"] == source_vault_id].copy()
     vault_prices["id"] = spec.as_string_id()
@@ -1938,6 +1924,48 @@ def test_calculate_lifetime_metrics_exports_closed_hyperliquid_vault_as_whitelis
         "status": "whitelisted",
         "notes": "Vault is permanently closed. Native perp DEX compatibility status: public deposits are unavailable; this does not imply an approved-account deposit route.",
     }
+    if expected_amount is None:
+        assert exported["minimum_deposit"] is None
+    else:
+        assert exported["minimum_deposit"] == pytest.approx(expected_amount)
+    assert exported["minimum_deposit_raw"] == expected_raw
+    assert exported["deposit_manager"] is None
+
+
+def test_native_vaults_export_unresolved_deposit_minimums(price_df: pd.DataFrame) -> None:
+    """Keep the vault deposit amount null where the public metadata gives no floor."""
+    source_vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
+    prices = price_df.loc[price_df["id"] == source_vault_id]
+    native_rows = (
+        create_grvt_vault_row("VLT:test", 1, "GRVT strategy", None, 1_000_000.0, discoverable=True, status="active"),
+        create_hibachi_vault_row(1, "GAV", "Hibachi vault", None, 1_000_000.0),
+        create_derive_v3_vault_row(
+            {
+                "network": "mainnet",
+                "subaccount_id": 1,
+                "deposit_spot_asset": "0x1111111111111111111111111111111111111111",
+                "deposit_symbol": "WBTC",
+                "deposit_decimals": 8,
+                "observed_at": datetime.datetime.fromisoformat("2026-12-01"),
+                "whitelist_only": False,
+                "closed": False,
+                "management_fee_bps": 100,
+                "performance_fee_bps": 1_000,
+                "curator": "0x2222222222222222222222222222222222222222",
+                "name": "Derive strategy",
+                "description": None,
+                "total_shares": "1000",
+                "cooldown_sec": 86_400,
+            }
+        ),
+    )
+    for spec, row in native_rows:
+        assert row["_minimum_deposit"] is None
+        vault_prices = prices.assign(id=spec.as_string_id(), chain=spec.chain_id)
+        metrics = calculate_lifetime_metrics(vault_prices, {spec: row})
+        exported = export_lifetime_row(metrics.iloc[0])
+        assert exported["minimum_deposit"] is None
+        assert exported["minimum_deposit_raw"] is None
 
 
 @pytest.mark.parametrize(
@@ -2715,39 +2743,57 @@ def test_calculate_lifetime_metrics_exports_strategy_tags_to_json(
     assert decoded["strategy_tags"] == ["algorithmic_trading", "lending"]
 
 
+@pytest.mark.parametrize(
+    ("minimum_deposit", "decimals", "expected_raw", "minimum_redemption", "expected_deposit", "expected_redemption"),
+    [
+        (Decimal("12.5"), 6, "12500000", Decimal(0), 12.5, 0.0),
+        (Decimal(0), 6, "0", None, 0.0, None),
+        (Decimal(0), None, "0", None, 0.0, None),
+        (None, 6, None, None, None, None),
+        (Decimal("1123.000000000000000001"), 18, "1123000000000000000001", None, 1123.0, None),
+        (Decimal("12.5"), None, None, None, 12.5, None),
+        (Decimal("0.0000001"), 6, None, None, 1e-7, None),
+    ],
+)
 def test_calculate_lifetime_metrics_exports_vault_minimums(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
+    minimum_deposit: Decimal | None,
+    decimals: int | None,
+    expected_raw: str | None,
+    minimum_redemption: Decimal | None,
+    expected_deposit: float | None,
+    expected_redemption: float | None,
 ) -> None:
-    """Export known, absent, and zero vault minimums without conflating them.
-
-    1. Add a known deposit minimum and a confirmed zero redemption minimum to scanned metadata.
-    2. Calculate and JSON-export the vault metrics.
-    3. Remove the metadata fields and verify legacy unavailable values remain null.
-    """
+    """Export exact raw amounts even when the JSON display number rounds."""
     vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     spec = VaultSpec.parse_string(vault_id)
     vault_row = dict(vault_db.rows[spec])
-    vault_row["_minimum_deposit"] = Decimal("12.5")
-    vault_row["_minimum_redemption"] = Decimal(0)
+    stored_manager = {"can_deposit": True, "can_redeem": True, "deposit_flow": "synchronous", "redemption_flow": "synchronous"}
+    vault_row["_deposit_manager"] = stored_manager
+    vault_row["_denomination_token"] = (vault_row.get("_denomination_token") or {}) | {"decimals": decimals}
+    vault_row.pop("_minimum_deposit", None)
+    vault_row.pop("_minimum_redemption", None)
+    if minimum_deposit is not None:
+        vault_row["_minimum_deposit"] = minimum_deposit
+    if minimum_redemption is not None:
+        vault_row["_minimum_redemption"] = minimum_redemption
     vault_prices = price_df.loc[price_df["id"] == vault_id]
 
-    # 1. Calculate metadata with source-proven values.
     metrics = calculate_lifetime_metrics(vault_prices, {spec: vault_row})
+    row = metrics.iloc[0]
+    exported = json.loads(json.dumps(export_lifetime_row(row), allow_nan=False))
 
-    # 2. Preserve decimal units in metrics and strict JSON values in the export.
-    assert metrics.iloc[0]["minimum_deposit"] == Decimal("12.5")
-    assert metrics.iloc[0]["minimum_redemption"] == Decimal(0)
-    exported = export_lifetime_row(metrics.iloc[0])
-    assert exported["minimum_deposit"] == 12.5
-    assert exported["minimum_redemption"] == 0.0
-
-    # 3. Preserve unavailable legacy metadata as null, not as no minimum.
-    vault_row.pop("_minimum_deposit")
-    vault_row.pop("_minimum_redemption")
-    legacy_metrics = calculate_lifetime_metrics(vault_prices, {spec: vault_row})
-    assert legacy_metrics.iloc[0]["minimum_deposit"] is None
-    assert legacy_metrics.iloc[0]["minimum_redemption"] is None
+    assert row["minimum_deposit"] == minimum_deposit
+    assert row["minimum_redemption"] == minimum_redemption
+    assert row["deposit_manager"]["min_deposit"] == minimum_deposit
+    assert exported["minimum_deposit"] == pytest.approx(expected_deposit)
+    assert exported["minimum_deposit_raw"] == expected_raw
+    assert exported["minimum_redemption"] == pytest.approx(expected_redemption)
+    assert exported["deposit_manager"]["min_deposit"] == pytest.approx(expected_deposit)
+    assert exported["deposit_manager"]["min_deposit_raw"] == expected_raw
+    assert "min_deposit" not in stored_manager
+    assert "min_deposit_raw" not in stored_manager
 
 
 def test_export_lifetime_row_nat_serialization():
@@ -2841,7 +2887,7 @@ def test_export_lifetime_row_converts_nested_decimals_to_strict_json_floats() ->
             "deposit_fee": Decimal("0.015"),
             "withdraw_fee": Decimal("NaN"),
             "deposit_manager": {
-                "minimum_deposit": Decimal("12.50"),
+                "min_deposit": Decimal("12.50"),
                 "fee_tiers": [Decimal("0.001"), Decimal("Infinity")],
             },
         }
@@ -2853,7 +2899,7 @@ def test_export_lifetime_row_converts_nested_decimals_to_strict_json_floats() ->
     assert isinstance(result["deposit_fee"], float)
     assert result["withdraw_fee"] is None
     assert result["deposit_manager"] == {
-        "minimum_deposit": 12.5,
+        "min_deposit": 12.5,
         "fee_tiers": [0.001, None],
     }
     json.dumps(result, allow_nan=False)
@@ -3253,3 +3299,86 @@ def test_buoy_protocol_fee_component_survives_json_export(vault_db: VaultDatabas
         assert exported[field] is not None
     assert all(value is not None for value in exported["gross_fees"].values())
     assert all(value is not None for value in exported["net_fees"].values())
+
+
+def test_export_redemption_request_observation(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
+    """Keep the request clock and epoch rule without claiming a settlement bound."""
+    source_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
+    spec = VaultSpec.parse_string(source_id)
+    row = dict(vault_db.rows[spec])
+    row["_withdrawal_period"] = WithdrawalPeriod(
+        min_period=datetime.timedelta(hours=6),
+        max_period=datetime.timedelta(hours=18),
+        delay_type=WithdrawalDelayType.delay,
+        estimated_settlement=datetime.timedelta(days=2),
+    )
+    clock = {
+        "status": "closed",
+        "block_number": 56688126,
+        "observed_at": "2026-11-13T00:00:00Z",
+        "nominal_epoch_seconds": 259200,
+        "unlock_epochs_min": 1,
+        "unlock_epochs_max": 3,
+    }
+    row["_redemption_request_observation"] = clock
+    row["_redemption_next_open"] = None
+    metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == source_id], {spec: row})
+    exported = export_lifetime_row(metrics.iloc[0])
+    assert exported["redemption_request_observation"] == clock
+    assert exported["redemption_next_open"] is None
+    assert exported["min_withdrawal_period"] is None
+    assert exported["max_withdrawal_period"] is None
+    assert exported["lockup"] is None
+    assert exported["withdrawal_delay_type"] is None
+    assert exported["estimated_settlement"] == 172800
+    display = vault_metrics.format_lifetime_table(metrics, drop_blacklisted=False).iloc[0]
+    assert display["Redemption request status"] == "closed (2026-11-13T00:00:00Z)"
+    assert display["Withdrawal unlock epochs"] == "1–3"
+
+
+@pytest.mark.parametrize(("age", "stale"), [(4200, False), (4201, True)], ids=["freshness-boundary", "expired"])
+def test_shift_metrics_export_classification_and_quote_age(vault_db: VaultDatabase, price_df: pd.DataFrame, monkeypatch: pytest.MonkeyPatch, *, age: int, stale: bool) -> None:
+    """Export Shift availability and publication age without suppressing returns."""
+    source = VaultSpec.parse_string("43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f")
+    spec = VaultSpec(42161, "0x956bdd9c18b786b082fd50c52722d254f0cb6964")
+    metadata = dict(vault_db.rows[source])
+    metadata.update(
+        {
+            "Protocol": "Shift",
+            "Address": spec.vault_address,
+            "Name": "Shift ltLLP",
+            "_detection_data": replace(metadata["_detection_data"], chain=spec.chain_id, address=spec.vault_address, features={ERC4626Feature.shift_like}),
+            "_flags": set(),
+            "_shift_nav_freshness_seconds": 4200,
+            "_deposit_permission": "permissionless",
+            "_whitelist_notes": ShiftVault.whitelist_notes,
+            "_deposit_manager": {"can_deposit": False, "can_redeem": False},
+            "_deposit_closed_reason": None,
+            "_redemption_closed_reason": None,
+            "_deposits_open": None,
+        }
+    )
+    frame = price_df.loc[price_df["id"] == source.as_string_id()].iloc[::24].copy()
+    frame["id"] = spec.as_string_id()
+    frame["chain"] = spec.chain_id
+    frame["address"] = spec.vault_address
+    frame["timestamp"] = frame.index
+    horizon = frame.index[-1]
+    publication = horizon - pd.Timedelta(seconds=age)
+    frame["nav_timestamp"] = np.minimum(frame.index.to_numpy(), publication.to_datetime64())
+
+    cleaned = process_raw_vault_scan_data({spec: metadata}, frame, logger=lambda _: None)
+    filled = forward_fill_vault(cleaned)
+    monkeypatch.setattr(vault_metrics, "native_datetime_utc_now", lambda: horizon.to_pydatetime())
+    record = calculate_lifetime_metrics(filled, {spec: metadata}).iloc[0]
+    exported = export_lifetime_row(record)
+    assert record["nav_stale"] == stale
+    assert record["nav_age_seconds"] == age
+    assert pd.Timestamp(exported["nav_timestamp"]) == publication
+    assert record["cagr"] is not None
+    assert "tokenised_fund" not in exported["flags"]
+    assert exported["deposit_permission"] == "permissionless"
+    assert exported["whitelist"] == {"status": "permissionless", "notes": ShiftVault.whitelist_notes}
+    assert exported["deposit_manager"] == {"can_deposit": False, "can_redeem": False, "deposit_permission": "permissionless", "min_deposit": None, "min_deposit_raw": None}
+    assert exported["deposit_closed_reason"] is None
+    assert exported["redemption_closed_reason"] is None

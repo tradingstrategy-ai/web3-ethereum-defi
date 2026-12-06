@@ -29,7 +29,7 @@ from web3.types import TxReceipt
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.compat import create_http_provider, native_datetime_utc_now
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -681,7 +681,7 @@ def probe_candidate(  # noqa: PLR0914
     # one address for both roles would make this probe incapable of proving its
     # manager calls traverse the guard's normal sender and selector checks.
     governance, asset_manager = _create_probe_actor_wallets(web3)
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, asset_manager.address, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, asset_manager.address, libraries=deploy_vault_guard_libraries(web3, governance))
     _broadcast(governance, simple_vault.functions.initialiseOwnership(governance.address), web3)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())
     try:

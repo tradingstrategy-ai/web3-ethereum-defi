@@ -215,10 +215,12 @@ def test_metadata_reclassification_force_and_bounded_negatives() -> None:
     """Protocol changes bypass freshness; persistent negatives stop daily replay."""
     now = datetime.datetime(2026, 9, 30)
     address = "0x" + "1" * 40
-    pending = {address: {"failure_count": 0, "features": ["morpho_like"]}}
+    pending = {address: {"failure_count": 0, "features": ["morpho_like"], "force_slow_metadata_refresh": True}}
     entries = {}
     for attempt in range(3):
         record_metadata_failure(pending, entries, address, ["morpho_like"], "version", now + datetime.timedelta(days=attempt), "transient")
+        if attempt < 2:
+            assert pending[address]["force_slow_metadata_refresh"] is True
     assert address not in pending
     assert entries[address]["status"] == "unavailable"
     assert not is_metadata_due(entries[address], ["morpho_like"], "version", now + datetime.timedelta(days=3))

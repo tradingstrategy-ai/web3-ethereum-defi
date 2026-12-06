@@ -1,4 +1,14 @@
-"""Unit tests for guarded vault-deposit probe selection and local state."""
+"""Check how the guarded deposit probe selects vaults and records outcomes.
+
+Catalogue fixtures vary NAV, denomination, protocol and recorded manager
+capability. Probe fixtures then vary the investor's permissions and the
+availability of each direction. This covers the case where a deposit
+succeeds but the probe cannot redeem the resulting shares.
+
+These tests exercise request construction and local status persistence.
+The deployed guard and its custody checks are exercised on forked chains
+under :file:`tests/guard/`.
+"""
 
 import json
 import logging
@@ -20,8 +30,6 @@ from eth_defi.erc_4626.vault_protocol.d2.vault import D2DepositManager
 from eth_defi.erc_4626.vault_protocol.gains.deposit_redeem import GainsDepositManager, GainsRedemptionTicket
 from eth_defi.erc_4626.vault_protocol.kiln.vault import KilnVault
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
-from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
-from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 from eth_defi.erc_4626.vault_protocol.summer.vault import SummerVault
 from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.vault.base import VaultSpec
@@ -225,14 +233,10 @@ def test_successful_readers_are_synchronous_manager_certified() -> None:
     assert object.__new__(YearnV3Vault).get_deposit_manager_capability().as_initial_public_schema() is not None
 
 
-def test_morpho_readers_keep_callable_manager_without_lifecycle_certification() -> None:
-    """Morpho managers remain callable but do not advertise full immediate redemption."""
-    for vault_type in (MorphoV1Vault, MorphoV2Vault):
-        class_name = f"{vault_type.__module__}.{vault_type.__qualname__}"
-        vault = object.__new__(vault_type)
-        assert class_name not in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
-        assert vault.get_deposit_manager_capability() is None
-        assert isinstance(vault.get_deposit_manager(), ERC4626DepositManager)
+def test_generic_deposit_manager_has_unknown_minimum() -> None:
+    """The ERC-4626 interface cannot establish a vault's deposit floor."""
+    vault = ERC4626Vault(SimpleNamespace(), VaultSpec(1, "0x0000000000000000000000000000000000000001"))
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
 
 def test_max_deposit_guidance_is_reported_without_deciding_generic_support() -> None:

@@ -380,8 +380,9 @@ def test_owner_wide_scan_failure(manager: AtomaDepositManager, monkeypatch: pyte
 
 
 def test_guard_selector_collisions() -> None:
-    """The two new forwarded selectors must not alias existing Guard branches."""
-    source = (Path(__file__).resolve().parents[3] / "contracts/guard/src/GuardV0Base.sol").read_text()
+    """Check Atoma's selectors against the guard and its vault validator."""
+    guard_dir = Path(__file__).resolve().parents[3] / "contracts/guard/src"
+    source = "\n".join((guard_dir / path).read_text() for path in ("GuardV0Base.sol", "lib/ERC4626Lib.sol"))
     definitions = re.findall(r"(SEL_\w+)\s*=\s*(0x[0-9a-fA-F]{8})", source)
     for name, signature in [("SEL_ATOMA_REQUEST", "requestWithdrawal(uint256)"), ("SEL_ATOMA_CLAIM", "claimWithdrawal(uint256)")]:
         selector = Web3.keccak(text=signature)[:4].to_0x_hex()

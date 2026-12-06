@@ -4,7 +4,7 @@ The [existing guard integration](../eth_defi/lighter/README-lighter-guard.md) re
 
 ## Deployment
 
-Pass `LagoonLighterActivation()` as `lighter_activation` to `deploy_multichain_lagoon_vault()`. Its default hub is `hyperliquid`, satellite is `ethereum`, bridge fee ceiling is 0.01 USDC and API-key slot is 4. The deployer must have 20 native USDC on the hub before any worker starts, plus gas on every chain. Native-balance preflight rejects empty wallets; it does not estimate the full deployment gas bill. Keep enough gas for the later relay, activation and owner transactions as well as contract deployment. Configure native USDC explicitly (`any_asset=False`), CCTP destinations and Lighter's canonical Ethereum deployment. Other chain configurations retain their Hypercore and ERC-4626 permissions.
+Pass `LagoonLighterActivation()` as `lighter_activation` to `deploy_multichain_lagoon_vault()`. Its default hub is `hyperliquid`, satellite is `ethereum`, bridge fee ceiling is 0.01 USDC and API-key slot is 4. The deployer must have 20 native USDC on the hub before any worker starts, plus gas on every chain. Native-balance preflight rejects empty wallets; it does not estimate the full deployment gas bill. Keep enough gas for the later relay, activation and owner transactions as well as contract deployment. Configure native USDC explicitly (`any_asset=False`), CCTP destinations and Lighter's canonical Ethereum deployment. Each satellite needs a CCTP route to the hub and the hub needs a route to each satellite. Direct routes between satellites are optional. Other chain configurations retain their Hypercore and ERC-4626 permissions.
 
 Single-chain activation retains its existing 1-USDC subscription and sub-account behaviour; the 20-USDC envelope belongs only to this multichain path.
 
@@ -28,6 +28,22 @@ Use one submitting process and executor per account/API-key pair. Supply a durab
 Share amounts are raw integers passed directly to `sign_mint_shares` and `sign_burn_shares`. Current monetary sizing divides pool equity by raw share supply; it never uses USDC decimals or daily chart prices for shares. Operator fees are estimated separately on positive investor profit. The API reports both operator fees and minimum operator share rates in percentage points; the execution model converts both to decimal fractions. Signed share transactions have no enforceable USDC slippage field, so estimates are not atomic spending or redemption guarantees. Public-pool capacity and LLP cooldown/staking constraints follow [Lighter's pool rules](https://docs.lighter.xyz/trading/public-pools). LLP entry reads authenticated `accountLimits`; automatic LIT staking is excluded.
 
 Missing required equity or holdings fields raises an error on this execution path. Historical readers retain their existing permissive behaviour. Keep account equity and pool holdings valuations separate until real mint/burn observations establish whether equity includes pool shares.
+
+## Ethereum priority request contract upgrade
+
+From Ethereum block 26,370,475, issue on-chain withdrawal requests and API-key
+registrations to L1CoreMessaging. ZkLighter still accepts deposits and claims
+and serves the pending balance. Check the [upgrade announcement](https://t.me/s/lighter_api_updates)
+and the [contract addresses](../eth_defi/lighter/README-lighter-guard.md#lighter-l1-contracts-on-ethereum-mainnet).
+
+Fresh deployments install the updated guard permissions automatically. For an
+existing guard that still permits withdrawal requests only on ZkLighter, call
+`build_lighter_whitelist_call(web3, module, LighterDeployment.create_ethereum(), notes)`
+and use the returned function's encoded calldata as a single Safe transaction
+to the trading module with zero ETH. The batch preserves the custody contract’s existing permissions and any
+revoked USDC permissions. Rebuild the batch if the owner changes the policy
+between preparing and executing the Safe transaction. Verify that the module allows the withdrawal selector only on
+L1CoreMessaging and retains the previous permissions on deposits, claims and USDC.
 
 ## Secure withdrawal
 

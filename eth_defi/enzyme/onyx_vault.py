@@ -366,6 +366,25 @@ class EnzymeVault(VaultBase):
         message = "Enzyme Onyx deposit and redemption handlers are not implemented"
         raise EnzymeVaultUnsupportedError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no denomination-token minimum for the reviewed Onyx routes.
+
+        Enzyme's `Base deployment record
+        <https://github.com/enzymefinance/onyx-sdk/blob/646bbcfb4a3904469f03da31f304222335be7fcd/packages/environment/src/deployments/base.ts>`__
+        lists the Shares and deposit handler implementations. The reviewed
+        `synchronous handler <https://github.com/enzymefinance/protocol-onyx/blob/d8a522d6ca58af9dbb831dad2b8045a88952e468/src/components/issuance/deposit-handlers/SyncDepositHandler.sol>`__
+        rejects zero net shares immediately. The
+        `queued handler <https://github.com/enzymefinance/protocol-onyx/blob/81c92099748f6ed7d721481090adaaaae086e773/src/components/issuance/deposit-handlers/ERC7540LikeDepositQueue.sol>`__
+        accepts positive asset requests and checks net shares at settlement.
+        Both use their configured asset and the current valuation and fee
+        handlers. Their asset can differ from the adapter's reporting token.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the selected handler determines the deposit rule.
+        """
+        del block_identifier
+        return None
+
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:
         """Return the share-price and TVL historical reader.
 

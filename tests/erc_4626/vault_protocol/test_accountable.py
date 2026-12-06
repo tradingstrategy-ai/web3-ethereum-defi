@@ -9,11 +9,13 @@ import logging
 import os
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 
 import flaky
 import pytest
 from eth_typing import HexAddress, HexStr
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
@@ -299,8 +301,8 @@ def test_accountable_redemption_request_rejects_contract_dust(web3: Web3) -> Non
 
 @pytest.mark.timeout(180)
 @flaky.flaky
-def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
-    """Refuse a below-strategy-minimum deposit on the live Hyperithm Monad vault.
+def test_accountable_hyperithm_strategy_min_deposit(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Distinguish a verified deposit floor from incomplete preflight data.
 
     The Hyperithm Delta Neutral vault delegates to an open-term strategy whose
     ``loan().minDeposit`` (1,000 USDC) far exceeds the vault ``MIN_AMOUNT_WEI``.
@@ -313,6 +315,8 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
 
     :param web3:
         Monad Anvil fork connection.
+    :param monkeypatch:
+        Simulate a failing read of the strategy threshold.
     """
     vault = create_vault_instance_autodetect(web3, vault_address="0x7cd231120a60f500887444a9baf5e1bd753a5e59")
     assert isinstance(vault, AccountableVault)
@@ -324,6 +328,7 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
     vault_minimum = int(vault.vault_contract.functions.MIN_AMOUNT_WEI().call())
     strategy_minimum = manager._fetch_strategy_loan_min_deposit()
     assert strategy_minimum is not None and strategy_minimum > vault_minimum
+    assert manager.get_min_deposit() == vault.denomination_token.convert_to_decimals(strategy_minimum)
 
     # Clears MIN_AMOUNT_WEI but is below the strategy loan minimum.
     below_strategy = strategy_minimum - 1
@@ -340,6 +345,41 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
     assert exc_info.value.error_selector == ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR
     assert exc_info.value.minimum_raw_amount == strategy_minimum
     assert exc_info.value.direction == "deposit"
+
+    strategy_address, strategy_contract = vault._fetch_strategy_contract("latest")
+    loan = Mock()
+    loan.return_value.call.side_effect = BadFunctionCallOutput("Unavailable loan threshold")
+    monkeypatch.setattr(strategy_contract.functions, "loan", loan)
+    monkeypatch.setattr(vault, "_fetch_strategy_contract", Mock(return_value=(strategy_address, strategy_contract)))
+
+    with pytest.raises(BadFunctionCallOutput, match="Unavailable loan threshold"):
+        manager.get_min_deposit()
+    fees = vault.fetch_accountable_fees()
+    assert fees.vault_minimum_deposit_raw == vault_minimum
+    assert fees.strategy_minimum_deposit_raw is None
+    assert fees.minimum_deposit_raw is None
+    assert fees.minimum_deposit is None
+
+    loan.reset_mock()
+    assert vault.get_fee_data().management == fees.management_fee
+    loan.assert_not_called()
+
+    with pytest.raises(VaultFlowUnavailable, match="below minimum") as exc_info:
+        manager.create_deposit_request(
+            owner=web3.eth.accounts[1],
+            raw_amount=vault_minimum - 1,
+            check_max_deposit=False,
+            check_enough_token=False,
+        )
+    assert exc_info.value.minimum_raw_amount == vault_minimum
+
+    request = manager.create_deposit_request(
+        owner=web3.eth.accounts[1],
+        raw_amount=strategy_minimum,
+        check_max_deposit=False,
+        check_enough_token=False,
+    )
+    assert request.raw_amount == strategy_minimum
 
 
 @pytest.mark.timeout(180)

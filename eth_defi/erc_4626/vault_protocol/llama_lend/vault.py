@@ -16,6 +16,7 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import Web3Exception
 
+from eth_defi.abi import fetch_erc1167_implementation
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -29,6 +30,28 @@ logger = logging.getLogger(__name__)
 
 #: Exact return-data length for a scalar EVM uint256.
 UINT256_RESULT_LENGTH = 32
+
+#: V1 clones use these verified Curve vault implementations on supported chains.
+LLAMA_LEND_V1_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[int, str] = {
+    1: "0xc014f34d5ba10b6799d76b0f5acdeee577805085",
+    10: "0x3b1df11b96b2f5525abe75eebefb1ce0928d2411",
+    42161: "0x104e15102e4cf33e0e2cb7c304d406b523b04d7a",
+}
+
+#: Curve's V1 factories on the same supported chains.
+LLAMA_LEND_V1_MINIMUM_DEPOSIT_FACTORIES: dict[int, str] = {
+    1: "0xea6876dde9e3467564acbee1ed5bac88783205e0",
+    10: "0x5ea8f3d674c70b020586933a0a5b250734798bef",
+    42161: "0xcaec110c784c9df37240a8ce096d352a75922dea",
+}
+
+#: Ethereum runtime and factory of the reviewed wstGBP/crvUSD V2 vault.
+_LLAMA_LEND_V2_WSTGBP_VAULT = HexAddress("0xe279c1c1c246b6f8f32c55b7820c2164151c5570")
+_LLAMA_LEND_V2_WSTGBP_FACTORY = HexAddress("0x8f6b56ec5ddf1f2691a1059f1d3cd97ac9eab0bd")
+_LLAMA_LEND_V2_WSTGBP_RUNTIME = "19267ca2067eb40625ad95d4a47fc59d6598d423ff8ce90f9d35e7d1207b0cbe"
+
+#: V1 and V2 require this many raw denomination-token units in total assets after deposit.
+LLAMA_LEND_MIN_ASSETS_RAW = 10_000
 
 #: Shared V1/V2 controller debt getter.
 TOTAL_DEBT_SELECTOR = Web3.keccak(text="total_debt()")[:4]
@@ -157,6 +180,59 @@ class LlamaLendVault(ERC4626Vault):
             self.spec.vault_address,
             abi_fname="llama-lend/Vault.json",
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount that meets the Llama Lend vault's deposit checks.
+
+        The `verified Ethereum V1 <https://sourcify.dev/server/v2/contract/1/0xc014f34d5ba10b6799d76b0f5acdeee577805085?fields=sources>`__,
+        `Optimism V1 <https://sourcify.dev/server/v2/contract/10/0x3b1df11b96b2f5525abe75eebefb1ce0928d2411?fields=sources>`__,
+        and `Arbitrum V1 <https://arbiscan.io/address/0x104e15102e4cf33e0e2cb7c304d406b523b04d7a#code>`__
+        implementations require post-deposit total assets of at least
+        10,000 raw units of the borrowed token. They allow zero-share mints.
+        Check the factory and clone target against
+        `Curve's deployment registry <https://docs.curve.finance/developer/deployments/>`__.
+
+        The `verified Ethereum wstGBP/crvUSD V2 vault <https://etherscan.io/address/0xe279c1c1c246b6f8f32c55b7820c2164151c5570#code>`__
+        also rejects zero shares. Its ceiling-rounded ``previewMint(1)`` gives
+        the amount for one raw share. The
+        `V2 controller hook <https://github.com/curvefi/curve-stablecoin/blob/0d726b1/curve_stablecoin/lending/LendController.vy>`__
+        accepts the vault calling with the borrowed token. Check the reviewed
+        V2 runtime and factory at the observation block.
+
+        :param block_identifier: Block for the route, total assets and share quote.
+        :return: Borrowed-token amount in denomination units, or ``None`` for
+            an unreviewed deployment or missing denomination metadata.
+        """
+        if block_identifier == "pending":
+            return None
+        block = self.web3.eth.get_block(block_identifier)["number"] if block_identifier in {"latest", "safe", "finalized"} else block_identifier
+
+        is_reviewed_v2 = self.chain_id == 1 and self.address.lower() == _LLAMA_LEND_V2_WSTGBP_VAULT
+        if is_reviewed_v2:
+            code = self.web3.eth.get_code(self.address, block_identifier=block)
+            if Web3.keccak(code).hex() != _LLAMA_LEND_V2_WSTGBP_RUNTIME:
+                return None
+            expected_factory = _LLAMA_LEND_V2_WSTGBP_FACTORY
+        else:
+            expected_implementation = LLAMA_LEND_V1_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+            if expected_implementation is None or fetch_erc1167_implementation(self.web3, self.address, block) != expected_implementation:
+                return None
+            expected_factory = LLAMA_LEND_V1_MINIMUM_DEPOSIT_FACTORIES[self.chain_id]
+
+        functions = self.vault_contract.functions
+        if functions.factory().call(block_identifier=block).lower() != expected_factory:
+            return None
+        denomination = self.denomination_token
+        if denomination is None:
+            return None
+        total_assets = functions.totalAssets().call(block_identifier=block)
+        raw_minimum = max(0, LLAMA_LEND_MIN_ASSETS_RAW - total_assets)
+        if is_reviewed_v2:
+            raw_one_share = functions.previewMint(1).call(block_identifier=block)
+            if raw_one_share <= 0:
+                return None
+            raw_minimum = max(raw_minimum, raw_one_share)
+        return denomination.convert_to_decimals(raw_minimum)
 
     @cached_property
     def controller_address(self) -> HexAddress:

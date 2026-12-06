@@ -25,6 +25,8 @@ Keep the change in that owner. Do not add a one-caller factory wrapper mainly
 to give a mocked test something to call, or repeat protocol selection in CLI
 commands, universe builders and simulation controllers.
 
+For new GuardV0 builds, link ERC4626Lib before exercising vault operations. Lagoon links it automatically on chains with external vault descriptors. On chains without descriptors, legacy deployments keep the library for later registrations. Grouped deployments skip it unless `LagoonConfig.link_erc4626_lib=True`. Standalone guard and SimpleVault fixtures can use `deploy_vault_guard_libraries()`. For grouped registration in v7, only the generic branch in `setup_guard()` calls `whitelistERC4626Group()`. Specialised adapters keep their dedicated policies.
+
 ## Deployment descriptors are not execution adapters
 
 For guard configuration, callers carry an ordinary `ERC4626Vault` descriptor

@@ -21,10 +21,11 @@ from eth_defi.derive.tags import get_strategy_tags
 from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address
 from eth_defi.derive.v3_vault_metrics import DeriveV3VaultDatabase
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
-from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.flag import VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase, VaultRow
@@ -55,6 +56,10 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
 
     The USD denomination describes NAV and historical share prices. The
     accepted deposit token is separately retained in ``_derive_deposit_asset``.
+    The `shareholder deposit request specification
+    <https://docs.derive.xyz/api-reference/vault-shareholders/privaterequest_vault_deposit>`__
+    leaves the minimum amount unspecified. Requests use the configured deposit
+    token, so the minimum in the synthetic USD denomination is unknown.
     Completed fee settlements dilute shares and affect later sampled prices.
     The historical series does not simulate fees accrued since the last
     settlement.
@@ -101,7 +106,9 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
     }
     curator = str(record["curator"])
     name = str(record["name"] or f"Derive vault {subaccount_id}")
-    description = str(record["description"] or "")
+    reviewed = get_handwritten_vault_metadata(DERIVE_V3_CHAIN_ID, address)
+    description = normalise_vault_description(reviewed.description) if reviewed else str(record["description"] or "")
+    short_description = normalise_vault_short_description(reviewed.short_description) if reviewed else None
     detection = ERC4262VaultDetection(
         chain=DERIVE_V3_CHAIN_ID,
         address=address,
@@ -132,6 +139,7 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
         # A synthetic USD unit gives the shared rate feeder a fixed 1:1 USD
         # conversion. The actual deposit token remains separate below.
         "_denomination_token": {"address": None, "symbol": "USD", "decimals": None},
+        "_minimum_deposit": None,
         "_derive_deposit_asset": deposit_asset,
         "_derive_curator": curator,
         "_share_token": None,
@@ -140,7 +148,7 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
         "_strategy_tags": tags,
         "_lockup": datetime.timedelta(seconds=int(record["cooldown_sec"])),
         "_description": description,
-        "_short_description": None,
+        "_short_description": short_description,
         "_manager_name": None,
         "_notes": f"Derive v3 curator {curator}; deposits and withdrawals settle through curator-managed requests.",
         "_available_liquidity": None,

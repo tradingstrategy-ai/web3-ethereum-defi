@@ -239,6 +239,7 @@ def lagoon_deployment(
         safe_owners=[ANVIL_OWNER_1, ANVIL_OWNER_2],
         safe_threshold=2,
         hypercore_vaults=HYPERCORE_VAULTS_FOR_BATCH_TEST,
+        group_generic_vaults=True,
         safe_salt_nonce=42,
     )
 
@@ -258,6 +259,7 @@ def lagoon_deployment(
     module = deploy_info.trading_strategy_module
     assert not module.functions.anyAsset().call()
     assert not module.functions.anyHypercoreVault().call()
+    assert not module.functions.supportsGenericVaultGroup().call()
     assert module.functions.isAllowedAsset(USDC_ADDRESS).call()
     assert module.functions.isAllowedApprovalDestination(CORE_DEPOSIT_WALLET[999]).call()
 
@@ -296,10 +298,10 @@ def test_lagoon_hypercore_vault_whitelisting_is_batched(
     assert len(HYPERCORE_VAULTS_FOR_BATCH_TEST) == HYPERCORE_MULTICALL_CHUNK_SIZE + 1
     module = lagoon_deployment.trading_strategy_module
 
-    # 2. Read all explicit Hypercore-vault approvals from the deployed module.
+    # 2. Scan only blocks mined by the fork, which contain every approval.
     approval_logs = web3.eth.get_logs(
         {
-            "fromBlock": 0,
+            "fromBlock": HYPERLIQUID_MIDNIGHT_BLOCK + 1,
             "toBlock": "latest",
             "address": module.address,
             "topics": [Web3.keccak(text="HypercoreVaultApproved(address,string)").hex()],

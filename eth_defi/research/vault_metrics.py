@@ -28,7 +28,7 @@ from tqdm_loggable.auto import tqdm
 from eth_defi.chain import get_chain_name
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.vault_protocol import Core3ExportRecord, Core3VaultSection, build_core3_vault_section
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS
+from eth_defi.erc_4626.classification import is_hardcoded_vault
 from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_MIN_TVL_USD
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
@@ -523,12 +523,19 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: value must NOT be defaulted to 18 (see ``denomination_token_address``).
     denomination_decimals: int | None
 
-    #: Minimum deposit in decimal denomination-token units.
+    #: Minimum deposit in decimal denomination-token units for display.
     #:
-    #: ``0`` means the scanner verified that this vault has no minimum.
-    #: ``None`` means the value is unavailable; it must not be interpreted as
-    #: a zero minimum.
+    #: Also available as ``deposit_manager.min_deposit`` when the manager is published.
+    #:
+    #: Native vault rows can report the floor for the protocol's investor app.
+    #: ``0`` means a verified absence of a minimum.
+    #: ``None`` means the value is unavailable.
     minimum_deposit: float | None
+
+    #: Exact minimum in the denomination token's smallest units as a decimal integer string.
+    #: Also available as ``deposit_manager.min_deposit_raw`` when a manager is published.
+    #: ``"0"`` means no minimum. ``None`` means the exact amount is unavailable.
+    minimum_deposit_raw: str | None
 
     #: Minimum redemption in decimal vault-share units.
     #:
@@ -537,10 +544,15 @@ class VaultMetricsRecord(TypedDict, total=False):
     #: a zero minimum.
     minimum_redemption: float | None
 
-    #: Static support for this library's deposit/redemption manager, or ``None``.
+    #: Deposit/redemption manager support and deposit metadata, or ``None``.
     #:
-    #: This does not mean the vault is currently open or that an account has
-    #: permission, funds, acceptable slippage, spare cap, or liquidity.
+    #: ``min_deposit`` comes from the scanner's ``_minimum_deposit`` observation.
+    #: It is a JSON number in denomination-token units, zero for a confirmed
+    #: absence of a minimum, or ``null`` when unknown.
+    #: ``min_deposit_raw`` is its exact smallest-unit integer as a string,
+    #: or ``null`` when the exact amount is unavailable.
+    #:
+    #: Current availability and account eligibility require separate checks.
     deposit_manager: dict | None
 
     #: Vault-wide account-admission policy.
@@ -3184,6 +3196,32 @@ def _latest_vault_poll_frequency_from_values(values: np.ndarray | None) -> str |
     return None
 
 
+def _format_raw_minimum_deposit(amount: Decimal | int | None, decimals: int | None) -> str | None:
+    """Encode the minimum deposit as an exact ERC-20 integer string.
+
+    Scale the original observation before the JSON display field loses
+    precision. Integer division checks that the amount is a whole number of
+    raw units without applying the active Decimal context.
+
+    :param amount: Scanned minimum in denomination-token units.
+    :param decimals: ERC-20 denomination token decimals from scanner metadata.
+    :return: Unsigned decimal integer string, or ``None`` if the exact amount
+        is unavailable or cannot be represented as raw units.
+    """
+    if not (type(amount) is int or isinstance(amount, Decimal) and amount.is_finite()):
+        return None
+    if amount < 0:
+        return None
+    if amount == 0:
+        return "0"
+    if type(decimals) is not int or not 0 <= decimals <= 255:
+        return None
+
+    numerator, denominator = amount.as_integer_ratio()
+    raw, remainder = divmod(numerator * 10**decimals, denominator)
+    return str(raw) if remainder == 0 and raw.bit_length() <= 256 else None
+
+
 def calculate_vault_record(
     prices_df: pd.DataFrame,
     vault_metadata_rows: dict[VaultSpec, VaultRow],
@@ -3424,6 +3462,19 @@ def _calculate_vault_record_from_arrays(
     protocol_slug = vault_metadata["protocol_slug"]
     risk_numeric = risk.value if isinstance(risk, VaultTechnicalRisk) else None
 
+    # Scanner and native observations use denomination-token units for deposits
+    # and vault-share units for redemptions. Legacy rows may lack either field.
+    minimum_deposit = vault_metadata.get("_minimum_deposit")
+    minimum_redemption = vault_metadata.get("_minimum_redemption")
+    denomination_token_data = vault_metadata.get("_denomination_token")
+    if isinstance(denomination_token_data, dict):
+        denomination_token_address = denomination_token_data.get("address")
+        denomination_token_decimals = denomination_token_data.get("decimals")
+    else:
+        denomination_token_address = None
+        denomination_token_decimals = None
+    minimum_deposit_raw = _format_raw_minimum_deposit(minimum_deposit, denomination_token_decimals)
+
     stored_deposit_manager = vault_metadata.get("_deposit_manager")
     deposit_permission = vault_metadata.get("_deposit_permission", VaultDepositPermission.unknown.value)
     try:
@@ -3445,6 +3496,8 @@ def _calculate_vault_record_from_arrays(
         # other report rows during this export.
         deposit_manager = dict(stored_deposit_manager)
         deposit_manager["deposit_permission"] = deposit_permission
+        deposit_manager["min_deposit"] = minimum_deposit
+        deposit_manager["min_deposit_raw"] = minimum_deposit_raw
 
     # Compact per-vault Core3 risk summary for the vault's protocol.
     # Core3 data is per-protocol, so all vaults of the same protocol share
@@ -3490,11 +3543,12 @@ def _calculate_vault_record_from_arrays(
         # generic adapter estimate beside the explicit range.
         lockup = max_withdrawal_period
 
-    # These values are captured by the vault scanner through VaultBase's
-    # source-proven decimal accessors. Keep an absent legacy field as None:
-    # unknown minimums must never be presented as a zero limit.
-    minimum_deposit = vault_metadata.get("_minimum_deposit")
-    minimum_redemption = vault_metadata.get("_minimum_redemption")
+    redemption_request_observation = vault_metadata.get("_redemption_request_observation")
+    if isinstance(redemption_request_observation, dict) and "unlock_epochs_min" in redemption_request_observation:
+        # The older range and its lockup alias used the sampling interval as
+        # an epoch. Report the unlock distance and preserve any independent
+        # settlement estimate used by historical consumers.
+        lockup = min_withdrawal_period = max_withdrawal_period = withdrawal_delay_type = None
 
     # Deposit/redemption status from vault scan.
     # Note: deposit_closed_reason uses empty string "" instead of None
@@ -3674,7 +3728,7 @@ def _calculate_vault_record_from_arrays(
 
     features = sorted([f.name for f in detection.features])
 
-    # Token addresses and decimals.
+    # Share token address and decimals.
     #
     # The decimals come from on-chain ERC-20 metadata captured during the
     # scan (TokenDetails.export()). They MUST be carried through to the JSON
@@ -3692,14 +3746,6 @@ def _calculate_vault_record_from_arrays(
     # Most ERC-4626 vaults are also the share token (ERC-20) contract.
     if not share_token_address:
         share_token_address = vault_metadata.get("Address") or detection.address
-
-    denomination_token_data = vault_metadata.get("_denomination_token")
-    if isinstance(denomination_token_data, dict):
-        denomination_token_address = denomination_token_data.get("address")
-        denomination_token_decimals = denomination_token_data.get("decimals")
-    else:
-        denomination_token_address = None
-        denomination_token_decimals = None
 
     if stablecoin_rate_feeder is None:
         stablecoin_rate_feeder = StablecoinRateFeeder()
@@ -3817,6 +3863,15 @@ def _calculate_vault_record_from_arrays(
         if nav_stale:
             for period_metric in period_results:
                 period_metric.error_reason = "Published NAV is stale or its publication time is unknown"
+    elif ERC4626Feature.shift_like in detection.features:
+        raw_nav_at = observation_vault.sorted_value("nav_timestamp", valid_rows[-1]) if observation_vault.has_column("nav_timestamp") else None
+        freshness = vault_metadata.get("_shift_nav_freshness_seconds")
+        if pd.notna(raw_nav_at):
+            nav_timestamp = pd.Timestamp(raw_nav_at)
+            publication_horizon = pd.Timestamp(native_datetime_utc_now())
+            nav_age_seconds = (publication_horizon - nav_timestamp).total_seconds()
+            if freshness is not None:
+                nav_stale = nav_age_seconds < 0 or nav_age_seconds > freshness
 
     flow_current_day_is_provisional = vault_metadata.get("_daily_flow_current_day_is_provisional", False)
     _attach_period_flow_metrics(
@@ -3958,7 +4013,7 @@ def _calculate_vault_record_from_arrays(
 
     # First and last rows with a usable share price. Block numbers are read
     # from the source column so they keep their exported integer type.
-    if nav_stale:
+    if nav_stale and ERC4626Feature.buoy_like in detection.features:
         one_month_returns = one_month_returns_net = one_month_cagr = one_month_cagr_net = None
         one_month_start = one_month_end = one_month_samples = None
 
@@ -3982,6 +4037,7 @@ def _calculate_vault_record_from_arrays(
             "denomination_token_address": denomination_token_address,
             "denomination_decimals": denomination_token_decimals,
             "minimum_deposit": minimum_deposit,
+            "minimum_deposit_raw": minimum_deposit_raw,
             "minimum_redemption": minimum_redemption,
             "lifetime_return": lifetime_return,
             "lifetime_return_net": lifetime_return_net,
@@ -4075,11 +4131,11 @@ def _calculate_vault_record_from_arrays(
             "deposit_closed_reason": deposit_closed_reason,
             "deposits_open": deposits_open,
             "redemption_closed_reason": redemption_closed_reason,
+            "redemption_request_observation": redemption_request_observation,
             "deposit_next_open": deposit_next_open,
             "redemption_next_open": redemption_next_open,
-            # Static adapter support, distinct from the live closed-reason
-            # fields immediately above.  Old metadata pickles safely export
-            # null until they have been rescanned.
+            # Adapter support and deposit metadata. Old metadata pickles
+            # without a capability mapping export null.
             "deposit_manager": deposit_manager,
             # Vault-wide KYC policy, independently of whether eth-defi
             # implements a public transaction manager.
@@ -4156,9 +4212,12 @@ def calculate_lifetime_metrics(
     currency rate fields.
 
     Each output row exports ``minimum_deposit`` in denomination-token units and
-    ``minimum_redemption`` in vault-share units. ``None`` means the scanner did
-    not establish the relevant protocol limit, while ``0`` means it established
-    that the vault has no minimum for that action.
+    ``minimum_redemption`` in vault-share units. It also exposes the exact
+    smallest-unit deposit amount as an integer string in
+    ``minimum_deposit_raw`` when the denomination decimals and minimum are
+    available. A verified absence of a minimum is represented by zero, which
+    is exact at any decimal scale. ``None`` means the limit is unavailable.
+    Native collectors may supply the amount for the protocol's investor app.
 
     :param df:
         Cleaned price DataFrame conforming to
@@ -4421,6 +4480,7 @@ SPECIAL_VAULT_PROTOCOL_SLUGS = {"neutral-trade", "grvt", "hyperliquid", "lighter
 def is_special_vault(
     protocol_slug: str,
     vault_address: str,
+    chain_id: int | None = None,
 ) -> bool:
     """Check if a vault is a special vault that may not have deposit/redeem event data.
 
@@ -4433,14 +4493,13 @@ def is_special_vault(
     :param vault_address:
         Vault contract address
 
+    :param chain_id:
+        EVM chain ID when available for chain-scoped exemptions.
+
     :return:
         True if this vault should bypass the minimum event count filter
     """
-    if protocol_slug in SPECIAL_VAULT_PROTOCOL_SLUGS:
-        return True
-    if vault_address.lower() in HARDCODED_PROTOCOLS:
-        return True
-    return False
+    return protocol_slug in SPECIAL_VAULT_PROTOCOL_SLUGS or is_hardcoded_vault(vault_address, chain_id)
 
 
 def clean_lifetime_metrics(
@@ -4497,7 +4556,7 @@ def clean_lifetime_metrics(
     # Special vaults (GRVT, Hyperliquid, hardcoded protocols) are exempt
     # because we do not necessarily have onchain deposit/redeem event data for them.
     special_mask = lifetime_data_df.apply(
-        lambda row: is_special_vault(row["protocol_slug"], row["address"]),
+        lambda row: is_special_vault(row["protocol_slug"], row["address"], row.get("chain_id")),
         axis=1,
     )
     broken_mask = (lifetime_data_df["event_count"] < min_events) & ~special_mask
@@ -4669,6 +4728,13 @@ def format_lifetime_table(df: pd.DataFrame, add_index: bool = False, add_address
     for column in ("min_withdrawal_period", "max_withdrawal_period", "estimated_settlement"):
         if column in df.columns:
             df[column] = df[column].apply(_format_withdrawal_period)
+    if "redemption_request_observation" in df.columns:
+        observations = df.pop("redemption_request_observation")
+        if observations.map(lambda value: isinstance(value, dict)).any():
+            df["Redemption request status"] = observations.map(lambda value: f"{value['status']} ({value['observed_at']})" if isinstance(value, dict) else "---")
+            uses_epochs = observations.map(lambda value: isinstance(value, dict) and "unlock_epochs_min" in value)
+            if uses_epochs.any():
+                df["Withdrawal unlock epochs"] = observations.map(lambda value: f"{value['unlock_epochs_min']}–{value['unlock_epochs_max']}" if isinstance(value, dict) and "unlock_epochs_min" in value else "---")
     df["flags"] = df["flags"].apply(_str_enum_set)
 
     # Format lending protocol statistics
@@ -4768,6 +4834,7 @@ def format_lifetime_table(df: pd.DataFrame, add_index: bool = False, add_address
     # for the human-readable table.
     _del("share_token_decimals")
     _del("denomination_decimals")
+    _del("minimum_deposit_raw")
 
     _del("link")
 

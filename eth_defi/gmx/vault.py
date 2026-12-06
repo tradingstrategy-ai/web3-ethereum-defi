@@ -272,6 +272,26 @@ class GMXVaultBase(VaultBase):
         raw_supply = self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
         return self.share_token.convert_to_decimals(raw_supply)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no single denomination-token minimum for GM and GLV.
+
+        The reviewed GM deposit handlers on
+        `Arbitrum <https://sourcify.dev/server/v2/contract/42161/0x5CCD0b91Cfe6B0FBA1c98290dc39E71ff806d9bF?fields=sources>`__
+        and `Avalanche <https://sourcify.dev/server/v2/contract/43114/0x0d3cB5Ce08a3a4B6E936f599bc580d3048e54430?fields=sources>`__
+        accept the market's long and short tokens and enforce any configured
+        first-deposit minimum in GM shares. The GLV handlers on
+        `Arbitrum <https://sourcify.dev/server/v2/contract/42161/0x118510dD4bbB6a18863EfAA1867D4a7Ae3756c8d?fields=sources>`__
+        and `Avalanche <https://sourcify.dev/server/v2/contract/43114/0x7bceD685c4B1F815c377512F6F069403946C0Bc7?fields=sources>`__
+        additionally accept GM shares and can enforce a first-mint minimum
+        in GLV shares. The caller also sets a minimum output for each request.
+        The adapter uses USDC to report values across all of these deposit routes.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the share rules apply to multiple input assets.
+        """
+        del block_identifier
+        return None
+
     def fetch_nav(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Reject an isolated live NAV read outside the historical pipeline."""
 

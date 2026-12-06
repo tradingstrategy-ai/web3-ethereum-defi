@@ -26,13 +26,20 @@ Audits:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 
 logger = logging.getLogger(__name__)
+
+#: The verified non-proxy NavVault deployment on HyperEVM.
+_REVIEWED_NAV_VAULT = HexAddress("0xd0ee0cf300dfb598270cd7f4d0c6e0d8f6e13f29")
+
+#: First block containing the verified deployment.
+_REVIEWED_NAV_VAULT_DEPLOYMENT_BLOCK = 22_290_174
 
 
 class AlturaVault(ERC4626Vault):
@@ -70,6 +77,26 @@ class AlturaVault(ERC4626Vault):
         Performance is captured through the NAV oracle pricing mechanism.
         """
         return None
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the absence of a vault-wide deposit floor for the verified NavVault.
+
+        The deployed NavVault ``deposit()`` and ``depositWithCheck()`` entry
+        points delegate to OpenZeppelin ERC-4626 deposit logic. The
+        `exact-match HyperEVM source <https://sourcify.dev/server/v2/contract/999/0xd0ee0cf300dfb598270cd7f4d0c6e0d8f6e13f29?fields=all>`__
+        shows that ``NavVault.sol`` adds no vault-wide floor and that the
+        inherited ``_deposit()`` transfers assets and mints the resulting
+        shares. ``depositWithCheck()`` takes a caller-selected slippage bound.
+
+        :param block_identifier: State block for the reviewed deployment.
+        :return: Zero denomination-token units for the reviewed non-proxy contract,
+            or None when the deployment is outside the verified scope.
+        """
+        if self.chain_id != 999 or self.vault_address.lower() != _REVIEWED_NAV_VAULT:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _REVIEWED_NAV_VAULT_DEPLOYMENT_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_exit_fee(self, block_identifier: BlockIdentifier) -> float:
         """Read the exit fee from the smart contract.

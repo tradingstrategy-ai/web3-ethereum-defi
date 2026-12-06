@@ -149,6 +149,7 @@ from typing import TypedDict
 
 from eth_typing import HexAddress
 
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.gains.metadata import lookup_gains_vault_metadata
 from eth_defi.erc_4626.vault_protocol.lagoon.constants import KAMUI_LAGOON_VAULTS
 from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID, PEAR_CURATORS
@@ -454,6 +455,10 @@ METADATA_ONLY_CURATOR_SLUGS: set[str] = {
     # Meridian Liquidity Provider, and its brand appears in unreviewed vault
     # names. Attribute only the reviewed Autopilot deployments.
     "neutral-trade",
+    # These brands are verified for specific Derive subaccounts.
+    "orderx",
+    "stratos",
+    "flippening-bet",
 }
 
 #: Protocol-specific curator metadata fields in curator YAML files.
@@ -476,6 +481,25 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
 #: matching.  Keys are ``(chain_id, lowercase_vault_address)``.
 CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     **{(PEAR_CHAIN_ID, address): curator for address, curator in PEAR_CURATORS.items()},
+    #: Yuzu Money identifies this subaccount in its XRP vault launch.
+    #: https://x.com/YuzuMoneyX/status/2127747619296366745
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-117554"): "yuzu-money",
+    #: Derive and OrderX identify OrderX as the altcoin options vault operator.
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    #: https://x.com/orderx/status/2127434768908275752
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-122172"): "orderx",
+    #: Re7 Labs names the BTC Options Overlay and Derive names its manager.
+    #: https://x.com/Re7Labs/status/2127788491031380289
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123282"): "re7-labs",
+    #: Stratos announced its Derive options vault, listed as Stratos Tilt.
+    #: https://x.com/stratos_cash/status/2127433155464556973
+    #: https://app.derive.xyz/vaults/123984
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123984"): "stratos",
+    #: The Flippening.bet team publishes its strategy and links this subaccount.
+    #: https://www.flippening.bet/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-124028"): "flippening-bet",
     #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
     #: product book links this exact chain/address, including earlier DeTrade branding.
     #: https://murmurr.xyz/
@@ -655,6 +679,25 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     #: Ember Earn (1), reviewed 2026-10-21.
     #: https://vaults.api.sui-prod.bluefin.io/api/v2/vaults?chain=ethereum
     (1, "0x9be9294722f8aad37b11a9792be2c782182cafa2"): "ember",
+    #: Ember hLEND. Hilbert Finance originates, underwrites and manages the loans.
+    #: https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x9f00c771253fb8d231c08b8d57390a989d48c938"): "hilbert-finance",
+    (8453, "0xf93a8e3a5dc9ffef0d091c3539b0cfc753947637"): "hilbert-finance",
+    #: Zodiac Treasury Plus. Ember lists Epoch Digital, whose investment team runs TreasuryPlus.
+    #: https://epoch.credit/news/epoch-new-%5B
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x518d3fb6804b2be9641f5712cff8c0f2b5f86afc"): "epoch-digital-credit",
+    (143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"): "epoch-digital-credit",
+    #: Ember Tulipa Multi-Asset RWA. The catalogue names Tulipa Capital as manager.
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"): "tulipa-capital",
+    (1672, "0xbae9272f71db2dc9d053e3c6c4840df65ae6aec5"): "tulipa-capital",
+    #: Ember Pharos Alpha. Axil identifies pAlpha as a vault using its risk framework.
+    #: https://www.axil.pro/
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xc3aacb558afb635307b66fdb405188138576fc4c"): "axil",
+    (1672, "0xe47e9ba4ea2320a6ed87246d02fd5c38485ed7d1"): "axil",
     #: Fluid USD Coin (1), reviewed 2026-10-21.
     #: https://api.fluid.instadapp.io/v2/lending/1/tokens
     (1, "0x9fb7b4477576fe5b32be4c1843afb1e55f251b33"): "fluid",
@@ -820,6 +863,11 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     # https://app.lagoon.finance/api/vault?chainId=1&address=0xA5AE405242f42C47996a0C6857ff10a77F9bdeE6
     # https://app.lagoon.finance/api/vault?chainId=1&address=0x9E0DB8F43bb91e2148B0Db920E21370525CF3Aab
     **dict.fromkeys(KAMUI_LAGOON_VAULTS, "kamui"),
+    # Regime Vault's website links this Base deployment and its terms identify
+    # ark2042 as the operator. Scope attribution to the verified contract.
+    # https://regimevault.com/
+    # https://regimevault.com/legal/terms
+    (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d"): "ark2042",
     # RockawayX Dune dashboard, query 6932634, checked 2026-07-01.
     # https://dune.com/rockawayxvault/rockawayx-dashboard
     (1, "0xcd69123b3fbbfc666e1f6a501da27b564c00de54"): "rockawayx",

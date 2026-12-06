@@ -18,7 +18,7 @@ from eth_typing import HexAddress
 from web3.types import BlockIdentifier
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault, ERC4626HistoricalReader
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
@@ -26,6 +26,15 @@ from eth_defi.types import Percent
 from eth_defi.vault.base import VaultHistoricalRead, VaultHistoricalReader
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.exception import UnsupportedVaultProtocol
+
+
+#: Verified implementation of each reviewed Ethereum VaultMorpho proxy.
+_VAULT_MORPHO_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
+    HexAddress("0x21ed44c18c926c60092b1b2985e2c999421a5a69"): HexAddress("0xf392a5b96d3248440bb4841b4f50f0862060c1a3"),
+    HexAddress("0x52a965c435cffbc3eebf9200550cc597f4e54029"): HexAddress("0xfa0d6e598d13e9220e5de48db4ed087c8f8847b3"),
+    HexAddress("0x9376bed03f9653e3927880f0d9024f612227a70a"): HexAddress("0x816dcddcb7949bd8556058b47e2f638b163d658d"),
+    HexAddress("0xd2f62c8e654dbcbc03abfc2f9bfcd7f84027a5d8"): HexAddress("0x13d8602fa8dc916704194ec25bf73bffd6b39fed"),
+}
 
 
 class VaultMorphoHistoricalReader(ERC4626HistoricalReader):
@@ -239,6 +248,28 @@ class VaultMorphoVault(ERC4626Vault):
         block = self.default_block_identifier if self.default_block_identifier is not None else self.web3.eth.block_number
         functions = self.vault_contract.functions
         return max(0, functions.tvlCap().call(block_identifier=block) - functions.totalAssets().call(block_identifier=block))
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report zero for the reviewed Ethereum VaultMorpho routes.
+
+        The four deployed implementations
+        (`first <https://etherscan.io/address/0xf392a5b96d3248440bb4841b4f50f0862060c1a3#code>`__,
+        `second <https://etherscan.io/address/0xfa0d6e598d13e9220e5de48db4ed087c8f8847b3#code>`__,
+        `third <https://etherscan.io/address/0x816dcddcb7949bd8556058b47e2f638b163d658d#code>`__
+        and `fourth <https://etherscan.io/address/0x13d8602fa8dc916704194ec25bf73bffd6b39fed#code>`__)
+        permit deposits that round to zero shares. The immutable
+        `Morpho Blue <https://etherscan.io/address/0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb#code>`__
+        lending route also permits zero-share mints for positive assets.
+        VaultMorpho's own cap and its market queue limit available capacity.
+
+        :param block_identifier: Block for checking the active implementation.
+        :return: Zero for a reviewed route, or ``None`` for an unresolved route.
+        """
+        expected = _VAULT_MORPHO_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.vault_address_checksumless)
+        if self.chain_id != 1 or expected is None:
+            return None
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+        return Decimal(0) if implementation == expected else None
 
     def fetch_deposit_closed_reason(self) -> str | None:
         """Expose a full cap even when the standard maximum still permits deposits.

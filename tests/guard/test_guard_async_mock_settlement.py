@@ -17,7 +17,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager, EmberRedemptionRequest, EmberRedemptionTicket
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
@@ -90,7 +90,7 @@ def _deploy_guarded_mock(web3: Web3, mock_abi: str) -> tuple[Contract, Contract,
     asset_manager = HexAddress(web3.eth.accounts[1])
     asset = deploy_contract(web3, "guard/GuardMockERC20.json", deployer, "Mock USD", "mUSD", 6)
     mock = deploy_contract(web3, f"guard/{mock_abi}.json", deployer, asset.address)
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     assert_transaction_success_with_explanation(web3, simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer}))
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())
     assert_transaction_success_with_explanation(web3, guard.functions.whitelistERC4626(mock.address, "Allow async protocol mock").transact({"from": deployer}))

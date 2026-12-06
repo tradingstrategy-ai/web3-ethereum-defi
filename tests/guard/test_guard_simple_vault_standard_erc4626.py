@@ -1,14 +1,24 @@
 """Exercise representative synchronous ERC-4626 managers through GuardV0.
 
-Each case uses a fixed Anvil block recorded by the deposit-status compatibility
-probe. These are deliberately separate from the canonical midnight block: the
-selected deployment accepted an immediate full deposit-and-redeem lifecycle at
-the listed historical state. The compatibility probe used governance as the
+Each case uses a fixed Anvil block where the deposit-status compatibility
+probe or a protocol smoke test completed a deposit and immediate redemption.
+The compatibility probe used governance as the
 asset manager, so this suite independently exercises the guarded lifecycle with
 a distinct asset-manager wallet. Keep one generic manager, a generic rounding
 case and the custom managers rather than repeating the same lifecycle for every
 protocol. Receiver and owner substitution checks live separately in
 ``test_guard_standard_erc4626_rejection.py`` on the canonical fork.
+
+.. code-block:: text
+
+    asset manager -> SimpleVault / GuardV0 -> protocol vault
+                            ^                       |
+                            +--- shares or assets --+
+
+The custody contract holds the tokens while the manager authorises calls.
+This matters for ERC-4626 methods whose owner and receiver are explicit
+arguments: the contract receiving the shares must also be able to redeem
+them through the guard.
 """
 
 import os
@@ -25,7 +35,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault
@@ -33,13 +43,17 @@ from eth_defi.erc_4626.vault_protocol.autopool.vault import AutoPoolVault
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2Vault
 from eth_defi.erc_4626.vault_protocol.euler.vault import EulerEarnVault, EulerVault
 from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
+from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
+from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 from eth_defi.erc_4626.vault_protocol.plutus.vault import PlutusVault
+from eth_defi.erc_4626.vault_protocol.yearn.compounder import YearnCompounderVault
 from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil, mine, set_balance
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
+from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 
@@ -85,7 +99,13 @@ PROFILES = (
     StandardERC4626Profile("euler", "0x05d28a86e057364f6ad1a88944297e58fc6160b3", 483_530_654, EulerVault),
     StandardERC4626Profile("euler_earn", "0xe4783824593a50bfe9dc873204cec171ebc62de0", 483_533_574, EulerEarnVault),
     StandardERC4626Profile("ipor", "0x7fbfd8cda97c0221b39c581c34afd24c523a3990", 483_532_955, IPORVault),
+    # Verify both managers can dispose of all minted shares through the same
+    # Guard policy despite reporting capacity differently.
+    StandardERC4626Profile("morpho_v1", "0x7e97fa6893871a2751b5fe961978dccb2c201e65", ARBITRUM_MIDNIGHT_BLOCK, MorphoV1Vault),
+    StandardERC4626Profile("morpho_v2", "0xbeeff1d5de8f79ff37a151681100b039661da518", ARBITRUM_MIDNIGHT_BLOCK, MorphoV2Vault),
     StandardERC4626Profile("plutus", "0xf2ee51a5e7af0f59e27dda070ce79c3c935a2a67", 483_533_532, PlutusVault),
+    # Yearn's standalone TokenizedStrategy has separate deploy/free-funds hooks.
+    StandardERC4626Profile("yearn_compounder", "0xcacc53bacce744ac7b5c1ec7eb7e3ab01330733b", 530_598_453, YearnCompounderVault),
     StandardERC4626Profile("yearn_v3", "0x2e7aa06a0f0816de4b1a32a12b0ac4eb584bff2a", 483_531_738, YearnV3Vault),
 )
 
@@ -204,7 +224,7 @@ def guarded_simple_vault(web3: Web3, protocol_vault: ERC4626Vault) -> tuple[Cont
     set_balance(web3, asset_manager.address, Web3.to_wei(10, "ether"))
     deployer.sync_nonce(web3)
     asset_manager.sync_nonce(web3)
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager.address, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager.address, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = _broadcast(web3, deployer, simple_vault.functions.initialiseOwnership(deployer.address))
     assert_transaction_success_with_explanation(web3, initialise_hash)
 

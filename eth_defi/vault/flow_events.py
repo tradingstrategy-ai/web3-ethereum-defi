@@ -406,6 +406,7 @@ def fetch_vault_flow_logs_hypersync(
     topic0_list: list[str],
     start_block: int,
     end_block: int,
+    require_complete: bool = False,
 ) -> list[IndexedVaultFlowLog]:
     """Fetch raw vault request logs with Hypersync.
 
@@ -427,6 +428,9 @@ def fetch_vault_flow_logs_hypersync(
     :param end_block:
         Inclusive end block.
 
+    :param require_complete:
+        Reject a stream that does not cover the entire range.
+
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
@@ -436,6 +440,7 @@ def fetch_vault_flow_logs_hypersync(
         topic0_list=topic0_list,
         start_block=start_block,
         end_block=end_block,
+        require_complete=require_complete,
     )
 
 
@@ -446,6 +451,7 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
     topic0_list: list[str],
     start_block: int,
     end_block: int,
+    require_complete: bool = False,
 ) -> list[IndexedVaultFlowLog]:
     """Fetch raw vault request logs for multiple vaults with Hypersync.
 
@@ -467,6 +473,9 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
     :param end_block:
         Inclusive end block.
 
+    :param require_complete:
+        Reject a stream that does not cover the entire range.
+
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
@@ -476,6 +485,7 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
         topic0_list=topic0_list,
         start_block=start_block,
         end_block=end_block,
+        require_complete=require_complete,
     )
     return run_vault_flow_log_fetch(coroutine)
 

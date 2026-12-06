@@ -1,23 +1,33 @@
 """Anvil integration.
 
-_ ..anvil:
+.. _anvil:
 
-This module provides Python integration for Anvil.
+`Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
+is the local EVM node supplied by Foundry and used by the fork tests.
+It can also serve as the backend for integration tests that would otherwise
+use :class:`eth_tester.main.EthereumTester` or :mod:`eth_defi.ganache`.
 
-- `Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
-  is a blazing-fast local testnet node implementation in Rust from
-  `Foundry project <https://github.com/foundry-rs/foundry>`__
+:func:`launch_anvil` starts the local process and returns an
+:class:`AnvilLaunch` handle. For a fork, the remote endpoint supplies
+the state at the selected block. Transactions sent to the local endpoint
+advance the fork independently.
 
-- Anvil can replace :py:class:`eth_tester.main.EthereumTester` as the unit/integration test backend.
+.. code-block:: text
 
-- Anvil is mostly used in mainnet fork test cases.
+    test or worker -- transactions --> local Anvil
+                                            |
+                                     missing fork state
+                                            |
+                                            v
+                                     upstream read RPC
 
-- Anvil is a more stable alternative to Ganache (:py:mod:`eth_defi.ganache`)
+:func:`snapshot` and :func:`revert` isolate successive jobs on a
+reusable fork. The owner closes the launch handle when switching chains
+or disposing of an unhealthy fork. See :mod:`eth_defi.vault.cost_worker`
+for a caller that owns one such process per simulation worker.
 
-- Anvil is part of `Foundry <https://github.com/foundry-rs/foundry>`__,
-  a toolkit for Ethereum application development.
-
-To install Anvil on:
+Installing Anvil
+----------------
 
 .. code-block:: shell
 
@@ -48,7 +58,7 @@ section in :file:`eth_defi/testing/README.md`. The observed Foundry-version
 failures and the successful pinned-release combination are recorded in `PR
 #1589 <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
 
-The code was originally lifted from Brownie project.
+The integration was originally adapted from Brownie.
 """
 
 import collections
@@ -299,21 +309,25 @@ def _merge_fork_cache_alias(fork_url: str | None, fork_block_number: int | None,
             logger.warning("Discarding unreadable fork cache %s: %s", endpoint.name, e)
             endpoint.unlink()
             return
-        merged: dict = {}
-        if shared.exists():
-            try:
-                merged = _read_fork_cache(shared)
-            except ValueError as e:
-                logger.warning("Replacing unreadable shared fork cache %s: %s", shared, e)
-                merged = {}
-        # The next alias rewrites ``source_id``, so the fresh metadata is enough
-        merged["meta"] = fresh.get("meta", merged.get("meta", {}))
-        for key in ("accounts", "block_hashes"):
-            merged.setdefault(key, {}).update(fresh.get(key, {}))
-        storage = merged.setdefault("storage", {})
-        for address, slots in fresh.get("storage", {}).items():
-            storage.setdefault(address, {}).update(slots)
-        _write_fork_cache(shared, merged)
+        # Workers for the same source block have different endpoint caches.
+        # Hold the shared lock across the read and merge so each flush survives.
+        with shared.with_suffix(".lock").open("a") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            merged: dict = {}
+            if shared.exists():
+                try:
+                    merged = _read_fork_cache(shared)
+                except ValueError as e:
+                    logger.warning("Replacing unreadable shared fork cache %s: %s", shared, e)
+                    merged = {}
+            # The next alias rewrites ``source_id``, so the fresh metadata is enough
+            merged["meta"] = fresh.get("meta", merged.get("meta", {}))
+            for key in ("accounts", "block_hashes"):
+                merged.setdefault(key, {}).update(fresh.get(key, {}))
+            storage = merged.setdefault("storage", {})
+            for address, slots in fresh.get("storage", {}).items():
+                storage.setdefault(address, {}).update(slots)
+            _write_fork_cache(shared, merged)
         endpoint.unlink()
     except OSError as e:
         logger.warning("Could not merge fork cache %s into %s: %s", endpoint.name, shared, e)
@@ -2487,6 +2501,10 @@ ANVIL_OWNER_1 = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 ANVIL_OWNER_2 = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 
 
+class ERC20BalanceSlotNotFound(RuntimeError):
+    """The Anvil probe could not locate a writable ERC-20 balance slot."""
+
+
 def find_erc20_balance_slot(
     web3: Web3,
     token_address: HexAddress | str,
@@ -2514,7 +2532,7 @@ def find_erc20_balance_slot(
     :return:
         Storage slot number (0-19).
 
-    :raises RuntimeError:
+    :raises ERC20BalanceSlotNotFound:
         If no matching slot is found in the first 20 slots.
     """
     erc20_abi = [
@@ -2533,25 +2551,29 @@ def find_erc20_balance_slot(
     test_amount = 10**18
 
     for slot in range(20):
-        snap = web3.provider.make_request("evm_snapshot", [])["result"]
+        snapshot_id = snapshot(web3)
         key = Web3.solidity_keccak(
             ["uint256", "uint256"],
             [int(holder_address, 16), slot],
         )
-        web3.provider.make_request(
-            "anvil_setStorageAt",
-            [
-                Web3.to_checksum_address(token_address),
-                "0x" + key.hex(),
-                "0x" + test_amount.to_bytes(32, "big").hex(),
-            ],
-        )
-        bal = token.functions.balanceOf(Web3.to_checksum_address(holder_address)).call()
-        web3.provider.make_request("evm_revert", [snap])
-        if bal == test_amount:
+        try:
+            make_anvil_custom_rpc_request(
+                web3,
+                "anvil_setStorageAt",
+                [
+                    Web3.to_checksum_address(token_address),
+                    "0x" + key.hex(),
+                    "0x" + test_amount.to_bytes(32, "big").hex(),
+                ],
+            )
+            balance = token.functions.balanceOf(Web3.to_checksum_address(holder_address)).call()
+        finally:
+            if not revert(web3, snapshot_id):
+                raise RPCRequestError("Could not restore the ERC-20 balance-slot probe snapshot")
+        if balance == test_amount:
             return slot
 
-    raise RuntimeError(f"Could not find balance slot for token {token_address}")
+    raise ERC20BalanceSlotNotFound(f"Could not find balance slot for token {token_address}")
 
 
 def fund_erc20_on_anvil(
@@ -2608,7 +2630,8 @@ def fund_erc20_on_anvil(
         The storage slot that was written to.
     """
     slot = find_erc20_balance_slot(web3, token_address, recipient)
-    web3.provider.make_request(
+    make_anvil_custom_rpc_request(
+        web3,
         "anvil_setStorageAt",
         [
             Web3.to_checksum_address(token_address),

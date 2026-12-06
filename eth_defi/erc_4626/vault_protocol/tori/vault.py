@@ -4,18 +4,20 @@ strUSD is an ERC-4626 share over trUSD. Rewards vest into the exchange rate,
 and withdrawals require a cooldown followed by a separate claim when the
 cooldown is enabled. This reader does not certify a transaction manager.
 
-The only protocol-specific read uses the canonical ``cooldownDuration()``
-selector. Its authoritative interface and implementation are published in
+The cooldown reader uses the canonical ``cooldownDuration()`` selector from
 `Tori's contract source <https://github.com/Tori-Finance/tori-contracts/blob/main/contracts/core/StakedTrUSD.sol>`__.
 See also the `staking terms <https://docs.tori.finance/products/strusd>`__
 and `verified deployment <https://etherscan.io/address/0x280839980a7eD0D7717F64125fE241012E5F5815#code>`__.
 """
 
 import datetime
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.tori.constants import TORI_CHAIN_ID, TORI_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.tori.tags import STRATEGY_TAGS
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalDelayType, WithdrawalPeriod, normalise_vault_description, normalise_vault_short_description
@@ -26,6 +28,12 @@ COOLDOWN_DURATION_SELECTOR = bytes.fromhex("35269315")
 
 #: Byte length of an ABI-encoded integer result.
 EVM_WORD_BYTES = 32
+
+#: Tori requires a nonzero post-deposit supply of at least one 18-decimal share.
+_MINIMUM_SHARE_SUPPLY = 10**18
+
+#: Implementations whose deposit guards were verified against the proxy.
+_MINIMUM_DEPOSIT_IMPLEMENTATIONS = frozenset({HexAddress("0x521e98ba48e58d34293d9628e76c1b6e366906ff"), HexAddress("0x6561272e3ebc9f2e07cdb12b7c474db9132b977a")})
 
 
 class ToriVault(ERC4626Vault):
@@ -103,6 +111,36 @@ class ToriVault(ERC4626Vault):
         """
         del block_identifier
         return 0.0
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the trUSD amount needed to mint acceptable strUSD shares.
+
+        The `verified historical implementation <https://etherscan.io/address/0x521e98ba48e58d34293d9628e76c1b6e366906ff#code>`__
+        and `verified current implementation <https://etherscan.io/address/0x6561272e3ebc9f2e07cdb12b7c474db9132b977a#code>`__
+        both reject zero assets and shares, then require a post-deposit supply
+        of at least one strUSD (``10**18`` raw shares). ERC-4626
+        ``previewMint()`` rounds the asset cost up for the missing supply or
+        one raw share once the supply floor is met. The active proxy
+        implementation is checked at the same block. Caller and receiver
+        restrictions apply separately.
+
+        :param block_identifier: Block for the proxy, supply and mint-price reads.
+        :return: Decimal trUSD floor, or ``None`` outside the reviewed deployment
+            or implementation.
+        """
+        if self.chain_id != TORI_CHAIN_ID or self.vault_address_checksumless != TORI_VAULT_ADDRESS or block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in _MINIMUM_DEPOSIT_IMPLEMENTATIONS:
+            return None
+
+        return self._fetch_minimum_deposit_for_share_supply(_MINIMUM_SHARE_SUPPLY, block)
 
     def fetch_cooldown_duration(self, block_identifier: BlockIdentifier | None = None) -> datetime.timedelta:
         """Read the configured cooldown from the staking contract.

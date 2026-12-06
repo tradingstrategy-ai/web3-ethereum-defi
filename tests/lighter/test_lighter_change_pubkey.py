@@ -1,8 +1,8 @@
 """Register a Lighter API key (changePubKey) from a Gnosis Safe.
 
 Creating a Lighter API key for a Safe-controlled (Lagoon vault) account is an
-on-chain ``ZkLighter.changePubKey(accountIndex, apiKeyIndex, pubKey)`` call made
-from the Safe. These tests run against an Anvil fork of Ethereum mainnet (Lighter
+onchain ``changePubKey(accountIndex, apiKeyIndex, pubKey)`` call made from the
+Safe through the priority contract in use at the fork block. These tests run against an Anvil fork of Ethereum mainnet (Lighter
 is L1) and exercise :py:mod:`eth_defi.lighter.pubkey`.
 """
 
@@ -13,6 +13,7 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from eth_defi.hotwallet import HotWallet
+from eth_defi.lighter.constants import LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
 from eth_defi.lighter.pubkey import (
     PUB_KEY_BYTES_SIZE,
     encode_change_pubkey,
@@ -31,7 +32,7 @@ REVERT_ERRORS = (ContractLogicError, ExtraValueError)
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 
-pytestmark = pytest.mark.skipif(
+requires_rpc = pytest.mark.skipif(
     JSON_RPC_ETHEREUM is None,
     reason="Set JSON_RPC_ETHEREUM env to run Lighter changePubKey tests",
 )
@@ -42,9 +43,10 @@ VALID_PUBKEY = b"\x01" * PUB_KEY_BYTES_SIZE
 
 
 @pytest.fixture(scope="module")
-def anvil_ethereum_fork() -> AnvilLaunch:
-    """Fork Ethereum mainnet at a fixed block where ZkLighter is current."""
-    launch = fork_network_anvil(JSON_RPC_ETHEREUM, fork_block_number=25_000_000)
+def anvil_ethereum_fork(request: pytest.FixtureRequest) -> AnvilLaunch:
+    """Fork Ethereum at the requested block, using the legacy path by default."""
+    block = getattr(request, "param", 25_000_000)
+    launch = fork_network_anvil(JSON_RPC_ETHEREUM, fork_block_number=block)
     try:
         yield launch
     finally:
@@ -111,10 +113,12 @@ def test_encode_change_pubkey_rejects_reserved_api_key_index():
             encode_change_pubkey(web3, account_index=1, api_key_index=bad_index, pubkey=VALID_PUBKEY)
 
     # 3. Valid index encodes (selector 0x17010c68)
-    _, data = encode_change_pubkey(web3, account_index=1, api_key_index=4, pubkey=VALID_PUBKEY)
+    target, data = encode_change_pubkey(web3, account_index=1, api_key_index=4, pubkey=VALID_PUBKEY)
+    assert target == LIGHTER_L1_CORE_MESSAGING
     assert data.hex().startswith("17010c68")
 
 
+@requires_rpc
 def test_change_pubkey_requires_registered_account(web3: Web3, deployer: HotWallet, safe):
     """An unregistered Safe cannot register an API key.
 
@@ -139,11 +143,18 @@ def test_change_pubkey_requires_registered_account(web3: Web3, deployer: HotWall
         )
 
 
+@requires_rpc
+@pytest.mark.parametrize(
+    "anvil_ethereum_fork",
+    [25_000_000, LIGHTER_L1_CORE_MESSAGING_BLOCK],
+    ids=["zk-lighter", "l1-core-messaging"],
+    indirect=True,
+)
 def test_change_pubkey_via_safe(web3: Web3, deployer: HotWallet, safe):
     """A registered Safe can register a Lighter API key on L1 via changePubKey.
 
     Lighter recommends the on-chain ChangePubKey for multisigs; this proves the
-    Safe path works end-to-end against the live ZkLighter contract once the
+    Safe path works end-to-end against both priority contracts once the
     account exists.
 
     1. Forge the Safe's Lighter account mapping (Anvil override, since the real

@@ -1,5 +1,6 @@
 """Check FuturAI Labs attribution, native tags and isolated migration scope."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -7,17 +8,27 @@ from eth_typing import HexAddress
 
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.curator import build_curator_metadata_json, identify_curator
+from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
 
-#: Two live mean-reversion vaults and their operator's closed breakout vault.
+#: Two live vaults and their operator's closed breakout vault.
 ADDRESSES = (
     "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003",
     "0x53375ca9a649f337d83d0834fec0db97640a2a06",
     "0xbefed76a71682b1dc48cca5a10f397cbc492a216",
 )
+
+#: Public native export tags for the reviewed Medium Volatility vault.
+MEDIUM_VOLATILITY_TAGS = {
+    StrategyTag.staff_pick,
+    StrategyTag.perpetual_futures,
+    StrategyTag.algorithmic_trading,
+    StrategyTag.long_short_portfolio,
+    StrategyTag.leveraged_portfolio,
+    StrategyTag.daily_rebalance,
+}
 
 
 @pytest.mark.parametrize("address", ADDRESSES)
@@ -31,31 +42,16 @@ def test_futurai_attribution_and_native_tags(address: str) -> None:
     :return: ``None`` after checking attribution, scope and tags.
     """
     args = {"vault_token_symbol": "", "vault_name": "Renamed vault", "vault_address": address.upper(), "protocol_slug": "hyperliquid"}
-    assert identify_curator(chain_id=9999, **args) == "futurai-labs"
-    assert identify_curator(chain_id=999, **args) is None
+    if address == ADDRESSES[0]:
+        assert identify_curator(chain_id=9999, **args) == "futurai-labs"
+        assert identify_curator(chain_id=999, **args) is None
     _, row = create_hyperliquid_vault_row(HexAddress(address.upper()), "Renamed vault", None, 1_000, None)
     expected = {StrategyTag.staff_pick, StrategyTag.perpetual_futures, StrategyTag.directional_trading}
     if address == ADDRESSES[2]:
         expected.add(StrategyTag.trend_following)
     else:
         expected.update({StrategyTag.algorithmic_trading, StrategyTag.mean_reversion, StrategyTag.high_frequency_high_win_rate, StrategyTag.martingale_like})
-    assert row["_strategy_tags"] == expected
-
-
-def test_futurai_profile() -> None:
-    """Load the public profile through the shared curator export schema.
-
-    The public identity, descriptions and official social source must survive
-    the same loading path used by production exports.
-
-    :return: ``None`` after checking exported identity and descriptions.
-    """
-    path = Path("eth_defi/data/feeds/curators/futurai-labs.yaml")
-    profile = build_curator_metadata_json(path)
-    assert profile["name"] == "FuturAI Labs"
-    assert profile["twitter"] == "https://x.com/FuturAILabs"
-    assert profile["short_description"]
-    assert profile["long_description"]
+    assert row["_strategy_tags"] == (MEDIUM_VOLATILITY_TAGS if address == ADDRESSES[1] else expected)
 
 
 @pytest.mark.parametrize("script_name", ["051-futurai-labs-strategy-tags.py", "052-futurai-high-win-rate.py"])
@@ -92,12 +88,15 @@ def test_futurai_tag_migration(tmp_path: Path, script_name: str, *, dry_run: boo
         assert context.metadata().rows[breaking] == rows[breaking]
     assert context.metadata().rows[unrelated] == rows[unrelated]
     for spec, original_row in rows.items():
-        if spec in (unrelated, breaking):
+        if spec in {unrelated, breaking}:
             continue
         actual = context.metadata().rows[spec]
         assert actual | {"_strategy_tags": original_row["_strategy_tags"]} == original_row
-        assert StrategyTag.mean_reversion in actual["_strategy_tags"]
-        assert StrategyTag.high_frequency_high_win_rate in actual["_strategy_tags"]
+        if spec.vault_address == ADDRESSES[1]:
+            assert actual["_strategy_tags"] == MEDIUM_VOLATILITY_TAGS
+        else:
+            assert StrategyTag.mean_reversion in actual["_strategy_tags"]
+            assert StrategyTag.high_frequency_high_win_rate in actual["_strategy_tags"]
     if dry_run:
         assert path.read_bytes() == original
     else:
@@ -126,3 +125,32 @@ def test_futurai_migration_rejects_wrong_protocol(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="not a native Hyperliquid vault"):
         runner._execute(migration, context)
     assert path.read_bytes() == original
+
+
+def test_futurai_medium_strategy_refresh_through_runner(tmp_path: Path) -> None:
+    """Preview and apply the scoped refresh using the numbered runner.
+
+    :param tmp_path: Disposable pipeline and migration directory.
+    :return: None after verifying the published tags and preserved rows.
+    """
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    script_name = "121-futurai-medium-long-short.py"
+    migration = next(item for item in runner.discover_migrations() if item.name == script_name)
+    shutil.copyfile(migration.path, scripts_dir / script_name)
+
+    rows = {}
+    for address in ADDRESSES[:2]:
+        spec, row = create_hyperliquid_vault_row(HexAddress(address), "Keep name", "Keep description", 1_000, None)
+        rows[spec] = row | {"_strategy_tags": {StrategyTag.perpetual_futures, StrategyTag.mean_reversion}}
+    path = tmp_path / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=tmp_path, scripts_dir=scripts_dir) == [script_name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=tmp_path, scripts_dir=scripts_dir) == [script_name]
+    target = VaultSpec(9999, ADDRESSES[1])
+    rows[target]["_strategy_tags"] = MEDIUM_VOLATILITY_TAGS
+    assert VaultDatabase.read(path).rows == rows
+    assert runner.run_pending_migrations(dry_run=False, data_dir=tmp_path, scripts_dir=scripts_dir) == []

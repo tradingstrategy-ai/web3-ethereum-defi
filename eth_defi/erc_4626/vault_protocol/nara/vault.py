@@ -9,13 +9,16 @@ cooldown and later claim NaraUSD. See the `Nara application
 """
 
 import datetime
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.nara.constants import NARA_CHAIN_ID, NARAUSD_PLUS_IMPLEMENTATION, NARAUSD_PLUS_VAULT
 from eth_defi.erc_4626.vault_protocol.nara.deposit_redeem import NaraDepositManager
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
@@ -63,6 +66,29 @@ class NaraVault(ERC4626Vault):
         """
         del block_identifier
         return None
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount needed to satisfy NaraUSD+'s deposit share guards.
+
+        The `Ethereum NaraUSD+ proxy <https://sourcify.dev/server/v2/contract/1/0x1aa23CDFC941f6b54251C72012A9Bfa4bF5394D6?fields=proxyResolution,compilation>`__
+        resolves to the `verified NaraUSDPlus implementation <https://sourcify.dev/server/v2/contract/1/0x9e1d521894C45FA26E0f06809674037c78E3c1b3?fields=sources,compilation>`__.
+        Its ``_deposit()`` rejects zero assets and shares, then requires total
+        supply to be zero or at least ``MIN_SHARES = 1 ether``. NaraUSD+ uses
+        18-decimal shares. The inherited ERC-4626 ``previewMint()`` rounds up,
+        so the shared helper prices the greater of one raw share and the gap to
+        that supply floor, using the supply and rate at the requested block.
+        Nara authorises UUPS upgrades through its admin role, so this reader
+        returns ``None`` when the proxy points to an unreviewed implementation.
+
+        :param block_identifier: Block at which the proxy implementation, share supply and mint rate are read.
+        :return: Decimal NaraUSD amount for the reviewed deployment, or ``None`` for an unreviewed route.
+        """
+        if self.chain_id != NARA_CHAIN_ID or self.vault_address.lower() != NARAUSD_PLUS_VAULT:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != NARAUSD_PLUS_IMPLEMENTATION:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(10**18, block)
 
     def get_estimated_lock_up(self) -> datetime.timedelta | None:
         """Read NaraUSD+'s live cooldown duration.

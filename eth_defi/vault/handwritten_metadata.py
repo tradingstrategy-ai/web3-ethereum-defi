@@ -1128,8 +1128,154 @@ SIGMA_LABS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMe
 }
 
 
+#: Derive v3 mainnet descriptions, keyed by synthetic chain and subaccount.
+#: Trading Strategy detail URLs returned 404 when reviewed on 2026-12-02.
+DERIVE_V3_VAULT_METADATA: Final[dict[tuple[int, str], HandwrittenVaultMetadata]] = {
+    (9993, "derive-v3-vault-117554"): HandwrittenVaultMetadata(
+        name="fXRP Vault",
+        short_description="The vault seeks income on XRP holdings by selling weekly XRP put options and covered calls.",
+        description="""#### Vault's trading strategy
+
+The vault holds **fXRP**, a token backed by XRP, and seeks income by selling weekly XRP [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). Yuzu Money sells [puts sized at **5% of the vault's net asset value**](https://app.derive.xyz/vaults/117554), with exercise prices below XRP's price when the options are sold.
+
+If a put is exercised, the vault takes on XRP exposure and sells covered calls against the extra exposure. The calls collect further premiums in exchange for giving up gains above the agreed price, while a fall in XRP can reduce the value of the vault's holdings by more than the premiums earned. The published strategy leaves the rule for choosing exercise prices unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-122172"): HandwrittenVaultMetadata(
+        name="Altcoin Options MM by OrderX",
+        short_description="The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move.",
+        description="""#### Vault's trading strategy
+
+The vault seeks trading income by [quoting buy and sell prices](https://app.derive.xyz/vaults/122172) for altcoin [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). OrderX's software sets those prices using live estimates of how much each token might move across different exercise prices and expiry dates.
+
+After an option trade, the [software adjusts the hedge](https://x.com/DeriveXYZ/status/2127432395175735674) as the token price moves to reduce the vault's exposure to small price changes. Rapid price moves and changes in expected volatility can still produce losses. Derive's public strategy description leaves the hedge instruments unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123282"): HandwrittenVaultMetadata(
+        name="Re7 BTC Options Overlay",
+        short_description="The vault holds wrapped bitcoin and seeks additional income by selling short-dated bitcoin calls and puts.",
+        description="""#### Vault's trading strategy
+
+The vault holds **wrapped bitcoin (WBTC)** and Re7 sells bitcoin [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/) with [**4 to 10 days** to expiry](https://app.derive.xyz/vaults/123282). Depositors retain exposure to bitcoin's price and receive the net result of selling both calls and puts.
+
+The vault collects premiums upfront and may owe a payout at expiry. A call can give up some of the gains from rising bitcoin prices, while a put can deepen losses in a sell-off. The public strategy description gives the expiry range and leaves the choice of exercise prices unspecified.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123905"): HandwrittenVaultMetadata(
+        name="Unified - Cash Secured US Indices",
+        short_description="The vault earns premiums by selling cash-secured weekly put options on two US equity indices.",
+        description="""#### Vault's trading strategy
+
+The vault sells **cash-secured puts**, [options](https://tradingstrategy.ai/glossary/options) backed by funds set aside for potential payouts, on the US500 and US100 equity index markets on [Derive](https://www.derive.xyz/). The vault [holds the options to their Friday expiry](https://app.derive.xyz/vaults/123905) and then sells a new set for the following week.
+
+The vault owes a payout if an index finishes below the option's exercise price. The published strategy leaves the choice of exercise price unspecified, and a sharp fall in either index can cost more than the premiums collected.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-123984"): HandwrittenVaultMetadata(
+        name="Stratos Tilt",
+        short_description="The vault sells weekly options for income and seeks exposure to rising ether and bitcoin prices.",
+        description="""#### Vault's trading strategy
+
+The vault seeks gains from **rising ether and bitcoin prices** and earns premiums from weekly [options](https://tradingstrategy.ai/glossary/options) sold on [Derive](https://www.derive.xyz/). Stratos follows price trends and can take [up to 50% long exposure to each asset](https://app.derive.xyz/vaults/123984) when its price trends higher. The published strategy leaves the trend signal unspecified.
+
+The vault sells puts backed by funds set aside for potential payouts and sells covered calls against its holdings. A price decline can cause losses on the puts, while a sharp rise can limit the vault's gains through payouts on the calls.""",
+        link="",
+    ),
+    (9993, "derive-v3-vault-124028"): HandwrittenVaultMetadata(
+        name="Flippening.bet",
+        short_description="The vault holds ether and uses premiums from selling weekly bitcoin calls to buy more ether.",
+        description="""#### Vault's trading strategy
+
+The vault holds ether and sells weekly bitcoin call [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/). The vault sets each call's exercise price [**2% above bitcoin's price**](https://www.flippening.bet/) at the time of sale and sizes the calls to match the dollar value of the ether backing them.
+
+The vault uses premiums to buy more ether. A large bitcoin rally can lead to payouts that exceed the premiums, especially if ether fails to rise alongside it.""",
+        link="",
+    ),
+}
+
+#: Ember deployments with reviewed strategy descriptions. The separate Ethereum
+#: Bitwise Basis Arbitrage deployment has no verified investment mandate.
+EMBER_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (1, HexAddress("0xbc5d3722376d44f3bc316c6ea61c9bd553be8cbe")): HandwrittenVaultMetadata(
+        name="Bitwise Premium+",
+        short_description="The vault uses deposits and borrowed money to invest in credit selected by Bitwise.",
+        description="""#### Vault's trading strategy
+
+The vault borrows to increase the amount it can invest in credit. Bitwise [selects investments and recommends transactions](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum), and Ember oversees execution. The return depends on what the credit investments earn after borrowing costs.
+
+Borrowing to invest is called [leverage](https://tradingstrategy.ai/glossary/leverage). It also increases losses if the investments fall in value. The published mandate does not name the lending platforms.""",
+        link="https://tradingstrategy.ai/vaults/bitwise-premium",
+    ),
+    (42161, HexAddress("0x18e2e2de82de517a14d48d6da8ed3fc5ffc06227")): HandwrittenVaultMetadata(
+        name="Bitget Bitwise Basis Arbitrage",
+        short_description="The vault pairs offsetting trades in crypto and equity markets to earn funding payments and capture price differences.",
+        description="""#### Vault's trading strategy
+
+The vault takes [offsetting positions](https://vaults.api.prod.ember.so/api/v2/vaults?chain=arbitrum) to limit its exposure to rising or falling markets. It aims to earn periodic payments between traders, which depend on the [funding rate](https://tradingstrategy.ai/glossary/funding-rate), and to profit when prices for related positions converge.
+
+Bitwise advises on the strategy. Positions change as funding rates and price differences change. The mandate does not name the exchanges used for either leg.""",
+        link="https://tradingstrategy.ai/vaults/bitget-bitwise-basis-arbitrage",
+    ),
+    (1, HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26")): HandwrittenVaultMetadata(
+        name="Ember TulipaPRWA",
+        short_description="Tulipa spreads deposits across real estate investments and adjusts the vault share price as those investments earn income.",
+        description="""#### Vault's trading strategy
+
+Tulipa allocates deposits across a portfolio of [real estate strategies](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum). It uses a target return to price vault shares initially, then adjusts the price as the investments earn income. The mandate does not identify individual properties or specify how much income comes from rents or lending.
+
+**Withdrawals can take longer when more capital is invested.** Tulipa targets 45 days and allows for up to 60 days during periods of high utilisation.""",
+        link="https://tradingstrategy.ai/vaults/ember-tulipaprwa",
+    ),
+    (143, HexAddress("0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")): HandwrittenVaultMetadata(
+        name="Ember Zodiac Treasury Plus",
+        short_description="The vault invests in short-term bank and payment processing receivables and insured trade invoices through the TreasuryPlus fund.",
+        description="""#### Vault's trading strategy
+
+The vault buys [Zodiac’s token representing an interest in TreasuryPlus](https://vaults.api.prod.ember.so/api/v2/vaults?chain=monad). The fund earns income from short-term payments due on bank transactions, payments handled by processors and insured trade invoices.
+
+Epoch Digital Credit’s [investment team manages the fund](https://epoch.credit/news/epoch-new-%5B). Investors depend on the underlying payments being collected. Insurance applies to the trade invoices and its protection depends on the policy terms.""",
+        link="https://tradingstrategy.ai/vaults/ember-zodiac-treasury-plus-2",
+    ),
+    (1, HexAddress("0x9f00c771253fb8d231c08b8d57390a989d48c938")): HandwrittenVaultMetadata(
+        name="Ember Hilbert",
+        short_description="The vault earns interest on loans to borrowers who pledge digital assets worth more than they borrow.",
+        description="""#### Vault's trading strategy
+
+Deposits fund loans secured by digital assets. Hilbert Finance’s [lending team assesses each borrower and sets the loan terms](https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk). Borrowers pay interest and pledge assets worth more than the loan.
+
+Independent custodians hold the pledged assets, known as [collateral](https://tradingstrategy.ai/glossary/collateral). A sharp fall in their value can leave too little to repay depositors if a borrower defaults. Depositors must complete Hilbert’s eligibility checks.""",
+        link="https://tradingstrategy.ai/vaults/ember-hilbert",
+    ),
+    (1, HexAddress("0xc3aacb558afb635307b66fdb405188138576fc4c")): HandwrittenVaultMetadata(
+        name="Ember Pharos Alpha",
+        short_description="Pharos Alpha seeks income from asset-backed investments in consumer credit.",
+        description="""#### Vault's trading strategy
+
+The vault’s mandate covers [consumer credit](https://vaults.api.prod.ember.so/api/v2/vaults?chain=ethereum). It targets fixed and variable returns using [Axil’s risk framework](https://www.axil.pro/). The mandate does not identify the lenders, the assets securing the credit or who bears the first loss if borrowers miss payments.""",
+        link="https://tradingstrategy.ai/vaults/ember-pharos-alpha",
+    ),
+}
+
+#: Operator-published strategy for BTC DCA - Regime Vault on Base.
+REGIME_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (8453, HexAddress("0x87b433543660001cf64ad50afc51cc2a27e73e1d")): HandwrittenVaultMetadata(
+        name="BTC DCA - Regime Vault",
+        short_description="The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave.",
+        description="""#### Vault's trading strategy
+
+[Regime Vault's strategy](https://regimevault.com/strategy) allocates USDC deposits between cbBTC, a token representing bitcoin on Base, and USDC. Returns in USDC depend on how much bitcoin the vault holds as its price changes and on the interest earned by supplying idle USDC to [Aave V3 on Base](https://app.aave.com/markets/?marketName=proto_base_v3).
+
+Each week, a private model analyses Bitcoin onchain data, including network valuation and holders' cost basis, to set the target bitcoin exposure. The vault tends to buy more when the model signals low valuations and reduce exposure when it signals that the market is overheated. The operators approve each rebalance, and swaps between cbBTC and USDC go through [CoW Swap](https://cow.fi/).
+""",
+        link="https://regimevault.com",
+    ),
+}
+
 #: Ordered by lookup precedence for deployments covered by multiple catalogues.
 _HANDWRITTEN_CATALOGUES = (
+    REGIME_VAULT_METADATA,
+    EMBER_VAULT_METADATA,
+    DERIVE_V3_VAULT_METADATA,
     SIGMA_LABS_VAULT_METADATA,
     LAGOON_CURATOR_VAULT_METADATA,
     K3_VAULT_METADATA,

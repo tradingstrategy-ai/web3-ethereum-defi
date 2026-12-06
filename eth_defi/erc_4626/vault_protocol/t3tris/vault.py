@@ -534,6 +534,22 @@ class T3trisVault(ERC4626Vault):
             abi_fname="t3tris/IVault.json",
         )
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301
+        """Return the unknown amount floor for T3tris deposit requests.
+
+        The reviewed Arbitrum and Robinhood vaults resolve to the same
+        `deployed implementation <https://arbiscan.io/address/0x0000000000ac46824e664881581f0e105bb5e492#code>`__.
+        Its verified Solidity source was unavailable. The official
+        `onchain reference <https://docs.t3tris.finance/developers/onchain-reference/>`__
+        documents the ``requestDeposit()`` interface. The available interface
+        leaves the denomination amount checks and share rounding unresolved.
+
+        :param block_identifier: Observation block for the shared accessor.
+        :return: ``None`` because the deposit amount floor is unknown.
+        """
+        del block_identifier
+        return None
+
     @cached_property
     def t3tris_metadata(self) -> T3trisVaultMetadata | None:
         """Offchain metadata from T3tris' web app API.

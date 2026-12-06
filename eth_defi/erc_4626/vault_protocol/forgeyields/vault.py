@@ -43,8 +43,9 @@ from decimal import Decimal
 from functools import cached_property
 from typing import Iterable
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.forgeyields.offchain_metadata import (
@@ -56,6 +57,18 @@ from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResu
 from eth_defi.vault.base import VaultHistoricalRead, VaultHistoricalReader
 
 logger = logging.getLogger(__name__)
+
+#: Verified Ethereum TokenGateway implementation used by the reviewed vaults.
+FORGEYIELDS_TOKEN_GATEWAY_IMPLEMENTATION = HexAddress("0xf1d326d806fa5d0d1f3747505397553cd31b191a")
+
+#: ForgeYields vault proxies registered for Ethereum vault detection.
+FORGEYIELDS_ETHEREUM_VAULTS: frozenset[HexAddress] = frozenset(
+    {
+        HexAddress("0x943109dc7c950da4592d85ebd4cfed007af64670"),
+        HexAddress("0x98cd770b4e9905b1263f0c9ae6cde34e1923508e"),
+        HexAddress("0xedca8230366b9eaff06becdd1d261577836aa507"),
+    }
+)
 
 
 class ForgeYieldsHistoricalReader(ERC4626HistoricalReader):
@@ -150,6 +163,56 @@ class ForgeYieldsVault(ERC4626Vault):
 
     See :py:mod:`~eth_defi.erc_4626.vault_protocol.forgeyields.offchain_metadata`.
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the smallest asset amount that mints one raw fyToken share.
+
+        The reviewed Ethereum `fyUSDC <https://etherscan.io/address/0x943109DC7C950da4592d85ebd4Cfed007Af64670#code>`_,
+        `fyETH <https://etherscan.io/address/0x98CD770b4e9905B1263f0c9ae6cdE34E1923508E#code>`_ and
+        `fyWBTC <https://etherscan.io/address/0xeDca8230366B9eaFf06becdD1D261577836AA507#code>`_ proxies
+        resolve to the verified
+        `TokenGateway implementation <https://etherscan.io/address/0xf1d326d806fa5d0d1f3747505397553cd31b191a#code>`_
+        (`src/tokenGateway/TokenGateway.sol`).
+        Its ``deposit()`` and ``depositReferral()`` entry points share
+        ``_depositAssets()``, which rejects zero assets and reverts when
+        ``convertToShares(assets)`` rounds down to zero. ``previewMint(1)``
+        rounds the inverse conversion up, so it returns the first raw asset
+        amount that produces a share. The asset is set by ``initialize()`` and
+        read from ``asset()`` at the same block as the preview.
+
+        Paused, stale, depreciated and exhausted-capacity checks can prevent a
+        deposit independently of this amount floor. ``maxDeposit()`` is an
+        operational availability read, not a minimum-amount rule.
+
+        :param block_identifier: Block for the proxy, asset, decimals and preview reads.
+        :return: Minimum in denomination-token units, or ``None`` for an
+            unregistered deployment, a different implementation, missing
+            denomination metadata or a rate that cannot mint a positive share.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() not in FORGEYIELDS_ETHEREUM_VAULTS:
+            return None
+
+        # Pin "latest" once so proxy identity and the dynamic share rate cannot
+        # come from different chain states during an upgrade.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+        if fetch_eip1967_implementation(self.web3, self.address, block) != FORGEYIELDS_TOKEN_GATEWAY_IMPLEMENTATION:
+            return None
+
+        functions = self.vault_contract.functions
+        asset_at_block = functions.asset().call(block_identifier=block)
+        denomination = self.denomination_token
+        if denomination is None or denomination.address.lower() != asset_at_block.lower():
+            return None
+        decimals_at_block = denomination.functions.decimals().call(block_identifier=block)
+        if decimals_at_block != denomination.decimals:
+            return None
+
+        raw_minimum = functions.previewMint(1).call(block_identifier=block)
+        if raw_minimum <= 0:
+            return None
+        return denomination.convert_to_decimals(raw_minimum)
 
     @cached_property
     def forgeyields_metadata(self) -> ForgeYieldsVaultMetadata | None:

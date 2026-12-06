@@ -18,7 +18,7 @@ from web3.exceptions import Web3Exception
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader
-from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_STAKED_USDX_IMPLEMENTATION, AXIS_ETHEREUM_STAKED_USDX_VAULT
+from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_STAKED_USDX_FIRST_SEEN_AT_BLOCK, AXIS_ETHEREUM_STAKED_USDX_IMPLEMENTATION, AXIS_ETHEREUM_STAKED_USDX_VAULT
 from eth_defi.erc_4626.vault_protocol.axis.vault import AxisVault
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
@@ -111,6 +111,8 @@ def test_axis_staked_usdx_v2_vault(web3: Web3) -> None:
     assert vault.get_estimated_lock_up() == datetime.timedelta(days=7)
     assert vault.get_withdrawal_period() == WithdrawalPeriod(None, None, WithdrawalDelayType.delay)
     assert vault.get_deposit_manager_capability() is None
+    assert vault.fetch_minimum_deposit(AXIS_ETHEREUM_V2_READER_BLOCK) == Decimal("2e-18")
+    assert vault.fetch_minimum_deposit(AXIS_ETHEREUM_STAKED_USDX_FIRST_SEEN_AT_BLOCK - 1) is None
 
     is_operator_result = web3.eth.call({"to": vault.vault_contract.address, "data": ERC7540_IS_OPERATOR_CALL}, block_identifier=web3.eth.block_number)
     assert len(is_operator_result) == EVM_WORD_BYTES

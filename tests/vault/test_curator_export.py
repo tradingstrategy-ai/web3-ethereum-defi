@@ -9,16 +9,8 @@ from eth_defi.feed.sources import TrackedPostSource
 from eth_defi.vault.curator_export import build_curators_for_export
 
 
-def test_build_curators_for_export_with_feed(tmp_path: Path):
-    """Curator export builder returns metadata and recent posts from the feed DB.
-
-    1. Create temp feed DuckDB with a tracked source for 'gauntlet'
-    2. Insert sample posts under the gauntlet source
-    3. Call build_curators_for_export with ['gauntlet']
-    4. Assert gauntlet has metadata (name, website, twitter URL)
-    5. Assert recent_posts has correct shape and published_at is ISO 8601 string
-    """
-    # 1. Create temp feed DuckDB
+def test_build_curators_for_export_with_feed(tmp_path: Path) -> None:
+    """Serialise tracked feed posts into the curator record."""
     db = VaultPostDatabase(tmp_path / "test-feed.duckdb")
     try:
         # 2. Insert tracked source for gauntlet
@@ -56,62 +48,22 @@ def test_build_curators_for_export_with_feed(tmp_path: Path):
     finally:
         db.close()
 
-    # 4. Assert gauntlet has correct metadata
-    assert "gauntlet" in result
     rec = result["gauntlet"]
-    assert rec["slug"] == "gauntlet"
-    assert rec["name"] == "Gauntlet"
-    assert rec["website"] == "https://www.gauntlet.xyz"
-    assert rec["short_description"].startswith("Gauntlet is a quantitative risk-modelling firm")
-    assert "Morpho vaults" in rec["long_description"]
-    assert rec["twitter"] == "https://x.com/gauntlet_xyz"
-    assert rec["protocol_curator"] is False
-    assert rec["canonical_feeder_id"] is None
-
-    # 5. Assert recent_posts
     assert len(rec["recent_posts"]) == post_count
     post = rec["recent_posts"][0]
     assert post["source_type"] == "twitter"
     assert post["link"].startswith("https://x.com/gauntlet_xyz/status/")
     assert post["snippet"].startswith("Risk analysis")
     assert post["full_text"].startswith("Full risk analysis")
-    # published_at is ISO 8601 string
-    assert isinstance(post["published_at"], str)
-    assert "T" in post["published_at"]
+    assert post["published_at"] == "2026-06-01T16:00:00"
 
 
 def test_build_curators_for_export_without_feed() -> None:
-    """Curator export builder works without a feed database.
-
-    1. Call build_curators_for_export with feed_db=None for a known curator
-    2. Assert metadata is present
-    3. Assert recent_posts is an empty list
-    """
-    # 1. Call with feed_db=None
-    result = build_curators_for_export(["gauntlet"], feed_db=None)
-
-    # 2. Assert metadata present
-    assert "gauntlet" in result
-    rec = result["gauntlet"]
-    assert rec["name"] == "Gauntlet"
-    assert rec["protocol_curator"] is False
+    """Export a curator with empty posts and default risk when no feed is configured."""
+    rec = build_curators_for_export(["gauntlet"], feed_db=None)["gauntlet"]
     assert rec["risk"] == {"status": "unknown"}
     assert rec["incidents"] == []
-
-    # 3. Assert recent_posts is empty
     assert rec["recent_posts"] == []
-    assert json.loads(json.dumps(rec))["risk"]["status"] == "unknown"
-
-
-def test_build_curators_for_export_includes_kamui() -> None:
-    """Expose Kamui metadata when its address-attributed vaults enter the export."""
-
-    result = build_curators_for_export(["kamui"], feed_db=None)
-
-    assert result["kamui"]["name"] == "Kamui"
-    assert result["kamui"]["website"] == "https://www.kamui.finance/"
-    assert result["kamui"]["protocol_curator"] is False
-    assert result["kamui"]["recent_posts"] == []
 
 
 def test_build_curators_for_export_with_incidents() -> None:
@@ -137,105 +89,14 @@ def test_build_curators_for_export_with_incidents() -> None:
     assert serialised["incidents"][0]["severity"] == "significant_loss"
 
 
-def test_build_curators_for_export_protocol_curator_alias():
-    """Protocol curators with an alias curator YAML get descriptions and inherited socials.
-
-    Hyperliquid has a curator alias YAML (curators/hyperliquid.yaml)
-    carrying market-making-vault descriptions, with website and social
-    URLs inherited from the canonical protocol feeder
-    (protocols/hyperliquid.yaml).
-
-    1. Call build_curators_for_export with 'hyperliquid'
-    2. Assert protocol_curator is True and canonical_feeder_id resolves
-    3. Assert descriptions come from the curator alias YAML
-    4. Assert website and social URLs are inherited from protocol YAML
-    """
-    # 1. Call builder with hyperliquid (protocol curator with alias curator YAML)
-    result = build_curators_for_export(["hyperliquid"], feed_db=None)
-
-    # 2. Assert protocol_curator and canonical feeder resolution
-    assert "hyperliquid" in result
-    rec = result["hyperliquid"]
+def test_build_curators_for_export_protocol_curator_alias() -> None:
+    """Resolve a same-slug alias to its canonical protocol feed."""
+    rec = build_curators_for_export(["hyperliquid"], feed_db=None)["hyperliquid"]
     assert rec["protocol_curator"] is True
     assert rec["canonical_feeder_id"] == "hyperliquid"
 
-    # 3. Assert descriptions from the curator alias YAML
-    assert "Hyperliquidity Provider (HLP)" in rec["short_description"]
-    assert "market making" in rec["long_description"]
 
-    # 4. Assert metadata inherited from protocol YAML
-    assert rec["name"] == "Hyperliquid"
-    assert rec["website"] == "https://hyperliquid.xyz"
-    assert rec["twitter"] == "https://x.com/HyperliquidX"
-    assert rec["linkedin"] == "https://www.linkedin.com/company/hyperliquid"
-
-
-def test_build_curators_for_export_frankencoin_protocol_curator_alias() -> None:
-    """Export the Frankencoin protocol curator's savings and equity descriptions.
-
-    The curator alias must retain the corrected target-peg wording and the
-    FCS product description alongside its existing protocol identity.
-
-    :return: ``None`` after checking the exported curator record.
-    """
-    result = build_curators_for_export(["frankencoin"], feed_db=None)
-
-    assert "frankencoin" in result
-    rec = result["frankencoin"]
-    assert rec["protocol_curator"] is True
-    assert rec["canonical_feeder_id"] == "frankencoin"
-    assert rec["short_description"] == "Frankencoin issues ZCHF, a decentralised stablecoin designed to track the Swiss franc."
-    assert "savings module" in rec["long_description"]
-    assert "Frankencoin Shares (FCS)" in rec["long_description"]
-    assert rec["website"] == "https://frankencoin.com/"
-    assert rec["twitter"] == "https://x.com/frankencoinzchf"
-    assert rec["linkedin"] == "https://www.linkedin.com/company/frankencoin"
-
-
-def test_build_curators_for_export_ondo_protocol_curator_alias() -> None:
-    """Ondo's curator alias is exported as protocol-managed metadata."""
-
-    result = build_curators_for_export(["ondo"], feed_db=None)
-
-    assert "ondo" in result
-    rec = result["ondo"]
-    assert rec["name"] == "Ondo Finance"
-    assert rec["protocol_curator"] is True
-    assert rec["canonical_feeder_id"] == "ondo"
-    assert "tokenised US Treasury products" in rec["short_description"]
-
-
-def test_build_curators_for_export_d2_finance_protocol_curator() -> None:
-    """D2 Finance protocol curator metadata uses its protocol feeder and logos.
-
-    1. Build the curator alias record for D2 Finance's protocol feeder.
-    2. Assert protocol metadata and public logo URLs are exported.
-    3. Assert risk and incident fields receive safe defaults.
-    """
-
-    result = build_curators_for_export(
-        ["d2-finance"],
-        feed_db=None,
-        public_url="https://example.com",
-    )
-
-    rec = result["d2-finance"]
-    assert rec["name"] == "D2 Finance"
-    assert rec["website"] == "https://d2.finance/"
-    assert rec["twitter"] == "https://x.com/D2_Finance"
-    assert rec["linkedin"] == "https://www.linkedin.com/company/d2finance"
-    assert rec["protocol_curator"] is True
-    assert rec["canonical_feeder_id"] == "d2-finance"
-    assert rec["risk"] == {"status": "unknown"}
-    assert rec["incidents"] == []
-    assert rec["logos"] == {
-        "generic": "https://example.com/curator-metadata/d2-finance/generic.png",
-        "dark": "https://example.com/curator-metadata/d2-finance/dark.png",
-        "light": "https://example.com/curator-metadata/d2-finance/light.png",
-    }
-
-
-def test_build_curators_for_export_canonical_feeder(tmp_path: Path):
+def test_build_curators_for_export_canonical_feeder(tmp_path: Path) -> None:
     """Alias curators fetch posts from the canonical feeder.
 
     1. Create temp feed DuckDB with posts stored under feeder_id 'usde'

@@ -29,6 +29,7 @@
 # section of scripts/erc-4626/README-vault-scripts.md.
 #
 
+FROM ghcr.io/foundry-rs/foundry:v1.8.6 AS foundry
 FROM python:3.14.4
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -73,6 +74,10 @@ RUN poetry cache clear pypi --all --no-interaction
 # Speed up Python process startup
 RUN python -m compileall -q /usr/local/lib/python3.14
 RUN python -m compileall -q eth_defi
+
+# The final vault cost stage runs investor transactions on a local fork.
+COPY --from=foundry /usr/local/bin/anvil /usr/local/bin/anvil
+RUN anvil --version
 
 # Passed from scripts/build-container.sh.
 #

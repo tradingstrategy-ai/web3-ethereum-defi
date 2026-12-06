@@ -20,6 +20,9 @@ from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 
+#: Reviewed mainnet subaccount used to exercise maintained export metadata.
+ORDERX_SUBACCOUNT_ID = 122172
+
 
 @pytest.fixture
 def vault_record() -> dict:
@@ -248,13 +251,16 @@ def test_v3_history_pagination_uses_seconds_bound(timestamp_multiplier: int, mon
         client.close()
 
 
-def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
-    """Keep old mainnet prices and exclude testnet metadata and prices.
+@pytest.mark.parametrize("subaccount_id", [12345, ORDERX_SUBACCOUNT_ID])
+def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+    """Keep old mainnet prices and publish reviewed metadata when available.
 
     :param tmp_path: Isolated DuckDB, pickle and Parquet paths.
     :param vault_record: API-shaped vault source record.
+    :param subaccount_id: Unreviewed fixture or reviewed OrderX subaccount.
     :return: ``None``.
     """
+    vault_record["protocol"]["subaccount_id"] = subaccount_id
     vault = DeriveV3Vault.from_api(vault_record)
     vault.deposit_symbol = "USDC"
     vault.deposit_decimals = 6
@@ -324,15 +330,24 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
     exported = next(item for item in output["vaults"] if item["address"] == spec.vault_address)
     assert exported["other_data"]["derive"]["deposit_asset"]["symbol"] == "USDC"
     assert exported["other_data"]["derive"]["curator"] == vault.curator
-    assert exported["strategy_tags"] is None
-    assert exported["curator_slug"] is None
-    assert exported["curator_name"] is None
-    assert output["curators"] == {}
+    if subaccount_id == ORDERX_SUBACCOUNT_ID:
+        assert set(exported["strategy_tags"]) == {"options", "market_making", "algorithmic_trading"}
+        assert exported["short_description"] == "The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move."
+        assert exported["description"].startswith("#### Vault's trading strategy\n\n")
+        assert "https://app.derive.xyz/vaults/122172" in exported["description"]
+        assert exported["curator_slug"] == "orderx"
+        assert output["curators"]["orderx"]["slug"] == exported["curator_slug"]
+    else:
+        assert exported["strategy_tags"] is None
+        assert exported["short_description"] is None
+        assert exported["description"] == "Example strategy"
+        assert exported["curator_slug"] is None
+        assert output["curators"] == {}
     assert exported["other_data"].get("perp_dex") is None
 
 
 def test_v3_curator_attribution_requires_verified_identity() -> None:
-    """Do not turn a Derive vault title into a curator record.
+    """Require a chain-scoped override or an explicit curator declaration.
 
     :return: ``None``.
     """
@@ -340,6 +355,7 @@ def test_v3_curator_attribution_requires_verified_identity() -> None:
     kwargs = {"chain_id": DERIVE_V3_CHAIN_ID, "vault_token_symbol": "Example", "vault_name": "Gauntlet Example", "vault_address": address, "protocol_slug": "derive"}
     assert identify_curator(**kwargs) is None
     assert identify_curator(**kwargs, declared_curator_slug="gauntlet") == "gauntlet"
+    assert identify_curator(chain_id=1, vault_token_symbol="Example", vault_name="Example vault", vault_address=make_derive_v3_vault_address(ORDERX_SUBACCOUNT_ID), protocol_slug="derive") is None
 
 
 def test_v3_perp_registration_is_vault_specific(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ from eth_typing import HexAddress
 from tabulate import tabulate
 
 from eth_defi.apex.tags import get_strategy_tags as get_apex_strategy_tags
+from eth_defi.derive.tags import get_strategy_tags as get_derive_v3_strategy_tags
 from eth_defi.enzyme.tags import get_strategy_tags as get_enzyme_strategy_tags
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.tags import lookup_erc4626_strategy_tags
@@ -29,7 +30,7 @@ from eth_defi.erc_4626.vault_protocol.atoma.tags import STRATEGY_TAGS as ATOMA_S
 from eth_defi.erc_4626.vault_protocol.autopool.tags import STRATEGY_TAGS as AUTOPOOL_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.axis.tags import STRATEGY_TAGS as AXIS_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.centrifuge.tags import STRATEGY_TAGS as CENTRIFUGE_STRATEGY_TAGS
-from eth_defi.erc_4626.vault_protocol.ember.tags import STRATEGY_TAGS as EMBER_STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
 from eth_defi.erc_4626.vault_protocol.ethena.tags import STRATEGY_TAGS as ETHENA_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.euler.tags import get_strategy_tags as get_euler_strategy_tags
 from eth_defi.erc_4626.vault_protocol.fluid.tags import STRATEGY_TAGS as FLUID_STRATEGY_TAGS
@@ -79,6 +80,7 @@ NativeStrategyTagResolver = Callable[[str], set[StrategyTag] | None]
 # strategy classifications, including any protocol-specific defaults.
 NATIVE_STRATEGY_TAG_RESOLVERS: dict[ERC4626Feature, NativeStrategyTagResolver] = {
     ERC4626Feature.apex_native: get_apex_strategy_tags,
+    ERC4626Feature.derive_v3_native: get_derive_v3_strategy_tags,
     ERC4626Feature.grvt_native: get_grvt_strategy_tags,
     ERC4626Feature.hibachi_native: get_hibachi_strategy_tags,
     ERC4626Feature.hypercore_native: get_hyperliquid_strategy_tags,
@@ -228,7 +230,6 @@ EVM_STRATEGY_TAG_RESOLVERS: dict[ERC4626Feature, StrategyTagResolver] = {
     ERC4626Feature.veranta_like: partial(lookup_strategy_tags, VERANTA_STRATEGY_TAGS),
     ERC4626Feature.tori_like: partial(lookup_strategy_tags, TORI_STRATEGY_TAGS),
     ERC4626Feature.autopool_like: partial(lookup_strategy_tags, AUTOPOOL_STRATEGY_TAGS),
-    ERC4626Feature.ember_like: partial(lookup_strategy_tags, EMBER_STRATEGY_TAGS),
     ERC4626Feature.fluid_like: partial(lookup_strategy_tags, FLUID_STRATEGY_TAGS),
     ERC4626Feature.forty_acres_like: partial(lookup_strategy_tags, FORTY_ACRES_STRATEGY_TAGS),
     ERC4626Feature.plutus_like: partial(lookup_strategy_tags, PLUTUS_STRATEGY_TAGS),
@@ -268,7 +269,6 @@ REVIEWED_ADDRESS_STRATEGY_FEATURES: frozenset[ERC4626Feature] = frozenset(
     {
         ERC4626Feature.veranta_like,
         ERC4626Feature.autopool_like,
-        ERC4626Feature.ember_like,
         ERC4626Feature.fluid_like,
         ERC4626Feature.forty_acres_like,
         ERC4626Feature.plutus_like,
@@ -420,6 +420,9 @@ def resolve_strategy_tags(spec: VaultSpec, row: VaultRow) -> tuple[set[StrategyT
     native_resolver = NATIVE_STRATEGY_TAG_RESOLVERS.get(native_feature) if native_feature is not None else None
     if native_resolver is not None:
         native_tags = native_resolver(spec.vault_address)
+        # Derive's mapping covers reviewed vaults only. Preserve tags on other rows.
+        if native_feature == ERC4626Feature.derive_v3_native and native_tags is None and curator_tags is None:
+            return None
         tags = native_tags | (curator_tags or set()) if native_tags is not None else curator_tags
         return tags, f"{protocol_name} native resolver"
 
@@ -445,6 +448,12 @@ def resolve_strategy_tags(spec: VaultSpec, row: VaultRow) -> tuple[set[StrategyT
         if accountable_tags is None and curator_tags is None:
             return None
         return (accountable_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
+
+    if evm_feature == ERC4626Feature.ember_like:
+        ember_tags = get_ember_strategy_tags(spec.chain_id, spec.vault_address)
+        if ember_tags is None and curator_tags is None:
+            return None
+        return (ember_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
 
     if evm_feature == ERC4626Feature.pear_like:
         pear_tags = get_pear_strategy_tags(spec.chain_id, spec.vault_address)

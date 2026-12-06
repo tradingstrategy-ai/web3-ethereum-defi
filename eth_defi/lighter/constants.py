@@ -64,7 +64,7 @@ LIGHTER_ROBINHOOD_LLP_ACCOUNT_INDEX: int = 281474976710654
 #:
 #: Holds all user deposits and the canonical zk-rollup state root. This is the
 #: contract whitelisted by the GuardV0 / TradingStrategyModuleV0 Lighter
-#: integration for deposits/withdrawals from an asset-managed Safe.
+#: integration for deposits and pending-balance claims from an asset-managed Safe.
 #:
 #: NOTE: distinct from :py:data:`LIGHTER_CHAIN_ID` (9998), which is the synthetic
 #: chain id used by the off-chain metrics pipeline.
@@ -73,6 +73,13 @@ LIGHTER_ROBINHOOD_LLP_ACCOUNT_INDEX: int = 281474976710654
 #:
 #: Stored checksummed so it can be passed directly to web3.py calls.
 LIGHTER_L1_CONTRACT: HexAddress = "0x3B4D794a66304F130a4Db8F2551B0070dfCf5ca7"
+
+#: Ethereum mainnet entry point for Lighter's non-deposit L1 priority requests.
+LIGHTER_L1_CORE_MESSAGING: HexAddress = "0x183ef7195d443a3dA7EC1d7003BaCa1ff490757D"
+
+#: The ZkLighter upgrade disabled the old withdrawal and key-registration targets.
+#: https://etherscan.io/tx/0xc6cd9e9cd61fbb08f22ce05c7853ca65c76f9354a5266037550af6687ce38e36
+LIGHTER_L1_CORE_MESSAGING_BLOCK = 26_370_475
 
 #: USDC on Ethereum mainnet — the Lighter deposit asset.
 LIGHTER_USDC_ETHEREUM: HexAddress = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"

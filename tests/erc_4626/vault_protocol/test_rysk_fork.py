@@ -69,6 +69,8 @@ def test_rysk_vault_reads_real_provider_state(web3: Web3) -> None:
     assert vault.denomination_token.symbol == "USDC"
     assert vault.denomination_token.decimals == USDC_DECIMALS
     assert vault.fetch_total_supply() == Decimal(0)
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(25_596_787) is None
     assert vault.get_deposit_manager_capability() is None
     assert VaultFlag.tokenised_fund not in vault.get_flags()
     assert vault.get_strategy_tags() is None

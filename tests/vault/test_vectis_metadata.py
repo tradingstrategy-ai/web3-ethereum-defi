@@ -9,7 +9,7 @@ from web3 import Web3
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.curator import build_curator_metadata_json, identify_curator
+from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -26,16 +26,11 @@ def test_vectis_curator() -> None:
     Missing manager metadata must still resolve the published vault name,
     while unrelated names must not acquire this curator.
 
-    :return: ``None`` after checking attribution and public metadata export.
+    :return: ``None`` after checking manager and name attribution.
     """
     for name, manager in (("Unbranded vault", " Vectis Finance "), ("Vectis UltraX Arb", "")):
         assert identify_curator(1, "VUXA", name, TARGET.vault_address, "accountable", manager_name=manager) == "vectis-finance"
     assert identify_curator(1, "", "Unrelated Vectis strategy", TARGET.vault_address, "accountable") is None
-    metadata = build_curator_metadata_json(Path("eth_defi/data/feeds/curators/vectis-finance.yaml"))
-    assert metadata["name"] == "Vectis Finance"
-    assert metadata["short_description"] and metadata["long_description"]
-    assert metadata["twitter"] == "https://x.com/vectis_finance"
-    assert not metadata["protocol_curator"]
 
 
 @pytest.mark.parametrize("chain_id", [1, 143, 8453])

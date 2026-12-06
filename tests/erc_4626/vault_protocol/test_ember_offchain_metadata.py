@@ -4,8 +4,14 @@ Keep parser coverage independent of RPC credentials and live API availability
 so a decimal value in one vault cannot silently break the entire listing.
 """
 
-import pytest
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+from eth_typing import HexAddress
+
+from eth_defi.erc_4626.vault_protocol.ember import offchain_metadata
 from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import _parse_e_value, _parse_vault_metadata
 
 
@@ -32,3 +38,47 @@ def test_ember_scaled_numeric_metadata() -> None:
     # 3. Do not hide genuinely malformed API data behind a missing-value result.
     with pytest.raises(ValueError):
         _parse_e_value("not-a-number", 1e9)
+
+
+def test_ember_metadata_caches_are_chain_scoped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read chain-specific metadata for the same address through both cache tiers."""
+    address = HexAddress("0x0000000000000000000000000000000000000123")
+    records = [
+        {"name": "Ethereum vault", "detailsByChain": {"ethereum": {"address": address}}},
+        {"name": "Monad vault", "detailsByChain": {"monad": {"address": address}}},
+    ]
+    fetch_vaults = offchain_metadata.fetch_ember_vaults
+    monkeypatch.setattr(offchain_metadata, "_fetch_ember_vaults", lambda **_: records)
+    monkeypatch.setattr(offchain_metadata, "fetch_ember_vaults", partial(fetch_vaults, cache_path=tmp_path))
+    monkeypatch.setattr(offchain_metadata, "_cached_vaults", {})
+
+    ethereum = SimpleNamespace(eth=SimpleNamespace(chain_id=1))
+    monad = SimpleNamespace(eth=SimpleNamespace(chain_id=143))
+    assert offchain_metadata.fetch_ember_vault_metadata(ethereum, address)["name"] == "Ethereum vault"
+    assert offchain_metadata.fetch_ember_vault_metadata(monad, address)["name"] == "Monad vault"
+
+    offchain_metadata._cached_vaults.clear()
+    monkeypatch.setattr(offchain_metadata, "_fetch_ember_vaults", lambda **_: [])
+    assert offchain_metadata.fetch_ember_vault_metadata(monad, address)["name"] == "Monad vault"
+    assert offchain_metadata.fetch_ember_vault_metadata(ethereum, address)["name"] == "Ethereum vault"
+
+
+def test_ember_failed_lookup_is_cached_per_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Avoid repeating an unavailable catalogue fetch for each vault."""
+    observed_chains = []
+
+    def fetch_vaults(chain: str) -> dict:
+        """Record catalogue requests and simulate an unavailable response."""
+        observed_chains.append(chain)
+        return {}
+
+    monkeypatch.setattr(offchain_metadata, "fetch_ember_vaults", fetch_vaults)
+    monkeypatch.setattr(offchain_metadata, "_cached_vaults", {})
+    address = HexAddress("0x0000000000000000000000000000000000000123")
+    monad = SimpleNamespace(eth=SimpleNamespace(chain_id=143))
+    arbitrum = SimpleNamespace(eth=SimpleNamespace(chain_id=42161))
+
+    assert offchain_metadata.fetch_ember_vault_metadata(monad, address) is None
+    assert offchain_metadata.fetch_ember_vault_metadata(monad, address) is None
+    assert offchain_metadata.fetch_ember_vault_metadata(arbitrum, address) is None
+    assert observed_chains == ["monad", "arbitrum"]

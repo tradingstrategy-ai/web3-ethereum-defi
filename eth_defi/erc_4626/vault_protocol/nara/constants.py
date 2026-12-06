@@ -12,6 +12,11 @@ NARA_CHAIN_ID = 1
 #: https://etherscan.io/address/0x1aa23CDFC941f6b54251C72012A9Bfa4bF5394D6
 NARAUSD_PLUS_VAULT = HexAddress("0x1aa23cdfc941f6b54251c72012a9bfa4bf5394d6")
 
+#: Verified EIP-1967 implementation resolved from :data:`NARAUSD_PLUS_VAULT`.
+#:
+#: https://sourcify.dev/server/v2/contract/1/0x1aa23CDFC941f6b54251C72012A9Bfa4bF5394D6?fields=proxyResolution,compilation
+NARAUSD_PLUS_IMPLEMENTATION = HexAddress("0x9e1d521894c45fa26e0f06809674037c78e3c1b3")
+
 #: First Ethereum block containing NaraUSD+ runtime bytecode.
 NARAUSD_PLUS_FIRST_SEEN_AT_BLOCK = 24_983_816
 

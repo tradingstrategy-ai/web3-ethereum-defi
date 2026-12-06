@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier
@@ -13,6 +14,10 @@ from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, VaultTechnicalRisk, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Reviewed direct Arbitrum FleetCommander and its deployment block.
+_VERIFIED_ZERO_MINIMUM_DEPLOYMENT = (42161, "0x4f63cfea7458221cb3a0eee2f31f7424ad34bb58")
+_VERIFIED_ZERO_MINIMUM_DEPLOYMENT_BLOCK = 312_942_348
 
 
 class SummerVault(ERC4626Vault):
@@ -49,6 +54,28 @@ class SummerVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the proven amount floor for the reviewed Arbitrum FleetCommander.
+
+        The exact-match, non-proxy deployment rejects only zero assets and
+        deposits above ``maxDeposit``. It rounds ``previewDeposit`` down, then
+        calls OpenZeppelin's ``_deposit`` and ``_mint`` without rejecting zero
+        shares for a valid receiver. Its constructor-created BufferArk has no
+        extra board amount validation. See the `Sourcify-verified deployment
+        and complete source bundle <https://sourcify.dev/server/v2/contract/42161/0x4f63cfea7458221cb3a0eee2f31f7424ad34bb58?fields=all>`_
+        and Summer's matching `FleetCommander source at the verified commit
+        <https://github.com/OasisDEX/summer-earn-protocol/blob/8a0eaa6e0ff420f4e574042855514590e0cc610e/packages/core-contracts/src/contracts/FleetCommander.sol>`_.
+
+        :param block_identifier: Observation block for the reviewed deployment.
+        :return: Zero in denomination-token units from deployment onward, or
+            ``None`` outside the reviewed scope.
+        """
+        if (self.chain_id, self.address.lower()) != _VERIFIED_ZERO_MINIMUM_DEPLOYMENT:
+            return None
+        if block_identifier == "earliest" or (isinstance(block_identifier, int) and block_identifier < _VERIFIED_ZERO_MINIMUM_DEPLOYMENT_BLOCK):
+            return None
+        return Decimal(0)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fees are taken from AUM.

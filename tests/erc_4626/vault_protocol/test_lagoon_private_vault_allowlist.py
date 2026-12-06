@@ -17,6 +17,7 @@ from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, VaultFlag
+from eth_defi.vault.strategy_tag import StrategyTag
 
 ETHEREUM_CHAIN_ID = 1
 PRIVATE_VAULT_ADDRESS = HexAddress("0xba6cfe8a9d199cd7f3e50114c4e4ec66f2d52c87")
@@ -224,3 +225,38 @@ def test_reviewed_private_description_never_gets_unverified_note(membership: boo
     vault.__dict__["_lagoon_scan_snapshot"] = offchain_metadata.LagoonMetadataSnapshot({"description": "Reviewed private strategy."}, membership, "success", None)
     assert vault.get_flags() == set()
     assert vault.get_notes() == (manual_note or "Reviewed private strategy.")
+
+
+@pytest.mark.parametrize("membership", [False, None])
+def test_verified_operator_site_replaces_catalogue_warning(monkeypatch: MonkeyPatch, *, membership: bool | None) -> None:
+    """Verify the exact deployment while preserving manual flags and notes."""
+    address = HexAddress(Web3.to_checksum_address("0x87b433543660001cf64ad50afc51cc2a27e73e1d"))
+    monkeypatch.setattr(ERC7540Vault, "get_flags", lambda _self: set())
+    monkeypatch.setattr(ERC7540Vault, "get_notes", lambda _self: None)
+    vault = create_lagoon_vault(8453, address)
+    vault.__dict__["_lagoon_scan_snapshot"] = offchain_metadata.LagoonMetadataSnapshot(None, membership, "not_found", None)
+
+    assert vault.get_flags() == set()
+    assert vault.short_description == "The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave."
+    assert vault.description.startswith("#### Vault's trading strategy\n\n")
+    assert "https://regimevault.com/strategy" in vault.description
+    assert vault.get_notes() == vault.description
+    assert vault.get_link() == "https://regimevault.com"
+    assert vault.get_strategy_tags() == {
+        StrategyTag.algorithmic_trading,
+        StrategyTag.btc_only,
+        StrategyTag.directional_trading,
+        StrategyTag.discretionary_trading,
+        StrategyTag.lending,
+        StrategyTag.multistrategy,
+    }
+
+    other_chain = create_lagoon_vault(1, address)
+    assert other_chain.get_flags() == {VaultFlag.unofficial}
+    assert other_chain.get_link().startswith("https://app.lagoon.finance/vault/1/")
+    assert other_chain.get_strategy_tags() is None
+
+    monkeypatch.setattr(ERC7540Vault, "get_flags", lambda _self: {VaultFlag.illiquid})
+    monkeypatch.setattr(ERC7540Vault, "get_notes", lambda _self: "Operator warning")
+    assert vault.get_flags() == {VaultFlag.illiquid}
+    assert vault.get_notes() == "Operator warning"

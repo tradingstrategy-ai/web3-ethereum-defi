@@ -45,6 +45,7 @@ def test_flying_tulip_registry_and_curve_price_reads_at_fixed_block(web3: Web3) 
     vault = create_vault_instance_autodetect(web3, FLYING_TULIP_SFTUSD_BY_CHAIN[1])
 
     assert isinstance(vault, FlyingTulipVault)
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == 0
     assert vault.fetch_reward_token_address(ETHEREUM_MIDNIGHT_BLOCK) == FLYING_TULIP_FT_ETHEREUM
     assert vault.reward_token.address == FLYING_TULIP_FT_ETHEREUM
     assert vault.fetch_share_price(ETHEREUM_MIDNIGHT_BLOCK) == 1

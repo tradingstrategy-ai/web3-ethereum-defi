@@ -1,6 +1,7 @@
 """Test Avant Protocol vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_avant(
     assert isinstance(vault, AvantVault)
     assert vault.get_protocol_name() == "Avant"
     assert vault.features == {ERC4626Feature.avant_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("2e-18")
 
     # Verify fee structure - Avant has no fees
     assert vault.get_management_fee("latest") == 0.0

@@ -54,6 +54,7 @@ def test_fluid_protocol(
     assert vault.features == {ERC4626Feature.fluid_like}
     assert isinstance(vault, FluidVault)
     assert vault.get_protocol_name() == "Fluid"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
     # Check that fees are as expected (internalised, no explicit fees)
     assert vault.get_management_fee("latest") == 0.0

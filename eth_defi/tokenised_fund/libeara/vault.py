@@ -153,6 +153,28 @@ class LibearaVault(TokenisedFundVault):
         """
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no denomination-unit floor for the reviewed Libeara shares.
+
+        The ULTRA managers verified on
+        `Ethereum at block 26,538,556 <https://etherscan.io/address/0xa423d6b4b59faf61fc5ed9bcb4be8ed4958b0a69#code>`__
+        and `Arbitrum at block 529,290,505 <https://arbiscan.io/address/0x197a9554ec6f11428933fe73400ed48137ec810c#code>`__
+        enforce ``minimumDepositAmount`` in raw collateral units in
+        ``requestMint()``. The collateral address has no public getter and
+        the read-only adapter has no denomination token for this route.
+
+        CUMIU's `verified CMTAT implementation <https://etherscan.io/address/0x37686928ddf77be20fc4199f03f0638d90d9907e#code>`__
+        exposes role-gated share minting. BELIF's
+        `similar-match implementation <https://etherscan.io/address/0xc7e64f6ced1678ee4fb393a9053a47f303ba8454#code>`__
+        provides insufficient evidence for its subscription rule.
+
+        :param block_identifier: Ignored because no denomination-unit amount
+            can be reported.
+        :return: ``None`` because the denomination-unit minimum is unavailable.
+        """
+        del block_identifier
+        return None
+
     def fetch_share_price(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Read CMTAT's issuer-maintained NAV/share.
 

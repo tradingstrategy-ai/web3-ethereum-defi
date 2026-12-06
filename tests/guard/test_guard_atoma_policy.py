@@ -9,7 +9,7 @@ from web3 import Web3
 from web3.contract import Contract
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_VAULT_ADDRESSES
 from eth_defi.provider.anvil import AnvilLaunch
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
@@ -45,7 +45,7 @@ def policy_guard(atoma_web3: Web3) -> Contract:
     """Configure the real guard with only source-required asset reads."""
     w = atoma_web3
     owner, manager, receiver = w.eth.accounts[:3]
-    guard = deploy_contract(w, "guard/GuardV0.json", owner, libraries=GUARD_LIBRARIES)
+    guard = deploy_contract(w, "guard/GuardV0.json", owner, libraries=deploy_vault_guard_libraries(w, owner))
     for func in [guard.functions.allowSender(manager, "manager"), guard.functions.allowReceiver(receiver, "custody"), guard.functions.whitelistAtoma(Web3.to_checksum_address(sorted(ATOMA_VAULT_ADDRESSES)[0]), "Atoma")]:
         assert_transaction_success_with_explanation(w, func.transact({"from": owner}))
     return guard

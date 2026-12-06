@@ -97,22 +97,22 @@ are subject to settlement and cooldown; a request is not a completed flow.
 exported separately as the reason deposits are closed. Neither an open vault
 nor an approved account guarantees immediate settlement.
 
-## Strategy tags and curator attribution
+## Strategy tags, descriptions and curator attribution
 
-No stable public per-vault web route has been verified; the catalogue links to
-the Derive v3 app landing page. Derive vaults can trade options, spot and
-perpetuals or lend. Record reviewed mainnet strategies in
-`eth_defi/derive/tags.py`, using the synthetic vault address and a source for
-the classification. The mapping is currently empty. Only vaults tagged
-`perpetual_futures` receive the perp DEX flag and an account observation with
-USD equity and unavailable position data.
+Derive vaults can trade options, spot and perpetuals or lend. Record reviewed
+mainnet strategies in `eth_defi/derive/tags.py`, using the synthetic vault
+address and a source for the classification. Store reviewed descriptions in
+`eth_defi/vault/handwritten_metadata.py`, keyed by chain ID and synthetic
+address. The description can cite the Derive app's `/vaults/<subaccount_id>`
+page. Only vaults tagged `perpetual_futures` receive the perp DEX flag and an
+account observation with USD equity and unavailable position data.
 
-The public vault record supplies a curator wallet but no verified organisation
-identity. The wallet is retained under `other_data.derive.curator`. A vault
-name alone does not establish who controls that wallet, so `curator_slug`,
-`curator_name` and a top-level curator record remain absent until a mainnet
-vault's curator identity is verified and mapped to an existing curator record.
-Testnet vaults are not manually tagged or attributed in the shared catalogue.
+Derive provides the curator wallet in `other_data.derive.curator`. During export,
+the catalogue matches the mainnet subaccount ID against the verified curators
+in [the curator registry](../../eth_defi/vault/curator.py). Exporting existing
+metadata applies these mappings without a database migration. For subaccounts
+whose operator is still unknown, including Unified - Cash Secured US Indices,
+the wallet is the only attribution.
 
 ## Position transparency shortcoming
 

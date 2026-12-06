@@ -1,12 +1,21 @@
 """Current Atoma implementation through real Guard and Safe custody.
 
-The canonical Arbitrum block predates the reviewed upgrades. This explicit pool
-key pins block 520900000, after both proxies were upgraded to the fee-split
-implementation at block 519510080; Anvil's persistent RPC cache warms on the
-first run. We do not change the shared chain constant or fork at latest.
+The fixed Arbitrum block predates any later upgrade and covers both proxies
+under the operator capital-withdrawal implementation. See
+:data:`~eth_defi.testing.fork_blocks.ATOMA_LIFECYCLE_FORK_BLOCK`.
 Funding is a real USDC transfer on the fork. Settlement impersonates the real
 operator and affects all requests in the chosen epoch, without changing NAV,
 protocol storage or idle assets.
+
+.. code-block:: text
+
+    asset manager -> guarded custody -> Atoma request -> epoch ticket
+                                                             |
+                      custody receives claim <---- operator settles
+
+A request can outlive a proxy implementation. The upgrade cases keep
+the ticket across that boundary and exercise the claim under the new
+implementation.
 """
 
 import datetime
@@ -26,11 +35,11 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626 import deposit_probe
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaFlowAnalysis
-from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION, ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
 from eth_defi.erc_4626.vault_protocol.lagoon.deployment import deploy_safe_trading_strategy_module, setup_guard
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import AnvilLaunch, make_anvil_custom_rpc_request, mine
@@ -38,6 +47,7 @@ from eth_defi.safe.deployment import deploy_safe
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
+from eth_defi.testing.fork_blocks import ATOMA_LIFECYCLE_FORK_BLOCK
 from eth_defi.token import USDC_WHALE
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import VaultSpec
@@ -45,8 +55,7 @@ from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, VaultFlowUnav
 
 logger = logging.getLogger(__name__)
 JSON_RPC_ARBITRUM = os.environ.get("JSON_RPC_ARBITRUM")
-ATOMA_CURRENT_BLOCK = 520_900_000
-pytestmark = [pytest.mark.skipif(JSON_RPC_ARBITRUM is None, reason="JSON_RPC_ARBITRUM required"), pytest.mark.xdist_group("fork:arbitrum:atoma:520900000")]
+pytestmark = [pytest.mark.skipif(JSON_RPC_ARBITRUM is None, reason="JSON_RPC_ARBITRUM required"), pytest.mark.xdist_group(f"fork:arbitrum:atoma:{ATOMA_LIFECYCLE_FORK_BLOCK}")]
 
 
 @dataclass(slots=True)
@@ -78,13 +87,13 @@ class Custody:
 @pytest.fixture(scope="session")
 def atoma_launch(anvil_fork_pool: AnvilForkPool) -> AnvilLaunch:
     """Use the fixed current-version fork and its warm RPC cache."""
-    return anvil_fork_pool.get_launch(JSON_RPC_ARBITRUM, ATOMA_CURRENT_BLOCK)
+    return anvil_fork_pool.get_launch(JSON_RPC_ARBITRUM, ATOMA_LIFECYCLE_FORK_BLOCK)
 
 
 @pytest.fixture(scope="session")
 def atoma_web3(anvil_fork_pool: AnvilForkPool) -> Web3:
     """Connect to the shared current-version fork."""
-    return anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ATOMA_CURRENT_BLOCK)
+    return anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ATOMA_LIFECYCLE_FORK_BLOCK)
 
 
 @pytest.fixture(scope="session")
@@ -92,7 +101,7 @@ def custodies(atoma_web3: Web3) -> dict[str, Custody]:
     """Deploy expensive custody contracts once, before per-test snapshots."""
     w = atoma_web3
     governance, trader = w.eth.accounts[:2]
-    simple = deploy_contract(w, "guard/SimpleVaultV0.json", governance, trader, libraries=GUARD_LIBRARIES)
+    simple = deploy_contract(w, "guard/SimpleVaultV0.json", governance, trader, libraries=deploy_vault_guard_libraries(w, governance))
     assert_transaction_success_with_explanation(w, simple.functions.initialiseOwnership(governance).transact({"from": governance}))
     guard = get_deployed_contract(w, "guard/GuardV0.json", simple.functions.guard().call())
     for address in sorted(ATOMA_VAULT_ADDRESSES):
@@ -104,7 +113,7 @@ def custodies(atoma_web3: Web3) -> dict[str, Custody]:
     module = deploy_safe_trading_strategy_module(w, deployer.account, safe, lagoon=False)
     make_anvil_custom_rpc_request(w, "anvil_impersonateAccount", [deployer.address])
     try:
-        setup_guard(web3=w, safe=safe, deployer=deployer, owner=deployer.address, asset_managers=[trader], vault=None, module=module, broadcast_func=lambda f: f.transact({"from": deployer.address}), erc_4626_vaults=[AtomaVault(w, VaultSpec(42161, a)) for a in sorted(ATOMA_VAULT_ADDRESSES)], hack_sleep=0)
+        setup_guard(web3=w, safe=safe, deployer=deployer, owner=deployer.address, asset_managers=[trader], vault=None, module=module, broadcast_func=lambda f: f.transact({"from": deployer.address}), group_generic_vaults=True, erc_4626_vaults=[AtomaVault(w, VaultSpec(42161, a)) for a in sorted(ATOMA_VAULT_ADDRESSES)], hack_sleep=0)
     finally:
         make_anvil_custom_rpc_request(w, "anvil_stopImpersonatingAccount", [deployer.address])
     assert len(w.eth.get_code(guard.address)) <= 24_576
@@ -195,9 +204,9 @@ def test_atoma_guarded_lifecycle(atoma_web3: Web3, custodies: dict[str, Custody]
     assert result.status_after is AsyncVaultRequestStatus.claimable
     gross, fee, net = manager.fetch_claim_amounts(ticket)
     if address.startswith("0x1c"):
-        assert (shares, gross, fee, net) == (91_621_124_359_142, 100_000_000, 500_000, 99_500_000)
+        assert (shares, gross, fee, net) == (89_803_438_612_116, 99_999_999, 499_999, 99_500_000)
     else:
-        assert (shares, gross, fee, net) == (89_827_696_991_978, 100_000_000, 500_000, 99_500_000)
+        assert (shares, gross, fee, net) == (88_518_128_204_485, 99_999_999, 499_999, 99_500_000)
     assert f.settledUnclaimedAssets().call() == reserved_before + gross
     assert manager.can_finish_redeem(ticket)
     fees_before = f.accruedWithdrawalFees().call()
@@ -239,28 +248,32 @@ def privileged(vault: AtomaVault, role: str, func: ContractFunction) -> HexBytes
         make_anvil_custom_rpc_request(w, "anvil_stopImpersonatingAccount", [actor])
 
 
-def test_atoma_request_across_upgrade(atoma_web3: Web3, custodies: dict[str, Custody]) -> None:
-    """A request made under the previous reviewed implementation is claimed after the fee-split upgrade.
-
-    1. Restore the previous implementation through the real owner, then deposit and request.
-    2. Repeat the production upgrade, then settle, quote and claim under the fee-split implementation.
-    """
+@pytest.mark.parametrize(
+    "source,target",
+    [
+        (ATOMA_IMPLEMENTATION, ATOMA_FEE_SPLIT_IMPLEMENTATION),
+        (ATOMA_CURRENT_FEE_SPLIT_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION),
+    ],
+    ids=["fee-split", "operator-capital"],
+)
+def test_atoma_request_across_upgrade(atoma_web3: Web3, custodies: dict[str, Custody], source: HexAddress, target: HexAddress) -> None:
+    """Keep the original request evidence while settling under the replacement implementation."""
     c = custodies["safe"]
     v = AtomaVault(atoma_web3, VaultSpec(42161, sorted(ATOMA_VAULT_ADDRESSES)[0]))
     m = v.get_deposit_manager()
     f = v.vault_contract.functions
-    # 1. Restore the previous implementation through the real owner, then deposit and request.
-    privileged(v, "owner", f.upgradeToAndCall(Web3.to_checksum_address(ATOMA_IMPLEMENTATION), b""))
+    # Replay a pending investor request at the upgrade boundary.
+    privileged(v, "owner", f.upgradeToAndCall(Web3.to_checksum_address(source), b""))
     shares = deposit(v, c)
     unlock(v, c.address)
     req = m.create_redemption_request(c.address, raw_shares=shares)
-    assert req.implementation == ATOMA_IMPLEMENTATION
+    assert req.implementation == source
     ticket = req.parse_redeem_transaction([c.transact(atoma_web3, req.funcs[0])])
-    assert ticket.implementation == ATOMA_IMPLEMENTATION
+    assert ticket.implementation == source
     assert not ticket.reconciliation_required
-    # 2. Repeat the production upgrade, then settle, quote and claim under the fee-split implementation.
-    privileged(v, "owner", f.upgradeToAndCall(Web3.to_checksum_address(ATOMA_FEE_SPLIT_IMPLEMENTATION), b""))
-    assert v.check_execution_version(atoma_web3.eth.block_number) == ATOMA_FEE_SPLIT_IMPLEMENTATION
+
+    privileged(v, "owner", f.upgradeToAndCall(Web3.to_checksum_address(target), b""))
+    assert v.check_execution_version(atoma_web3.eth.block_number) == target
     assert m.get_redemption_request_status(ticket) is AsyncVaultRequestStatus.pending
     m.force_settle(ticket)
     gross, fee, net = m.fetch_claim_amounts(ticket)
@@ -268,7 +281,7 @@ def test_atoma_request_across_upgrade(atoma_web3: Web3, custodies: dict[str, Cus
     claim = c.transact(atoma_web3, m.finish_redemption(ticket))
     analysis = m.analyse_redemption(claim, ticket)
     assert isinstance(analysis, AtomaFlowAnalysis)
-    assert analysis.implementation == ATOMA_FEE_SPLIT_IMPLEMENTATION
+    assert analysis.implementation == target
     assert analysis.denomination_amount == v.denomination_token.convert_to_decimals(net)
     assert analysis.withdrawal_fee == v.denomination_token.convert_to_decimals(fee)
 
@@ -432,9 +445,9 @@ def test_atoma_deposit_probe_route(atoma_web3: Web3, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(deposit_probe, "_broadcast", record)
     monkeypatch.setattr(deposit_probe, "fund_erc20_on_anvil", lambda w, token, owner, raw: fund(v, owner, v.denomination_token.convert_to_decimals(raw)))
-    result = deposit_probe.probe_candidate(atoma_web3, candidate, Decimal(100), ATOMA_CURRENT_BLOCK)
+    result = deposit_probe.probe_candidate(atoma_web3, candidate, Decimal(100), ATOMA_LIFECYCLE_FORK_BLOCK)
     assert result["outcome"] == "success"
     assert result["redemption_status_detail"] == "flow_unavailable"
-    assert result["minted_share_amount_raw"] == "91621124359142"
+    assert result["minted_share_amount_raw"] == "89803438612116"
     assert broadcasts.count("whitelistAtoma") == 1
     assert "whitelistERC4626" not in broadcasts

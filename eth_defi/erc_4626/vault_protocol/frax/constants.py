@@ -33,6 +33,34 @@ FRAXLEND_DEPLOYERS_BY_CHAIN: dict[int, frozenset[HexAddress]] = {
     42161: frozenset({HexAddress("0xc70cc721d19dc7e627b81feacb6a357fb11200af")}),
 }
 
+#: Fraxlend pairs whose directly verified source has a reviewed deposit path.
+#:
+#: These addresses are deliberately narrower than the factory classification:
+#: only verified pairs in which ``deposit`` mints the round-down share result
+#: without rejecting zero shares have a source-proven zero amount floor.
+FRAXLEND_MINIMUM_DEPOSIT_ZERO_VAULTS_BY_CHAIN: dict[int, frozenset[HexAddress]] = {
+    1: frozenset(
+        {
+            HexAddress("0x0601b72bef2b3f09e9f48b7d60a8d7d2d3800c6e"),
+            HexAddress("0xee847a804b67f4887c9e8fe559a2da4278defb52"),
+        }
+    ),
+    42161: frozenset({HexAddress("0x9168ac3a83a31bd85c93f4429a84c05db2caef08")}),
+}
+
+#: Direct sFRAX contracts whose verified ERC-4626 deposit rejects zero shares.
+#:
+#: The dynamic floor is the cost of one raw share, computed from the vault's
+#: ``previewMint(1)`` at the observation block.
+FRAX_SFRAX_MINIMUM_DEPOSIT_VAULTS_BY_CHAIN: dict[int, frozenset[HexAddress]] = {
+    1: frozenset(
+        {
+            HexAddress("0x03cb4438d015b9646d666316b617a694410c216d"),
+            HexAddress("0xa663b02cf0a4b149d2ad41910cb81e23e1c41c32"),
+        }
+    ),
+}
+
 #: Reviewed Frax staking vault deployments by chain.
 #:
 #: These contracts share generic linear-reward vault implementations that are

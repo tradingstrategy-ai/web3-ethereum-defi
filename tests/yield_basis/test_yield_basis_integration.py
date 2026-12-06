@@ -73,4 +73,6 @@ def test_real_yield_basis_catalogue_and_valuation_path() -> None:
             int(observation["raw_asset_price_per_share"]),
             asset_decimals=review.asset_decimals,
         )
-        assert abs(trd) < Decimal("0.2")
+        # The discount moves with the market. The live and historical
+        # readers must agree on both prices at the same block.
+        assert trd == redemption_asset_per_share / native_price_per_share - 1

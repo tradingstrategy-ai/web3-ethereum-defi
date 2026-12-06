@@ -104,6 +104,7 @@ def test_lagoon_v1_fixed_block_erc4626_and_access_views(lagoon_v1: LagoonVault) 
     assert vault.fetch_total_assets(LAGOON_V1_BASE_BLOCK) == 0
     assert vault.fetch_total_supply(LAGOON_V1_BASE_BLOCK) == 0
     assert vault.fetch_share_price(LAGOON_V1_BASE_BLOCK) == 0
+    assert vault.fetch_minimum_deposit(LAGOON_V1_BASE_BLOCK) is None
     assert contract.functions.maxDeposit(ZERO_ADDRESS_STR).call(block_identifier=LAGOON_V1_BASE_BLOCK) == 0
     assert contract.functions.maxRedeem(ZERO_ADDRESS_STR).call(block_identifier=LAGOON_V1_BASE_BLOCK) == 0
 

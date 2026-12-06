@@ -1,16 +1,23 @@
-"""Generic Vault adapter base classes.
+"""Shared interfaces for reading vault state and managing investor flows.
 
-- Create unified interface across different vault protocols and their investment flows
+:class:`VaultSpec` identifies a deployment by chain and address.
+:class:`VaultBase` is the point at which scanners and traders obtain the
+protocol-specific reader or deposit manager. A scanner can price a vault
+whose adapter has no executable investor route. Asset managers also use the
+adapter to inspect the vault's portfolio and its underlying trading universe.
 
-- Helps to create automated trading agents against any vault easily
+.. code-block:: text
 
-- Handle both trading (asset management role) and investor management (deposits/redemptions)
+    VaultSpec -> protocol adapter (VaultBase)
+                     |
+                     +-- historical reader -> prices, assets and supply
+                     +-- metadata          -> limits, fees and capabilities
+                     +-- deposit manager   -> investor requests and settlement
 
-- See :py:class:`VaultBase` to get started
-
-- See :py:class:`RawVaultPriceRow` for the raw scanner parquet row schema
-  and :py:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
-  for the enriched cleaned format
+:class:`RawVaultPriceRow` describes the raw scanner Parquet row.
+:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
+describes its enriched counterpart. Investor execution and fork settlement
+use the contracts in :mod:`eth_defi.vault.deposit_redeem`.
 """
 
 import dataclasses
@@ -238,6 +245,47 @@ class WithdrawalDelayType(enum.StrEnum):
     #: A request can be completed only in a protocol-defined epoch window.
     #: D2 Texas Hedge is an example.
     epoch = "epoch"
+
+
+@dataclass(frozen=True, slots=True)
+class RedemptionRequestObservation:
+    """Observe whether a vault accepts new redemption requests at a block.
+
+    The scanner exports this evidence independently of owner balances,
+    outstanding tickets and immediate withdrawal capacity.
+    """
+
+    #: Block used for all reads making up this observation.
+    block_number: int
+    #: Naive UTC block timestamp.
+    observed_at: datetime.datetime
+    #: True when open, false when closed, or None when unreadable.
+    request_open: bool | None
+    #: Public explanation for a known closure.
+    closed_reason: str | None = None
+    #: Estimated next opening, in naive UTC.
+    next_open: datetime.datetime | None = None
+    #: Configured nominal epoch duration, in seconds.
+    nominal_epoch_seconds: int | None = None
+    #: Nominal minimum and maximum unlock distance in epochs.
+    unlock_epochs: tuple[int, int] | None = None
+
+    def export(self) -> dict[str, object]:
+        """Return the JSON-ready request evidence for :py:func:`create_vault_scan_record`."""
+
+        status = "unknown" if self.request_open is None else "open" if self.request_open else "closed"
+        result = {
+            "status": status,
+            "block_number": self.block_number,
+            "observed_at": self.observed_at.isoformat() + "Z",
+        }
+        if self.unlock_epochs is not None:
+            result.update(
+                nominal_epoch_seconds=self.nominal_epoch_seconds,
+                unlock_epochs_min=self.unlock_epochs[0],
+                unlock_epochs_max=self.unlock_epochs[1],
+            )
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -1417,6 +1465,10 @@ class VaultBase(ABC):
     For code examples see `tests/lagoon` and `tests/velvet` on the `Github repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi>`__.
     """
 
+    #: Investor routes to measure when the deposit manager supports the lifecycle.
+    #: A queued exit may also support settlement by a third-party batch caller.
+    cost_simulation_routes: ClassVar[tuple[str, ...]] = ("default",)
+
     #: Retain saved source rows unless a successful replacement was observed.
     #: Opt-in readers return errors without advancing state for invalid data.
     preserve_unavailable_price_history: bool = False
@@ -1614,6 +1666,19 @@ class VaultBase(ABC):
         """Deposit manager assocaited with this vault"""
         return self.get_deposit_manager()
 
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        """Return the earliest time this investor can request redemption.
+
+        Some vaults lock newly minted shares before the investor can even
+        submit a request. :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        advances the fork past that lock before measuring the request. The
+        settlement delay for an already submitted request is a separate wait.
+
+        :param owner: Investor whose newly minted shares may be locked.
+        :return: Naive UTC unlock time, or None when there is no known pre-request lock.
+        """
+        return None
+
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
         """Return static public transaction-adapter support, if any.
 
@@ -1631,10 +1696,31 @@ class VaultBase(ABC):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch a source-proven minimum deposit in decimal token units.
 
-        A ``None`` result means this adapter does not expose a known minimum;
-        it does not prove the protocol accepts arbitrarily small deposits.
-        A zero result means the adapter positively established that the vault
-        has no minimum deposit.
+        Override this method when the deployed deposit path establishes a
+        vault-wide amount floor. Cite the applicable smart contract source
+        and identify the deployment or implementation covered. Read any
+        configurable threshold or rate at ``block_identifier`` and use the
+        denomination token's decimals to convert raw amounts.
+        Include the share conversion floor when all deposits must mint
+        positive shares at a common rate. If the route enforces a positive
+        floor for every account and can increase it for individual accounts,
+        return the shared floor and document those separate checks. Return
+        ``None`` when the minimum is unresolved or depends entirely on the
+        account. Return ``Decimal(0)`` when the reviewed path has no additional
+        floor beyond requiring a positive raw asset amount.
+
+        :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
+        calls this accessor to obtain the latest amount. The scanner stores
+        the result as ``_minimum_deposit``. The JSON export publishes it as
+        ``minimum_deposit`` and includes ``deposit_manager.min_deposit`` when
+        deposit capability metadata is available. ``minimum_deposit_raw`` and
+        ``deposit_manager.min_deposit_raw`` carry the exact denomination-token
+        amount as a smallest-unit integer string. Positive amounts require
+        recorded token decimals. See
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.vault.AtomaVault.fetch_minimum_deposit`
+        for an example and
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem.AtomaDepositManager.get_min_deposit`
+        for the corresponding latest-state manager read.
 
         :param block_identifier:
             Block at which to read the protocol configuration.
@@ -2060,6 +2146,14 @@ class VaultBase(ABC):
             ``True`` when deposits are open, ``False`` when they are closed,
             or ``None`` when the protocol does not expose a reliable global
             availability read.
+        """
+        return None
+
+    def fetch_redemption_request_observation(self, block_identifier: BlockIdentifier) -> RedemptionRequestObservation | None:
+        """Fetch block-tagged request availability when the adapter supports it.
+
+        :param block_identifier: Block number or tag selected by the metadata scanner.
+        :return: A request observation, or None for adapters without this reporting hook.
         """
         return None
 

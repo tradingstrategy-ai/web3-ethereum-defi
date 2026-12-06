@@ -96,6 +96,12 @@ class VaultRow(TypedDict):
     #: Last published onchain NAV time, independent of metadata scan time.
     _nav_timestamp: NotRequired[datetime.datetime | None]
 
+    #: Maximum age in seconds accepted by the Shift vault contract.
+    _shift_nav_freshness_seconds: NotRequired[int | None]
+
+    #: Block-tagged evidence of whether the vault accepts new redemption requests.
+    _redemption_request_observation: NotRequired[dict[str, object] | None]
+
     #: Optional Buoy descriptive source availability; does not affect identity.
     _buoy_metadata_available: NotRequired[bool]
 
@@ -178,10 +184,14 @@ class VaultRow(TypedDict):
 
     #: Source-proven minimum deposit in decimal denomination-token units.
     #:
-    #: ``0`` means the scanner verified that this vault has no minimum.
-    #: ``None`` means the adapter could not establish the value. Missing in a
-    #: legacy pickle also means ``None``.
+    #: Native collectors can supply the investor app's deposit floor.
+    #: ``0`` means a verified absence of a minimum. An unresolved amount or
+    #: a missing field in a legacy pickle is represented as ``None``.
     _minimum_deposit: NotRequired[Decimal | None]
+
+    #: Naive UTC time of the last successful read of the 30-day metadata tier.
+    #: The scanner keeps this date when it reuses a saved minimum deposit.
+    _slow_metadata_checked_at: NotRequired[datetime.datetime]
 
     #: Source-proven minimum redemption in decimal vault-share units.
     #:

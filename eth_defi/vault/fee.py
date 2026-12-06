@@ -198,6 +198,9 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # Shift's performance and maintenance fees are realised by minting shares
     # to its fee collector; per-vault rates are read by ShiftVault.
     "Shift": VaultFeeMode.internalised_minting,
+    # Strategies pay the treasury from harvested rewards, reducing reinvested NAV.
+    # https://docs.shiftdefi.com/user-docs/invest-with-confidence/the-platform/fees
+    "Shift DeFi": VaultFeeMode.internalised_skimming,
     # Pallas accrues management and high-water-mark performance fees by minting
     # fee-recipient shares. Rates are read from each vault's BPS getters.
     # https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17#code
@@ -281,7 +284,7 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "Sentiment": VaultFeeMode.internalised_skimming,
     # infiniFi - fees are internalised via epoch-based reward distribution
     "infiniFi": None,
-    # Renalta - unverified contract, fee mode unknown
+    # Renalta - fee mode unknown
     "Renalta": None,
     # Avant - no explicit fees, yield distributed through rewards vesting
     "Avant": VaultFeeMode.feeless,

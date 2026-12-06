@@ -6,15 +6,22 @@ and distributing traditional and onchain financial products through crypto capit
 - `Homepage <https://ember.so/>`__
 - `Documentation <https://learn.ember.so/>`__
 - `Example vault on Etherscan <https://etherscan.io/address/0xf3190a3ecc109f88e7947b849b281918c798a0c4>`__
-- `Audit report <https://ember.so/documents/ember_protocol_audit.pdf>`__
-- Operates on Ethereum and Sui
-- Uses ``protocolConfig()`` returning ``IEmberProtocolConfig`` for protocol identification
+- `Protocol security documentation <https://learn.ember.so/ember-protocol/security>`__
+- This adapter covers Ember's EVM vaults
+- Discovery identifies Ember's redemption queue with ``getPendingWithdrawalsLength()``
 - Uses custom ``VaultDeposit`` event instead of standard ERC-4626 ``Deposit``
 - Uses ``RequestRedeemed``/``RequestProcessed`` events instead of standard ``Withdraw``
 - `Fee structure <https://learn.ember.so/ember-protocol/core-concepts>`__
 - Management and performance fees are set per curator and embedded in the vault rate (internalised skimming)
 - Fee parameters are available from the offchain API (see :py:mod:`~eth_defi.erc_4626.vault_protocol.ember.offchain_metadata`)
 - Withdrawal requests go through a pending queue (``redeemShares`` -> ``processWithdrawalRequests``)
+
+:class:`EmberVault` reads deposit limits in assets and redemption limits
+in shares. The cost simulator uses both when sizing a round trip, then
+obtains the queue-aware manager through :meth:`EmberVault.get_deposit_manager`.
+The manager matches a later operator payout to the investor's ticket.
+See :mod:`eth_defi.erc_4626.vault_protocol.ember.deposit_redeem` for the
+distinction between the last investor transaction and the final payout.
 """
 
 import datetime
@@ -27,19 +34,31 @@ from eth_typing import BlockIdentifier
 from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import ContractLogicError
-from eth_defi.provider.fallback import ExtraValueError
 
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
     EmberVaultMetadata,
     fetch_ember_vault_metadata,
 )
-from eth_defi.erc_4626.vault_protocol.ember.tags import STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
-from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
+
+#: Verified Ethereum EmberVault implementations enforcing nonzero shares.
+_REVIEWED_MINIMUM_IMPLEMENTATIONS = frozenset(
+    {
+        "0xab222201c5bd8a18dc6b340ba78a709589e01781",
+        "0x4ffdadba95318d5839308f03e931080ff3f54b7b",
+        "0xce420b5fa18472676fe0d6452ccbad3ea1473f71",
+        "0xd0ac2cd802604702df874bc45aee88e8884b896d",
+    }
+)
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
@@ -63,13 +82,13 @@ class EmberVault(ERC4626Vault):
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained classifications for this reviewed deployment.
 
-        Only source-backed address entries are classified; an unreviewed
+        Only source-backed chain and address entries are classified; an unreviewed
         deployment retains the explicit missing-information result.
 
         :return:
             A fresh set of strategy tags, or ``None`` when information is missing.
         """
-        return lookup_strategy_tags(STRATEGY_TAGS, self.vault_address)
+        return get_ember_strategy_tags(self.spec.chain_id, self.vault_address)
 
     @cached_property
     def vault_contract(self) -> Contract:
@@ -79,6 +98,61 @@ class EmberVault(ERC4626Vault):
             self.spec.vault_address,
             abi_fname="ember/EmberVault.json",
         )
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the smallest amount that can mint a nonzero Ember share.
+
+        The `v2.7.0 <https://sourcify.dev/server/v2/contract/1/0xd0Ac2Cd802604702DF874Bc45AEE88E8884B896D?fields=all>`__,
+        `v2.3.1 <https://sourcify.dev/server/v2/contract/1/0xab222201c5bd8a18dc6b340ba78a709589e01781?fields=all>`__,
+        `v2.2.0 <https://sourcify.dev/server/v2/contract/1/0x4ffDaDBa95318D5839308f03E931080Ff3f54B7B?fields=all>`__,
+        and `v1.1.1 <https://sourcify.dev/server/v2/contract/1/0xcE420B5Fa18472676Fe0d6452CcBAd3ea1473f71?fields=all>`__
+        implementations floor ``convertToShares(assets)`` and revert in
+        ``_deposit()`` when it returns zero. Their rate conversion rounds shares
+        down, while ``previewMint(1)`` uses ceiling-rounded
+        ``_convertToAssets()`` and returns the smallest denomination amount that
+        mints one raw share. ``_deposit()`` also requires positive assets. The
+        pinned `mainnet deployment record
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/deployments/mainnet-deployment.json>`__
+        maps the six registered catalogue proxies to v2.7.0. The registered
+        `Ember YN proxy <https://etherscan.io/address/0x821fc97196d47566b618d27515df2c5201cc4125#code>`__
+        and exact-match `Pharos Alpha proxy
+        <https://sourcify.dev/server/v2/contract/1/0xde88C15bbc9c4254a147a964f1FC937BAE12712e?fields=all>`__
+        resolve to v2.2.0. The `Ember ETH proxy
+        <https://sourcify.dev/server/v2/contract/1/0x7e1916fa3bb694d4e7a038771e8fe97222e775ca?fields=all>`__
+        resolves to v1.1.1. Sourcify has no YN record, so its verified Etherscan
+        proxy source is used for that mapping.
+
+        ``deposit()`` also checks account eligibility, pause state, blacklist,
+        sub-account status, and the optional parking-lot/validator route. Those
+        checks depend on the caller or vault state. The validator
+        ``validateDeposit(vault, depositor)`` receives the vault and depositor
+        addresses. ``maxTVL`` is
+        a separate upper-capacity check. The
+        `versioned vault source
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberVault.sol>`__
+        and `validator source
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberVaultValidator.sol>`__
+        show these checks. ``asset()`` is the accepted ERC-20 denomination.
+        Where configured, the `Ember deposit parking lot
+        <https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberDepositParkingLot.sol>`__
+        queues positive amounts and forwards each amount to ``deposit()``,
+        where the same vault checks apply.
+        The EIP-1967 implementation and ``previewMint(1)`` are both read at
+        ``block_identifier`` so an upgraded proxy is covered only when its
+        active implementation is reviewed.
+
+        :param block_identifier: Block at which both implementation and rate are read.
+        :return: Decimal denomination-token amount, or None for an unreviewed deployment
+            or a rate that has no positive preview.
+        """
+        if self.chain_id != 1:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) not in _REVIEWED_MINIMUM_IMPLEMENTATIONS:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and raw_minimum > 0 else None
 
     @cached_property
     def ember_metadata(self) -> EmberVaultMetadata | None:
@@ -91,14 +165,18 @@ class EmberVault(ERC4626Vault):
 
     @property
     def description(self) -> str | None:
-        """Full vault strategy description from Ember's offchain metadata."""
+        """Return the reviewed strategy description or Ember's catalogue text."""
+        if reviewed := get_handwritten_vault_metadata(self.chain_id, self.address):
+            return reviewed.description
         if self.ember_metadata:
             return self.ember_metadata.get("description")
         return None
 
     @property
     def short_description(self) -> str | None:
-        """Strategy type from Ember's offchain metadata (e.g. "Stablecoin Strategy")."""
+        """Return the reviewed listing summary or Ember's strategy label."""
+        if reviewed := get_handwritten_vault_metadata(self.chain_id, self.address):
+            return reviewed.short_description
         if self.ember_metadata:
             return self.ember_metadata.get("strategy")
         return None

@@ -34,8 +34,9 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
+from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, fetch_eip1967_implementation, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_VERIFIED_OPERATOR_SITES
 from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot, is_lagoon_private_vault_allowlisted
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
@@ -174,6 +175,88 @@ LAGOON_MODERN_VERSIONS: frozenset[LagoonVersion] = frozenset(
         LagoonVersion.v_1_0_0,
     }
 )
+
+#: Verified v0.5.0 implementation shared by several supported chains.
+LAGOON_V050_MINIMUM_IMPLEMENTATION = "0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf"
+
+#: Verified v0.5.2 implementation observed on the Ethereum RockSolid proxy.
+LAGOON_V052_MINIMUM_IMPLEMENTATION = "0x8a051dd8f97b1725dc60f0f69cacc1d3e12ff92c"
+
+#: Verified v0.6.0 implementation shared by several supported chains.
+LAGOON_V060_MINIMUM_IMPLEMENTATION = "0x6c77c47fb8168e22976c3b0338cb1769c952249f"
+
+#: Verified v0.2.0 implementation used by an Arbitrum beacon deployment.
+LAGOON_V020_MINIMUM_IMPLEMENTATION = "0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c"
+
+#: Reviewed beacon contracts by chain. Each has verified source identifying it
+#: as ``UpgradeableBeacon`` or Lagoon's ``BeaconProxyFactory`` subclass.
+LAGOON_MINIMUM_DEPOSIT_BEACONS = {
+    1: frozenset(
+        {
+            "0x707d622cda4b5459e7dcee8ba8e429f154f96a27",
+            "0x09c8803f7dc251f9faae5f56e3b91f8a6d0b70ee",
+        }
+    ),
+    8453: frozenset(
+        {
+            "0x16648324d68b86e341051767e749f9f074714228",
+            "0x652716fad571f04d26a3c8ffd9e593f17123ab20",
+            "0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b",
+            "0xee6a60be216058afd7a0643795b4f1e197c8b150",
+        }
+    ),
+    42161: frozenset(
+        {
+            "0x58a7729125aca9e5e9c687018e66bfdd5b2d4490",
+            "0xaba1a2e157dae248f8630ca550bd826725ff745c",
+        }
+    ),
+    43114: frozenset({"0x5e231c6d030a5c0f51fa7d0f891d3f50a928c685"}),
+}
+
+#: Verified active vault implementations by chain. Unknown and unverified
+#: implementations remain outside this map and therefore return ``None``.
+LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
+    1: frozenset(
+        {
+            "0x23fbda54849e8904154c8f8436a59b95b1d397cb",  # v0.5.0
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V052_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    143: frozenset({"0x870dd43a868c35b036347c46042d97c7247eea15"}),
+    999: frozenset(
+        {
+            "0xc1d5f01a6491b97b94f3670aed4becb897293cf8",  # v0.5.0
+            "0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03",  # v0.6.0
+            "0x46940275d230fd2bb734fd1ced451b260b3bd7f8",  # v0.6.0
+        }
+    ),
+    8453: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            "0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404",  # legacy
+            "0x45b6969152a186bafc524048f36a160fac096d50",  # legacy
+            "0xd04deaba7fd06634764cbffe140011c69063ac77",  # v0.6.0
+        }
+    ),
+    9745: frozenset({"0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4"}),
+    42161: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+            "0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70",  # v0.6.0
+            "0x49f94bd0353a0782810b4f117e458a564f324679",  # legacy
+            LAGOON_V020_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    43114: frozenset({"0x33f65c8d025b5418c7f8dd248c2ec1d31881d465"}),
+    59144: frozenset({"0xa3c233c61436008e05edde6adb3f81a410fa80c2"}),
+}
+
+#: ERC-1967 slot pointing to a shared upgradeable beacon.
+LAGOON_BEACON_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.beacon"), "big") - 1
 
 #: ERC-7201 ``hopper.storage.Roles`` slot from the official Lagoon v0.6 source.
 #: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/RolesLib.sol
@@ -582,6 +665,59 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         except (ValueError, ContractLogicError, InsufficientDataBytes):
             return LagoonVersion.v_0_5_0
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return zero for source-reviewed Lagoon routes with no minimum amount.
+
+        The reviewed ``requestDeposit()`` paths queue the denomination token.
+        For a wrapped-native denomination, the vault can wrap native value
+        before queueing it. Deposit permissions, pause, mode and the upper
+        cap apply independently of the amount floor. The reviewed
+        ``syncDeposit()`` paths accept zero output shares after rounding and
+        entry fees. The ``BelowMinimumAssets`` check applies to ``syncRedeem()``.
+
+        The verified implementations reviewed for the chain-specific map are
+        `Ethereum v0.5.0 <https://etherscan.io/address/0x23fbda54849e8904154c8f8436a59b95b1d397cb#code>`__,
+        `Ethereum v0.5.0 <https://etherscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.5.2 <https://sourcify.dev/server/v2/contract/1/0x8a051dD8f97b1725dC60f0F69Cacc1D3e12ff92c?fields=sources>`__,
+        `Ethereum v0.6.0 <https://etherscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `Monad v0.5.0 <https://monadscan.com/address/0x870dd43a868c35b036347c46042d97c7247eea15#code>`__,
+        `HyperEVM v0.5.0 <https://hyperevmscan.io/address/0xc1d5f01a6491b97b94f3670aed4becb897293cf8#code>`__ and
+        `v0.6.0 <https://hyperevmscan.io/address/0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03#code>`__ / `v0.6.0 <https://hyperevmscan.io/address/0x46940275d230fd2bb734fd1ced451b260b3bd7f8#code>`__,
+        `Base legacy <https://basescan.org/address/0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404#code>`__ / `legacy <https://basescan.org/address/0x45b6969152a186bafc524048f36a160fac096d50#code>`__,
+        `v0.5.0 <https://basescan.org/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__ and
+        `v0.6.0 <https://basescan.org/address/0xd04deaba7fd06634764cbffe140011c69063ac77#code>`__,
+        `Plasma v0.5.0 <https://plasmascan.to/address/0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4#code>`__,
+        `Arbitrum v0.2.0 <https://arbiscan.io/address/0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c#code>`__,
+        `v0.5.0 <https://arbiscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.6.0 <https://arbiscan.io/address/0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70#code>`__ / `v0.6.0 <https://arbiscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `legacy <https://arbiscan.io/address/0x49f94bd0353a0782810b4f117e458a564f324679#code>`__,
+        `Avalanche v0.5.0 <https://snowtrace.io/address/0x33f65c8d025b5418c7f8dd248c2ec1d31881d465#code>`__ and
+        `Linea v0.5.0 <https://lineascan.build/address/0xa3c233c61436008e05edde6adb3f81a410fa80c2#code>`__.
+        Resolve the direct ERC-1967 implementation or the active target of a
+        reviewed beacon at the observation block. The reviewed beacons use
+        `UpgradeableBeacon <https://etherscan.io/address/0x707d622cda4b5459e7dcee8ba8e429f154f96a27#code>`__
+        or Lagoon's derived
+        `BeaconProxyFactory <https://basescan.org/address/0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b#code>`__.
+        The Base v1 compatibility fixture uses an unverified implementation
+        and returns ``None``.
+
+        :param block_identifier: Block at which proxy and beacon state are read.
+        :return: Decimal zero for a reviewed implementation, otherwise ``None``.
+        """
+        reviewed = LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+        if reviewed is None or block_identifier == "earliest":
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        reviewed_beacons = LAGOON_MINIMUM_DEPOSIT_BEACONS.get(self.chain_id)
+        if implementation == ZERO_ADDRESS_STR and reviewed_beacons:
+            slot = self.web3.eth.get_storage_at(self.address, LAGOON_BEACON_SLOT, block_identifier=block)
+            beacon_address = "0x" + slot[-20:].hex()
+            if beacon_address in reviewed_beacons:
+                beacon = get_deployed_contract(self.web3, "lagoon/UpgradeableBeacon.json", beacon_address)
+                implementation = beacon.functions.implementation().call(block_identifier=block).lower()
+        return Decimal(0) if implementation in reviewed else None
+
     def check_version_compatibility(self):
         """Throw if there is mismatch between ABI and contract exposed EVM calls"""
         if self.version != LagoonVersion.legacy:
@@ -700,16 +836,21 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         names = (name for curator in metadata.get("curators", []) if (name := (curator.get("name") or "").strip()))
         return ", ".join(names) or None
 
+    def _get_verified_operator_site(self) -> str | None:
+        """Return the reviewed website for this exact chain and address."""
+        return LAGOON_VERIFIED_OPERATOR_SITES.get((self.chain_id, HexAddress(self.vault_address.lower())))
+
     def get_flags(self) -> set[VaultFlag]:
         """Get vault flags, auto-flagging vaults missing from Lagoon's frontend.
 
         - Unlisted or unconfirmed deployments are flagged as ``unofficial``
         - Reviewed private deployments can bypass this dynamic flag through an
           explicit chain-address allowlist
+        - Independently verified operator sites also satisfy the identity check
         - Manual flags from :py:data:`~eth_defi.vault.flag.VAULT_FLAGS_AND_NOTES` take precedence
         """
         flags = super().get_flags()
-        if flags:
+        if flags or self._get_verified_operator_site():
             return flags
         if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
             return flags
@@ -722,12 +863,15 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
 
         - Returns manual notes from the vault flags if set
         - Reviewed private deployments return their description or private note
+        - Independently verified deployments return their description
         - Unlisted or unconfirmed catalogue membership receives a distinct note
         - Otherwise falls back to the full description from Lagoon's offchain metadata
         """
         manual_notes = super().get_notes()
         if manual_notes:
             return manual_notes
+        if self._get_verified_operator_site():
+            return self.description
         if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
             return self.description or PRIVATE_LAGOON_VAULT_NOTE
         membership = self.lagoon_metadata_snapshot.listed
@@ -1459,7 +1603,7 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         return super().fetch_deposit_closed_reason()
 
     def get_link(self, referral: str | None = None) -> str:  # noqa: ARG002 - Signature follows the shared vault API.
-        return f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
+        return self._get_verified_operator_site() or f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
 
 
 class LagoonFlowManager(VaultFlowManager):

@@ -686,6 +686,29 @@ class MidasVault(VaultBase):
         message = "Midas active issuance/redemption is not implemented"
         raise NotImplementedError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown vault-wide minimum for the reviewed Midas routes.
+
+        Ethereum mTBILL's verified
+        `DepositVault <https://sourcify.dev/server/v2/contract/1/0xC8AF8477f3CaA89F60Fe9d1f48EeE5433C55982B?fields=sources,compilation>`__
+        and Ethereum mBASIS's verified
+        `MBasisDepositVault <https://sourcify.dev/server/v2/contract/1/0x4080773D7dC7786505A1267Bfd97875d57F7C926?fields=sources,compilation>`__
+        require positive input and a positive mToken mint after deducting
+        fees. The first-deposit minimum depends on the sender's previous
+        mToken issuance. The vault can exempt individual senders from the
+        configured amount checks. Each accepted payment token has its own
+        conversion rate and fee settings.
+
+        These rules set the minimum in net mToken output for the sender's
+        payment route. The mTBILL adapter also reports NAV in synthetic USD
+        while subscriptions take approved ERC-20 tokens.
+
+        :param block_identifier: Unused because the rules depend on the sender.
+        :return: ``None`` because the routes establish no common input floor.
+        """
+        del block_identifier
+        return None
+
     def fetch_deposit_closed_reason(self) -> str | None:
         """Return the public integration deposit availability status.
 

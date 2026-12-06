@@ -1,0 +1,9 @@
+# Centrifuge ABI inventory
+
+| Filename | Source | Fetched at (UTC) | Reason to fetch |
+| --- | --- | --- | --- |
+| `LiquidityPool.json` | Legacy Centrifuge ABI with unrecorded provenance | Unrecorded | Existing `poolId()` and `trancheId()` readers |
+| `AsyncVault_SPXA.json` | [Sourcify Base 0x99e9092bae6d4394e54034ecb1e45441678323b9](https://sourcify.dev/server/v2/contract/8453/0x99e9092bae6d4394e54034ecb1e45441678323b9?fields=abi,sources,proxyResolution,compilation), exact non-proxy `AsyncVault` deployment, `src/vaults/AsyncVault.sol` | 2026-12-01T23:01:35+00:00 | Full deployed ABI for block-pinned `asyncManager()` and `share()` reads |
+| `AsyncVault_deSPXA.json` | [Sourcify Base 0x2da40f061536c2f3a8f95f23a5f4c133d07d393a](https://sourcify.dev/server/v2/contract/8453/0x2da40f061536c2f3a8f95f23a5f4c133d07d393a?fields=abi,sources,proxyResolution,compilation), verified non-proxy `AsyncVault` deployment, `src/vaults/AsyncVault.sol` | 2026-12-01T23:01:35+00:00 | Full deployed ABI for block-pinned `asyncManager()` and `share()` reads |
+| `ShareToken_SPXA.json` | [Sourcify Base 0x09b61343097c1f9b159a3ae7151298efd10f0db2](https://sourcify.dev/server/v2/contract/8453/0x09b61343097c1f9b159a3ae7151298efd10f0db2?fields=abi,sources,proxyResolution,compilation), exact non-proxy `ShareToken` deployment, `src/spoke/ShareToken.sol` | 2026-12-01T23:01:35+00:00 | Full deployed ABI for the block-pinned `hook()` read |
+| `ShareToken_deSPXA.json` | [Sourcify Base 0x9c5c365e764829876243d0b289733b9d2b729685](https://sourcify.dev/server/v2/contract/8453/0x9c5c365e764829876243d0b289733b9d2b729685?fields=abi,sources,proxyResolution,compilation), exact non-proxy `ShareToken` deployment, `src/core/spoke/ShareToken.sol` | 2026-12-01T23:01:35+00:00 | Full deployed ABI for the block-pinned `hook()` read |

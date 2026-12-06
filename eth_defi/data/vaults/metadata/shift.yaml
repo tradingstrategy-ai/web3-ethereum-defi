@@ -1,30 +1,27 @@
 name: Shift
 slug: shift
-short_description: |
-  Automated USDC yield vaults using market-neutral perpetual-DEX strategies.
+short_description: Shift manages USDC vaults that earn income from strategies such as perpetual futures funding and providing liquidity to traders.
 long_description: |
-  [Shift](https://shiftprotocol.xyz/) is an automated DeFi vault protocol for
-  strategies including funding-rate arbitrage, basis trading and yield-bearing
-  stablecoins. Users hold ERC-20 vault shares that represent their allocation
-  to the selected strategy.
+  [Shift Protocol](https://shiftprotocol.xyz/) runs vaults that pool deposits
+  and manage trading positions. Depending on the vault, returns can come from
+  payments between traders holding opposite positions in perpetual futures,
+  differences between spot and futures prices, or fees earned by providing
+  liquidity to traders. Some vaults use offsetting trades to limit exposure to
+  changes in asset prices.
 
-  The reviewed `ltPARA`, `extUSD` and `ltLLP` products are custom ShiftVault
-  contracts on Base and Arbitrum, not ERC-4626 vaults. Deposits use an
-  executor-approved request flow. Withdrawals require executor batch
-  resolution and a timelock measured from the withdrawal request, so this
-  integration deliberately does not offer public transaction builders.
+  For the listed vaults on Base and Arbitrum, users request a withdrawal and
+  [claim their assets](https://shiftprotocol.gitbook.io/shift/resources/faq)
+  once the required waiting period has passed and Shift has settled the batch.
+  Limited liquidity at the trading venue or delays in moving funds between
+  networks can extend the wait.
 
-  The share price is sourced from Shift's onchain TVL feed rather than the
-  vault contract's token balance. A stale TVL feed returns a zero share price;
-  callers should treat that as unavailable valuation rather than a loss of all
-  assets. Strategy, oracle, executor, cross-chain settlement and withdrawal
-  delay risks remain material.
+  [Shift DeFi](https://tradingstrategy.ai/vaults/protocols/shift-defi) is a
+  separate project. Its Liquid USDC vault on Ethereum earns income from
+  stablecoin lending and liquidity pools.
 fee_description: |
-  Shift documents a typical annual management fee of 0–2% and a performance
-  fee of 0–20%, varying by strategy. Both are accrued by minting vault shares
-  to the treasury, diluting existing holders rather than being deducted as a
-  separate redemption charge. The documented general policy has no deposit or
-  withdrawal fee; always check the selected product's current terms.
+  Shift's [fee schedule](https://shiftprotocol.gitbook.io/shift/using-shift/fees)
+  lists the performance fee and annual maintenance fee for each vault.
+  Fast withdrawals can carry a separate charge on some vaults.
 links:
   homepage: https://shiftprotocol.xyz/
   app: https://app.shiftprotocol.xyz/
@@ -32,8 +29,8 @@ links:
   github: https://github.com/SHIFT-NebulaLabs/shift-core-v1
   documentation: https://shiftprotocol.gitbook.io/shift
   defillama: https://defillama.com/protocol/tvl/shift-protocol
-  audits: https://shiftprotocol.gitbook.io/shift/resources/audits
-  fees: https://shiftprotocol.gitbook.io/shift/resources/faq
+  audits: https://shiftprotocol.gitbook.io/shift/security/audits
+  fees: https://shiftprotocol.gitbook.io/shift/using-shift/fees
   trading_strategy: https://tradingstrategy.ai/vaults/protocols/shift
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/shift/index.html
 example_smart_contracts:

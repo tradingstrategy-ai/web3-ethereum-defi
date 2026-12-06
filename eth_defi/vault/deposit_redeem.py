@@ -1,4 +1,27 @@
-"""Abstraction over different deposit/redeem flows of vaults."""
+"""Describe the lifecycle of an investor deposit or redemption across vault protocols.
+
+:class:`VaultDepositManager` builds the ordered contract calls.
+The caller executes them and uses the manager to interpret the receipts.
+For queued flows the ticket identifies the investor's outstanding request,
+so a later process can check its status and match the payout to its owner.
+
+.. code-block:: text
+
+    ordered calls -> mined receipts --+-> synchronous payout
+                                      |
+                                      +-> ticket -> pending
+                                                      |
+                                            +---------+---------+
+                                            |                   |
+                                        claimable         direct payout
+                                            |                   |
+                                      investor claim       payout evidence
+
+:class:`VaultDepositManagerCapability` describes which flows an adapter
+implements. Admission and liquidity can still change at the execution
+block. Fork callers use the manager's settlement hooks to advance queues
+and distinguish operator actions from calls that the investor must pay for.
+"""
 
 import datetime
 import enum
@@ -11,6 +34,7 @@ from pprint import pformat
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 if TYPE_CHECKING:
+    from eth_defi.vault.base import VaultBase
     from eth_defi.vault.withdrawal_capacity import WithdrawalCapacityLimit
 
 from eth_typing import BlockIdentifier, BlockNumber, HexAddress, HexStr
@@ -1323,7 +1347,7 @@ class VaultDepositManager(ABC):
 
     def __init__(
         self,
-        vault: "eth_defi.vault.base.VaultBase",
+        vault: "VaultBase",
     ):
         self.vault = vault
 
@@ -1725,6 +1749,19 @@ class VaultDepositManager(ABC):
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement can_create_deposit_request()")
 
+    def fetch_denomination_balance_reserve(self, owner: HexAddress) -> int:  # noqa: PLR6301
+        """Return the raw denomination balance an investor must retain after deposit.
+
+        :class:`~eth_defi.vault.cost_simulation.VaultCostSimulator` funds this
+        amount alongside the deposit so balance-gated redemptions run with the
+        same eligible investor. The reserve is neither spent nor approved.
+
+        :param owner: Investor whose eligibility is checked.
+        :return: Additional denomination balance in raw token units.
+        """
+        del owner
+        return 0
+
     def get_deposit_approval_target(self) -> HexAddress:
         """Return the ERC-20 spender required for a deposit request.
 
@@ -1762,6 +1799,21 @@ class VaultDepositManager(ABC):
             Iterator of protocol-neutral pending vault flow events.
         """
         return iter(())
+
+    def get_min_deposit(self) -> Decimal | None:
+        """Return the minimum deposit amount this vault accepts in its denomination token.
+
+        Callers can use this vault-wide floor to size deposits. The bound
+        vault's :meth:`~eth_defi.vault.base.VaultBase.fetch_minimum_deposit`
+        supplies the latest configured amount and is also the scanner's
+        block-aware source. The default vault accessor returns ``None``
+        without an RPC call. Errors from onchain reads may propagate.
+
+        :return:
+            Minimum in human-readable token units, or ``None`` if unknown.
+            Zero indicates a confirmed absence of a minimum.
+        """
+        return self.vault.fetch_minimum_deposit()
 
     def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
         """How much we can deposit"""
@@ -1874,6 +1926,19 @@ class VaultDepositManager(ABC):
             If not implemented for this vault protocoll.
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement get_redemption_delay_over()")
+
+    def create_batch_redemption_claim(self, ticket: RedemptionTicket) -> ContractFunction:
+        """Build the call a third party can submit to pay a claimable ticket.
+
+        :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        sends this call from a second fork account to distinguish gas paid by
+        the batch caller from fees incurred by the investor.
+
+        :param ticket: Claimable redemption request owned by the investor.
+        :return: Contract call to send from the batch caller's account.
+        :raises UnsupportedVaultSimulation: When the manager has no third-party batch route.
+        """
+        raise UnsupportedVaultSimulation("No third-party batch payout", unsupported_reason="unsupported_batch_payout")
 
     def fetch_pending_redemption_value(self, ticket: RedemptionTicket, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Quote a ticket when ordinary share valuation no longer represents it.

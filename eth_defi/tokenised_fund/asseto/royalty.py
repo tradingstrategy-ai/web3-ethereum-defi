@@ -23,11 +23,11 @@ from eth_typing import BlockIdentifier
 from web3 import Web3
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
-from eth_defi.tokenised_fund.asseto.royalty_constants import ROYALTY_CHAIN_ID, ROYALTY_VAULT_ADDRESS
+from eth_defi.tokenised_fund.asseto.royalty_constants import ROYALTY_ASSET_ADDRESS, ROYALTY_CHAIN_ID, ROYALTY_PRE_DEPOSIT_IMPLEMENTATION, ROYALTY_PRE_DEPOSIT_PROXY_ADDRESS, ROYALTY_VAULT_ADDRESS, ROYALTY_VAULT_IMPLEMENTATION
 from eth_defi.tokenised_fund.asseto.tags import STRATEGY_TAGS
 from eth_defi.types import Percent
 from eth_defi.vault.base import VaultBase, VaultFlowManager, VaultHistoricalRead, VaultHistoricalReader, VaultSpec
@@ -210,3 +210,45 @@ class AssetoRoyaltyVault(ERC4626Vault):
         shares = self.share_token.convert_to_raw(Decimal(1))
         assets = self.vault_contract.functions.convertToAssets(shares).call(block_identifier=block_identifier)
         return self.denomination_token.convert_to_decimals(assets)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Fetch the configured ipUSD request floor for the reviewed IP Vault.
+
+        The `RoyaltyVault implementation <https://soneium.blockscout.com/address/0x8cfde91d3a4c55b426732f17df1745e6d0603e73#code>`__
+        handles deposits through its registered
+        `PreDeposit queue <https://soneium.blockscout.com/address/0x1aa37323b03964765b37a51a841f416b74558c22#code>`__.
+        ``preDeposit()`` rejects zero and amounts below the configured
+        ``minDeposit()`` in raw ipUSD units. The configured threshold can
+        change, with a contract-enforced lower bound of 0.1 ipUSD. Later
+        batch share conversion has separate settlement checks. Verify both
+        proxy implementations and their asset and queue wiring at one block.
+
+        :param block_identifier: Common block for the vault and queue reads.
+        :return: Decimal ipUSD amount, or ``None`` for an unreviewed route.
+        """
+        if self.chain_id != ROYALTY_CHAIN_ID or self.vault_address_checksumless != ROYALTY_VAULT_ADDRESS:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != ROYALTY_VAULT_IMPLEMENTATION:
+            return None
+
+        vault = self.vault_contract
+        vault_asset = vault.functions.asset().call(block_identifier=block)
+        queue_address = vault.functions.preDeposit().call(block_identifier=block)
+        if vault_asset.lower() != ROYALTY_ASSET_ADDRESS or queue_address.lower() != ROYALTY_PRE_DEPOSIT_PROXY_ADDRESS:
+            return None
+        if fetch_eip1967_implementation(self.web3, queue_address, block) != ROYALTY_PRE_DEPOSIT_IMPLEMENTATION:
+            return None
+
+        queue = get_deployed_contract(self.web3, "asseto/PreDeposit.json", queue_address)
+        if queue.functions.vault().call(block_identifier=block) != self.address or queue.functions.asset().call(block_identifier=block) != vault_asset:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address != vault_asset:
+            return None
+        if denomination.contract.functions.decimals().call(block_identifier=block) != denomination.decimals:
+            return None
+        raw_minimum = queue.functions.minDeposit().call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum)

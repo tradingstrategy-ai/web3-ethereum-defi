@@ -221,6 +221,7 @@ VAULT_PROTOCOL_RISK_MATRIX = {
     # Shift has public source code and an SB Security audit; executor and TVL
     # feed operational risks remain separate from this technical classification.
     "Shift": VaultTechnicalRisk.low,
+    "Shift DeFi": None,
     "Sky": VaultTechnicalRisk.negligible,
     "Maple": VaultTechnicalRisk.negligible,
     "Centrifuge": VaultTechnicalRisk.negligible,
@@ -391,6 +392,12 @@ REVIEWED_DISABLED_GMX_VAULTS: frozenset[HexAddress] = frozenset(
 #:
 #: Lowercase address-specific assessments, including explicit unassessed entries.
 VAULT_SPECIFIC_RISK = {
+    # Liquid USDC has verified Vault V1 contracts and published audits.
+    # Timelocked upgrades and operator-settled batches still rely on privileged
+    # administration, cross-chain messaging, bridging and oracle inputs.
+    # https://docs.shiftdefi.com/security/multisig-and-timelock
+    # https://docs.shiftdefi.com/security/audits
+    "0x1d71c888961c4600cf0e31f6196b4da7fe72e4b3": VaultTechnicalRisk.high,
     # Native Ethereum strUSD review, 2026-10-29. Match the protocol matrix
     # when older scans retain a weaker rating. This existing matrix is
     # address-scoped; classification itself remains chain-aware.

@@ -15,7 +15,7 @@ from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect, detect_vault_features
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.gains.deposit_redeem import GainsDepositManager
@@ -69,6 +69,7 @@ def test_nova_live_metadata(web3: Web3) -> None:
     assert vault.name == "Nova Conviction Pool"
     assert vault.symbol == "nUSDC"
     assert vault.denomination_token.symbol == "USDC"
+    assert vault.deposit_manager.get_min_deposit() == Decimal(0)
     assert vault.get_link() == NOVA_POOL_APP
     implementation_slot = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
     implementation = web3.eth.get_storage_at(vault.address, implementation_slot)[-20:]
@@ -97,7 +98,7 @@ def test_guarded_nova_deposit_and_epoch_redemption(web3: Web3) -> None:  # noqa:
     }
     deployer = HexAddress(web3.eth.accounts[0])
     asset_manager = HexAddress(web3.eth.accounts[1])
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     assert_transaction_success_with_explanation(web3, simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer}))
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())
     assert_transaction_success_with_explanation(web3, guard.functions.whitelistERC4626(vault.address, "Nova Conviction Pool").transact({"from": deployer}))

@@ -77,6 +77,7 @@ def test_narausd_plus_vault(web3: Web3) -> None:
     assert vault.get_estimated_lock_up() == datetime.timedelta(days=7)
     assert vault.can_check_redeem() is False
     assert isinstance(vault.get_deposit_manager(), NaraDepositManager)
+    assert vault.deposit_manager.get_min_deposit() == Decimal("2e-18")
     assert vault.get_deposit_manager_capability().as_dict() == {
         "can_deposit": True,
         "can_redeem": True,

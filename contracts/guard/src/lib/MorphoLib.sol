@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
 
-/// Verified Vault V2 surface, matching eth_defi/abi/morpho/VaultV2.json.
+/// Morpho Vault V2 functions used to check a recovery request. The full ABI is in eth_defi/abi/morpho/VaultV2.json.
 interface IMorphoRecoveryVault {
+    /// Ask the vault to withdraw assets from an adapter. The vault charges the recovery fee against the named owner’s shares.
     function forceDeallocate(address adapter, bytes calldata data, uint256 assets, address onBehalf)
         external returns (uint256);
+    /// Return the fee rate the vault charges for recovery through this adapter, scaled so 1e18 equals 100%.
     function forceDeallocatePenalty(address adapter) external view returns (uint256);
+    /// Return whether this adapter is registered with the Morpho vault.
     function isAdapter(address adapter) external view returns (bool);
+    /// Return the number of vault shares held by the specified account.
     function balanceOf(address owner) external view returns (uint256);
+    /// Convert a share balance to the underlying assets it could redeem at the current rate.
     function previewRedeem(uint256 shares) external view returns (uint256);
 }
 interface IMorphoRecoveryAdapter {
+    /// Return the vault this adapter serves so the guard can check that it belongs to the recovery target.
     function parentVault() external view returns (address);
 }
 
@@ -33,15 +39,19 @@ interface IMorphoRecoveryAdapter {
 library MorphoLib {
     bytes32 private constant SLOT = keccak256("eth_defi.morpho.recovery.v1");
     struct Policy { mapping(address => uint256) capPlusOne; }
+    /// Locate this guard’s per-vault recovery fee caps in the storage slot reserved for Morpho.
     function policy() private pure returns (Policy storage p) {
         bytes32 slot = SLOT;
         assembly { p.slot := slot }
     }
+    /// Set the maximum recovery fee for this vault in basis points. Store the cap plus one so zero remains a valid configured fee.
     function configure(address vault, uint256 maxFeeBps) external returns (bool) {
         require(maxFeeBps <= 10_000, "Invalid recovery cap");
         policy().capPlusOne[vault] = maxFeeBps + 1;
         return true;
     }
+    /// Check the adapter belongs to the target vault, its fee is within the configured cap and the recovery fits the owner’s position.
+    /// Return the share owner so the guard can verify that the manager is authorised to spend that account’s shares.
     function validate(address target, bytes calldata callData) external view returns (address owner) {
         (address adapter,, uint256 assets, address onBehalf) = abi.decode(callData, (address, bytes, uint256, address));
         uint256 cap = policy().capPlusOne[target];

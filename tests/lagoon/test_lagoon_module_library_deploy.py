@@ -82,11 +82,13 @@ def test_deploy_safe_trading_strategy_module_skips_uniswap_library_when_disabled
         safe=safe,
         enable_on_safe=False,
         lagoon=False,
+        link_erc4626_lib=False,
     )
 
     assert [call["contract_name"] for call in deploy_calls] == [
         "safe-integration/TradingStrategyModuleV0.json",
     ]
+    assert deploy_calls[0]["kwargs"]["libraries"]["ERC4626Lib"] == ZERO_ADDRESS
     assert deploy_calls[0]["kwargs"]["libraries"]["UniswapLib"] == ZERO_ADDRESS
     assert deploy_calls[0]["kwargs"]["libraries"]["LagoonLib"] == ZERO_ADDRESS
 
@@ -135,6 +137,7 @@ def test_deploy_safe_trading_strategy_module_deploys_uniswap_library_when_enable
         enable_on_safe=False,
         uniswap_v3=SimpleNamespace(swap_router=SimpleNamespace(address="0x3000000000000000000000000000000000000003")),
         lagoon=False,
+        link_erc4626_lib=False,
     )
 
     assert [call["contract_name"] for call in deploy_calls] == [
@@ -189,12 +192,15 @@ def test_deploy_safe_trading_strategy_module_deploys_lagoon_library_by_default(
     )
 
     assert [call["contract_name"] for call in deploy_calls] == [
+        "guard/ERC4626Lib.json",
         "guard/LagoonLib.json",
         "safe-integration/TradingStrategyModuleV0.json",
     ]
     assert deploy_calls[0]["kwargs"]["gas"] is None
     assert deploy_calls[1]["kwargs"]["gas"] is None
-    assert deploy_calls[1]["kwargs"]["libraries"]["LagoonLib"] == "0x0000000000000000000000000000000000000001"
+    assert deploy_calls[2]["kwargs"]["gas"] is None
+    assert deploy_calls[2]["kwargs"]["libraries"]["ERC4626Lib"] == "0x0000000000000000000000000000000000000001"
+    assert deploy_calls[2]["kwargs"]["libraries"]["LagoonLib"] == "0x0000000000000000000000000000000000000002"
 
 
 def test_deploy_safe_trading_strategy_module_keeps_fixed_gas_on_hyperevm(
@@ -243,3 +249,4 @@ def test_deploy_safe_trading_strategy_module_keeps_fixed_gas_on_hyperevm(
 
     assert deploy_calls[0]["kwargs"]["gas"] == 10_000_000
     assert deploy_calls[1]["kwargs"]["gas"] == 10_000_000
+    assert deploy_calls[-1]["kwargs"]["gas"] == 10_000_000

@@ -116,14 +116,14 @@ from eth_defi.abi import get_deployed_contract
 from eth_defi.event_reader.fast_json_rpc import get_last_headers
 from eth_defi.hotwallet import HotWallet
 from eth_defi.hyperliquid.api import fetch_spot_clearinghouse_state
-from eth_defi.hyperliquid.core_writer import CORE_DEPOSIT_WALLET, SPOT_DEX, get_core_deposit_wallet_contract
+from eth_defi.hyperliquid.core_writer import CORE_DEPOSIT_WALLET, SPOT_DEX, _get_hypercore_contracts, get_core_deposit_wallet_contract
 from eth_defi.hyperliquid.session import HyperliquidSession
 from eth_defi.provider.named import get_provider_name
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.utils import get_url_domain
 
 if TYPE_CHECKING:
-    from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
+    from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonSatelliteVault, LagoonVault
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +273,7 @@ def is_account_activated(
 
 
 def _assert_activation_guard_config(
-    lagoon_vault: "LagoonVault",
+    lagoon_vault: LagoonVault | LagoonSatelliteVault,
     core_deposit_wallet_address: HexAddress | str,
 ) -> None:
     """Preflight-check Lagoon guard permissions required for Hypercore activation."""
@@ -290,7 +290,7 @@ def _assert_activation_guard_config(
 
 def activate_account(
     web3: Web3,
-    lagoon_vault: LagoonVault,
+    lagoon_vault: LagoonVault | LagoonSatelliteVault,
     deployer: HotWallet,
     session: HyperliquidSession | None = None,
     activation_amount: int = DEFAULT_ACTIVATION_AMOUNT,
@@ -336,8 +336,8 @@ def activate_account(
         Web3 connection to HyperEVM.
 
     :param lagoon_vault:
-        Lagoon vault instance with ``trading_strategy_module_address`` configured.
-        The Safe associated with this vault will be activated.
+        Lagoon vault or satellite Safe with ``trading_strategy_module_address``
+        configured. Satellite Safes use the destination chain's native USDC.
 
     :param deployer:
         Hot wallet for the asset manager / deployer EOA.
@@ -365,7 +365,8 @@ def activate_account(
     """
     safe_address = lagoon_vault.safe_address
 
-    # Already activated?
+    # Activation is paid from the Safe's USDC. An existing account can
+    # proceed to its vault deposit without paying for activation again.
     if is_account_activated(web3, safe_address):
         logger.info("Account %s is already activated on HyperCore", safe_address)
         return
@@ -383,16 +384,19 @@ def activate_account(
         activation_amount,
     )
 
-    chain_id = web3.eth.chain_id
+    # A satellite has a Safe and trading module only, so vault_contract.asset()
+    # would raise before the first approval. Resolve the token the same way
+    # as build_hypercore_approve_deposit_wallet_call(). A satellite spends
+    # HyperEVM native USDC, while a full Lagoon vault spends the denomination
+    # token from its own vault contract.
+    usdc_contract, core_deposit_wallet, _ = _get_hypercore_contracts(lagoon_vault)
+    cdw_address = core_deposit_wallet.address
 
-    # Get contract instances
-    asset_address = lagoon_vault.vault_contract.functions.asset().call()
-    usdc_contract = get_deployed_contract(web3, "centre/ERC20.json", asset_address)
-    cdw_address = CORE_DEPOSIT_WALLET[chain_id]
-    core_deposit_wallet = get_core_deposit_wallet_contract(web3, cdw_address)
+    # Check permissions on the module that will spend the Safe's USDC.
     _assert_activation_guard_config(lagoon_vault, cdw_address)
 
-    # Step 1: Approve USDC to CoreDepositWallet via trading strategy module
+    # Approve from the Safe through its trading module. Confirm the
+    # allowance transaction before asking CoreDepositWallet to use it.
     approve_fn = lagoon_vault.transact_via_trading_strategy_module(
         usdc_contract.functions.approve(
             Web3.to_checksum_address(cdw_address),
@@ -403,7 +407,8 @@ def activate_account(
     assert_transaction_success_with_explanation(web3, tx_hash)
     logger.info("Activation: USDC approve tx %s", tx_hash.hex())
 
-    # Step 2: depositFor(safe, amount, SPOT_DEX) via trading strategy module
+    # Refresh the signing nonce after the approval. depositFor creates and
+    # credits the Safe's HyperCore spot account so it can start trading.
     deployer.sync_nonce(web3)
     deposit_for_fn = lagoon_vault.transact_via_trading_strategy_module(
         core_deposit_wallet.functions.depositFor(
@@ -416,7 +421,9 @@ def activate_account(
     assert_transaction_success_with_explanation(web3, tx_hash)
     logger.info("Activation: depositFor tx %s", tx_hash.hex())
 
-    # Poll coreUserExists precompile to verify activation
+    # A successful HyperEVM receipt only confirms that depositFor ran.
+    # Wait for HyperCore to report the Safe active before the caller can
+    # build the first vault deposit.
     deadline = time.time() + timeout
     while True:
         time.sleep(poll_interval)
