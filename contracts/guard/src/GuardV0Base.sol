@@ -295,9 +295,10 @@ abstract contract GuardV0Base is IGuard, Multicall {
      * Version 5 adds T3tris request and claim whitelisting.
      * Version 6 adds explicitly capped public Morpho V2 recovery.
      * Version 7 adds generic ERC-4626 group membership.
+     * Version 8 adds Shift investor call whitelisting.
      */
     function getInternalVersion() public pure returns (uint8) {
-        return 7;
+        return 8;
     }
 
     /// Allow the manager to call one function on one contract, subject to its argument checks.
@@ -868,6 +869,18 @@ abstract contract GuardV0Base is IGuard, Multicall {
         allowAsset(vault, notes);
         _whitelistToken(asset, notes);
         emit ERC4626Approved(vault, notes);
+    }
+
+    /// Admit Shift investor calls for this exact vault. Oracle approval and
+    /// batch processing remain with the protocol, and governance handles cancellation.
+    function whitelistShift(address vault, address denomination, string calldata notes) external onlyGuardOwner {
+        _requireVaultValidator();
+        allowCallSite(vault, SEL_SHIFT_REQUEST_DEPOSIT, notes);
+        allowCallSite(vault, SEL_SHIFT_DEPOSIT, notes);
+        allowCallSite(vault, SEL_SHIFT_REQUEST_WITHDRAW, notes);
+        allowCallSite(vault, SEL_SHIFT_WITHDRAW, notes);
+        allowApprovalDestination(vault, notes);
+        _whitelistToken(denomination, notes);
     }
 
     /// Allow the manager to deposit the specified asset into Upshift, redeem shares and claim queued withdrawals.

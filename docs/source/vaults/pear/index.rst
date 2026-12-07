@@ -42,14 +42,60 @@ HyperCore trading account in ``other_data.pear.hypercore_address`` and the
 comptroller's minimum withdrawal charge in
 ``other_data.pear.minimum_withdrawal_fee``, measured in denomination tokens.
 The minimum can apply even if the percentage rate is zero.
-The adapter supports read-only access. Withdrawals can
-require queued settlement, and account admission is recorded as unknown.
 
 - `Vault app <https://vaults.pear.garden/>`__
 - `Protocol documentation <https://docs.pear.garden/vaults>`__
 - `Social updates <https://x.com/pear_protocol>`__
 - `Shieldify vault audit <https://github.com/shieldify-security/audits-portfolio/blob/main/reports/PearProtocol-Vault-V2-Upgrade-Security-Review.pdf>`__
 - `HyperEVM historical RPC support <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/json-rpc>`__
+
+Execution support
+~~~~~~~~~~~~~~~~~
+
+The adapter marks Pear deposits and withdrawals as unsupported because we
+could not obtain verified source or a complete transaction ABI for the
+deployed implementation. Pear can settle a withdrawal immediately or queue it
+until capital returns from HyperCore. The verified interface is needed to
+identify the transaction calls and reconcile the final payout.
+
+The catalogue reports ``deposit_permission = unsupported_protocol`` and
+``pear_unverified_contract_source`` as the execution reason. This status
+describes the integration. Pear's onchain valuations and fee reads remain
+available.
+
+At HyperEVM block 53,301,038, the
+`Agent Pear proxy <https://hyperevmscan.io/address/0x65c9f4665c7d9ce96f53aafc67796dcad46f4096#code>`__
+resolved through beacon ``0xE20bfB553AFf60c0af5bd2ae1edc72E8a860FEC6`` to
+implementation ``0x190e7556039EB3746A6BbB4055bfad2D51425B69``.
+The 7 December 2026 verification checks returned the following results.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - ABI source
+     - Result
+   * - `HyperEVMScan via the Etherscan API <https://hyperevmscan.io/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69#code>`__
+     - Reported that the proxy, beacon, active implementation and earlier implementation had no verified source.
+   * - `Sourcify <https://sourcify.dev/server/v2/contract/999/0x190e7556039eb3746a6bbb4055bfad2d51425b69?fields=abi>`__
+     - Returned no verification match for those addresses.
+   * - `HypurrScan verified-contract API <https://trace.hypurrscan.io/docs/>`__
+     - Returned “Contract not verified” for the proxy and active implementation.
+   * - `Hyperscan <https://hyperscan.com/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69>`__ and
+       `Purrsec <https://purrsec.com/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69>`__
+     - Access returned HTTP 403, including a retry in Chromium. Verification status could not be determined.
+   * - `Pear vault app <https://vaults.pear.garden/>`__ and
+       `Shieldify Vault V2 review <https://github.com/shieldify-security/audits-portfolio/blob/main/reports/PearProtocol-Vault-V2-Upgrade-Security-Review.pdf>`__
+     - Describe or use parts of the transaction interface. The available material could not be matched to the deployed implementation.
+   * - `Solidity metadata on IPFS <https://ipfs.io/ipfs/QmbR6pkURbRSmx41rdeBeNs1GKS3kTU3a5rwjmbQT15Bcn>`__
+     - The metadata CID was present in the implementation bytecode. Gateway requests were blocked, rate-limited or timed out.
+   * - `Owlscan <https://owlscan.org/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69>`__ and
+       `Routescan <https://docs.routescan.io/api/etherscan/contracts>`__
+     - Owlscan did not return a contract record at the tested API path. Routescan reported that it did not support HyperEVM.
+
+After merging the change, run migration 129 through the
+`production migration runbook <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/.claude/docs/migration-scripts.md#production-runbook>`__
+to refresh the execution fields on existing HyperEVM Pear records.
 
 Price units
 ~~~~~~~~~~~

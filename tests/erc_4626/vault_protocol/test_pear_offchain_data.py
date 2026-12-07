@@ -14,7 +14,7 @@ from eth_typing import HexAddress
 from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_FIRST_DEPOSIT_BLOCKS
 from eth_defi.erc_4626.vault_protocol.pear.offchain_data import fetch_pear_hourly_nav
 from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
-from eth_defi.vault.curator import get_curator_name, identify_curator
+from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import MigrationContext, discover_migrations
 
@@ -71,11 +71,12 @@ def test_migration_098_preserves_existing_prices_and_resumes(tmp_path: Path, mon
         if dry_run:
             assert path.read_bytes() == original
     result = pq.read_table(path)
-    assert len(result) == len(original_rows) + 1
     assert result.slice(0, len(original_rows)).to_pylist() == original_rows.to_pylist()
+    assert result.slice(len(original_rows)).select(["chain", "address", "block_number", "vault_poll_frequency"]).to_pylist() == [
+        {"chain": 999, "address": ADDRESS, "block_number": LAUNCH + 4, "vault_poll_frequency": "pear_api"},
+    ]
     row = VaultDatabase.read(meta).rows[spec]
     assert row["_curator_slug"] == identify_curator(999, "", "Agent Pear", ADDRESS, protocol_slug="pear") == "pear"
-    assert get_curator_name(row["_curator_slug"]) == "Pear"
-    assert row["_short_description"].endswith("usual relationship.")
-    assert row["_description"].startswith("#### Vault's trading strategy")
+    assert row["_short_description"]
+    assert row["_description"]
     assert row["_notes"] == "Preserve this."

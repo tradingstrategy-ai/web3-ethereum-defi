@@ -30,6 +30,12 @@ bytes4 constant SEL_MAKE_WITHDRAW_REQUEST = 0xa8abe905; // makeWithdrawRequest(u
 bytes4 constant SEL_COOLDOWN_SHARES = 0x9343d9e1; // cooldownShares(uint256)
 bytes4 constant SEL_UNSTAKE = 0xf2888dbb; // unstake(address)
 
+// ===== Shift =====
+bytes4 constant SEL_SHIFT_REQUEST_DEPOSIT = bytes4(keccak256("reqDeposit()"));
+bytes4 constant SEL_SHIFT_DEPOSIT = bytes4(keccak256("deposit(uint256)"));
+bytes4 constant SEL_SHIFT_REQUEST_WITHDRAW = bytes4(keccak256("reqWithdraw(uint256)"));
+bytes4 constant SEL_SHIFT_WITHDRAW = bytes4(keccak256("withdraw()"));
+
 // ===== Upshift =====
 bytes4 constant SEL_UPSHIFT_DEPOSIT = 0xf45346dc; // deposit(address,uint256,address)
 bytes4 constant SEL_UPSHIFT_INSTANT_REDEEM = 0x22928208; // instantRedeem(uint256,address)
@@ -112,6 +118,11 @@ library ERC4626Lib {
         } else if (selector == SEL_UNSTAKE) {
             // NaraUSD+: unstake(address receiver)
             _validate_SingleReceiver(callData);
+        } else if (selector == SEL_SHIFT_REQUEST_DEPOSIT || selector == SEL_SHIFT_WITHDRAW) {
+            // Shift binds the request and asset receiver to the calling custody contract.
+            require(callData.length == 0, "Invalid Shift payload");
+        } else if (selector == SEL_SHIFT_DEPOSIT || selector == SEL_SHIFT_REQUEST_WITHDRAW) {
+            require(callData.length == 32, "Invalid Shift payload");
         } else if (selector == SEL_UPSHIFT_DEPOSIT) {
             // Upshift: deposit(address asset,uint256 amount,address receiver)
             _validate_UpshiftDeposit(callData);

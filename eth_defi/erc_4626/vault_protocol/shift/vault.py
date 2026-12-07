@@ -1,11 +1,9 @@
-"""Read-only ShiftVault adapter.
+"""ShiftVault valuation and investor request adapter.
 
 ShiftVault is an ERC-20 share token with a request-and-batch lifecycle, not an
 ERC-4626 vault. Deposits require a preceding request and oracle valuation
 validation, while withdrawals require executor batch resolution and a request-time
-timelock. Admission is permissionless when ``whitelistEnabled()`` is false. This
-adapter therefore exposes valuation and configuration reads only; it does not
-advertise a public deposit or redemption manager.
+timelock. Admission is permissionless when ``whitelistEnabled()`` is false.
 
 Sources:
 
@@ -23,6 +21,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
 
+from eth_abi import encode
 from eth_typing import BlockIdentifier, HexAddress
 from requests.exceptions import RequestException
 from web3 import Web3
@@ -33,12 +32,13 @@ from eth_defi.abi import get_abi_by_filename, get_deployed_contract
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_HOMEPAGE, SHIFT_LEGACY_TVL_FEED, SHIFT_VAULT_PRODUCTS, ShiftVaultProduct
+from eth_defi.erc_4626.vault_protocol.shift.deposit_redeem import ShiftDepositManager
 from eth_defi.erc_4626.vault_protocol.shift.descriptions import get_shift_vault_description
 from eth_defi.erc_4626.vault_protocol.shift.historical import ShiftVaultHistoricalReader
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.types import Percent
 from eth_defi.vault.base import TradingUniverse, VaultBase, VaultFlowManager, VaultHistoricalReader, VaultInfo, VaultPortfolio, VaultSpec
-from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultDepositManagerCapability, VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.lower_case_dict import LowercaseDict
 
@@ -88,11 +88,10 @@ class ShiftVault(VaultBase):
     ShiftVault calculates a share price from its TVL feed and mints fee shares
     to the fee collector. The public interface cannot complete a deposit or a
     withdrawal without oracle validation and executor batch resolution,
-    so transaction support remains fail-closed until the complete lifecycle is
-    implemented and tested.
+    so investors submit a separate claim after those operator actions.
     """
 
-    whitelist_notes = "Shift can enable a contract-level investor allow-list; individual membership is not publicly readable."
+    whitelist_notes = "When Shift enables its investor allow-list, only approved accounts can request deposits or withdrawals."
 
     preserve_unavailable_price_history = True
 
@@ -110,33 +109,22 @@ class ShiftVault(VaultBase):
         return bool(self.shift_contract.functions.whitelistEnabled().call())
 
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:
-        """Report the absence of Shift transaction automation.
+        """Keep automated admission disabled pending an executor rehearsal.
 
-        The protocol's request, oracle and settlement lifecycle has no
-        transaction adapter, regardless of its investor-admission policy.
+        Shift registers a deposit intent before taking custody of any reserve
+        tokens. The executor must handle this and the short oracle window
+        before the capability can qualify Shift for automatic trading.
 
-        :return:
-            Both transaction directions disabled.
+        :return: Disabled automated entry and exit capabilities.
         """
-
         return VaultDepositManagerCapability(can_deposit=False, can_redeem=False)
 
-    def get_deposit_manager(self) -> VaultDepositManager:
-        """Refuse unsupported Shift transaction automation.
+    def get_deposit_manager(self) -> ShiftDepositManager:
+        """Bind investor calls for an explicitly selected verified vault.
 
-        Valuation reads are supported, but the complete oracle-validated
-        deposit and executor-settled withdrawal lifecycle is not implemented.
-
-        :raises VaultFlowUnavailable:
-            Always, because the Shift transaction adapter is unimplemented.
+        :return: Manager for this reviewed immutable deployment.
         """
-
-        message = "Shift transaction automation is not implemented; deposits require oracle valuation validation and withdrawals require executor batch settlement"
-        raise VaultFlowUnavailable(
-            message,
-            protocol="Shift",
-            vault_address=self.address,
-        )
+        return ShiftDepositManager(self)
 
     def __init__(
         self,
@@ -594,20 +582,28 @@ class ShiftVault(VaultBase):
         return datetime.timedelta(seconds=int(self.shift_contract.functions.timelock().call()))
 
     def is_account_whitelisted(self, address: HexAddress) -> bool:
-        """Reject an unavailable individual allow-list lookup.
+        """Check individual membership in the verified investor allow-list.
 
-        Shift's published implementation stores this mapping internally without
-        a public getter, so no safe account-level read exists.
+        Shift has no public membership getter. The compiler layout identifies
+        the account mapping for each reviewed immutable deployment. Check
+        :meth:`is_whitelisted_deposit` to determine whether membership is required.
 
-        :param address:
-            Address whose membership was requested.
-        :raise NotImplementedError:
-            Always.
+        :param address: Custody account whose membership to check.
+        :return: Whether Shift has listed the account.
         """
+        return bool(self._fetch_investor_storage(address, self.product.allowlist_slot, 0, "latest"))
 
-        del address
-        message = "ShiftVault does not expose public account allow-list membership"
-        raise NotImplementedError(message)
+    def _fetch_investor_storage(self, owner: HexAddress, mapping_slot: int, field: int, block: BlockIdentifier) -> int:
+        """Read a word from a verified address-keyed Shift mapping.
+
+        :param owner: Custody account that owns the mapping entry.
+        :param mapping_slot: Root slot from the deployment's compiler layout.
+        :param field: Word offset within the account's entry.
+        :param block: Block at which to read the mapping.
+        :return: Unsigned value stored in the word.
+        """
+        location = int.from_bytes(Web3.keccak(encode(["address", "uint256"], [Web3.to_checksum_address(owner), mapping_slot])), "big")
+        return int.from_bytes(self.web3.eth.get_storage_at(self.address, location + field, block_identifier=block), "big")
 
     def get_link(self, referral: str | None = None) -> str:
         """Return Shift's public application.

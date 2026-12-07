@@ -31,6 +31,12 @@ class ShiftVaultProduct:
     product_name: str
     first_seen_at_block: int
     first_seen_at: datetime.datetime
+    #: Slot of the verified deposit mapping, which has no public getter.
+    deposit_state_slot: int
+    #: Slot of the verified withdrawal mapping, which holds the batch and request time.
+    withdrawal_state_slot: int
+    #: Slot of the account allow-list mapping.
+    allowlist_slot: int
 
 
 #: The reviewed legacy TVL feed used by Base ltPARA.
@@ -48,6 +54,9 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=8453,
         vault_address="0xaf69bf9ea9e0166498c0502af5b5945980ed1e0e",
         product_name="Shift ltPARA",
+        deposit_state_slot=23,
+        withdrawal_state_slot=22,
+        allowlist_slot=7,
         # First Base block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=35_705_986,
@@ -57,6 +66,9 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=8453,
         vault_address="0x4ce3ec1b7b4ffb33a0b70c64a0560a3f341aa2e1",
         product_name="Shift extUSD",
+        deposit_state_slot=24,
+        withdrawal_state_slot=23,
+        allowlist_slot=7,
         # First Base block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=38_936_930,
@@ -66,6 +78,9 @@ SHIFT_VAULT_PRODUCTS: dict[tuple[int, HexAddress], ShiftVaultProduct] = {
         chain_id=42161,
         vault_address="0x956bdd9c18b786b082fd50c52722d254f0cb6964",
         product_name="Shift ltLLP",
+        deposit_state_slot=24,
+        withdrawal_state_slot=23,
+        allowlist_slot=7,
         # First Arbitrum block with deployed vault bytecode, found using an
         # archive-RPC binary search on 2026-07-27.
         first_seen_at_block=434_181_142,

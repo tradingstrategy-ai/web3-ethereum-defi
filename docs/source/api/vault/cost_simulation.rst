@@ -49,3 +49,14 @@ through :meth:`~eth_defi.vault.base.VaultBase.should_invalidate_cost_observation
 
 .. automodule:: eth_defi.vault.cost_fee
    :members:
+
+
+Guarded signing limit
+---------------------
+
+Estimate the full unsigned custody transaction with its actual sender,
+value and calldata. Supply the transaction cap for the chain and sender's
+fee market. Estimate each leg after its prerequisites have executed.
+
+Use :func:`~eth_defi.vault.cost_fee.fetch_vault_gas_estimate` to obtain the
+node estimate and buffered signing limit.

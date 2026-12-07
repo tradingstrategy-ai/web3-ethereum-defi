@@ -48,10 +48,11 @@ from eth_defi.erc_4626.classification import create_vault_instance, detect_vault
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
-from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 from eth_defi.erc_4626.vault_protocol.lagoon.beacon_proxy import deploy_beacon_proxy
 from eth_defi.erc_4626.vault_protocol.lagoon.funding import fund_lagoon_vault
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonSatelliteVault, LagoonVault
+from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
+from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 from eth_defi.erc_4626.vault_protocol.upshift.deployment import fetch_upshift_guard_calls
 from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 from eth_defi.foundry.forge import deploy_contract_with_forge
@@ -1973,7 +1974,7 @@ def setup_guard(
     uniswap_v2: UniswapV2Deployment | None = None,
     uniswap_v3: UniswapV3Deployment | None = None,
     aave_v3: AaveV3Deployment | None = None,
-    erc_4626_vaults: list[ERC4626Vault] | None = None,
+    erc_4626_vaults: Sequence[ERC4626Vault | ShiftVault] | None = None,
     group_generic_vaults: bool = False,
     cowswap: bool = False,
     velora: bool = False,
@@ -2005,8 +2006,8 @@ def setup_guard(
     transactions whenever a limit is requested.
 
     External vault callers pass ordinary ERC-4626 descriptors with known
-    feature metadata. This shared setup resolves Atoma, T3tris and Upshift through the
-    existing vault factory and installs their existing policies. Plain address
+    feature metadata. This shared setup resolves Atoma, Shift, T3tris and
+    Upshift through the vault factory and installs their policies. Plain address
     descriptors without features are detected here. Other protocol descriptors
     retain the generic policy; metadata-only subclasses are not probed without
     features, so unsupported diagnostic adapters remain isolated.
@@ -2115,16 +2116,16 @@ def setup_guard(
     if erc_4626_vaults:
         erc_4626_vaults = list(erc_4626_vaults)
         for index, descriptor in enumerate(erc_4626_vaults):
-            assert isinstance(descriptor, ERC4626Vault), f"Expected ERC4626Vault, got {type(descriptor)}"
-            if isinstance(descriptor, (AtomaVault, T3trisVault, UpshiftVault)):
+            assert isinstance(descriptor, (ERC4626Vault, ShiftVault)), f"Invalid vault descriptor: {type(descriptor)}"
+            if isinstance(descriptor, (AtomaVault, ShiftVault, T3trisVault, UpshiftVault)):
                 continue
             logger.info("Resolving vault guard policy at %s", descriptor.vault_address)
             features = descriptor.features
             if not features and type(descriptor) is ERC4626Vault:
                 features = detect_vault_features(web3, descriptor.vault_address, verbose=False)
-            if features and features & {ERC4626Feature.atoma_like, ERC4626Feature.t3tris_like, ERC4626Feature.upshift_like}:
+            if features and features & {ERC4626Feature.atoma_like, ERC4626Feature.shift_like, ERC4626Feature.t3tris_like, ERC4626Feature.upshift_like}:
                 resolved = create_vault_instance(web3, descriptor.vault_address, features=features, token_cache=descriptor.token_cache, default_block_identifier=descriptor.default_block_identifier, require_denomination_token=descriptor.require_denomination_token)
-                assert isinstance(resolved, (AtomaVault, T3trisVault, UpshiftVault)), f"Conflicting guard policy features for {descriptor.vault_address}: {features}"
+                assert isinstance(resolved, (AtomaVault, ShiftVault, T3trisVault, UpshiftVault)), f"Conflicting guard policy features for {descriptor.vault_address}: {features}"
                 erc_4626_vaults[index] = resolved
         internal_version = module.functions.getInternalVersion().call()
         if internal_version >= 7:
@@ -2133,13 +2134,19 @@ def setup_guard(
             assert internal_version >= 7, "Grouped vaults require guard version 7"
             policies = {}
             for descriptor in erc_4626_vaults:
-                policy = (type(descriptor) if isinstance(descriptor, (AtomaVault, T3trisVault, UpshiftVault)) else ERC4626Vault, descriptor.redemption_recovery_max_fee_bps)
+                policy = (type(descriptor) if isinstance(descriptor, (AtomaVault, ShiftVault, T3trisVault, UpshiftVault)) else ERC4626Vault, descriptor.redemption_recovery_max_fee_bps)
                 address = descriptor.vault_address.lower()
                 if policies.setdefault(address, policy) != policy:
                     raise ValueError(f"Conflicting vault guard policies for {address}")
         if any(v.redemption_recovery_max_fee_bps is not None for v in erc_4626_vaults):
             assert module.functions.getInternalVersion().call() >= 6, "Public recovery needs GuardV0 internal version 6; deploy a new module"
             assert module.functions.supportsMorphoV2Recovery().call(), "MorphoLib is not linked; deploy a new module with redemption recovery enabled"
+        shift_vaults = [descriptor for descriptor in erc_4626_vaults if isinstance(descriptor, ShiftVault)]
+        if shift_vaults:
+            assert internal_version >= 8, "Shift vaults need GuardV0 internal version 8"
+            # Resolve the required approval token before sending policy transactions.
+            for descriptor in shift_vaults:
+                assert descriptor.denomination_token is not None, f"Shift denomination missing: {descriptor.vault_address}"
         if any(isinstance(descriptor, T3trisVault) for descriptor in erc_4626_vaults):
             internal_version = module.functions.getInternalVersion().call()
             assert internal_version >= T3TRIS_GUARD_INTERNAL_VERSION, f"T3tris vaults need GuardV0 internal version {T3TRIS_GUARD_INTERNAL_VERSION} or newer, got {internal_version}; deploy a new guard"
@@ -2243,6 +2250,8 @@ def setup_guard(
                     multicalls.extend(fetch_upshift_guard_calls(module, erc_4626_vault, note))
                 elif isinstance(erc_4626_vault, AtomaVault):
                     multicalls.append(module.functions.whitelistAtoma(erc_4626_vault.vault_address, note))
+                elif isinstance(erc_4626_vault, ShiftVault):
+                    multicalls.append(module.functions.whitelistShift(erc_4626_vault.vault_address, erc_4626_vault.denomination_token.address, note))
                 elif isinstance(erc_4626_vault, T3trisVault):
                     multicalls.append(module.functions.whitelistT3tris(erc_4626_vault.vault_address, note))
                 elif group_generic_vaults:
@@ -2267,7 +2276,7 @@ def setup_guard(
         # e.g. not a bad contract version
         for idx, erc_4626_vault in enumerate(erc_4626_vaults, start=1):
             if group_generic_vaults:
-                expected = not isinstance(erc_4626_vault, (AtomaVault, T3trisVault, UpshiftVault))
+                expected = not isinstance(erc_4626_vault, (AtomaVault, ShiftVault, T3trisVault, UpshiftVault))
                 assert module.functions.isGenericVaultMember(erc_4626_vault.vault_address).call() == expected, f"Unexpected generic vault membership: {erc_4626_vault.vault_address}"
             result = module.functions.isAllowedApprovalDestination(erc_4626_vault.vault_address).call()
             assert result == True, f"Guard {module.address} approval check for ERC-4626 vault failed, attempted to whitelist: {erc_4626_vault.vault_address}, isAllowedApprovalDestination(): {result}"
