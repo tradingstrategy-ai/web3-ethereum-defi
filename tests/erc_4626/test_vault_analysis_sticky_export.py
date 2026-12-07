@@ -150,7 +150,7 @@ def test_strategy_category_export_includes_labels_and_tvl_weighted_one_month_apy
         ]
     )
 
-    assert set(categories) == {tag.value for tag in StrategyTag}
+    assert set(categories) == {tag.value for tag in StrategyTag} | {"basis_trade"}
     assert categories["lending"] == {
         "label": "Lending",
         "description": STRATEGY_TAG_METADATA[StrategyTag.lending]["description"],
@@ -1253,3 +1253,27 @@ def test_sticky_export_buoy_five_hundred_dollar_threshold() -> None:
     rows = [make_metrics_row(address="0x" + f"{number:040x}", name=name, peak_nav=tvl, protocol_slug=protocol) for number, name, tvl, protocol in ((1, "Buoy eligible", 500, "buoy"), (2, "Buoy too small", 499, "buoy"), (3, "Control", 500, "morpho"))]
     result = module.apply_sticky_export_state(make_lifetime_df(*rows), module.make_empty_sticky_export_state(now), now=now, threshold_tvl=5_000.0, stale_warning_age_days=14)
     assert {row["name"] for row in result.vaults} == {"Buoy eligible"}
+
+
+def test_basis_trade_alias_in_public_export() -> None:
+    """Publish both labels for carry vaults, with matching category metrics."""
+    records = [
+        {"strategy_tags": ["carry_trade", "delta_neutral"], "current_nav": 100.0},
+        {"strategy_tags": ["carry_trade"], "current_nav": 200.0, "stale_export": True},
+        {"strategy_tags": ["lending"], "current_nav": 300.0},
+        {"strategy_tags": None},
+    ]
+    top_vaults_json.add_strategy_tag_aliases(records)
+    top_vaults_json.add_strategy_tag_aliases(records)
+
+    assert [record["strategy_tags"] for record in records] == [
+        ["carry_trade", "delta_neutral", "basis_trade"],
+        ["carry_trade", "basis_trade"],
+        ["lending"],
+        None,
+    ]
+    categories = top_vaults_json.build_strategy_categories_for_export(records)
+    basis = categories["basis_trade"]
+    assert basis["label"] == "Basis trade"
+    assert basis["vault_count"] == categories["carry_trade"]["vault_count"] == 1
+    assert basis["tvl_usd"] == categories["carry_trade"]["tvl_usd"] == 100.0

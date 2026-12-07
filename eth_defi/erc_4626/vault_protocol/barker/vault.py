@@ -22,13 +22,22 @@ from decimal import Decimal
 from eth_typing import BlockIdentifier
 
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.barker.tags import get_strategy_tags as get_barker_strategy_tags
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
+from eth_defi.vault.strategy_tag import StrategyTag
 
 #: Reviewed Barker H1 USDC vault deployment on HyperEVM.
 #:
 #: The address is held in the classifier rather than inferred from an
 #: unverified implementation. See the explorer link in this module docstring.
 BARKER_H1_VAULT_ADDRESS = "0x54251e24e7e5dfc66c02ea02f41bcb2419380bad"
+
+
+#: Reviewed Barker H1 strategy summary.
+BARKER_H1_SHORT_DESCRIPTION = "HYPE carry trade with 3x leverage"
+
+#: Public Barker H1 strategy description.
+BARKER_H1_DESCRIPTION = f"#### Vault's trading strategy\n\n{BARKER_H1_SHORT_DESCRIPTION}"
 
 
 class BarkerVault(ERC4626Vault):
@@ -68,6 +77,25 @@ class BarkerVault(ERC4626Vault):
         """
         del block_identifier
         return None
+
+    @property
+    def description(self) -> str | None:
+        """Return the maintained Barker H1 strategy description."""
+        return BARKER_H1_DESCRIPTION if self.short_description is not None else None
+
+    @property
+    def short_description(self) -> str | None:
+        """Return the maintained summary for the reviewed HyperEVM deployment."""
+        if self.chain_id == 999 and self.vault_address_checksumless.lower() == BARKER_H1_VAULT_ADDRESS:
+            return BARKER_H1_SHORT_DESCRIPTION
+        return None
+
+    def get_strategy_tags(self) -> set[StrategyTag] | None:
+        """Return the reviewed strategy tags for this deployment.
+
+        :return: A fresh tag set, or ``None`` for a deployment outside the reviewed mapping.
+        """
+        return get_barker_strategy_tags(self.chain_id, self.vault_address)
 
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
         """Report that Barker's epoch flow has no certified transaction adapter.
