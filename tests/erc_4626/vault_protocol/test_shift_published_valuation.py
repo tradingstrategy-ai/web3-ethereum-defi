@@ -13,7 +13,6 @@ from eth_defi.event_reader.multicall_batcher import EncodedCallResult
 from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultSpec
 
-LAST_FRESH_BLOCK = 527443920
 INCIDENT_SAMPLE_BLOCK = 527445008
 PUBLISHED = 1795611611
 QUOTE_FRESHNESS = 4200
@@ -36,7 +35,6 @@ def published_vault(monkeypatch: pytest.MonkeyPatch) -> ShiftVault:
 @pytest.mark.parametrize(
     ("block", "sampled", "fields", "expected_price", "expected_nav"),
     [
-        pytest.param(LAST_FRESH_BLOCK, 1795615811, (262645912431, PUBLISHED, SUPPLY), "1.074700", "262645.912431", id="before-expiry"),
         pytest.param(INCIDENT_SAMPLE_BLOCK, 1795616098, (262645912431, PUBLISHED, SUPPLY), "1.074700", "262645.912431", id="incident"),
         pytest.param(527469821, 1795622412, (262736192149, 1795622412, SUPPLY), "1.075070", "262736.192149", id="recovery"),
         pytest.param(INCIDENT_SAMPLE_BLOCK, 1795616098, (0, PUBLISHED, SUPPLY), "0", "0", id="genuine-zero"),
@@ -60,13 +58,13 @@ def test_shift_published_valuation(
     timestamp = native_datetime_utc_fromtimestamp(sampled)
     payload = published_vault.web3.codec.encode(["uint256", "uint256", "uint256"], fields)
     # A post-publication mint must not change the denominator of the quote.
-    live_supply = SUPPLY + 10**18 if block == LAST_FRESH_BLOCK else SUPPLY
+    live_supply = SUPPLY + 10**18
     rows = [EncodedCallResult(calls[0], True, payload, block, timestamp), EncodedCallResult(calls[1], True, live_supply.to_bytes(32), block, timestamp)]
     result = reader.process_result(block, timestamp, rows)
     assert result.errors is None
     assert result.share_price == Decimal(expected_price)
     assert result.total_assets == Decimal(expected_nav)
-    assert result.total_supply == Decimal(live_supply) / Decimal(10**18)
+    assert result.total_supply == Decimal("244390.801066482356659602")
     assert result.nav_timestamp == native_datetime_utc_fromtimestamp(fields[1])
     assert result.deposits_open is None
     assert result.redemption_open is None

@@ -13,6 +13,16 @@ On 25 November 2026 the ltLLP oracle quote expired and the contract getter
 returned zero. The scanner now reads the published feed directly so expiry
 keeps the last observed price and its original timestamp.
 
+The investor manager builds custody-owned requests and claims for the
+three verified Shift deployments. The oracle approval and withdrawal batch
+remain operator actions. A deposit intent moves no funds. Verify the approval
+window and fund the deposit only when the intent is claimable.
+
+.. toctree::
+   :maxdepth: 1
+
+   deposit_redeem
+
 .. autosummary::
    :toctree: _autosummary_shift
    :recursive:

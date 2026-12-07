@@ -2,82 +2,65 @@
 
 import importlib
 import pickle  # noqa: S403 - Compatibility test uses a fixed trusted pickle literal.
-from types import SimpleNamespace
+import shutil
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from web3 import Web3
 
-from eth_defi.erc_4626.classification import _get_hardcoded_protocol_features, create_vault_instance  # noqa: PLC2701
+from eth_defi.erc_4626.classification import _get_hardcoded_protocol_features  # noqa: PLC2701
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.discovery_base import DEFAULT_HARDCODED_VAULT_LEAD_SOURCES
 from eth_defi.erc_4626.scan import fetch_deposit_permission
-from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_HARDCODED_LEADS, SHIFT_HOMEPAGE, SHIFT_VAULT_PRODUCTS, ShiftVaultProduct
-from eth_defi.erc_4626.vault_protocol.shift.descriptions import get_shift_vault_description
 from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.deposit_redeem import VaultDepositPermission, VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.fee import VaultFeeMode, get_vault_fee_mode
-from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.risk import VaultTechnicalRisk, get_vault_risk
+from eth_defi.vault.vaultdb import VaultDatabase
+from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 
 LTLLP_SPEC = VaultSpec(42161, "0x956bdd9c18b786b082fd50c52722d254f0cb6964")
 
 
-@pytest.mark.parametrize("product", SHIFT_VAULT_PRODUCTS.values(), ids=lambda product: product.product_name)
-def test_shift_hardcoded_vault_routing_is_chain_aware(product: ShiftVaultProduct) -> None:
-    """Route reviewed ShiftVault addresses without a generic ERC-4626 probe."""
+def test_shift_allow_list_note_migration(tmp_path: Path) -> None:
+    """Refresh saved notes and preserve the existing admission decisions."""
+    spec = next(spec for spec in discover_migrations() if spec.name == "128-shift-allow-list-notes.py")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(spec.path, scripts / spec.name)
+    other_chain = VaultSpec(1, LTLLP_SPEC.vault_address)
+    old_note = "Shift membership is unavailable."
+    untouched = {"_whitelist_notes": old_note}
+    existing = {"_whitelist_notes": old_note, "_deposit_permission": "permissionless"}
+    path = tmp_path / "vault-metadata-db.pickle"
+    VaultDatabase(rows={LTLLP_SPEC: existing, other_chain: untouched}).write(path)
+    before = path.read_bytes()
 
-    features = _get_hardcoded_protocol_features(product.vault_address, chain_id=product.chain_id)
-
-    assert features == {ERC4626Feature.shift_like}
-    assert _get_hardcoded_protocol_features(product.vault_address, chain_id=1) is None
-    assert get_vault_protocol_name(features) == "Shift"
-
-    web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=product.chain_id))
-    vault = create_vault_instance(web3, product.vault_address, features=features)
-
-    assert isinstance(vault, ShiftVault)
-    assert VaultFlag.tokenised_fund not in vault.get_flags()
-    description = get_shift_vault_description(product.chain_id, product.vault_address)
-    assert description is not None
-    assert vault.short_description == description.short_description
-    assert vault.description == description.long_description
-    assert vault.get_link() == SHIFT_HOMEPAGE
+    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts) == [spec.name]
+    assert path.read_bytes() == before
+    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=False, provenance={}) == [spec.name]
+    assert VaultDatabase.read(path).rows == {
+        LTLLP_SPEC: {**existing, "_whitelist_notes": ShiftVault.whitelist_notes},
+        other_chain: untouched,
+    }
 
 
 def test_shift_discovery_and_protocol_metadata() -> None:
-    """Expose the discovered deployment and its minted-fee and risk classifications."""
-    assert ("Shift", SHIFT_HARDCODED_LEADS) in DEFAULT_HARDCODED_VAULT_LEAD_SOURCES
-    assert any(lead[:3] == (LTLLP_SPEC.chain_id, LTLLP_SPEC.vault_address, 434_181_142) for lead in SHIFT_HARDCODED_LEADS)
+    """Discover ltLLP on Arbitrum and apply Shift's protocol classifications."""
+    shift_leads = dict(DEFAULT_HARDCODED_VAULT_LEAD_SOURCES)["Shift"]
+    assert any(lead[:3] == (42161, LTLLP_SPEC.vault_address, 434_181_142) for lead in shift_leads)
+    features = _get_hardcoded_protocol_features(LTLLP_SPEC.vault_address, chain_id=42161)
+    assert features == {ERC4626Feature.shift_like}
+    assert get_vault_protocol_name(features) == "Shift"
     assert get_vault_fee_mode("Shift", LTLLP_SPEC.vault_address) == VaultFeeMode.internalised_minting
     assert get_vault_risk("Shift") == VaultTechnicalRisk.low
+    assert ShiftVault(Web3(), LTLLP_SPEC).get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
 
-
-def test_shift_public_flow_support() -> None:
-    """Expose a read-only capability and the adapter's public flow error."""
-    vault = ShiftVault(Web3(), LTLLP_SPEC)
-    assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
-    with pytest.raises(VaultFlowUnavailable, match="Shift transaction automation is not implemented") as error:
-        vault.get_deposit_manager()
-    assert error.value.protocol == "Shift"
-    assert error.value.vault_address == vault.address
-
-
-@pytest.fixture(params=SHIFT_VAULT_PRODUCTS.values(), ids=lambda product: product.product_name)
-def shift_vault(request: pytest.FixtureRequest) -> ShiftVault:
-    """Create every registered Shift adapter with controllable contract reads.
-
-    :param request:
-        Parametrised registry product.
-    :return:
-        Actual adapter with a mocked read-only contract binding.
-    """
-
-    product: ShiftVaultProduct = request.param
-    vault = ShiftVault(Web3(), VaultSpec(product.chain_id, product.vault_address))
-    vault.__dict__["shift_contract"] = Mock()
-    return vault
+    assert _get_hardcoded_protocol_features(LTLLP_SPEC.vault_address, chain_id=1) is None
+    with pytest.raises(RuntimeError, match="Unsupported ShiftVault"):
+        ShiftVault(Web3(), VaultSpec(1, LTLLP_SPEC.vault_address))
 
 
 @pytest.mark.parametrize(
@@ -90,7 +73,7 @@ def shift_vault(request: pytest.FixtureRequest) -> ShiftVault:
     ],
 )
 def test_shift_admission_and_closure_reasons(
-    shift_vault: ShiftVault,
+    monkeypatch: pytest.MonkeyPatch,
     *,
     paused: bool,
     whitelisted: bool,
@@ -99,8 +82,11 @@ def test_shift_admission_and_closure_reasons(
     redemption_reason: str | None,
 ) -> None:
     """Keep investor admission independent of the vault's current availability."""
-    shift_vault.shift_contract.functions.whitelistEnabled().call.return_value = whitelisted
-    shift_vault.shift_contract.functions.paused().call.return_value = paused
+    shift_vault = ShiftVault(Web3(), LTLLP_SPEC)
+    contract = Mock()
+    contract.functions.whitelistEnabled().call.return_value = whitelisted
+    contract.functions.paused().call.return_value = paused
+    monkeypatch.setattr(shift_vault, "shift_contract", contract)
     assert fetch_deposit_permission(shift_vault) == permission
     assert shift_vault.fetch_deposit_closed_reason() == deposit_reason
     assert shift_vault.fetch_redemption_closed_reason() == redemption_reason

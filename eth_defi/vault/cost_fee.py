@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import rlp
+from eth_typing import BlockIdentifier
 from hexbytes import HexBytes
 from requests.exceptions import RequestException
 from web3 import Web3
@@ -34,6 +35,53 @@ ARBITRUM_NODE_INTERFACE = "0x00000000000000000000000000000000000000C8"
 #: Avalanche mainnet activation of ACP-194, which added a gas limit charge.
 #: https://build.avax.network/docs/primary-network/helicon-upgrade
 AVALANCHE_HELICON_BLOCK = 95_921_105
+
+
+@dataclass(frozen=True, slots=True)
+class VaultGasEstimate:
+    """Gas units and signing limit for one wrapped investor transaction."""
+
+    #: Source node estimate, in gas units.
+    estimated_gas: int
+    #: Signing limit after adding the requested buffer, in gas units.
+    gas_limit: int
+
+
+def fetch_vault_gas_estimate(
+    web3: Web3,
+    transaction: TxParams,
+    *,
+    transaction_gas_cap: int,
+    block_identifier: BlockIdentifier = "latest",
+    headroom_bps: int = 2_000,
+) -> VaultGasEstimate:
+    """Estimate the actual wrapped investor transaction before signing.
+
+    Call after prerequisites such as permits, approvals or batch settlement
+    have reached the estimating node. Supply the actual sender, target,
+    calldata and value so the simulation includes custody and GuardV0.
+    The signing cap comes from the caller's chain and sender fee market.
+
+    :param web3: Node holding the transaction's prerequisite state.
+    :param transaction: Unsigned outer transaction, including sender and value.
+        An existing gas limit is ignored during estimation.
+    :param transaction_gas_cap: Maximum admissible limit for this sender and chain.
+    :param block_identifier: Block containing the prerequisite state.
+    :param headroom_bps: Add this many basis points to the estimate, rounded up.
+    :return: Raw estimate and buffered signing limit, in gas units.
+    :raise ValueError: If the cap or buffer is invalid or the buffered limit does not fit.
+    :raise Web3Exception: If the node cannot estimate the call.
+    """
+    if transaction_gas_cap <= 0 or headroom_bps < 0:
+        message = "Invalid vault transaction gas cap or headroom"
+        raise ValueError(message)
+    request = transaction.copy()
+    request.pop("gas", None)
+    estimated = web3.eth.estimate_gas(request, block_identifier=block_identifier)
+    limit = (estimated * (10_000 + headroom_bps) + 9_999) // 10_000
+    if limit > transaction_gas_cap:
+        raise ValueError(f"Buffered vault gas {limit:,} exceeds the transaction cap {transaction_gas_cap:,}")
+    return VaultGasEstimate(estimated, limit)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Add guarded Shift deposit and withdrawal requests and estimate gas for wrapped vault transactions (2026-12-07).
+
 - feat: Export complete native vault fee estimates with their source block and fee basis, and retain the last usable fee when a refresh cannot price the route (2026-12-07).
 
 - feat: Reduce post-scanner X API usage with bounded profile refreshes and opt-in incremental Recent Search (2026-12-07).
