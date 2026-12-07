@@ -4,7 +4,7 @@ Purpose: Classify Barker H1 as a leveraged HYPE carry strategy that borrows agai
 Scope: Only _strategy_tags, _description and _short_description for Barker H1 Vault on HyperEVM.
 Branch: categorise-barker-h1-vault-strategy
 PR title: feat: classify Barker H1 as a basis trade
-PR: Pending pull request.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1873
 Preserves: Other metadata, prices, leads, reader state and timestamp caches.
 Expected: At most one changed row and three changed fields. Report a missing vault.
 
