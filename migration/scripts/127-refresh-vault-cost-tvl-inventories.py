@@ -10,7 +10,7 @@ Scope: All stored successful routes lacking both chargeable gas and a complete
     without a pending replacement.
 Branch: eco-vault-cost-coverage-gaps-1872
 PR title: feat: close vault cost simulation and export gaps
-PR: Pending.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1874
 Preserves: Usable observations for unchanged routes, unrelated failures, vault
     metadata and price history. SQLite backup retains the invalidated receipts.
 Expected: Cleared directions become immediately due for eligible candidates.
