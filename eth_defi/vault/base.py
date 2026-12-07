@@ -1673,8 +1673,11 @@ class VaultBase(ABC):
         """
         return self.deposit_manager
 
-    def get_simulation_exit_delay_seconds(self) -> int:
+    def get_simulation_exit_delay_seconds(self) -> int:  # noqa: PLR6301 - Adapters can derive the delay from the vault instance.
         """Return the minimum fork time to advance before attempting exit.
+
+        The fork simulator applies this delay before constructing a redemption
+        request, alongside any account-specific redemption lock.
 
         :return: Seconds to advance, or zero when no protocol delay is needed.
         """
@@ -1692,10 +1695,11 @@ class VaultBase(ABC):
         :param record: Mutable public catalogue row for this export.
         :param state_entry: Mutable per-vault sticky export state.
         :param default_costs: Latest and last successful observations by direction, or an empty mapping.
+        :return: None. Implementations can update the catalogue row and sticky state in place.
         """
 
     @staticmethod
-    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:  # noqa: ARG004 - The default has no adapter-specific invalidation rules.
         """Check whether an adapter change requires remeasuring a stored route.
 
         Migrations call this hook on the adapter class without RPC access.

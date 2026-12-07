@@ -31,7 +31,8 @@ from decimal import Decimal, localcontext
 from statistics import median
 
 from eth_defi.chain import CHAIN_NAMES
-from eth_defi.vault.cost_simulation import DIRECTIONS, VaultCostStatus, normalise_vault_cost_attempt
+from eth_defi.vault.cost_simulation import normalise_vault_cost_attempt
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 
 #: Report keys for investor routes, with the optional batch exit kept separate.
 REPORT_DIRECTIONS: tuple[str, ...] = (*DIRECTIONS, "third_party_batch")
@@ -115,7 +116,7 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
             attempt = normalise_vault_cost_attempt(attempt) if attempt else None
             status = attempt["status"] if attempt else "missing"
             statuses[status] += 1
-            if attempt and status not in (VaultCostStatus.success, VaultCostStatus.too_small_tvl) and not attempt.get("blocked_by_entry"):
+            if attempt and status not in {VaultCostStatus.success, VaultCostStatus.too_small_tvl} and not attempt.get("blocked_by_entry"):
                 failure_reasons[attempt.get("reason") or status] += 1
             if status != "success":
                 continue

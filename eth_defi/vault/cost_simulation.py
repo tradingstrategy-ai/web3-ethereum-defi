@@ -43,7 +43,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
-from enum import StrEnum
 from functools import cache
 from types import FrameType
 from typing import TypedDict
@@ -70,14 +69,16 @@ from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import TokenDetailError
 from eth_defi.trace import TransactionAssertionError, assert_transaction_success_with_explanation
+from eth_defi.vault import cost_status
 from eth_defi.vault.base import VaultBase, VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, CannotParseRedemptionTransaction, DepositTicket, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError, VaultForcedSettlementResult, VaultRequestInvariantViolation, VaultTransactionFailed, WhitelistingRequired, extract_revert_data
 from eth_defi.vault.withdrawal_capacity import TINY_TVL_THRESHOLD_USD
 
 logger = logging.getLogger(__name__)
 
-#: Investor transaction sequences measured separately for each vault.
-DIRECTIONS: tuple[str, ...] = ("entry", "exit")
+# Keep the simulator's public imports available after moving the shared types.
+DIRECTIONS = cost_status.DIRECTIONS
+VaultCostStatus = cost_status.VaultCostStatus
 
 #: Bump when route changes make previously recorded gas measurements incompatible.
 ROUTE_REVISION: int = 1
@@ -257,29 +258,6 @@ class VaultCostSettlement(TypedDict):
     synthetic_assets_injected_raw: str
 
 
-class VaultCostStatus(StrEnum):
-    """Machine-readable outcome of one investor cost measurement."""
-
-    #: The investor received shares or the redemption payout.
-    success = "success"
-    #: A contract call failed without a more specific availability outcome.
-    unknown_smart_contract_error = "unknown_smart_contract_error"
-    #: The fork, RPC or measurement infrastructure failed.
-    unknown_infrastructure_error = "unknown_infrastructure_error"
-    #: Current vault TVL is below the cost measurement floor.
-    too_small_tvl = "too_small_tvl"
-    #: The vault or the requested direction is closed.
-    vault_closed = "vault_closed"
-    #: The prevailing valuation cannot satisfy the vault's valuation floor.
-    deposit_closed_when_underwater = "deposit_closed_when_underwater"
-    #: The protocol has paused the requested operation.
-    vault_paused = "vault_paused"
-    #: The simulated account was denied by a confirmed access policy.
-    vault_permissioned = "vault_permissioned"
-    #: The estimator cannot measure the route under the observed conditions.
-    not_supported = "not_supported"
-
-
 #: Recognised protocol and legacy observation codes. A positive capacity below
 #: the sample amount limits the requested route without establishing closure.
 _COST_STATUS_BY_CODE = {
@@ -340,7 +318,7 @@ def normalise_vault_cost_attempt(attempt: dict) -> dict:
     :return: Attempt in the current schema. Existing receipts are preserved.
     """
     status = attempt["status"]
-    if status not in ("failed", "unavailable", "blocked_by_entry"):
+    if status not in {"failed", "unavailable", "blocked_by_entry"}:
         return attempt
     reason = attempt.get("reason")
     blocked = status == "blocked_by_entry"

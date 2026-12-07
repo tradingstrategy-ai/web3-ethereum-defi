@@ -94,7 +94,7 @@ def test_vault_flow_unavailable_preserves_access_context() -> None:
 
 
 @pytest.mark.parametrize("shares_minted,transaction_hashes,expected", [(1, (HexBytes("0x02"),), True), (0, (HexBytes("0x02"),), False), (1, (), False)])
-def test_queued_deposit_settlement_requires_mint_and_receipt(shares_minted: int, transaction_hashes: tuple[HexBytes, ...], expected: bool) -> None:
+def test_queued_deposit_settlement_requires_mint_and_receipt(*, shares_minted: int, transaction_hashes: tuple[HexBytes, ...], expected: bool) -> None:
     """A consumed deposit request needs both positive shares and a settlement receipt."""
     owner = HexAddress("0x0000000000000000000000000000000000000002")
     ticket = DepositTicket(
@@ -105,7 +105,7 @@ def test_queued_deposit_settlement_requires_mint_and_receipt(shares_minted: int,
         tx_hash=HexBytes("0x01"),
         gas_used=100,
         block_number=1,
-        block_timestamp=datetime.datetime(2026, 12, 7),
+        block_timestamp=datetime.datetime.fromisoformat("2026-12-07T00:00:00"),
     )
     settlement = VaultForcedSettlementResult(
         ticket=ticket,

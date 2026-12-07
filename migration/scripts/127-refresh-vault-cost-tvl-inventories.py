@@ -36,6 +36,9 @@ _PUBLISHED_INVENTORY = "published > 0 AND refreshed = published"
 def _find_obsolete_observations(connection: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
     """Find unusable fees and observations superseded by their adapters.
 
+    Use the stored route identity from :func:`~eth_defi.vault.cost_worker._identity`
+    to select the adapter that interprets the observation.
+
     :param connection: Read-only connection to the cost store.
     :return: Observation primary keys to clear, including the direction.
     """
@@ -55,8 +58,8 @@ def _find_obsolete_observations(connection: sqlite3.Connection) -> list[tuple[st
                 obsolete.append(key)
                 continue
 
-        # The revision stores the protocol slug between the route version and
-        # feature flags. The adapter owns the rules for superseded routes.
+        # A legacy revision without a protocol slug can still be checked for
+        # usable fee evidence, but has no adapter to interpret its route.
         _, _, protocol_and_features = revision.partition(":")
         protocol, separator, _ = protocol_and_features.partition(":")
         if separator and (adapter := adapters.get(protocol)) is not None and adapter.should_invalidate_cost_observation(vault_id, direction, last_success):

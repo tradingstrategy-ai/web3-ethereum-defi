@@ -1,7 +1,7 @@
 Vault transaction cost simulation
 =================================
 
-Each direction publishes a :class:`~eth_defi.vault.cost_simulation.VaultCostStatus`
+Each direction publishes a :class:`~eth_defi.vault.cost_status.VaultCostStatus`
 and a readable reason when measurement cannot complete. An exit that depends
 on a failed setup deposit also sets ``blocked_by_entry``. The publisher keeps
 fork receipt gas, chargeable gas and complete native fees in separate fields.

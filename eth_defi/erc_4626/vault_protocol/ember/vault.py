@@ -28,7 +28,6 @@ import datetime
 import logging
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING
 
 from eth_typing import BlockIdentifier
 from web3 import Web3
@@ -46,6 +45,7 @@ from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
 from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
+from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultDepositManagerCapability
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
 
@@ -68,9 +68,6 @@ EMBER_QUEUE_SIMULATION_VAULT_IDS = frozenset(
         "1-0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa",  # Enigma ONE USD
     }
 )
-
-if TYPE_CHECKING:
-    from eth_defi.vault.deposit_redeem import VaultDepositManager
 
 
 class EmberVault(ERC4626Vault):
@@ -316,7 +313,7 @@ class EmberVault(ERC4626Vault):
         )
         return self.share_token.convert_to_decimals(minimum_raw)
 
-    def get_deposit_manager(self) -> "EmberDepositManager":
+    def get_deposit_manager(self) -> EmberDepositManager:
         """Create Ember's synchronous-deposit, asynchronous-redemption manager.
 
         Ember's custom ``redeemShares`` queue cannot use the generic ERC-4626
@@ -328,7 +325,7 @@ class EmberVault(ERC4626Vault):
         """
         return EmberDepositManager(self)
 
-    def get_simulation_deposit_manager(self) -> "VaultDepositManager":
+    def get_simulation_deposit_manager(self) -> VaultDepositManager:
         """Select the public deposit path for the reviewed queue deployments.
 
         :return: Fork manager for the reviewed queue or the existing direct manager.
@@ -343,7 +340,7 @@ class EmberVault(ERC4626Vault):
         # Remeasure both directions when the old direct adapter supplied the result.
         return vault_id in EMBER_QUEUE_SIMULATION_VAULT_IDS and (last_success is None or last_success.get("adapter") != EmberQueuedDepositManager.__name__)
 
-    def get_deposit_manager_capability(self):
+    def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:  # noqa: PLR6301 - Preserve the vault adapter interface.
         """Declare Ember's complete mixed synchronous/asynchronous lifecycle.
 
         This static capability states adapter implementation coverage only. It
@@ -353,8 +350,6 @@ class EmberVault(ERC4626Vault):
         :return:
             Ember's public deposit-manager capability metadata.
         """
-        from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
-
         return VaultDepositManagerCapability(
             can_deposit=True,
             can_redeem=True,

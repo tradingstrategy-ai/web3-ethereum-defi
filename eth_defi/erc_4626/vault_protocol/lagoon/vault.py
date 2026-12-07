@@ -47,6 +47,7 @@ from eth_defi.safe.safe_compat import create_safe_ethereum_client
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.types import Percent
 from eth_defi.vault.base import VaultFlowManager, VaultInfo, VaultSpec, WithdrawalDelayType, WithdrawalPeriod, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.fee import FeeData, HighWaterMark
@@ -1611,8 +1612,9 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         if last_success is not None:
             return False
         chain_id = vault_id.partition("-")[0]
-        # The settlement gas fix applies across HyperEVM. DeTrade's Ethereum
-        # exit needs a fresh attempt to publish the more specific guardrail result.
+        # A fixed settlement gas allowance could exceed the HyperEVM small-block
+        # limit. Retry those routes and DeTrade's Ethereum exit, whose old result
+        # lacks the specific valuation refusal used by the catalogue.
         return (chain_id.isdecimal() and is_hyperevm(int(chain_id))) or (vault_id == _DETRADE_MORPHO_X_CHAIN_USDC_ID and direction == "exit")
 
     @staticmethod
@@ -1620,26 +1622,22 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         if vault_id != _DETRADE_MORPHO_X_CHAIN_USDC_ID:
             return
 
-        # The cost simulator imports the adapter factory, which resolves this class.
-        from eth_defi.vault.cost_simulation import DIRECTIONS, VaultCostStatus  # noqa: PLC0415
-
         # DeTrade incident, 7 December 2026, Ethereum block 26,578,131.
         # https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699
-        # The catalogue showed open deposits, and the fork could settle entry and
-        # submit requestRedeem. Lagoon then rejected an unchanged NAV under DeTrade's
-        # minimum growth guardrail. An earlier successful entry receipt can therefore
-        # coexist with a valuation refusal that prevents normal queue settlement.
+        # The catalogue showed open deposits. On the fork, the investor completed
+        # a deposit and queued a redemption through requestRedeem. Lagoon then
+        # rejected the unchanged net asset value (NAV) because DeTrade requires
+        # minimum growth. A successful entry can therefore coexist with a valuation
+        # refusal that blocks settlement of the exit queue.
         statuses = [(default_costs.get(direction, {}).get("last_attempt") or {}).get("status") for direction in DIRECTIONS]
         if VaultCostStatus.deposit_closed_when_underwater in statuses:
             state_entry["valuation_refused"] = True
         elif all(status == VaultCostStatus.success for status in statuses):
             state_entry.pop("valuation_refused", None)
 
-        # A missing observation, stale fallback or skipped simulation supplies no
-        # recovery evidence. Keep the closure in export state until both latest
-        # attempts succeed. The temporary policy applies only to catalogue deposit
-        # availability. Account allowlisting and adapter capability remain factual,
-        # and the scanner can keep retrying to detect recovery.
+        # Keep the closure through exports with missing observations. Recovery
+        # requires successful latest attempts in both directions. The retry
+        # scheduler still needs the original account policy and adapter capability.
         if state_entry.get("valuation_refused"):
             record["deposits_open"] = False
             if not record.get("deposit_closed_reason"):

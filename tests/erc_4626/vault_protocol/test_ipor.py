@@ -199,7 +199,7 @@ def test_ipor_preview_deposit_is_net_of_onboarding_fee(vault: IPORVault):
     assert implied_fee == pytest.approx(IPOR_BDUSD_DEPOSIT_FEE, abs=0.001)
 
 
-def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
+def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3) -> None:
     """Map IPOR AccessManager policy and reject its known private caller.
 
     The test deliberately uses a raw amount of one: admission must fail before
@@ -228,7 +228,7 @@ def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
 
 
 @pytest.mark.parametrize("target_closed,expected", [(True, "deposit_closed"), (ContractLogicError("execution reverted"), None)])
-def test_ipor_deposit_denial_respects_optional_access_diagnostics(target_closed: bool | ContractLogicError, expected: str | None) -> None:
+def test_ipor_deposit_denial_respects_optional_access_diagnostics(*, target_closed: bool | ContractLogicError, expected: str | None) -> None:
     """Diagnose a closed target and keep a plain denial if its view reverts."""
     vault = MagicMock(spec=IPORVault)
     vault.address = IPOR_RESTRICTED_ETHEREUM

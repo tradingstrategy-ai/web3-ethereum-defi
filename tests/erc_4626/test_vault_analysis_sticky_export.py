@@ -97,7 +97,7 @@ def make_export_record(module, **kwargs) -> dict:
     return module.export_lifetime_row(pd.Series(make_metrics_row(**kwargs)))
 
 
-def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914 - Exercise the export through closure and recovery with a shared store.
     """Retain the DeTrade closure until both directions have recovered."""
     monkeypatch.delenv("VAULT_EXPORT_STATE_PATH", raising=False)
     monkeypatch.delenv("VAULT_METRICS_STATE_PATH", raising=False)

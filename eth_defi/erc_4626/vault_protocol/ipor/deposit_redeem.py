@@ -184,8 +184,9 @@ class IPORDepositManager(ERC4626DepositManager):
         if not delay and (access_manager := self.vault.access_manager) is not None:
             functions = access_manager.functions
             target = Web3.to_checksum_address(self.vault.address)
-            # A denied call can reflect target closure or temporary redemption
-            # conditions. Verify account policy before reporting a permission failure.
+            # A denied canCall result can reflect a closed target, a missing
+            # account role or a temporary restriction. Check each available view
+            # before assigning a closure or permission status.
             try:
                 if functions.isTargetClosed(target).call():
                     reason = "The IPOR AccessManager has closed this vault."
@@ -196,8 +197,8 @@ class IPORDepositManager(ERC4626DepositManager):
                         reason = "The IPOR AccessManager requires a role the simulated account does not hold."
                         preflight_result = "vault_permissioned"
             except (BadFunctionCallOutput, ContractLogicError) as error:
-                # The authoritative canCall result still denies immediate flow.
-                # On variants without these diagnostic views, keep that result.
+                # Some AccessManager implementations omit the diagnostic views.
+                # Keep the denial reported by canCall for those implementations.
                 logger.debug("IPOR AccessManager could not explain the denial for %s (%s)", target, type(error).__name__)
 
         raise VaultFlowUnavailable(

@@ -152,7 +152,7 @@ def test_refresh_vault_cost_tvl_inventory_preserves_observations(tmp_path: Path)
         connection.executemany("INSERT INTO chain_inventory (chain_id, refreshed, published, candidates) VALUES (?, ?, ?, ?)", rows)
         connection.execute("INSERT INTO observation (vault_id, revision, scenario, direction, attempt) VALUES ('1-0x01', 'r', 'default', 'entry', ?)", (old_attempt,))
     query = "SELECT chain_id, refreshed, published, candidates FROM chain_inventory ORDER BY chain_id"
-    options = dict(data_dir=data_dir, scripts_dir=scripts_dir)
+    options = {"data_dir": data_dir, "scripts_dir": scripts_dir}
     run_pending_migrations(dry_run=True, **options)
     with closing(open_store(store)) as connection:
         assert connection.execute(query).fetchall() == sorted(rows)

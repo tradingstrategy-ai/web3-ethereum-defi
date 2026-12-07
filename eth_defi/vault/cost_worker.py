@@ -64,7 +64,8 @@ from eth_defi.solana import SOLANA_CHAIN_ID
 from eth_defi.token import is_stablecoin_like
 from eth_defi.vault.backup import write_json_atomic
 from eth_defi.vault.cost_report import SCHEMA_VERSION, summarise_cost_report
-from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, get_cost_simulation_adapter, get_cost_simulation_routes, normalise_vault_cost_attempt
+from eth_defi.vault.cost_simulation import ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_routes, normalise_vault_cost_attempt
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultRequestInvariantViolation
 from eth_defi.vault.vaultdb import VaultRow
 
@@ -534,8 +535,8 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
                         summary[f"{direction}_gas"] += 1
                     attempt = outcome["last_attempt"]
                     status = attempt["status"]
-                    if status not in (VaultCostStatus.success, VaultCostStatus.too_small_tvl) and not attempt.get("blocked_by_entry"):
-                        summary["failed" if status in (VaultCostStatus.unknown_smart_contract_error, VaultCostStatus.unknown_infrastructure_error) else "unavailable"] += 1
+                    if status not in {VaultCostStatus.success, VaultCostStatus.too_small_tvl} and not attempt.get("blocked_by_entry"):
+                        summary["failed" if status in {VaultCostStatus.unknown_smart_contract_error, VaultCostStatus.unknown_infrastructure_error} else "unavailable"] += 1
     return coverage
 
 
