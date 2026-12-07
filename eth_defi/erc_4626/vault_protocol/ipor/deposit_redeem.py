@@ -119,15 +119,12 @@ class IPORDepositManager(ERC4626DepositManager):
 
     OpenZeppelin AccessManager, checked per caller and selector.
     :meth:`_assert_immediate_access` reads ``canCall(caller, vault, selector)``
-    returning ``(immediate, delay)``: ``immediate`` admits the transaction; a
-    ``delay > 0`` means the call must be scheduled and is refused as
-    :class:`VaultFlowUnavailable` (``"IPOR access requires delayed execution"``,
-    carrying ``access_delay``); a ``(False, 0)`` result — an unauthorised caller,
-    a closed target or an IPOR-specific temporary redemption lock — is refused as
-    ``"IPOR AccessManager does not allow immediate vault flow"``. Both refusals
-    carry the guarded ``function_selector``. A deployment without a readable
-    AccessManager raises :class:`NotImplementedError` from the preflight (and, at
-    vault construction, is routed to the generic manager instead).
+    to determine whether the caller can execute immediately or needs to
+    schedule the call. When the call is denied without a delay, the manager
+    checks for a closed target or a missing account role before assigning a
+    closure or ``vault_permissioned`` status. These :class:`VaultFlowUnavailable`
+    refusals carry the guarded ``function_selector`` and ``access_delay``.
+    A deployment without a readable AccessManager uses the generic manager.
     :meth:`IPORVault.is_whitelisted_deposit` reports whether the deposit selector
     is restricted away from ``PUBLIC_ROLE``.
 

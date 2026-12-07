@@ -60,8 +60,9 @@ def test_reported_ipor_vaults_reject_the_report_caller(
 
             manager = vault.get_deposit_manager()
             assert manager.can_create_deposit_request(REPORT_CALLER) is False
-            with pytest.raises(VaultFlowUnavailable, match="does not allow immediate") as exc_info:
+            with pytest.raises(VaultFlowUnavailable) as exc_info:
                 manager.create_deposit_request(REPORT_CALLER, raw_amount=1)
+            assert exc_info.value.preflight_result == "vault_permissioned"
             assert exc_info.value.function_selector == selector
             assert exc_info.value.access_delay == 0
     finally:
