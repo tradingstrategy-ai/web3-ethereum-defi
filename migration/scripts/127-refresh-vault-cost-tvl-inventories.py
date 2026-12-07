@@ -1,5 +1,5 @@
 # ruff: noqa: N999 - Numbered filenames are required by the migration runner.
-# ruff: noqa: S608 - Shared SQL predicates are constants and vault IDs are bound parameters.
+# ruff: noqa: S608 - The shared inventory predicate is a constant.
 """Clear unusable cost observations and republish cost inventories.
 
 Purpose: Remeasure entry and exit costs affected by #1872 and apply the
@@ -20,52 +20,48 @@ Expected: Cleared directions become immediately due for eligible candidates.
 LLM-generated operational migration. Changes require human review.
 """
 
+import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.hyperliquid.block import HYPEREVM_CHAIN_IDS
+from eth_defi.vault.cost_simulation import get_cost_simulation_adapters
 from eth_defi.vault.cost_worker import DATABASE
 from eth_defi.vault_protocols.migration import MigrationContext
 
-#: Text chain prefixes in the cost store's ``chain_id-address`` vault IDs.
-_HYPEREVM_VAULT_CHAIN_IDS = tuple(str(chain_id) for chain_id in sorted(HYPEREVM_CHAIN_IDS))
-
-#: Both directions must use the current queue-based Ember adapter.
-_EMBER_QUEUE_VAULTS = (
-    "1-0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26",  # TulipaPRWA
-    "1-0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa",  # Enigma ONE USD
-)
-
-_DETRADE_VAULT = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
-
-# Raw receipt gas alone does not price a transaction. Either every investor
-# step has chargeable gas or the observation has a complete native cost.
-# Lagoon's settlement gas fix applies across HyperEVM. The observation revision
-# stores the protocol slug between its route version and feature flags.
-_INVALID_OBSERVATION = f"""
-    (success IS NOT NULL
-        AND NOT EXISTS (
-            SELECT 1 FROM json_each(success, '$.totals')
-            WHERE json_extract(value, '$.total_cost_raw') IS NOT NULL
-        )
-        AND (coalesce(json_array_length(success, '$.steps'), 0) = 0
-            OR EXISTS (
-                SELECT 1 FROM json_each(success, '$.steps')
-                WHERE json_extract(value, '$.chargeable_gas') IS NULL
-            )
-        )
-    )
-    OR (vault_id IN (?, ?) AND coalesce(json_extract(success, '$.adapter'), '') != 'EmberQueuedDepositManager')
-    OR (success IS NULL AND (
-        (substr(vault_id, 1, instr(vault_id, '-') - 1) IN ({", ".join("?" for _ in _HYPEREVM_VAULT_CHAIN_IDS)})
-            AND revision GLOB '*:lagoon-finance:*')
-        OR (vault_id = ? AND direction = 'exit')
-    ))
-"""
-_OBSERVATION_PARAMETERS = (*_EMBER_QUEUE_VAULTS, *_HYPEREVM_VAULT_CHAIN_IDS, _DETRADE_VAULT)
-
 _PUBLISHED_INVENTORY = "published > 0 AND refreshed = published"
+
+
+def _find_obsolete_observations(connection: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+    """Find unusable fees and observations superseded by their adapters.
+
+    :param connection: Read-only connection to the cost store.
+    :return: Observation primary keys to clear, including the direction.
+    """
+    adapters = get_cost_simulation_adapters()
+    obsolete = []
+    for vault_id, revision, scenario, direction, raw_success in connection.execute("SELECT vault_id, revision, scenario, direction, success FROM observation"):
+        key = (vault_id, revision, scenario, direction)
+        last_success = json.loads(raw_success) if raw_success is not None else None
+        if raw_success is not None:
+            evidence = last_success if isinstance(last_success, dict) else {}
+            # Raw receipt gas alone does not price a transaction. A successful
+            # route needs chargeable gas per investor step or a complete native total.
+            steps = evidence.get("steps") or ()
+            chargeable = bool(steps) and all(step.get("chargeable_gas") is not None for step in steps)
+            native = any(total.get("total_cost_raw") is not None for total in evidence.get("totals") or ())
+            if not (chargeable or native):
+                obsolete.append(key)
+                continue
+
+        # The revision stores the protocol slug between the route version and
+        # feature flags. The adapter owns the rules for superseded routes.
+        _, _, protocol_and_features = revision.partition(":")
+        protocol, separator, _ = protocol_and_features.partition(":")
+        if separator and (adapter := adapters.get(protocol)) is not None and adapter.should_invalidate_cost_observation(vault_id, direction, last_success):
+            obsolete.append(key)
+    return obsolete
 
 
 def migrate(context: MigrationContext) -> None:
@@ -83,15 +79,16 @@ def migrate(context: MigrationContext) -> None:
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
         count = reader.execute(f"SELECT COUNT(*) FROM chain_inventory WHERE {_PUBLISHED_INVENTORY}").fetchone()[0]
-        cleared = dict(reader.execute(f"SELECT direction, COUNT(*) FROM observation WHERE {_INVALID_OBSERVATION} GROUP BY direction", _OBSERVATION_PARAMETERS))
-    if not context.dry_run and (count or cleared):
+        obsolete = _find_obsolete_observations(reader)
+    if not context.dry_run and (count or obsolete):
         backup_path = path.with_name(f"{path.name}.{native_datetime_utc_now():%Y%m%dT%H%M%S%f}.backup")
         with closing(sqlite3.connect(path)) as connection:
             with closing(sqlite3.connect(backup_path)) as backup:
                 connection.backup(backup)
             context.record_modified_file(backup_path, backup=True)
             with connection:
-                connection.execute(f"DELETE FROM observation WHERE {_INVALID_OBSERVATION}", _OBSERVATION_PARAMETERS)
+                connection.executemany("DELETE FROM observation WHERE vault_id = ? AND revision = ? AND scenario = ? AND direction = ?", obsolete)
                 connection.execute(f"UPDATE chain_inventory SET refreshed = published + 1 WHERE {_PUBLISHED_INVENTORY}")
         context.record_modified_file(path)
-    context.report(refreshed_inventories=count, cleared_entry_rows=cleared.get("entry", 0), cleared_exit_rows=cleared.get("exit", 0))
+    cleared = Counter(direction for _, _, _, direction in obsolete)
+    context.report(refreshed_inventories=count, cleared_entry_rows=cleared["entry"], cleared_exit_rows=cleared["exit"])

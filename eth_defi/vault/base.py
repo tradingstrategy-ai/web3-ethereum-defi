@@ -1694,6 +1694,20 @@ class VaultBase(ABC):
         :param default_costs: Latest and last successful observations by direction, or an empty mapping.
         """
 
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:
+        """Check whether an adapter change requires remeasuring a stored route.
+
+        Migrations call this hook on the adapter class without RPC access.
+        The hook only handles protocol-specific changes to stored measurements.
+
+        :param vault_id: Canonical chain-and-address identity of the measured vault.
+        :param direction: Investor direction, either ``entry`` or ``exit``.
+        :param last_success: Stored successful observation, if the route has one.
+        :return: Whether to discard this direction's observation and retry backoff.
+        """
+        return False
+
     def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
         """Return the earliest time this investor can request redemption.
 

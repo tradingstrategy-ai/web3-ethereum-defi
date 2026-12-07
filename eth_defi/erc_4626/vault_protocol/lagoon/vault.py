@@ -41,6 +41,7 @@ from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LA
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.event_reader.multicall_batcher import EncodedCall
+from eth_defi.hyperliquid.block import is_hyperevm
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.safe.safe_compat import create_safe_ethereum_client
 from eth_defi.trace import assert_transaction_success_with_explanation
@@ -1604,6 +1605,15 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         if self.fetch_deposit_capacity() == 0:
             return "Lagoon maxCap reached, including pending deposits"
         return super().fetch_deposit_closed_reason()
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:
+        if last_success is not None:
+            return False
+        chain_id = vault_id.partition("-")[0]
+        # The settlement gas fix applies across HyperEVM. DeTrade's Ethereum
+        # exit needs a fresh attempt to publish the more specific guardrail result.
+        return (chain_id.isdecimal() and is_hyperevm(int(chain_id))) or (vault_id == _DETRADE_MORPHO_X_CHAIN_USDC_ID and direction == "exit")
 
     @staticmethod
     def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:

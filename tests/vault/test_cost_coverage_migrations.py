@@ -182,8 +182,9 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     ethereum_lagoon = VaultCostCandidate(1, hyperevm_lagoon.address, "lagoon-finance")
     hyperevm_other = VaultCostCandidate(hyperevm_chain_id, HexAddress("0x" + "56" * 20), "ember")
     tulipa = VaultCostCandidate(1, HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"), "ember")
+    enigma = VaultCostCandidate(1, HexAddress("0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa"), "ember")
     other = VaultCostCandidate(1, HexAddress("0x" + "12" * 20), "ember")
-    candidates = [detrade, hyperevm_lagoon, tulipa, other, ethereum_lagoon, hyperevm_other]
+    candidates = [detrade, hyperevm_lagoon, tulipa, enigma, other, ethereum_lagoon, hyperevm_other]
     for chain_id in (1, hyperevm_chain_id):
         record_refresh(data_dir, chain_id)
     complete_publication(data_dir, pending_refreshes(data_dir), candidates)
@@ -201,6 +202,8 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
         (hyperevm_lagoon, "exit", None, json.dumps({"status": "blocked_by_entry", "reason": "Web3RPCError"})),
         (tulipa, "entry", chargeable_only, chargeable_only),
         (tulipa, "exit", replacement, replacement),
+        (enigma, "entry", None, failed),
+        (enigma, "exit", chargeable_only, chargeable_only),
         (other, "entry", incomplete, incomplete),
         (other, "exit", chargeable_only, chargeable_only),
         *((control, direction, None, failed) for control in (ethereum_lagoon, hyperevm_other) for direction in ("entry", "exit")),
@@ -223,6 +226,7 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     public = read_observations(data_dir, candidates)
     assert set(public[detrade.vault_id]["default"]) == {"entry"}
     assert hyperevm_lagoon.vault_id not in public
+    assert enigma.vault_id not in public
     for control in (ethereum_lagoon, hyperevm_other):
         assert set(public[control.vault_id]["default"]) == {"entry", "exit"}
     assert set(public[tulipa.vault_id]["default"]) == {"exit"}
@@ -245,7 +249,7 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     complete_publication(data_dir, pending, candidates)
     assert simulate_published_vault_costs(data_dir, {1, hyperevm_chain_id}, max_workers=1) == {}
-    assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(other, ("entry",), batch_payout=False), call(hyperevm_lagoon, ("entry", "exit"), batch_payout=False)]
+    assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(enigma, ("entry", "exit"), batch_payout=False), call(other, ("entry",), batch_payout=False), call(hyperevm_lagoon, ("entry", "exit"), batch_payout=False)]
     public = read_observations(data_dir, candidates)
     assert public[detrade.vault_id]["default"]["exit"]["last_success"]["totals"][0]["total_cost_raw"] == "200"
     assert public[hyperevm_lagoon.vault_id]["default"]["entry"]["last_success"]["steps"][0]["chargeable_gas"] == chargeable_gas

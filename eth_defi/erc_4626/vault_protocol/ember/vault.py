@@ -18,7 +18,7 @@ and distributing traditional and onchain financial products through crypto capit
 
 :class:`EmberVault` reads deposit limits in assets and redemption limits
 in shares. The cost simulator uses both when sizing a round trip, then
-obtains the queue-aware manager through :meth:`EmberVault.get_deposit_manager`.
+obtains the queue-aware manager through :meth:`EmberVault.get_simulation_deposit_manager`.
 The manager matches a later operator payout to the investor's ticket.
 See :mod:`eth_defi.erc_4626.vault_protocol.ember.deposit_redeem` for the
 distinction between the last investor transaction and the final payout.
@@ -38,6 +38,7 @@ from web3.exceptions import ContractLogicError
 from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager, EmberQueuedDepositManager
 from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import (
     EmberVaultMetadata,
     fetch_ember_vault_metadata,
@@ -61,15 +62,14 @@ _REVIEWED_MINIMUM_IMPLEMENTATIONS = frozenset(
 )
 
 #: Ethereum vaults with a reviewed public ParkingLot deposit lifecycle.
-EMBER_QUEUE_SIMULATION_VAULTS = frozenset(
+EMBER_QUEUE_SIMULATION_VAULT_IDS = frozenset(
     {
-        "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26",  # Ember TulipaPRWA
-        "0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa",  # Enigma ONE USD
+        "1-0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26",  # Ember TulipaPRWA
+        "1-0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa",  # Enigma ONE USD
     }
 )
 
 if TYPE_CHECKING:
-    from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
     from eth_defi.vault.deposit_redeem import VaultDepositManager
 
 
@@ -326,8 +326,6 @@ class EmberVault(ERC4626Vault):
         :return:
             Protocol-specific Ember deposit manager.
         """
-        from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
-
         return EmberDepositManager(self)
 
     def get_simulation_deposit_manager(self) -> "VaultDepositManager":
@@ -335,11 +333,15 @@ class EmberVault(ERC4626Vault):
 
         :return: Fork manager for the reviewed queue or the existing direct manager.
         """
-        if self.chain_id == 1 and self.address.lower() in EMBER_QUEUE_SIMULATION_VAULTS:
-            from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberQueuedDepositManager
-
+        if self.spec.as_string_id() in EMBER_QUEUE_SIMULATION_VAULT_IDS:
             return EmberQueuedDepositManager(self)
         return super().get_simulation_deposit_manager()
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:  # noqa: ARG004 - Both directions depend on the queue.
+        # An exit simulation acquires its shares through the same deposit route.
+        # Remeasure both directions when the old direct adapter supplied the result.
+        return vault_id in EMBER_QUEUE_SIMULATION_VAULT_IDS and (last_success is None or last_success.get("adapter") != EmberQueuedDepositManager.__name__)
 
     def get_deposit_manager_capability(self):
         """Declare Ember's complete mixed synchronous/asynchronous lifecycle.
