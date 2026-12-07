@@ -21,7 +21,7 @@ from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_u
 from eth_defi.event_reader.webshare import ProxyRotator, load_proxy_rotator
 from eth_defi.feed.database import CollectedPost, VaultPostDatabase
 from eth_defi.feed.sources import TrackedPostSource
-from eth_defi.feed.twitter_api import TwitterUserCache, fetch_tweets_from_x_list, fetch_user_tweets
+from eth_defi.feed.twitter_api import TwitterUserCache, fetch_tweets_from_x_list, fetch_user_tweets, x_api_usage
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +118,12 @@ class CollectorRunSummary:
     source_results: list["CollectedSourceResult"] | None = None
     #: Twitter collection method used: "list", "rss-bridge", or None if no Twitter sources.
     twitter_method: str | None = None
+    #: Distinct X post IDs inserted during the cycle.
+    x_inserted_ids: set[str] = field(default_factory=set)
+    #: X stage failure or partial coverage explanation.
+    x_issue: str | None = None
+    #: Raw resource and request counts, as reported by the API boundary.
+    x_usage: dict[str, int] = field(default_factory=dict)
     #: Duration of the RSS phase in seconds.
     rss_duration_seconds: float | None = None
     #: Duration of the LinkedIn phase in seconds.
@@ -741,6 +747,104 @@ def collect_posts(
     return summary
 
 
+def record_x_posts(
+    db: VaultPostDatabase,
+    summary: CollectorRunSummary,
+    source: TrackedPostSource,
+    source_id: int,
+    posts: list[CollectedPost],
+    checked_at: datetime.datetime,
+    *,
+    complete: bool = True,
+    count_source: bool = True,
+    latest_seen: datetime.datetime | None = None,
+) -> set[str]:
+    """Store X deliveries and update the summary for their destination.
+
+    :param complete: Whether this read can mark the source successfully checked.
+    :return: Distinct external IDs newly inserted for this source.
+    """
+
+    latest = max((post.published_at for post in posts if post.published_at is not None), default=None)
+    inserted = db.insert_posts_with_details(source_id, posts)
+    if complete:
+        db.mark_source_success(source_id, checked_at=checked_at, last_post_published_at=max(filter(None, (latest, latest_seen)), default=None))
+        if count_source:
+            summary.sources_succeeded += 1
+    summary.posts_fetched += len(posts)
+    summary.posts_inserted += len(inserted)
+    summary.source_results.append(
+        CollectedSourceResult(
+            feeder_id=source.feeder_id,
+            name=source.name,
+            role=source.role,
+            source_type=source.source_type,
+            status="success" if complete else "partial",
+            posts_fetched=len(posts),
+            posts_inserted=len(inserted),
+            inserted_post_previews=[_format_inserted_post_preview(post) for post in inserted],
+            last_post_published_at=latest,
+        )
+    )
+    if (usage := x_api_usage.get()) is not None:
+        usage["source_deliveries"] += len(posts)
+        usage["known_deliveries"] += len(posts) - len(inserted)
+    return {post.external_post_id for post in inserted}
+
+
+def collect_x_accounts(
+    db: VaultPostDatabase,
+    sources: Sequence[TrackedPostSource],
+    handle_to_id: dict[str, str],
+    bearer_token: str,
+    summary: CollectorRunSummary,
+    *,
+    allowance: int,
+    max_tweets: int = 5,
+    exclude: tuple[str, ...] = (),
+    bootstrap: bool = True,
+    count_source: bool = True,
+) -> None:
+    """Read each eligible account once within the cycle's timeline allowance.
+
+    A successful empty bootstrap is recorded too. A failed request leaves
+    the account eligible for the next cycle without spending more this cycle.
+
+    :param allowance: Maximum distinct accounts to fetch in this call.
+    :param bootstrap: Seed only destinations without a stored post.
+    """
+
+    if allowance <= 0:
+        return
+    source_ids = db.upsert_tracked_sources(sources)
+    timestamps = db.get_source_last_post_timestamps(source_ids.values()) if bootstrap else {}
+    by_user: dict[str, list[tuple[int, TrackedPostSource]]] = {}
+    for source in sources:
+        user_id = handle_to_id.get(source.source_key)
+        source_id = source_ids[source.get_logical_key()]
+        if user_id and (not bootstrap or timestamps[source_id] is None):
+            by_user.setdefault(user_id, []).append((source_id, source))
+
+    for user_id, destinations in by_user.items():
+        key = f"x_bootstrap_v1:{user_id}:{','.join(exclude)}"
+        seeded = set((db.get_sync_state(key) or "").split(","))
+        if bootstrap:
+            destinations = [(source_id, source) for source_id, source in destinations if str(source_id) not in seeded]
+        if not destinations:
+            continue
+        if allowance == 0:
+            break
+        allowance -= 1
+        posts = fetch_user_tweets(user_id, bearer_token, destinations[0][1].source_key, max_tweets=max_tweets, exclude=exclude)
+        inserted = set()
+        for source_id, source in destinations:
+            inserted.update(record_x_posts(db, summary, source, source_id, posts, native_datetime_utc_now(), count_source=count_source))
+            seeded.add(str(source_id))
+        if bootstrap:
+            db.set_sync_state(key, ",".join(sorted(seeded)))
+        summary.x_inserted_ids.update(inserted)
+
+
 def collect_twitter_list_posts(
     db: VaultPostDatabase,
     sources: Sequence[TrackedPostSource],
@@ -751,122 +855,57 @@ def collect_twitter_list_posts(
     max_tweets: int,
     fallback_max_tweets: int = 5,
     label: str = "Twitter list",
+    bootstrap_allowance: int = 5,
+    coverage: list[bool] | None = None,
+    observed_ids: list[str] | None = None,
+    previous_list_ids: set[str] | None = None,
+    summary: CollectorRunSummary | None = None,
 ) -> CollectorRunSummary:
-    """Collect Twitter/X posts through a single X list timeline read.
+    """Collect and deliver an X list timeline, with an optional bounded bootstrap.
 
-    The list timeline API returns tweets across all list members in reverse
-    chronological order.  This lets production collection avoid one API call
-    per tracked account while still storing posts under the account-specific
-    tracked source rows.
-
-    When a handle has no tweets in the list timeline **and** has no stored
-    ``last_post_published_at`` (i.e. it is a brand-new handle whose first
-    scan returned nothing), the collector falls back to a single individual
-    timeline read.  This seeds the timestamp and stores a small number of
-    recent posts without firing per-account API calls on steady-state runs
-    where the list stopped early because all recent tweets were already known.
-
-    :param db:
-        Vault post database.
-    :param sources:
-        Twitter tracked sources whose handles are represented in the X list.
-    :param list_id:
-        Numeric X list ID.
-    :param bearer_token:
-        X API bearer token used for list timeline reads.
-    :param twitter_user_cache:
-        Cache containing handle-to-user-ID mappings.
-    :param max_tweets:
-        Maximum tweets to read from the list timeline.
-    :param fallback_max_tweets:
-        Maximum tweets to fetch per account when the list timeline returns
-        zero results for that handle.  Used to populate ``last_post_published_at``
-        for inactive accounts.  Defaults to 5.
-    :param label:
-        Dashboard label for this collection phase.
-    :return:
-        Collector run summary with per-source insert counters.
+    :param coverage: Optional output indicating whether the timeline reached its
+        stored overlap or the end of pagination.
+    :param bootstrap_allowance: Maximum distinct individual timeline reads.
+    :param summary: Optional accumulator that retains committed deliveries on failure.
+    :return: Summary of source deliveries and inserted posts.
     """
 
-    summary = CollectorRunSummary(sources_loaded=len(sources), source_results=[])
+    if summary is None:
+        summary = CollectorRunSummary(sources_loaded=len(sources), source_results=[])
     source_ids = db.upsert_tracked_sources(sources)
-    known_post_ids = db.get_known_post_ids()
+    list_coverage: list[bool] = []
+    coverage_args = {"coverage": list_coverage} if coverage is not None else {}
+    if observed_ids is not None:
+        coverage_args["observed_ids"] = observed_ids
+    if previous_list_ids is not None:
+        coverage_args["previous_list_ids"] = previous_list_ids
     posts_by_user_id = fetch_tweets_from_x_list(
         list_id,
         bearer_token,
         twitter_user_cache,
         max_tweets=max_tweets,
-        known_post_ids=known_post_ids,
+        known_post_ids=db.get_known_post_ids() | (previous_list_ids or set()),
+        **coverage_args,
     )
+    complete = list_coverage[0] if list_coverage else True
+    if coverage is not None:
+        coverage.extend(list_coverage)
     checked_at = native_datetime_utc_now()
-
-    # Pre-load stored timestamps so we only fall back for genuinely new handles.
-    # A source with last_post_published_at already set has been seen before; the
-    # list fetch simply had nothing newer for it and a per-account call would add
-    # no value while burning API quota.
-    stored_timestamps = db.get_source_last_post_timestamps(source_ids.values())
-
+    handle_to_id = twitter_user_cache.get_all_user_ids()
     for source in sources:
         source_id = source_ids[source.get_logical_key()]
-        cached = twitter_user_cache.get(source.source_key)
-        posts = posts_by_user_id.get(cached.user_id, []) if cached else []
-
-        # Fall back to individual timeline only when the source has no stored
-        # last_post_published_at (i.e. it is brand-new and has never had any
-        # tweets collected).  Skipping this check would fire one X API call per
-        # handle on every steady-state run because the list fetch stops at the
-        # first already-known tweet.
-        if not posts and cached and stored_timestamps.get(source_id) is None:
-            try:
-                posts = fetch_user_tweets(
-                    cached.user_id,
-                    bearer_token,
-                    source.source_key,
-                    max_tweets=fallback_max_tweets,
-                )
-                if posts:
-                    logger.info(
-                        "Fetched %d fallback tweet(s) for @%s — new handle with no stored timestamp",
-                        len(posts),
-                        source.source_key,
-                    )
-            except Exception as e:
-                logger.warning(
-                    "Fallback individual timeline fetch failed for @%s: %s",
-                    source.source_key,
-                    e,
-                )
-
-        latest_post_at = max((post.published_at for post in posts if post.published_at is not None), default=None)
-        inserted_posts = db.insert_posts_with_details(source_id, posts)
-        inserted = len(inserted_posts)
-        db.mark_source_success(
-            source_id,
-            checked_at=checked_at,
-            last_post_published_at=latest_post_at,
+        posts = posts_by_user_id.get(handle_to_id.get(source.source_key.lower()), [])
+        summary.x_inserted_ids.update(record_x_posts(db, summary, source, source_id, posts, checked_at, complete=complete))
+    if complete and fallback_max_tweets:
+        collect_x_accounts(
+            db,
+            sources,
+            {source.source_key: handle_to_id[source.source_key.lower()] for source in sources if source.source_key.lower() in handle_to_id},
+            bearer_token,
+            summary,
+            allowance=bootstrap_allowance,
+            max_tweets=fallback_max_tweets,
+            count_source=False,
         )
-
-        source_result = CollectedSourceResult(
-            feeder_id=source.feeder_id,
-            name=source.name,
-            role=source.role,
-            source_type=source.source_type,
-            status="success",
-            posts_fetched=len(posts),
-            posts_inserted=inserted,
-            inserted_post_previews=[_format_inserted_post_preview(post) for post in inserted_posts],
-            last_post_published_at=latest_post_at,
-        )
-        summary.sources_succeeded += 1
-        summary.posts_fetched += len(posts)
-        summary.posts_inserted += inserted
-        summary.source_results.append(source_result)
-
-    logger.info(
-        "Collected %d posts via X list %s for %d %s sources",
-        summary.posts_fetched,
-        list_id,
-        len(sources),
-        label,
-    )
+    logger.info("Collected %d posts via X list %s for %d %s sources", summary.posts_fetched, list_id, len(sources), label)
     return summary

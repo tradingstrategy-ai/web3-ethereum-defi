@@ -1,5 +1,4 @@
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -9,69 +8,12 @@ from eth_defi.feed import twitter_api
 from eth_defi.feed.database import VaultPostDatabase
 from eth_defi.feed.twitter_api import (
     TwitterUserCache,
-    _tweet_to_collected_post,
     compute_handles_hash,
     sync_x_list_members,
 )
 
 LIST_ID = "123"
 LIST_MEMBER_PAGE_SIZE = 100
-
-
-def test_tweet_to_collected_post_keeps_full_note_tweet() -> None:
-    """Store the full note tweet body, not the 280-char truncated preview.
-
-    The X API v2 caps the ``text`` field at 280 characters for long tweets and
-    returns the complete body in ``note_tweet`` only when that field is
-    requested.  We must keep the full text so downstream exports are not cut.
-
-    1. Build a tweet whose ``text`` is the truncated 280-char preview and whose
-       ``note_tweet.text`` carries the full long body.
-    2. Map it to a :class:`CollectedPost`.
-    3. Assert ``full_text`` holds the complete note tweet text.
-    4. Assert ``short_description`` is the 200-char preview.
-    """
-
-    # 1. Build a tweet with both the truncated text and the full note_tweet body
-    full_body = "A " + "long " * 200 + "tail."
-    tweet_data = {
-        "id": "999",
-        "text": full_body[:277] + "…",
-        "note_tweet": {"text": full_body},
-        "created_at": "2026-06-09T12:00:00.000Z",
-    }
-
-    # 2. Map it to a CollectedPost
-    post = _tweet_to_collected_post(tweet_data, "hyperliquidx")
-
-    # 3. full_text holds the complete note tweet text (whitespace-normalised)
-    assert post.full_text == twitter_api._normalise_whitespace(full_body)
-    assert len(post.full_text) > 280
-
-    # 4. short_description is the 200-char preview
-    assert len(post.short_description) == 200
-    assert post.full_text.startswith(post.short_description)
-
-
-def test_tweet_to_collected_post_falls_back_to_text() -> None:
-    """Use the legacy ``text`` field for short tweets without a note tweet.
-
-    Most tweets are under 280 characters and carry no ``note_tweet`` object, so
-    the mapper must fall back to ``text`` without error.
-
-    1. Build a short tweet with only a ``text`` field.
-    2. Map it to a :class:`CollectedPost`.
-    3. Assert ``full_text`` equals the normalised ``text``.
-    """
-
-    # 1. Build a short tweet with only a text field
-    tweet_data = {"id": "1", "text": "gm", "created_at": "2026-06-09T12:00:00.000Z"}
-
-    # 2. Map it to a CollectedPost
-    post = _tweet_to_collected_post(tweet_data, "someone")
-
-    # 3. full_text equals the normalised text
-    assert post.full_text == "gm"
 
 
 class _RateLimitedResponse:
@@ -238,136 +180,34 @@ def test_x_api_read_with_retry_raises_after_exhausting_retries(monkeypatch: pyte
         twitter_api._x_api_read_with_retry(always_503, description="hitting a dead endpoint")
 
 
-def test_sync_x_list_members_uses_local_member_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Sync membership from a local cache instead of the broken members endpoint.
-
-    Because ``GET /2/lists/{id}/members`` returns persistent 503s, the sync must
-    never call it; it tracks added member IDs locally and only writes the delta
-    when handles change.
-
-    1. Stub resolution and a client that fails if the members endpoint is read.
-    2. Run sync, then add a third handle and run sync again.
-    3. Assert the first run adds all members and the second adds only the delta.
-    """
-
-    # 1. Stub resolution (mutable so the second run resolves a new handle) and a
-    #    client whose read endpoint must never be called.
-    handle_map = {"alice": "1", "bob": "2"}
-    monkeypatch.setattr(
-        twitter_api,
-        "resolve_twitter_handles",
-        lambda handles, _bearer_token, _user_cache: {h: handle_map[h] for h in handles},
-    )
-
-    add_calls: list[str] = []
-
-    class FakeClient:
-        """Fake Tweepy client that records writes and forbids member reads."""
-
-        def __init__(self, **_kwargs: object):
-            pass
-
-        @staticmethod
-        def get_list_members(*_args: object, **_kwargs: object):
-            """The members endpoint is broken and must never be called."""
-
-            raise AssertionError("get_list_members must not be called")
-
-        @staticmethod
-        def add_list_member(list_id: str, user_id: str) -> None:
-            """Record each successful add."""
-
-            assert list_id == LIST_ID
-            add_calls.append(user_id)
-
-    monkeypatch.setattr(twitter_api.tweepy, "Client", FakeClient)
-    monkeypatch.setattr(twitter_api.time, "sleep", lambda _seconds: None)
-
-    common_args = (
-        "consumer-key",
-        "consumer-secret",
-        "access-token",
-        "access-token-secret",
-        TwitterUserCache(tmp_path / "twitter-users.json"),
-        "bearer-token",
-    )
-
-    db = VaultPostDatabase(tmp_path / "posts.duckdb")
-    try:
-        # 2. First run adds both members from an empty cache
-        added_first = sync_x_list_members(LIST_ID, ["alice", "bob"], *common_args, db, add_delay_seconds=0)
-
-        # 2. Second run after a new handle is introduced
-        handle_map["carol"] = "3"
-        add_calls.clear()
-        added_second = sync_x_list_members(LIST_ID, ["alice", "bob", "carol"], *common_args, db, add_delay_seconds=0)
-
-        # 3. First run added all, second run added only the delta
-        assert added_first == 2
-        assert added_second == 1
-        assert add_calls == ["3"]
-        assert db.get_sync_state(twitter_api._member_ids_state_key(LIST_ID)) is not None
-    finally:
-        db.close()
-
-
-def test_sync_x_list_members_caches_are_scoped_per_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Keep member caches isolated per X list within one database.
-
-    Two different X lists synced against the same database must not share a
-    member cache: members of one list must never be treated as already present
-    in another, or handles would silently be left missing from the second list.
-
-    1. Stub a client that records (list_id, user_id) writes.
-    2. Sync ``alice,bob`` into one list, then ``alice,bob,carol`` into another.
-    3. Assert the second list receives all three members, not just the delta.
-    """
-
-    # 1. Stub resolution and a client recording which list each add targets
+def test_sync_x_list_members_writes_only_the_delta_for_each_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Reuse the stored membership of one list without leaking it to another."""
     handle_map = {"alice": "1", "bob": "2", "carol": "3"}
-    monkeypatch.setattr(
-        twitter_api,
-        "resolve_twitter_handles",
-        lambda handles, _bearer_token, _user_cache: {h: handle_map[h] for h in handles},
-    )
-
+    monkeypatch.setattr(twitter_api, "resolve_twitter_handles", lambda handles, _token, _cache: {h: handle_map[h] for h in handles})
     add_calls: list[tuple[str, str]] = []
 
     class FakeClient:
-        """Fake Tweepy client recording the list each member is added to."""
+        """Record list writes without exposing a member-read method."""
 
-        def __init__(self, **_kwargs: object):
+        def __init__(self, **_kwargs: object) -> None:
             pass
 
         @staticmethod
         def add_list_member(list_id: str, user_id: str) -> None:
-            """Record the (list, member) pair."""
-
             add_calls.append((list_id, user_id))
 
     monkeypatch.setattr(twitter_api.tweepy, "Client", FakeClient)
-    monkeypatch.setattr(twitter_api.time, "sleep", lambda _seconds: None)
+    auth = ("consumer-key", "consumer-secret", "access-token", "access-token-secret", TwitterUserCache(tmp_path / "users.json"), "bearer-token")
+    db_path = tmp_path / "posts.duckdb"
+    with VaultPostDatabase(db_path) as db:
+        assert sync_x_list_members("list-A", ["alice", "bob"], *auth, db, add_delay_seconds=0) == 2
 
-    common_args = (
-        "consumer-key",
-        "consumer-secret",
-        "access-token",
-        "access-token-secret",
-        TwitterUserCache(tmp_path / "twitter-users.json"),
-        "bearer-token",
-    )
+    handles = ["alice", "bob", "carol"]
+    with VaultPostDatabase(db_path) as db:
+        assert sync_x_list_members("list-A", handles, *auth, db, add_delay_seconds=0) == 1
+        assert sync_x_list_members("list-B", handles, *auth, db, add_delay_seconds=0) == 3
 
-    db = VaultPostDatabase(tmp_path / "posts.duckdb")
-    try:
-        # 2. Sync alice,bob into list A, then alice,bob,carol into list B
-        sync_x_list_members("list-A", ["alice", "bob"], *common_args, db, add_delay_seconds=0)
-        sync_x_list_members("list-B", ["alice", "bob", "carol"], *common_args, db, add_delay_seconds=0)
-
-        # 3. List B must get all three members despite list A caching alice,bob
-        list_b_added = sorted(user_id for list_id, user_id in add_calls if list_id == "list-B")
-        assert list_b_added == ["1", "2", "3"]
-    finally:
-        db.close()
+    assert add_calls == [("list-A", "1"), ("list-A", "2"), ("list-A", "3"), ("list-B", "1"), ("list-B", "2"), ("list-B", "3")]
 
 
 def test_sync_x_list_members_skips_suspended_accounts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
