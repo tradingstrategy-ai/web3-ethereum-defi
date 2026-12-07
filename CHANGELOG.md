@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Export complete native vault fee estimates with their source block and fee basis, and retain the last usable fee when a refresh cannot price the route (2026-12-07).
+
 - feat: Reduce post-scanner X API usage with bounded profile refreshes and opt-in incremental Recent Search (2026-12-07).
 
 - feat: Publish structured vault cost outcomes, apply the current TVL floor, and measure reviewed Ember queue and HyperEVM Lagoon routes (2026-12-07, [#1872](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872)).

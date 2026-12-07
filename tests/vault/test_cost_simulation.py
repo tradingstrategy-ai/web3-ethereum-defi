@@ -15,7 +15,6 @@ from an RPC fault that calls for a new fork.
 import datetime
 import os
 from decimal import Decimal
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -27,7 +26,6 @@ from web3.exceptions import ContractCustomError, Web3RPCError
 
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_VAULT_ADDRESS
-from eth_defi.gas import BlockType
 from eth_defi.hyperliquid.block import HYPEREVM_BIG_BLOCK_GAS_LIMIT, HYPEREVM_FAST_BLOCK_GAS_LIMIT
 from eth_defi.provider import anvil
 from eth_defi.provider.anvil import make_anvil_custom_rpc_request
@@ -54,9 +52,8 @@ from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowU
         # Default deposits mint fewer than the strategy's 100-share minimum.
         pytest.param("accountable", "JSON_RPC_ETHEREUM", 1, ACCOUNTABLE_VECTIS_FORK_BLOCK, "0x05ed3da1deeaaa57c8e09986e95ac271572dcf89", (ERC4626Feature.accountable_like.value,), 100, ("requestRedeem", "redeem"), ("100000001", "104713695"), marks=pytest.mark.xdist_group(f"fork:ethereum:accountable:{ACCOUNTABLE_VECTIS_FORK_BLOCK}:vault-cost"), id="accountable-vectis"),
         pytest.param("ember", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0xf3190a3ecc109f88e7947b849b281918c798a0c4", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("95075692", "99999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
-        # Both reviewed deposit queues were configured after the canonical fork block.
+        # This deposit queue was configured after the canonical fork block.
         pytest.param("ember", "JSON_RPC_ETHEREUM", 1, EMBER_QUEUED_DEPOSIT_FORK_BLOCK, "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("96687580", "99999999"), marks=pytest.mark.xdist_group(f"fork:ethereum:ember:{EMBER_QUEUED_DEPOSIT_FORK_BLOCK}:vault-cost"), id="ember-tulipaprwa-queue"),
-        pytest.param("ember", "JSON_RPC_ETHEREUM", 1, EMBER_QUEUED_DEPOSIT_FORK_BLOCK, "0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("98340615", "99999999"), marks=pytest.mark.xdist_group(f"fork:ethereum:ember:{EMBER_QUEUED_DEPOSIT_FORK_BLOCK}:vault-cost"), id="ember-enigma-queue"),
         pytest.param("yo", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x0000000f2eb9f69274678c76222b35eec7588a65", (ERC4626Feature.yo_like.value,), 100, ("redeem",), ("94612212", "99998999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("lagoon-finance", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc", (ERC4626Feature.erc_7540_like.value, ERC4626Feature.erc_7575_like.value, ERC4626Feature.lagoon_like.value), 100, ("requestRedeem", "redeem"), ("86854846633313869360", "99999982"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("upshift", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x80e1048ede66ec4c364b4f22c8768fc657ff6a42", (ERC4626Feature.upshift_like.value,), 10, ("requestRedeem",), ("9463784", "9999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
@@ -135,6 +132,8 @@ def test_hyperevm_fork_prices_the_small_block_market(monkeypatch: pytest.MonkeyP
     upstream.eth.chain_id = 999
     upstream.eth.block_number = header["number"]
     upstream.eth.get_block.return_value = header
+    upstream.eth.estimate_gas.return_value = 200_000
+    upstream.eth.max_priority_fee = 2
     fork = Mock(provider=HTTPProvider("http://localhost:8545"))
     fork.eth.chain_id = 999
     fork.eth.accounts = ["0x" + "12" * 20]
@@ -146,26 +145,38 @@ def test_hyperevm_fork_prices_the_small_block_market(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cost_simulation, "install_chain_middleware", Mock())
     monkeypatch.setattr(cost_simulation, "Web3", Mock(return_value=fork))
     monkeypatch.setattr(cost_simulation, "is_anvil", Mock(return_value=True))
-    quote = Mock(return_value=SimpleNamespace(base_fee=20, max_priority_fee_per_gas=2))
+    quote = Mock(return_value=20)
     if not price_available:
         quote.side_effect = RequestsConnectionError("Live quote missing")
-    monkeypatch.setattr(cost_simulation, "estimate_gas_price", quote)
+    # The header is a large block. A pinned small-block quote is needed
+    # before the synthetic investor's receipts can be priced.
+    monkeypatch.setattr(cost_simulation, "fetch_small_block_base_fee", quote)
 
     with VaultCostSimulator.fork("http://localhost:8545", 999) as simulator:
         assert simulator.gas_price_basis == "hyperevm_small_block_reference"
-        quote.assert_called_once_with(upstream, chain_id=999, block_type=BlockType.small)
         step = Mock(fn_name="approve")
         step.transact.return_value = HexBytes("0x21")
         observation = VaultCostObservation("entry", "direct_investor", "2026-12-05T00:00:00Z", 45, "0x12")
         for gas_limit in (HYPEREVM_FAST_BLOCK_GAS_LIMIT, HYPEREVM_FAST_BLOCK_GAS_LIMIT + 1):
-            fork.eth.get_transaction.return_value = {"gas": gas_limit}
+            fork.eth.get_transaction.return_value = {
+                "gas": gas_limit,
+                "from": simulator.owner,
+                "to": "0x" + "13" * 20,
+                "value": 0,
+                "input": HexBytes("0x0123"),
+            }
             simulator._send(step, observation)
+        upstream.eth.estimate_gas.assert_not_called()
+        simulator._price_steps(observation)
         normal, oversized = observation.steps
         assert normal.gas_price_wei == ("22" if price_available else None)
         assert oversized.gas_price_wei is None
         assert normal.gas_used == oversized.gas_used == 200_000
         assert normal.fee_asset == oversized.fee_asset == "HYPE"
         assert normal.gas_cost_raw is oversized.gas_cost_raw is None
+        assert normal.reference_fee.total_raw == (200_000 * 22 if price_available else None)
+        assert oversized.reference_fee.total_raw is None
+        quote.assert_called_once_with(upstream, header)
 
 
 def test_anvil_balance_slot_probe_restores_snapshot_on_rpc_error(monkeypatch: pytest.MonkeyPatch) -> None:

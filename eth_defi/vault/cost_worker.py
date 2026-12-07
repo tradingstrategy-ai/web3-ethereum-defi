@@ -54,6 +54,7 @@ from eth_typing import HexAddress, HexStr
 from eth_utils import is_address
 from tqdm_loggable.auto import tqdm
 
+from eth_defi.chain import CHAIN_GAS_TOKEN_TICKERS
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.perp_dex.parquet import PERP_DEX_NATIVE_CHAIN_IDS
@@ -63,6 +64,7 @@ from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.solana import SOLANA_CHAIN_ID
 from eth_defi.token import is_stablecoin_like
 from eth_defi.vault.backup import write_json_atomic
+from eth_defi.vault.cost_fee import AVALANCHE_C_CHAIN, complete_reference_totals, has_reference_fee_evidence, receipt_gas_units, retain_complete_reference_fee
 from eth_defi.vault.cost_report import SCHEMA_VERSION, summarise_cost_report
 from eth_defi.vault.cost_simulation import ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_routes, normalise_vault_cost_attempt
 from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
@@ -337,6 +339,12 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
     L1 data fee for each step. Other chains and partial routes leave the
     total cost unset.
 
+    A complete source or mixed reference estimate is exported separately as
+    ``fee_estimate``, with asset precision and an explicit reference block.
+    An explicit None records incomplete pricing. This simulator publishes
+    single-chain totals, so a route with mixed fee chains or assets retains
+    its individual receipts until each fee leg can be priced separately.
+
     :param observation: One directional simulation attempt.
     :param chain_id: Chain on which the measured transactions ran.
     :return: JSON-ready observation. Native costs are integer strings in the
@@ -345,7 +353,32 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
     output = asdict(observation)
     output["status"] = str(observation.status)
     steps = observation.steps
-    if not steps:
+    # Preserve the old totals for consumers that expect fork receipt fields.
+    # An upstream estimate and a billed receipt have different meanings.
+    fee_asset = steps[0].fee_asset if steps else None
+    same_fee_currency = bool(steps) and all(step.chain_id == chain_id and step.fee_asset == fee_asset for step in steps)
+    reference_fees = [step.reference_fee for step in steps]
+    if any(fee is not None for fee in reference_fees) or (steps and not same_fee_currency):
+        output["fee_estimate"] = None
+    if observation.status == "success" and same_fee_currency and all(fee is not None and fee.total_raw is not None for fee in reference_fees):
+        bases = {fee.basis for fee in reference_fees}
+        output["fee_estimate"] = {
+            "basis": next(iter(bases)) if len(bases) == 1 else "source_and_fork",
+            "block": observation.fork_block,
+            "totals": [
+                {
+                    "chain_id": chain_id,
+                    "fee_asset": fee_asset,
+                    "fee_decimals": 18,
+                    "total_cost_raw": str(sum(fee.total_raw for fee in reference_fees)),
+                }
+            ],
+        }
+    for step in output["steps"]:
+        fee = step.pop("reference_fee")
+        if fee is not None:
+            step["reference_fee"] = {**fee, "total_raw": str(fee["total_raw"]) if fee["total_raw"] is not None else None}
+    if not same_fee_currency:
         output["totals"] = []
         return output
     native_cost = rollup_fee = total = None
@@ -362,7 +395,7 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
     output["totals"] = [
         {
             "chain_id": chain_id,
-            "fee_asset": steps[0].fee_asset,
+            "fee_asset": fee_asset,
             "gas_used": sum(step.gas_used for step in steps),
             "execution_cost_raw": str(native_cost) if native_cost is not None else None,
             "rollup_data_fee_raw": str(rollup_fee) if rollup_fee is not None else None,
@@ -457,8 +490,21 @@ def _store_attempt(connection: sqlite3.Connection, candidate: VaultCostCandidate
     key = (candidate.vault_id, _identity(candidate), scenario)
     with connection:
         for direction, observation in results.items():
-            body = json.dumps(observation_json(observation, candidate.chain_id))
+            exported = observation_json(observation, candidate.chain_id)
+            body = json.dumps(exported)
             if observation.status == "success":
+                if not complete_reference_totals(exported):
+                    row = connection.execute(
+                        "SELECT success FROM observation WHERE vault_id=? AND revision=? AND scenario=? AND direction=?",
+                        (*key, direction),
+                    ).fetchone()
+                    previous = recover_receipt_fee(json.loads(row[0]), candidate.chain_id) if row and row[0] else None
+                    if retain_complete_reference_fee(previous, exported):
+                        # Keep the new receipt as the latest attempt and
+                        # reuse the retry deadline reserved before dispatch.
+                        connection.execute("UPDATE observation SET attempt=? WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, *key, direction))
+                        logger.warning("Vault %s %s fee refresh is incomplete. Keeping the last complete fee and retrying after backoff.", candidate.vault_id, direction)
+                        continue
                 connection.execute("UPDATE observation SET attempt=?, success=?, retry_at=NULL, failures=0 WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, body, *key, direction))
             else:
                 connection.execute("UPDATE observation SET attempt=? WHERE vault_id=? AND revision=? AND scenario=? AND direction=?", (body, *key, direction))
@@ -498,7 +544,8 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
     :param chains: Chain IDs to report.
     :return: Per chain: ``inventory`` (``missing``, ``pending`` until its first
         upload, or ``published``), ``candidates``, vaults with an ``entry_gas``
-        and ``exit_gas`` estimate, ``failed`` and ``unavailable`` latest
+        and ``exit_gas`` estimate, ``unpriced`` successful latest attempts
+        with an incomplete fee estimate, ``failed`` and ``unavailable`` latest
         attempts across both directions, ``too_small_tvl`` excluded vaults, and
         ``not_attempted`` candidates.
         Estimates retained from an earlier success count even when the
@@ -506,7 +553,7 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
     :raise sqlite3.Error: If the store cannot be read.
     :raise ValueError: If a stored candidate list or observation is not valid JSON.
     """
-    coverage = {chain_id: {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "too_small_tvl": 0, "not_attempted": 0} for chain_id in chains}
+    coverage = {chain_id: {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "unpriced": 0, "too_small_tvl": 0, "not_attempted": 0} for chain_id in chains}
     path = data_dir / DATABASE
     if not path.exists():
         return coverage
@@ -535,21 +582,62 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
                         summary[f"{direction}_gas"] += 1
                     attempt = outcome["last_attempt"]
                     status = attempt["status"]
+                    if status == VaultCostStatus.success and has_reference_fee_evidence(attempt) and not complete_reference_totals(attempt):
+                        summary["unpriced"] += 1
                     if status not in {VaultCostStatus.success, VaultCostStatus.too_small_tvl} and not attempt.get("blocked_by_entry"):
                         summary["failed" if status in {VaultCostStatus.unknown_smart_contract_error, VaultCostStatus.unknown_infrastructure_error} else "unavailable"] += 1
     return coverage
 
 
+def recover_receipt_fee(observation: dict, chain_id: int) -> dict:
+    """Reprice saved fork receipts when execution is the whole network fee.
+
+    A read-time estimate preserves the historical receipt and avoids
+    resimulating stored Avalanche calls whose source gas price and submitted
+    gas limit are already available. Rollup pricing needs the original
+    transaction input, which old stored steps did not retain.
+
+    :param observation: Successful direction loaded from the observation store.
+    :param chain_id: Fee chain where the receipts were recorded.
+    :return: Observation with an additive estimate when recovery is possible.
+    """
+    if chain_id != AVALANCHE_C_CHAIN or has_reference_fee_evidence(observation) or observation.get("status") != "success":
+        return observation
+    block = observation.get("fork_block")
+    steps = observation.get("steps")
+    if type(block) is not int or not steps:
+        return observation
+    fee_asset = CHAIN_GAS_TOKEN_TICKERS[chain_id]
+    total = 0
+    for step in steps:
+        gas_used, gas_limit, rate = step.get("gas_used"), step.get("gas_limit"), step.get("gas_price_wei")
+        if step.get("chain_id") != chain_id or step.get("fee_asset") != fee_asset or type(gas_used) is not int or type(gas_limit) is not int or not 0 <= gas_used <= gas_limit or not isinstance(rate, str) or not rate.isascii() or not rate.isdecimal():
+            return observation
+        total += receipt_gas_units(chain_id, block, gas_used, gas_limit) * int(rate)
+    return {
+        **observation,
+        "fee_estimate": {
+            "basis": "fork_receipt",
+            "block": block,
+            "totals": [{"chain_id": chain_id, "fee_asset": fee_asset, "fee_decimals": 18, "total_cost_raw": str(total)}],
+        },
+    }
+
+
 def _read_observations(connection: sqlite3.Connection | None, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
     """Keep the export and local preview on the same observation schema."""
     candidates = list(candidates)
-    revisions = {candidate.vault_id: _identity(candidate) for candidate in candidates}
+    inventories = {candidate.vault_id: (_identity(candidate), candidate.chain_id) for candidate in candidates}
     vaults = {}
-    if connection is not None and revisions:
+    if connection is not None and inventories:
         for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
-            if revisions.get(vault_id) == revision:
+            identity = inventories.get(vault_id)
+            if identity is not None and identity[0] == revision:
                 directions = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
-                directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": normalise_vault_cost_attempt(json.loads(attempt))}
+                directions[direction] = {
+                    "last_success": recover_receipt_fee(json.loads(success), identity[1]) if success else None,
+                    "last_attempt": normalise_vault_cost_attempt(json.loads(attempt)),
+                }
     for candidate in candidates:
         if reason := candidate.low_tvl_reason:
             default = vaults.setdefault(candidate.vault_id, {}).setdefault("default", {})

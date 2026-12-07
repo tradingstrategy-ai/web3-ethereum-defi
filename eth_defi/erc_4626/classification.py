@@ -19,7 +19,7 @@ from web3 import Web3
 from web3.types import BlockIdentifier
 
 from eth_defi.abi import ZERO_ADDRESS_STR, get_contract, get_deployed_contract
-from eth_defi.erc_4626.core import RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
+from eth_defi.erc_4626.core import FLUID_WRAPPER_FEATURES, RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.constants import ARCUS_BRIDGE_VAULT, ARCUS_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_CHAIN_ID, AXIS_ETHEREUM_STAKED_USDX_VAULT, AXIS_PLASMA_CHAIN_ID, AXIS_PLASMA_STAKED_USDX_VAULT
@@ -1996,7 +1996,7 @@ def identify_vault_features(
             features.add(ERC4626Feature.athena_like)
         elif "RightsToken" in name:
             features.add(ERC4626Feature.reserve_like)
-        elif "Fluid" in name and ERC4626Feature.maat_like not in features:
+        elif "Fluid" in name and not features & (FLUID_WRAPPER_FEATURES | {ERC4626Feature.maat_like}):
             features.add(ERC4626Feature.fluid_like)
         elif "Peapods" in name:
             features.add(ERC4626Feature.peapods_like)
