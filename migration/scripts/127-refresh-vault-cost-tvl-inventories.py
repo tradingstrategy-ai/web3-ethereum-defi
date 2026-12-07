@@ -5,7 +5,7 @@
 Purpose: Remeasure entry and exit costs affected by #1872 and apply the
     current-TVL measurement floor without waiting for discovery cache expiry.
 Scope: All stored successful routes lacking both chargeable gas and a complete
-    native total, superseded Ember routes, reviewed HyperEVM Lagoon directions
+    native total, superseded Ember routes, Lagoon directions on HyperEVM
     and DeTrade exit without a usable success, and published cost inventories
     without a pending replacement.
 Branch: eco-vault-cost-coverage-gaps-1872
@@ -24,18 +24,12 @@ import sqlite3
 from contextlib import closing
 
 from eth_defi.compat import native_datetime_utc_now
+from eth_defi.hyperliquid.block import HYPEREVM_CHAIN_IDS
 from eth_defi.vault.cost_worker import DATABASE
 from eth_defi.vault_protocols.migration import MigrationContext
 
-#: Reviewed HyperEVM Lagoon vaults whose queued entry or exit previously failed.
-_HYPEREVM_LAGOON_VAULTS = (
-    "999-0x706741d8b6934e3fa7195a55efd97305f9d9d0ef",  # Dark Jedi Quant Night Stinger
-    "999-0xb718bdaa857d5ab82c09c7f0c75bfba2f831090a",  # Etesia Multistrat
-    "999-0xf38760cf03b1271746bdc4628e811d8e9c4eb09e",  # Etesia Multistrat
-    "999-0xc723add84ee4646044ff28e552808e0a3ac48b54",  # HyperAI
-    "999-0x3b65e02b1ff8072bdc094a899a4e41d07ce034aa",  # SP500 Hyperliquid Synth
-    "999-0x8982df557d81540678285450898f77c31d69c8b2",  # SpaceX Hyperliquid Synth
-)
+#: Text chain prefixes in the cost store's ``chain_id-address`` vault IDs.
+_HYPEREVM_VAULT_CHAIN_IDS = tuple(str(chain_id) for chain_id in sorted(HYPEREVM_CHAIN_IDS))
 
 #: Both directions must use the current queue-based Ember adapter.
 _EMBER_QUEUE_VAULTS = (
@@ -47,6 +41,8 @@ _DETRADE_VAULT = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
 
 # Raw receipt gas alone does not price a transaction. Either every investor
 # step has chargeable gas or the observation has a complete native cost.
+# Lagoon's settlement gas fix applies across HyperEVM. The observation revision
+# stores the protocol slug between its route version and feature flags.
 _INVALID_OBSERVATION = f"""
     (success IS NOT NULL
         AND NOT EXISTS (
@@ -61,9 +57,13 @@ _INVALID_OBSERVATION = f"""
         )
     )
     OR (vault_id IN (?, ?) AND coalesce(json_extract(success, '$.adapter'), '') != 'EmberQueuedDepositManager')
-    OR (success IS NULL AND (vault_id IN ({", ".join("?" for _ in _HYPEREVM_LAGOON_VAULTS)}) OR (vault_id = ? AND direction = 'exit')))
+    OR (success IS NULL AND (
+        (substr(vault_id, 1, instr(vault_id, '-') - 1) IN ({", ".join("?" for _ in _HYPEREVM_VAULT_CHAIN_IDS)})
+            AND revision GLOB '*:lagoon-finance:*')
+        OR (vault_id = ? AND direction = 'exit')
+    ))
 """
-_OBSERVATION_PARAMETERS = (*_EMBER_QUEUE_VAULTS, *_HYPEREVM_LAGOON_VAULTS, _DETRADE_VAULT)
+_OBSERVATION_PARAMETERS = (*_EMBER_QUEUE_VAULTS, *_HYPEREVM_VAULT_CHAIN_IDS, _DETRADE_VAULT)
 
 _PUBLISHED_INVENTORY = "published > 0 AND refreshed = published"
 

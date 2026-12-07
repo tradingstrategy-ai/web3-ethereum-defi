@@ -3838,8 +3838,8 @@ Migration 127 republishes the cost inventories with current TVL. It also
 backs up the cost store and clears successful observations that have neither
 chargeable gas for every investor step nor a complete native cost, and old
 Ember observations for both queue vaults. It also clears retry backoff for
-the six reviewed HyperEVM Lagoon vaults and DeTrade's exit where no usable
-success remains. Cleared directions are due on the next successful cost scan
+Lagoon vaults on HyperEVM and DeTrade's exit where no usable success remains.
+Cleared directions are due on the next successful cost scan
 if the candidate is still eligible. The following catalogue upload publishes
 the replacement observations. Preview and apply migration 127 from the stamped
 scanner image before restarting the scanner. Follow the [production migration

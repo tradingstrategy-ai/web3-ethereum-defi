@@ -163,7 +163,8 @@ def test_refresh_vault_cost_tvl_inventory_preserves_observations(tmp_path: Path)
     assert len(list(data_dir.glob("*.backup"))) == 1
 
 
-def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914
+@pytest.mark.parametrize("hyperevm_chain_id", [998, 999])
+def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hyperevm_chain_id: int) -> None:  # noqa: PLR0914
     """Clear stale rows and backoff while scheduling only the affected directions."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -175,11 +176,15 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     now = datetime.datetime.fromisoformat("2026-12-07T00:00:00")
     monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
     detrade = VaultCostCandidate(1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb"), "lagoon-finance")
-    spacex = VaultCostCandidate(999, HexAddress("0x8982df557d81540678285450898f77c31d69c8b2"), "lagoon-finance")
+    # Use an arbitrary Lagoon deployment and vary the chain and protocol
+    # independently to exercise discovery without an address allowlist.
+    hyperevm_lagoon = VaultCostCandidate(hyperevm_chain_id, HexAddress("0x" + "34" * 20), "lagoon-finance")
+    ethereum_lagoon = VaultCostCandidate(1, hyperevm_lagoon.address, "lagoon-finance")
+    hyperevm_other = VaultCostCandidate(hyperevm_chain_id, HexAddress("0x" + "56" * 20), "ember")
     tulipa = VaultCostCandidate(1, HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"), "ember")
     other = VaultCostCandidate(1, HexAddress("0x" + "12" * 20), "ember")
-    candidates = [detrade, spacex, tulipa, other]
-    for chain_id in (1, 999):
+    candidates = [detrade, hyperevm_lagoon, tulipa, other, ethereum_lagoon, hyperevm_other]
+    for chain_id in (1, hyperevm_chain_id):
         record_refresh(data_dir, chain_id)
     complete_publication(data_dir, pending_refreshes(data_dir), candidates)
 
@@ -192,12 +197,13 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     rows = [
         (detrade, "entry", native_only, native_only),
         (detrade, "exit", None, json.dumps({"status": "unavailable", "reason": "lagoon_valuation_guardrails"})),
-        (spacex, "entry", None, failed),
-        (spacex, "exit", None, json.dumps({"status": "blocked_by_entry", "reason": "Web3RPCError"})),
+        (hyperevm_lagoon, "entry", None, failed),
+        (hyperevm_lagoon, "exit", None, json.dumps({"status": "blocked_by_entry", "reason": "Web3RPCError"})),
         (tulipa, "entry", chargeable_only, chargeable_only),
         (tulipa, "exit", replacement, replacement),
         (other, "entry", incomplete, incomplete),
         (other, "exit", chargeable_only, chargeable_only),
+        *((control, direction, None, failed) for control in (ethereum_lagoon, hyperevm_other) for direction in ("entry", "exit")),
     ]
     store = data_dir / DATABASE
     with closing(open_store(store)) as connection, connection:
@@ -213,10 +219,12 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
 
     assert run_pending_migrations(dry_run=False, **options) == [name]
     pending = pending_refreshes(data_dir)
-    assert pending == {1: 2, 999: 2}
+    assert pending == {1: 2, hyperevm_chain_id: 2}
     public = read_observations(data_dir, candidates)
     assert set(public[detrade.vault_id]["default"]) == {"entry"}
-    assert spacex.vault_id not in public
+    assert hyperevm_lagoon.vault_id not in public
+    for control in (ethereum_lagoon, hyperevm_other):
+        assert set(public[control.vault_id]["default"]) == {"entry", "exit"}
     assert set(public[tulipa.vault_id]["default"]) == {"exit"}
     assert set(public[other.vault_id]["default"]) == {"exit"}
     (backup,) = data_dir.glob("*.backup")
@@ -236,9 +244,9 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     monkeypatch.setattr(VaultCostSimulator, "fetch_fork_point", Mock(return_value=VaultCostForkPoint(45, HexBytes("0x12"), 2, "fork_header")))
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     complete_publication(data_dir, pending, candidates)
-    assert simulate_published_vault_costs(data_dir, {1, 999}, max_workers=1) == {}
-    assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(other, ("entry",), batch_payout=False), call(spacex, ("entry", "exit"), batch_payout=False)]
+    assert simulate_published_vault_costs(data_dir, {1, hyperevm_chain_id}, max_workers=1) == {}
+    assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(other, ("entry",), batch_payout=False), call(hyperevm_lagoon, ("entry", "exit"), batch_payout=False)]
     public = read_observations(data_dir, candidates)
     assert public[detrade.vault_id]["default"]["exit"]["last_success"]["totals"][0]["total_cost_raw"] == "200"
-    assert public[spacex.vault_id]["default"]["entry"]["last_success"]["steps"][0]["chargeable_gas"] == chargeable_gas
+    assert public[hyperevm_lagoon.vault_id]["default"]["entry"]["last_success"]["steps"][0]["chargeable_gas"] == chargeable_gas
     assert run_pending_migrations(dry_run=False, **options) == []
