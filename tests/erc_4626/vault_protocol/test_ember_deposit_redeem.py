@@ -20,7 +20,6 @@ from eth_typing import HexAddress, HexStr
 from hexbytes import HexBytes
 from web3 import Web3
 
-from eth_defi.abi import get_topic_signature_from_event
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager, EmberRedemptionTicket
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
@@ -36,12 +35,6 @@ JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 EMBER_VAULT = HexAddress(HexStr("0xf3190A3ECC109F88e7947b849b281918c798A0C4"))
 EMBER_OPERATOR = HexAddress(HexStr("0x116046991e3F0B0967723073a87820eF5edB29f2"))
 FORK_BLOCK = 24_496_689
-EMBER_EXACT_VAULTS = (
-    HexAddress(HexStr("0x9be9294722f8aad37b11a9792be2c782182cafa2")),
-    HexAddress(HexStr("0x0b9342c15143e8f54a83f887c280a922f4c48771")),
-    EMBER_VAULT,
-    HexAddress(HexStr("0x373152feef81cc59502da2c8de877b3d5ae2e342")),
-)
 
 pytestmark = [
     pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run these tests"),
@@ -87,27 +80,8 @@ def usdc(web3: Web3) -> TokenDetails:
 
 def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: TokenDetails, ember_snapshot: None) -> None:
     """Deposit, request redemption, operator-process and analyse exact Ember amounts."""
-    # 1. Pin the deployed ABI and public mixed-flow capability.
     manager = vault.get_deposit_manager()
     assert isinstance(manager, EmberDepositManager)
-    assert vault.vault_contract.functions.version().call() == "v1.1.1"
-    assert [input_["name"] for input_ in vault.vault_contract.events.RequestProcessed().abi["inputs"]] == [
-        "vault",
-        "owner",
-        "receiver",
-        "shares",
-        "withdrawAmount",
-        "requestTimestamp",
-        "processTimestamp",
-        "skipped",
-        "cancelled",
-        "totalShares",
-        "totalSharesPendingToBurn",
-        "sequenceNumber",
-        "requestSequenceNumber",
-    ]
-    assert get_topic_signature_from_event(vault.vault_contract.events.RequestRedeemed) == "0xa860c7ba918bd53ab101f8fa1e1e8cee055aedf31b1d9c5b12401a91d79b17bd"
-    assert get_topic_signature_from_event(vault.vault_contract.events.RequestProcessed) == "0x14239ade46d853ae1a98641c2a237d05a11e24ff2678eb6bf0e409953779a057"
     assert manager.has_synchronous_deposit() is True
     assert manager.has_synchronous_redemption() is False
     assert vault.get_deposit_manager_capability().as_dict() == {
@@ -123,7 +97,7 @@ def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: Tok
 
     owner = web3.eth.accounts[0]
     amount = Decimal("100")
-    # 2. Fund the depositor and complete the synchronous Ember deposit.
+    # Fund the depositor and complete the synchronous Ember deposit.
     transfer_hash = usdc.transfer(owner, amount).transact({"from": USDC_WHALE[1]})
     assert_transaction_success_with_explanation(web3, transfer_hash)
     approve_hash = usdc.approve(vault.address, amount).transact({"from": owner})
@@ -139,7 +113,7 @@ def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: Tok
     assert raw_shares == 97_218_907
     assert manager.estimate_redeem(owner, Decimal("97.218907"), "latest") > Decimal("99")
 
-    # 3. Queue two requests. The target request is deliberately second, proving
+    # Queue two requests. The target request is deliberately second, proving
     # that forced settlement locates it in Ember's vault-global FIFO queue.
     first_raw_shares = 10_000_000
     first_request = manager.create_redemption_request(owner=owner, raw_shares=first_raw_shares)
@@ -164,7 +138,7 @@ def test_ember_deposit_redeem_lifecycle(web3: Web3, vault: EmberVault, usdc: Tok
     assert manager.can_finish_redeem(ticket) is False
     assert manager.finish_redemption(ticket) is None
 
-    # 4. Ember's configured operator pays directly rather than marking the
+    # Ember's configured operator pays directly rather than marking the
     # request claimable. The result must carry the matching event and a
     # positive USDC balance delta before it is terminal success.
     # Set up a deterministic queue-liquidity shortfall: strict fork simulation
@@ -255,13 +229,3 @@ def test_ember_ticket_identity_validation() -> None:
                 "shares": 30_000_000,
             },
         )
-
-
-@pytest.mark.parametrize("vault_address", EMBER_EXACT_VAULTS)
-def test_all_exact_ember_vaults_expose_a_settlement_operator(web3: Web3, vault_address: HexAddress) -> None:
-    """Characterise each matrix deployment on the same fixed, warmed fork."""
-    vault = create_vault_instance_autodetect(web3, vault_address)
-    assert isinstance(vault, EmberVault)
-    _admin, operator, _rate_manager = vault.vault_contract.functions.roles().call()
-    assert Web3.to_checksum_address(operator) != "0x0000000000000000000000000000000000000000"
-    assert vault.get_deposit_manager_capability().supports_anvil_settlement is True

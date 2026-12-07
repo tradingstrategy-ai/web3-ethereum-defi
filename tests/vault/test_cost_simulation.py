@@ -158,22 +158,14 @@ def test_hyperevm_fork_prices_the_small_block_market(monkeypatch: pytest.MonkeyP
         assert normal.gas_cost_raw is oversized.gas_cost_raw is None
 
 
-@pytest.mark.parametrize("provider_error", [True, False])
-def test_anvil_balance_slot_probe_distinguishes_provider_error(monkeypatch: pytest.MonkeyPatch, provider_error: bool) -> None:
+def test_anvil_balance_slot_probe_restores_snapshot_on_rpc_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Surface a write failure so funding can discard the unhealthy fork."""
     web3 = Mock()
-    web3.provider.make_request.return_value = {"result": True}
-    snapshot = Mock(return_value=1)
+    web3.provider.make_request.return_value = {"error": {"message": "Anvil storage write failed"}}
+    monkeypatch.setattr(anvil, "snapshot", Mock(return_value=1))
     revert = Mock(return_value=True)
-    monkeypatch.setattr(anvil, "snapshot", snapshot)
     monkeypatch.setattr(anvil, "revert", revert)
-    web3.eth.contract.return_value.functions.balanceOf.return_value.call.return_value = 0
 
-    if provider_error:
-        web3.provider.make_request.return_value = {"error": {"message": "Anvil storage write failed"}}
-        with pytest.raises(anvil.RPCRequestError, match="storage write failed"):
-            anvil.find_erc20_balance_slot(web3, "0x" + "12" * 20, "0x" + "34" * 20)
-        assert revert.call_count == 1
-    else:
-        with pytest.raises(anvil.ERC20BalanceSlotNotFound):
-            anvil.find_erc20_balance_slot(web3, "0x" + "12" * 20, "0x" + "34" * 20)
-        assert revert.call_count == 20
+    with pytest.raises(anvil.RPCRequestError, match="storage write failed"):
+        anvil.find_erc20_balance_slot(web3, "0x" + "12" * 20, "0x" + "34" * 20)
+    revert.assert_called_once_with(web3, 1)

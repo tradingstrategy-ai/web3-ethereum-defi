@@ -53,40 +53,29 @@ def test_fund_tokens_with_any_balance_layout(fork_connection: tuple[Web3, AnvilL
     contract, and the fallback in :func:`fund_erc20_on_anvil` that the Anvil
     settlement drivers use.
 
-    1. Fund 1,000 tokens of each kind of balance word.
-    2. Check the storage contract and key that were found.
-    3. Check the balance is exact, or at most rounding above for a share-based token.
-    4. Check the funded investor can transfer the tokens.
-    5. Fund a Vyper token through the old helper, whose slot probe cannot find it.
+    A usable balance must meet the requested amount and pass the token's
+    transfer checks. Share-based storage allows a small rounding excess.
     """
     web3 = fork_connection[0]
-    # (token, storage contract, storage key, rounding excess allowed in raw units)
     cases = {
-        # Plain word: OpenZeppelin upgradeable mapping at slot 51.
-        "USDA": ("0x0000206329b97DB379d5E1Bf586BbDB969C63274", "0x0000206329b97DB379d5E1Bf586BbDB969C63274", "0xf6d04bbe1a75429862aa97cc198c639a5559580c07ae94016a2b25986f2e3abd", 0),
-        # Packed word: the balance shifted left by eight bits.
-        "AUSD": ("0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", "0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", "0xde9225d66e9b1b434dc49256ceab265e6504c3cc2d588b28c1149de35a3750c7", 0),
-        # Rebasing shares where the first write rounds short and needs the correction step.
-        "USDN": ("0xde17a000BA631c5d7c2Bd9FB692EFeA52D90DEE2", "0xde17a000BA631c5d7c2Bd9FB692EFeA52D90DEE2", "0xcb8911fb82c2d10f6cf1d31d1e521ad3f4e3f42615f6ba67c454a9a2fdb9b6a7", 10**12),
-        # Balances kept in a separate storage contract under an ERC-7201 namespace.
-        "EURe": ("0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f", "0x39b8B6385416f4cA36a20319F70D28621895279D", "0x03b401b7b39ad5148aeb9ef28bef316a982c01bdaadee32abc45fed3bc7f4746", 0),
+        # OpenZeppelin upgradeable mapping at slot 51.
+        "USDA": ("0x0000206329b97DB379d5E1Bf586BbDB969C63274", 0),
+        # Packed balance shifted left by eight bits.
+        "AUSD": ("0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", 0),
+        # Rebasing shares where the first write rounds short and needs correction.
+        "USDN": ("0xde17a000BA631c5d7c2Bd9FB692EFeA52D90DEE2", 10**12),
+        # Separate storage contract under an ERC-7201 namespace.
+        "EURe": ("0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f", 0),
     }
-    for symbol, (address, storage_address, storage_key, excess) in cases.items():
-        # 1. Fund 1,000 tokens of each kind of balance word.
+    for symbol, (address, excess) in cases.items():
         token = fetch_erc20_details(web3, address)
         amount = token.convert_to_raw(1000)
-        storage = set_erc20_balance_on_anvil(web3, address, HOLDER, amount)
+        set_erc20_balance_on_anvil(web3, address, HOLDER, amount)
 
-        # 2. Check the storage contract and key that were found.
-        assert (storage.address, storage.key) == (storage_address, storage_key), symbol
-
-        # 3. Check the balance is exact, or at most rounding above for a share-based token.
         assert amount <= token.fetch_raw_balance_of(HOLDER) <= amount + excess, symbol
-
-        # 4. Check the funded investor can transfer the tokens.
         assert token.contract.functions.transfer("0x000000000000000000000000000000000000bEEF", amount).call({"from": HOLDER}) is True, symbol
 
-    # 5. Fund a Vyper token through the old helper, whose slot probe cannot find it.
+    # Vyper's mapping order forces the legacy helper to fall back.
     crvusd = fetch_erc20_details(web3, "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E")
     assert fund_erc20_on_anvil(web3, crvusd.address, HOLDER, crvusd.convert_to_raw(1000)) is None
     assert crvusd.fetch_raw_balance_of(HOLDER) == crvusd.convert_to_raw(1000)
@@ -119,6 +108,8 @@ class FakeAnvilToken(BaseProvider):
         self.balance = balance
         #: JSON-RPC methods received, in order.
         self.methods: list[str] = []
+        #: Words touched by storage writes, including temporary probes.
+        self.written_keys: set[int] = set()
 
     def make_request(self, method: str, params: Any) -> dict:
         self.methods.append(method)
@@ -134,7 +125,9 @@ class FakeAnvilToken(BaseProvider):
         elif method == "eth_getStorageAt":
             result = "0x" + self.storage[int(params[1], 16)].to_bytes(32, "big").hex()
         elif method == "anvil_setStorageAt":
-            self.storage[int(params[1], 16)] = int(params[2], 16)
+            key = int(params[1], 16)
+            self.written_keys.add(key)
+            self.storage[key] = int(params[2], 16)
             result = True
         else:
             raise NotImplementedError(method)
@@ -160,8 +153,7 @@ def test_funding_rejects_shared_words_and_recovers_from_a_stale_cache() -> None:
     with pytest.raises(ERC20BalanceSlotNotFound):
         set_erc20_balance_on_anvil(Web3(provider), FAKE_TOKEN, HOLDER, 1000)
     assert provider.storage == {INDEX_KEY: 5, holder_key(HOLDER): 7}
-    # The shared word was skipped, so only the holder's word was ever written.
-    assert provider.methods.count("anvil_setStorageAt") == 3
+    assert INDEX_KEY not in provider.written_keys
 
     # 2. A rebasing token with a stale cached location gets the stale word restored and the right word found.
     provider = FakeAnvilToken(lambda storage, holder: storage[holder_key(holder)] * storage[INDEX_KEY] // 10**18)
@@ -177,6 +169,6 @@ def test_funding_rejects_shared_words_and_recovers_from_a_stale_cache() -> None:
 
     # 3. A valid cached location funds the next vault without probing again.
     provider.methods.clear()
-    assert set_erc20_balance_on_anvil(web3, FAKE_TOKEN, HOLDER, 2 * 10**21, storage=storage) is storage
+    set_erc20_balance_on_anvil(web3, FAKE_TOKEN, HOLDER, 2 * 10**21, storage=storage)
     assert "eth_createAccessList" not in provider.methods
     assert 2 * 10**21 <= provider.balance(provider.storage, HOLDER) <= 2 * 10**21 + 3

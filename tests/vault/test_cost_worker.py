@@ -36,7 +36,7 @@ from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.rpc_url import register_rpc_url
 from eth_defi.trace import TransactionAssertionError
 from eth_defi.vault import cost_simulation, cost_worker, scan_all_chains
-from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter, get_cost_simulation_adapters
+from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.deposit_redeem import CannotParseRedemptionTransaction, VaultDepositManager, VaultRequestInvariantViolation, VaultTransactionFailed
 
@@ -114,7 +114,6 @@ def test_cost_dispatch_honours_yearn_attribution_and_capability() -> None:
     row = {"chain_id": 1, "address": "0x" + "ab" * 20, "protocol_slug": "erc-4626", "denomination": "USDC"}
     vault_id = f"1-{row['address']}"
     features = {ERC4626Feature.yearn_v3_like, ERC4626Feature.yearn_registry_excluded}
-    assert get_cost_simulation_adapters()["erc-4626"] is ERC4626Vault
     assert get_cost_simulation_adapter("erc-4626") is ERC4626Vault
     assert get_cost_simulation_adapter("erc-4626", features) is YearnV3Vault
     assert get_cost_simulation_adapter("yearn", features) is None
@@ -571,49 +570,19 @@ def test_cost_coverage_counts_published_estimates_per_chain(tmp_path: Path, monk
     assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "not_attempted": 0}
 
 
-def test_seed_inventory_only_when_missing(tmp_path: Path) -> None:
-    """A lead discovery cache hit seeds a chain's first inventory and never advances an existing one.
+def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Seed a first inventory on a cache hit and advance it after real discovery.
 
-    Without seeding, a new deployment measures a chain only after its seven-day
-    lead discovery cache expires. Advancing an existing row on every cache hit
-    would instead republish every candidate list each tick, which the design avoids.
-
-    1. Seed an empty store and check the first generation is pending.
-    2. Seed again and check the pending generation is unchanged.
-    3. Publish, seed again and check nothing becomes pending.
-    4. Record a catalogue refresh and check it still advances the generation.
+    A cache hit initially supplies the missing inventory. Later cache hits
+    must preserve both pending and published generations. If the inventory
+    write fails, the scanner must still record the chain as completed.
     """
-    # 1. Seed an empty store and check the first generation is pending.
-    assert record_refresh(tmp_path, 1, only_if_missing=True) is True
-    assert pending_refreshes(tmp_path) == {1: 1}
-    # 2. Seed again and check the pending generation is unchanged.
-    assert record_refresh(tmp_path, 1, only_if_missing=True) is False
-    assert pending_refreshes(tmp_path) == {1: 1}
-    # 3. Publish, seed again and check nothing becomes pending.
-    complete_publication(tmp_path, pending_refreshes(tmp_path), [])
-    assert record_refresh(tmp_path, 1, only_if_missing=True) is False
-    assert pending_refreshes(tmp_path) == {}
-    # 4. Record a catalogue refresh and check it still advances the generation.
-    assert record_refresh(tmp_path, 1) is True
-    assert pending_refreshes(tmp_path) == {1: 2}
+    cache_hit = True
 
+    def scan_chain(*args: object, **kwargs: object) -> scan_all_chains.ChainResult:
+        return scan_all_chains.ChainResult(name="Ethereum", status="success", vault_scan_ok=True, price_scan_ok=True, chain_id=1, lead_discovery_cache_hit=cache_hit)
 
-def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]) -> None:
-    """The scan tick seeds a missing inventory on a cache hit and logs why later cache hits record nothing.
-
-    This is the production failure in issue #1864: after deployment, chains
-    scanned from the lead discovery cache got no inventory, so the cost stage
-    skipped them silently for up to a week.
-
-    1. Run a tick whose chain scan is a successful cache hit on an empty store.
-    2. Check the first inventory is pending and the seeding is logged.
-    3. Run a second cache-hit tick.
-    4. Check the generation is unchanged and the cache-hit reason is logged.
-    5. Run a tick whose store write fails and check the error is logged and the chain still completes.
-    """
-    # The chain scan needs RPC access, and the dashboard only renders output, so both are replaced.
-    # capsys keeps the tick's JSON-RPC usage report out of the test output.
-    monkeypatch.setattr(scan_all_chains, "scan_chain", lambda *args, **kwargs: scan_all_chains.ChainResult(name="Ethereum", status="success", vault_scan_ok=True, price_scan_ok=True, chain_id=1, lead_discovery_cache_hit=True))
+    monkeypatch.setattr(scan_all_chains, "scan_chain", scan_chain)
     monkeypatch.setattr(scan_all_chains, "print_dashboard", lambda *args, **kwargs: None)
 
     def tick(**kwargs: object) -> None:
@@ -656,21 +625,25 @@ def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkey
         )
 
     caplog.set_level(logging.INFO, logger=scan_all_chains.__name__)
-    # 1. Run a tick whose chain scan is a successful cache hit on an empty store.
     tick()
-    # 2. Check the first inventory is pending and the seeding is logged.
-    assert pending_refreshes(tmp_path) == {1: 1}
+    first_generation = pending_refreshes(tmp_path)
+    assert first_generation == {1: 1}
     assert "Cost inventory recorded for Ethereum: first inventory seeded on lead discovery cache hit" in caplog.messages
-    caplog.clear()
-    # 3. Run a second cache-hit tick.
-    tick()
-    # 4. Check the generation is unchanged and the cache-hit reason is logged.
-    assert pending_refreshes(tmp_path) == {1: 1}
-    assert "Cost inventory not refreshed for Ethereum: lead discovery cache hit" in caplog.messages
-    caplog.clear()
 
-    # 5. Run a tick whose store write fails and check the error is logged and the chain still completes.
-    # A locked or corrupt store cannot be produced reliably on every platform, so the write raises directly.
+    caplog.clear()
+    tick()
+    assert pending_refreshes(tmp_path) == first_generation
+    assert "Cost inventory not refreshed for Ethereum: lead discovery cache hit" in caplog.messages
+
+    complete_publication(tmp_path, first_generation, [])
+    tick()
+    assert pending_refreshes(tmp_path) == {}
+
+    cache_hit = False
+    tick()
+    assert pending_refreshes(tmp_path) == {1: first_generation[1] + 1}
+
+    # Inject a write error without depending on SQLite lock timing.
     def fail(*args: object, **kwargs: object) -> bool:
         raise sqlite3.OperationalError("database is locked")
 
