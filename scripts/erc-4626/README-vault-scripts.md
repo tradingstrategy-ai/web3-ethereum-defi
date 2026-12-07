@@ -3954,7 +3954,7 @@ After the cost stage, the scanner logs one line per discovery chain, including
 chains without an inventory:
 
 ```text
-Vault cost coverage chain=Base inventory=published candidates=606 entry_gas=412 exit_gas=301 failed=37 unavailable=150 too_small_tvl=18 not_attempted=24
+Vault cost coverage chain=Base inventory=published candidates=606 entry_gas=412 exit_gas=301 failed=37 unavailable=150 unpriced=11 too_small_tvl=18 not_attempted=24
 ```
 
 `entry_gas` and `exit_gas` count vaults with fork receipt gas from a successful
@@ -3969,6 +3969,10 @@ upload, because the cost stage runs after the upload. To check coverage:
 ```bash
 grep 'Vault cost coverage' scan-all-chains.log | tail -n 30
 ```
+
+The `unpriced` count records successful simulations whose latest attempt lacks
+a complete fee. A retained fee from an earlier compatible observation can
+still appear in the export.
 
 The scanner commits each attempt to `vault-cost-simulations.sqlite`. A later
 scan resumes due work and the next regular metadata export includes the

@@ -31,6 +31,7 @@ from decimal import Decimal, localcontext
 from statistics import median
 
 from eth_defi.chain import CHAIN_NAMES
+from eth_defi.vault.cost_fee import complete_reference_totals, retain_complete_reference_fee
 from eth_defi.vault.cost_simulation import normalise_vault_cost_attempt
 from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 
@@ -108,7 +109,8 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
         statuses = dict.fromkeys((*[status.value for status in VaultCostStatus], "missing"), 0)
         gas = []
         usd_samples = {"execution_cost_usd": [], "total_cost_usd": []}
-        execution_native = total_native = 0
+        execution_native = total_native = reference_native = 0
+        reference_gaps = Counter()
         for row in observations:
             if direction == "third_party_batch" and not row.get("batch_expected"):
                 continue
@@ -123,15 +125,23 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
             totals = attempt["totals"]
             gas.append(sum(total["gas_used"] for total in totals))
             execution_native += bool(totals) and all(total["execution_cost_raw"] is not None for total in totals)
-            total_native += bool(totals) and all(total["total_cost_raw"] is not None for total in totals)
-            if priced and totals:
+            complete_totals = complete_reference_totals(attempt)
+            total_native += bool(complete_totals)
+            reference_native += bool(complete_totals and attempt.get("fee_estimate"))
+            if not complete_totals:
+                reasons = {fee["reason"] for step in attempt.get("steps", []) if (fee := step.get("reference_fee")) and fee.get("reason")}
+                reference_gaps.update(reasons or {"missing_fee_inputs"})
+            if priced:
                 for key, samples in usd_samples.items():
-                    if all(total.get(key) is not None for total in totals):
-                        fees = [Decimal(total[key]) for total in totals]
+                    priced_totals = complete_totals if key == "total_cost_usd" else totals
+                    if priced_totals and all(total.get(key) is not None for total in priced_totals):
+                        fees = [Decimal(total[key]) for total in priced_totals]
                         with localcontext() as context:
                             context.prec = _decimal_precision(fees)
                             samples.append(sum(fees))
         metrics = {"outcomes": statuses, "gas_used": _statistics(gas), "execution_native_count": execution_native, "total_native_count": total_native}
+        metrics["reference_native_count"] = reference_native
+        metrics["reference_gaps"] = dict(sorted(reference_gaps.items()))
         if priced:
             metrics.update({key: _statistics(samples, decimal_strings=True) for key, samples in usd_samples.items()})
         directions[direction] = metrics
@@ -215,8 +225,11 @@ def merge_cost_reports(reports: list[dict]) -> dict:
             for route, directions in record["transaction_costs"].items():
                 for direction, outcome in directions.items():
                     target = routes.setdefault(route, {})
-                    prior = target.get(direction, {})
-                    target[direction] = {**outcome, "last_success": outcome["last_success"] or prior.get("last_success")}
+                    previous = target.get(direction, {}).get("last_success")
+                    success = outcome["last_success"]
+                    if success is None or retain_complete_reference_fee(previous, success):
+                        success = previous
+                    target[direction] = {**outcome, "last_success": success}
 
     observations = list(latest.values())
     blockers = {(row["chain_id"], row.get("missing_reason"), row.get("error")) for row in observations if row.get("error")}

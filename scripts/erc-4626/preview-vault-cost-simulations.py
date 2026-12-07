@@ -46,6 +46,7 @@ from eth_defi.compat import native_datetime_utc_now
 from eth_defi.gasd_price import get_current_gas_token_price
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault.backup import write_json_atomic
+from eth_defi.vault.cost_fee import complete_reference_totals
 from eth_defi.vault.cost_report import REPORT_DIRECTIONS, merge_cost_reports, summarise_cost_report
 from eth_defi.vault.scan_all_chains import build_chain_configs
 from eth_defi.vault.vaultdb import get_pipeline_data_dir
@@ -95,8 +96,14 @@ def add_usd_prices(report: dict) -> None:
                 continue
             # A merged report can share unpriced evidence with its retry history.
             totals = [total.copy() for total in attempt["totals"]]
-            row[direction] = {**attempt, "totals": totals}
-            for total in totals:
+            priced_attempt = {**attempt, "totals": totals}
+            row[direction] = priced_attempt
+            estimate = attempt.get("fee_estimate")
+            estimated_totals = [total.copy() for total in estimate["totals"]] if estimate else []
+            if estimate:
+                priced_attempt["fee_estimate"] = {**estimate, "totals": estimated_totals}
+            complete_totals = complete_reference_totals(priced_attempt)
+            for total in (*totals, *estimated_totals):
                 total.update(dict.fromkeys(usd_field for _, usd_field in USD_FIELDS))
                 chain_id = total["chain_id"]
                 ticker = CHAIN_GAS_TOKEN_TICKERS.get(chain_id)
@@ -104,7 +111,7 @@ def add_usd_prices(report: dict) -> None:
                 if ticker is None:
                     total["usd_status"] = "unsupported_asset"
                     continue
-                if all(total[raw_field] is None for raw_field, _ in USD_FIELDS):
+                if all(total.get(raw_field) is None for raw_field, _ in USD_FIELDS):
                     total["usd_status"] = "native_cost_unavailable"
                     continue
                 if total["fee_asset"] != ticker:
@@ -133,8 +140,8 @@ def add_usd_prices(report: dict) -> None:
                     continue
                 price = Decimal(quote["price_usd"])
                 for raw_field, usd_field in USD_FIELDS:
-                    raw = total[raw_field]
-                    if raw is not None and (raw_field != "total_cost_raw" or attempt["status"] == "success"):
+                    raw = total.get(raw_field)
+                    if raw is not None and (raw_field != "total_cost_raw" or any(total is component for component in complete_totals)):
                         with localcontext() as context:
                             context.prec = len(raw) + len(price.as_tuple().digits)
                             total[usd_field] = format(Decimal(raw).scaleb(-decimals) * price, "f")

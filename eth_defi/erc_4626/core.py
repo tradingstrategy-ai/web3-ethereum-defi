@@ -1237,6 +1237,15 @@ YEARN_TECHNICAL_FEATURES = frozenset(
 )
 
 
+#: These interfaces identify the wrapper. Its display name can still call
+#: out Fluid as the underlying allocation.
+FLUID_WRAPPER_FEATURES = YEARN_TECHNICAL_FEATURES | {
+    ERC4626Feature.kiln_metavault_like,
+    ERC4626Feature.royco_like,
+    ERC4626Feature.royco_tranche_like,
+}
+
+
 def is_generic_erc4626_protocol_slug(protocol_slug: str | None) -> bool:
     """Is this protocol slug an explicit generic ERC-4626 marker."""
     return protocol_slug in GENERIC_ERC4626_PROTOCOL_SLUG_ALIASES
@@ -1252,6 +1261,10 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
     :param features:
         List of detected features for a vault
     """
+    if ERC4626Feature.fluid_like in features and features & FLUID_WRAPPER_FEATURES:
+        # Old catalogue records may carry both the wrapper interface and the
+        # Fluid display-name hint. Resolve the wrapper before Yearn exclusions.
+        features = features - {ERC4626Feature.fluid_like}
     if ERC4626Feature.yearn_registry_excluded in features:
         # Keep Yearn interface features for adapter selection, but do not use
         # them for protocol attribution when our registry policy classifies the

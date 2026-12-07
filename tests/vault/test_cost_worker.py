@@ -26,8 +26,9 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from eth_typing import HexAddress, HexStr
 from hexbytes import HexBytes
+from web3.exceptions import ContractLogicError
 
-from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
@@ -35,7 +36,7 @@ from eth_defi.erc_4626.vault_protocol.yearn.compounder import YearnCompounderVau
 from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.rpc_url import register_rpc_url
 from eth_defi.trace import TransactionAssertionError
-from eth_defi.vault import cost_simulation, cost_worker, scan_all_chains
+from eth_defi.vault import cost_fee, cost_simulation, cost_worker, scan_all_chains
 from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, VaultCostStep, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.deposit_redeem import CannotParseRedemptionTransaction, VaultDepositManager, VaultRequestInvariantViolation, VaultTransactionFailed
@@ -111,6 +112,7 @@ def test_published_protocol_and_stablecoin_gate() -> None:
 
 
 def test_cost_dispatch_honours_yearn_attribution_and_capability() -> None:
+    """Use the verified wrapper adapter under its public protocol attribution."""
     row = {"chain_id": 1, "address": "0x" + "ab" * 20, "protocol_slug": "erc-4626", "denomination": "USDC"}
     vault_id = f"1-{row['address']}"
     features = {ERC4626Feature.yearn_v3_like, ERC4626Feature.yearn_registry_excluded}
@@ -118,13 +120,20 @@ def test_cost_dispatch_honours_yearn_attribution_and_capability() -> None:
     assert get_cost_simulation_adapter("erc-4626", features) is YearnV3Vault
     assert get_cost_simulation_adapter("yearn", features) is None
     assert len(make_candidates([{**row, "features": []}])) == 1
-    # Registry exclusions affect publication; the compounder manager still
-    # supplies the calls for the generic listing.
-    compounder = {ERC4626Feature.yearn_compounder_like, ERC4626Feature.yearn_registry_excluded}
-    assert get_cost_simulation_adapter("erc-4626", compounder) is YearnCompounderVault
-    labels = tuple(sorted(feature.value for feature in compounder))
+
+    # A wrapper can invest in Fluid without using the Fluid contract interface.
+    compounder = {ERC4626Feature.fluid_like, ERC4626Feature.yearn_compounder_like}
+    assert get_vault_protocol_name(compounder) == "Yearn"
+    assert get_cost_simulation_adapter("yearn", compounder) is YearnCompounderVault
+    assert make_candidates([{**row, "protocol_slug": "fluid"}], {vault_id: {"features": compounder}}) == []
+
+    # Removing Yearn attribution leaves the same technical adapter available
+    # to the generic listing, both from a saved export and scanner metadata.
+    excluded = compounder | {ERC4626Feature.yearn_registry_excluded}
+    assert get_cost_simulation_adapter("erc-4626", excluded) is YearnCompounderVault
+    labels = tuple(sorted(feature.value for feature in excluded))
     from_export = make_candidates([{**row, "features": list(labels)}])
-    from_catalogue = make_candidates([row], {vault_id: {"features": compounder}})
+    from_catalogue = make_candidates([row], {vault_id: {"features": excluded}})
     expected = [VaultCostCandidate(1, HexAddress(HexStr(row["address"])), "erc-4626", labels)]
     assert from_export == from_catalogue == expected
 
@@ -445,53 +454,216 @@ def test_invalid_published_inventory_is_isolated_to_its_chain(tmp_path: Path) ->
     assert simulate_published_vault_costs(tmp_path, {1, 8453}) == {1: "JSONDecodeError"}
 
 
-def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the original exit quote until the retry can replace it."""
+def test_export_prices_arbitrum_posting_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve both the native estimate and the independent fork evidence.
+
+    1. Quote the fork call upstream and export the successful direction.
+    2. Simulate a source revert from missing fork-created shares and price posting separately.
+    3. Verify that a missing posting quote leaves only the legacy receipt.
+    """
+    transaction = {
+        "from": "0x" + "11" * 20,
+        "to": "0x" + "22" * 20,
+        "input": HexBytes("0xaabb"),
+        "gas": 160,
+        "value": 7,
+    }
+    # Mock only the upstream node and its ABI proxy. There is no need for a
+    # funded sender when testing which costs belong in the exported route.
+    upstream = Mock()
+    upstream.eth.estimate_gas.return_value = 120
+    oracle = Mock()
+    posting_quote = oracle.functions.gasEstimateL1Component.return_value.call
+    posting_quote.return_value = (20, 2, 50)
+    bind_oracle = Mock(return_value=oracle)
+    monkeypatch.setattr(cost_fee, "get_deployed_contract", bind_oracle)
+
+    def export() -> dict:
+        fee = cost_fee.fetch_vault_step_fee(upstream, 42161, 25, transaction, 100, raw_per_gas=2)
+        observation = VaultCostObservation("exit", "direct_investor", "2026-12-07T10:00:00Z", 25, "test", status=VaultCostStatus.success)
+        observation.steps.append(VaultCostStep("redeem", 42161, "test", 100, 160, None, "2", None, "ETH", reference_fee=fee))
+        return cost_worker.observation_json(observation, 42161)
+
+    # 1. A native estimate already bills both components.
+    native = export()
+    upstream.eth.estimate_gas.assert_called_once_with(
+        {key: transaction["input" if key == "data" else key] for key in ("from", "to", "data", "value")},
+        block_identifier=25,
+    )
+    bind_oracle.assert_not_called()
+    assert native["fee_estimate"] == {
+        "basis": "source_estimate",
+        "block": 25,
+        "totals": [{"chain_id": 42161, "fee_asset": "ETH", "fee_decimals": 18, "total_cost_raw": "240"}],
+    }
+    assert native["totals"][0]["total_cost_raw"] is None
+
+    # 2. Recover the posting part without estimating the unavailable call.
+    upstream.eth.estimate_gas.side_effect = ContractLogicError("shares unavailable")
+    fallback = export()
+    assert fallback["fee_estimate"]["basis"] == "fork_receipt_with_source_posting"
+    assert fallback["fee_estimate"]["totals"] == native["fee_estimate"]["totals"]
+
+    # 3. An execution-only reference cannot be published as a full fee.
+    posting_quote.side_effect = ContractLogicError("posting unavailable")
+    partial = export()
+    assert partial["fee_estimate"] is None
+    assert partial["steps"][0]["reference_fee"]["reason"] == "arbitrum_posting_fee_ContractLogicError"
+
+
+def test_export_preserves_mixed_fee_receipts_without_a_total() -> None:
+    """A sum of raw fee units only has meaning within one chain and asset."""
+    fee = cost_fee.VaultStepFee(total_raw=200, basis="source_estimate")
+    general = VaultCostStep("approve", 1, "first", 100, 160, 100, "2", "200", "ETH", reference_fee=fee)
+    for chain_id, asset in ((42161, "ETH"), (1, "USDC")):
+        observation = VaultCostObservation("entry", "direct_investor", "2026-12-07T10:00:00Z", 25, "test", status=VaultCostStatus.success)
+        observation.steps.extend([general, VaultCostStep("deposit", chain_id, "second", 100, 160, 100, "2", "200", asset, reference_fee=fee)])
+        exported = cost_worker.observation_json(observation, 1)
+        assert exported["fee_estimate"] is None
+        assert exported["totals"] == []
+        assert exported["steps"][1]["chain_id"] == chain_id
+        assert exported["steps"][1]["fee_asset"] == asset
+
+
+@pytest.mark.parametrize(
+    ("tx_type", "fee_fields", "encoded"),
+    [
+        (0, {"gasPrice": 15_000_000}, "e60183e4e1c082afc8941212121212121212121212121212121212121212078201238221058080"),
+        (2, {"maxPriorityFeePerGas": 5_000_000, "maxFeePerGas": 15_000_000}, "02e982210501834c4b4083e4e1c082afc894121212121212121212121212121212121212121207820123c0"),
+    ],
+)
+def test_op_stack_fee_includes_data_and_operator(
+    tx_type: int,
+    fee_fields: dict[str, int],
+    encoded: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Quote each unsigned OP Stack envelope and require both oracle outputs.
+
+    The byte vectors were checked against the installed eth-account signing
+    hashes. Only the RPC and oracle are mocked so local tests are repeatable.
+    """
+    transaction = {
+        "from": "0x" + "11" * 20,
+        "to": "0x" + "12" * 20,
+        "input": HexBytes("0x0123"),
+        "value": 7,
+        "nonce": 1,
+        "gas": 45_000,
+        "type": tx_type,
+        **fee_fields,
+    }
+    source = Mock()
+    source.eth.estimate_gas.return_value = 45_000
+    oracle = Mock()
+    oracle.functions.getL1Fee.return_value.call.return_value = 30
+    operator_fee = oracle.functions.getOperatorFee.return_value.call
+    operator_fee.return_value = 40
+    monkeypatch.setattr(cost_fee, "get_deployed_contract", Mock(return_value=oracle))
+
+    fee = cost_fee.fetch_vault_step_fee(source, 8453, 25, transaction, 44_000, raw_per_gas=2)
+    oracle.functions.getL1Fee.assert_called_once_with(bytes.fromhex(encoded))
+    oracle.functions.getL1Fee.return_value.call.assert_called_once_with(block_identifier=25)
+    oracle.functions.getOperatorFee.assert_called_once_with(45_000)
+    operator_fee.assert_called_once_with(block_identifier=25)
+    assert fee.total_raw == 90_070
+
+    operator_fee.side_effect = ContractLogicError("operator fee unavailable")
+    incomplete = cost_fee.fetch_vault_step_fee(source, 8453, 25, transaction, 44_000, raw_per_gas=2)
+    assert incomplete.total_raw is None
+    assert incomplete.reason == "op_stack_fee_ContractLogicError"
+
+
+def test_recover_saved_avalanche_fee_uses_active_billing_rule() -> None:
+    """Older receipts supply both inputs for the chargeable gas floor."""
+    step = {"chain_id": 43114, "gas_used": 20, "gas_limit": 101, "fee_asset": "AVAX", "gas_price_wei": "2"}
+    saved = {"status": "success", "fork_block": cost_fee.AVALANCHE_HELICON_BLOCK, "steps": [step]}
+    result = cost_worker.recover_receipt_fee(saved, 43114)
+    assert result["steps"] == saved["steps"]
+    assert result["fee_estimate"]["totals"][0]["total_cost_raw"] == "102"
+    before = cost_worker.recover_receipt_fee({**saved, "fork_block": cost_fee.AVALANCHE_HELICON_BLOCK - 1}, 43114)
+    assert before["fee_estimate"]["totals"][0]["total_cost_raw"] == "40"
+    assert "fee_estimate" not in cost_worker.recover_receipt_fee(saved, 42161)
+
+
+def test_worker_keeps_complete_fees_until_refresh_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Keep earlier usable fees through an unpriced refresh and a refused exit.
+
+    Submit controlled fork outcomes to the worker in publication order. The
+    store must retain both legacy and additive fees, respect retry deadlines,
+    and retry only the direction whose fee is still unavailable.
+    """
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
-    now = datetime.datetime(2026, 12, 5)
+    now = datetime.datetime(2026, 12, 7)
     prior = now - cost_worker._refresh_age(candidate.vault_id)
-    success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status=VaultCostStatus.success)
-    entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status=VaultCostStatus.success)
-    failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status=VaultCostStatus.not_supported)
-    retry_at = now + datetime.timedelta(minutes=5)
-    recovered = VaultCostObservation("exit", "direct_investor", retry_at.isoformat() + "Z", 27, "third", status=VaultCostStatus.success)
+    first_retry = now + datetime.timedelta(minutes=5)
+    second_retry = first_retry + datetime.timedelta(minutes=10)
+
+    def complete(direction: str, timestamp: datetime.datetime, block: int, *, legacy: bool = False) -> VaultCostObservation:
+        """Supply a legacy receipt or a source estimate to the actual exporter."""
+        result = VaultCostObservation(direction, "direct_investor", timestamp.isoformat() + "Z", block, "fork", status=VaultCostStatus.success)
+        reference_fee = None if legacy else cost_fee.VaultStepFee(total_raw=block * 10, basis="source_estimate")
+        result.steps.append(VaultCostStep(direction, 1, "priced", block * 5, block * 6, block * 5, "2", str(block * 10), "ETH", reference_fee=reference_fee))
+        return result
+
+    first = {"entry": complete("entry", prior, 25, legacy=True), "exit": complete("exit", prior, 25)}
+    unpriced = {}
+    for direction in first:
+        latest = VaultCostObservation(direction, "direct_investor", now.isoformat() + "Z", 26, "fork", status=VaultCostStatus.success)
+        latest.steps.append(VaultCostStep(direction, 1, "unpriced", 150, 200, 150, None, None, "ETH", reference_fee=cost_fee.VaultStepFee(reason="reference_gas_price_unavailable")))
+        unpriced[direction] = latest
+    refused = VaultCostObservation("exit", "direct_investor", first_retry.isoformat() + "Z", 27, "fork", status=VaultCostStatus.not_supported)
     simulator = Mock(spec=VaultCostSimulator, usable=True)
-    simulator.simulate.side_effect = [{"entry": entry, "exit": success}, {"exit": failed}, {"exit": recovered}]
-    fork = Mock(return_value=nullcontext(simulator))
-    monkeypatch.setattr(VaultCostSimulator, "fork", fork)
+    simulator.simulate.side_effect = [
+        first,
+        unpriced,
+        {"entry": complete("entry", first_retry, 27), "exit": refused},
+        {"exit": complete("exit", second_retry, 28)},
+    ]
+    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
     clock = prior
     monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: clock)
 
-    def publish_and_measure() -> None:
+    def measure_at(timestamp: datetime.datetime) -> dict:
+        nonlocal clock
+        clock = timestamp
         record_refresh(tmp_path, 1)
         complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
         assert simulate_published_vault_costs(tmp_path, {1}) == {}
+        return read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
 
     assert read_observations(tmp_path, [candidate]) == {}
-    assert not (tmp_path / DATABASE).exists()
-    publish_and_measure()
-    fork.reset_mock()
-    clock = now - datetime.timedelta(seconds=1)
-    publish_and_measure()
-    fork.assert_not_called()
-    clock = now
-    publish_and_measure()
-    simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)
-    snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
-    assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
-    assert snapshot["exit"]["last_success"]["observed_at"] == success.observed_at
-    assert snapshot["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
+    measure_at(prior)
+    measure_at(now - datetime.timedelta(seconds=1))
+    simulator.simulate.assert_called_once()
+    partial = measure_at(now)
+    for direction in first:
+        outcome = partial[direction]
+        assert outcome["last_success"]["fork_block"] == 25
+        assert cost_fee.complete_reference_totals(outcome["last_success"])[0]["total_cost_raw"] == "250"
+        assert outcome["last_attempt"]["fork_block"] == 26
+        assert outcome["last_attempt"]["fee_estimate"] is None
+    assert summarise_cost_coverage(tmp_path, [1])[1]["unpriced"] == 2
+    assert len([r for r in caplog.records if "Keeping the last complete fee" in r.getMessage()]) == 2
 
-    fork.reset_mock()
-    clock = retry_at - datetime.timedelta(seconds=1)
-    assert simulate_published_vault_costs(tmp_path, {1}) == {}
-    fork.assert_not_called()
-    clock = retry_at
-    assert simulate_published_vault_costs(tmp_path, {1}) == {}
-    snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
-    assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
-    assert snapshot["exit"]["last_success"]["observed_at"] == recovered.observed_at
+    measure_at(first_retry - datetime.timedelta(seconds=1))
+    assert simulator.simulate.call_count == 2
+    blocked = measure_at(first_retry)
+    assert blocked["entry"]["last_success"]["fork_block"] == 27
+    assert blocked["exit"]["last_success"]["fork_block"] == 25
+    assert blocked["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
+
+    measure_at(second_retry - datetime.timedelta(seconds=1))
+    assert simulator.simulate.call_count == 3
+    recovered = measure_at(second_retry)
+    simulator.simulate.assert_called_with(candidate, ("exit",), batch_payout=False)
+    assert recovered["entry"]["last_success"]["fork_block"] == 27
+    assert cost_fee.complete_reference_totals(recovered["exit"]["last_success"])[0]["total_cost_raw"] == "280"
 
     reclassified = VaultCostCandidate(candidate.chain_id, candidate.address, "upshift")
     assert read_observations(tmp_path, [reclassified]) == {}
@@ -562,7 +734,7 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
     assert (tmp_path / "post-processing-pending.json").exists() == (published is False)
     coverage_lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Vault cost coverage")]
     if published:
-        assert coverage_lines == ["Vault cost coverage chain=Ethereum inventory=missing candidates=0 entry_gas=0 exit_gas=0 failed=0 unavailable=0 too_small_tvl=0 not_attempted=0"]
+        assert coverage_lines == ["Vault cost coverage chain=Ethereum inventory=missing candidates=0 entry_gas=0 exit_gas=0 failed=0 unavailable=0 unpriced=0 too_small_tvl=0 not_attempted=0"]
     elif published is False:
         assert coverage_lines == ["Vault cost coverage not updated: the top-vaults JSON was not uploaded in this tick"]
 
@@ -623,9 +795,9 @@ def test_cost_coverage_counts_published_estimates_per_chain(tmp_path: Path, monk
     assert failed_exit["last_attempt"]["status"] == VaultCostStatus.unknown_infrastructure_error
     assert failed_exit["last_success"] == legacy_success
     coverage = summarise_cost_coverage(tmp_path, [1, 8453, 999])
-    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 2, "failed": 1, "unavailable": 1, "too_small_tvl": 0, "not_attempted": 0}
+    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 2, "failed": 1, "unavailable": 1, "unpriced": 0, "too_small_tvl": 0, "not_attempted": 0}
     assert coverage[8453]["inventory"] == "pending"
-    assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "too_small_tvl": 0, "not_attempted": 0}
+    assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "unpriced": 0, "too_small_tvl": 0, "not_attempted": 0}
 
 
 def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

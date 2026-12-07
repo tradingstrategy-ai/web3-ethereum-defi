@@ -41,7 +41,7 @@ import signal
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from functools import cache
 from types import FrameType
@@ -54,14 +54,15 @@ from requests.exceptions import RequestException
 from web3 import HTTPProvider, Web3
 from web3.contract.contract import ContractFunction
 from web3.exceptions import BadFunctionCallOutput, CannotHandleRequest, ContractLogicError, MultipleFailedRequests, ProviderConnectionError, RequestTimedOut, TimeExhausted, Web3Exception
+from web3.types import TxData
 
 from eth_defi.chain import CHAIN_GAS_TOKEN_TICKERS, install_chain_middleware
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance, detect_vault_features, get_vault_class
 from eth_defi.erc_4626.core import GENERIC_ERC4626_PROTOCOL_SLUG, YEARN_TECHNICAL_FEATURES, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.gas import BlockType, estimate_gas_price
-from eth_defi.hyperliquid.block import HYPEREVM_FAST_BLOCK_GAS_LIMIT, is_hyperevm
+from eth_defi.gas import estimate_gas_price
+from eth_defi.hyperliquid.block import HYPEREVM_FAST_BLOCK_GAS_LIMIT, fetch_small_block_base_fee, is_hyperevm
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.anvil import ERC20BalanceSlotNotFound, ERC20BalanceStorage, RPCRequestError, fork_network_anvil, is_anvil, mine, revert, set_erc20_balance_on_anvil, snapshot
 from eth_defi.provider.multi_provider import create_multi_provider_web3
@@ -71,6 +72,7 @@ from eth_defi.token import TokenDetailError
 from eth_defi.trace import TransactionAssertionError, assert_transaction_success_with_explanation
 from eth_defi.vault import cost_status
 from eth_defi.vault.base import VaultBase, VaultSpec
+from eth_defi.vault.cost_fee import SOURCE_GAS_CHAINS, VaultStepFee, fetch_vault_step_fee
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, CannotParseRedemptionTransaction, DepositTicket, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError, VaultForcedSettlementResult, VaultRequestInvariantViolation, VaultTransactionFailed, WhitelistingRequired, extract_revert_data
 from eth_defi.vault.withdrawal_capacity import TINY_TVL_THRESHOLD_USD
 
@@ -241,6 +243,8 @@ class VaultCostStep:
     rollup_data_fee_raw: str | None = None
     #: Provenance of the rollup data fee.
     rollup_data_fee_source: str | None = None
+    #: Source-node fee evidence kept separately from legacy fork fields.
+    reference_fee: VaultStepFee | None = None
 
 
 class VaultCostSettlement(TypedDict):
@@ -428,19 +432,29 @@ class VaultCostSimulator:
     cannot affect the next. Fork tests can supply an existing Anvil connection.
     """
 
-    def __init__(self, web3: Web3, gas_price_wei: int | None = None, gas_price_basis: str = "fork_block_base_fee") -> None:
+    def __init__(
+        self,
+        web3: Web3,
+        gas_price_wei: int | None = None,
+        gas_price_basis: str = "fork_block_base_fee",
+        *,
+        upstream: Web3 | None = None,
+    ) -> None:
         """Bind the simulator to a local fork and its reference fee quote.
 
         :param web3: HTTP connection to a loopback Anvil fork. The caller owns
             the connection and process when constructing the simulator directly.
         :param gas_price_wei: Reference price in smallest native units per gas.
         :param gas_price_basis: Source and method for the quoted price.
+        :param upstream: Read-only source connection for pinned estimates.
         :raises ValueError: If the endpoint is not a local Anvil fork.
         """
         provider = web3.provider
         if not isinstance(provider, HTTPProvider) or urlparse(provider.endpoint_uri).hostname not in ("127.0.0.1", "localhost", "::1") or not is_anvil(web3):
             raise ValueError("Vault cost simulation requires a local Anvil HTTP provider")
         self.web3 = web3
+        self.upstream = upstream
+        self.fee_transactions: dict[str, TxData] = {}
         self.chain_id = web3.eth.chain_id
         self.block = web3.eth.get_block("latest")
         self.owner = web3.eth.accounts[0]
@@ -476,11 +490,18 @@ class VaultCostSimulator:
             price = None
             price_basis = "hyperevm_small_block_reference"
             try:
-                quote = estimate_gas_price(upstream, chain_id=chain_id, block_type=BlockType.small)
-                if quote.base_fee is not None and quote.max_priority_fee_per_gas is not None:
-                    price = quote.base_fee + quote.max_priority_fee_per_gas
+                price = fetch_small_block_base_fee(upstream, block) + upstream.eth.max_priority_fee
             except (Web3Exception, RequestException, RuntimeError, ValueError):
                 logger.warning("HyperEVM small-block gas quote unavailable on chain %d", chain_id)
+        elif price is None and chain_id in SOURCE_GAS_CHAINS:
+            try:
+                price = estimate_gas_price(upstream, chain_id=chain_id).legacy_gas_price
+                if price is not None:
+                    # Legacy RPCs quote the current rate when the fork is
+                    # pinned. The rate is a reference quote, not a receipt.
+                    price_basis = "source_legacy_gas_quote"
+            except (Web3Exception, RequestException, RuntimeError, ValueError):
+                logger.warning("Legacy gas quote unavailable on chain %d", chain_id)
         elif price is not None:
             try:
                 price += upstream.eth.max_priority_fee
@@ -509,7 +530,16 @@ class VaultCostSimulator:
             # Anvil keeps the source block header, including the longer
             # extraData used by BNB Chain and Polygon.
             install_chain_middleware(web3)
-            simulator = cls(web3, point.gas_price_wei, point.gas_price_basis)
+            # Pricing is optional. The parent already verified this chain's
+            # RPC configuration when capturing the fork point.
+            upstream = create_multi_provider_web3(
+                rpc_url,
+                request_kwargs={"timeout": 5},
+                retries=0,
+                skip_verification=True,
+                expected_chain_id=chain_id,
+            )
+            simulator = cls(web3, point.gas_price_wei, point.gas_price_basis, upstream=upstream)
             if simulator.chain_id != chain_id or simulator.block["hash"] != point.block_hash:
                 message = "Anvil did not fork the requested source block"
                 raise RuntimeError(message)
@@ -540,6 +570,8 @@ class VaultCostSimulator:
         data_fee = receipt.get("l1Fee") if self.chain_id in (10, 8453) else None
         if isinstance(data_fee, str):
             data_fee = int(data_fee, 0)
+        if self.upstream is not None:
+            self.fee_transactions[tx_hash.hex()] = transaction
         observation.steps.append(
             VaultCostStep(
                 function.fn_name,
@@ -556,6 +588,26 @@ class VaultCostSimulator:
             )
         )
         return tx_hash
+
+    def _price_steps(self, observation: VaultCostObservation) -> None:
+        """Price captured calls after the fork's execution deadline has cleared.
+
+        A slow archive or fee oracle cannot turn a mined fork receipt into
+        a failed simulation. Use only captured calls because the fork has
+        already reverted its snapshot.
+        """
+        for index, step in enumerate(observation.steps):
+            transaction = self.fee_transactions.get(step.transaction_hash)
+            if transaction is not None:
+                fee = fetch_vault_step_fee(
+                    self.upstream,
+                    self.chain_id,
+                    self.block["number"],
+                    transaction,
+                    step.gas_used,
+                    raw_per_gas=int(step.gas_price_wei) if step.gas_price_wei is not None else None,
+                )
+                observation.steps[index] = replace(step, reference_fee=fee)
 
     def _settle(self, manager: VaultDepositManager, ticket: DepositTicket | RedemptionTicket, observation: VaultCostObservation) -> VaultForcedSettlementResult:
         """Advance a queued request and record operator activity outside investor gas.
@@ -766,6 +818,7 @@ class VaultCostSimulator:
                 observation.status = VaultCostStatus.too_small_tvl
                 observation.reason = reason
             return {direction: observations[direction] for direction in directions}
+        self.fee_transactions = {}
         previous_alarm = signal.signal(signal.SIGALRM, _attempt_timeout)
         snapshot_id = None
         stage = "entry"
@@ -844,6 +897,10 @@ class VaultCostSimulator:
             except (*VAULT_COST_FORK_ERRORS, Web3Exception, OSError, RuntimeError, ValueError):
                 self.usable = False
                 logger.warning("Vault cost fork could not restore its snapshot")
+        for direction in directions:
+            if observations[direction].status == VaultCostStatus.success:
+                self._price_steps(observations[direction])
+        self.fee_transactions.clear()
         return {direction: observations[direction] for direction in directions}
 
 

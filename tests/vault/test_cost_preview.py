@@ -178,6 +178,14 @@ def test_preview_caps_per_pair_and_retains_retry_evidence(tmp_path: Path, monkey
     retry = json.loads(path.read_text())
     assert len(retry["observations"]) == 2
     assert retry["filters"]["omitted_ids"] == {f"8453-{vaults[2]['address']}": "chain_filter"}
+    vault_id = f"1-{vaults[1]['address']}"
+    latest = next(row for row in retry["observations"] if row["vault_id"] == vault_id)
+    latest["entry"].update(fee_estimate=None, steps=[{"reference_fee": {"reason": "source_price_unavailable"}}])
+    exported = next(row for row in retry["vaults"] if row["address"] == vault_id.split("-", 1)[1])
+    exported["transaction_costs"]["default"]["entry"] = {
+        "last_success": latest["entry"],
+        "last_attempt": latest["entry"],
+    }
     retry["observations"][1]["exit"]["status"] = "failed"
     retry["observations"][1]["exit"]["reason"] = "test_revert"
     retry["observations"][1]["round_trip"] = False
@@ -187,6 +195,11 @@ def test_preview_caps_per_pair_and_retains_retry_evidence(tmp_path: Path, monkey
     assert merged["chains"][0]["counts"]["round_trips"] == 1
     assert merged["retry_history"][0]["exit"]["status"] == "success"
     assert merged["chain_protocols"][0]["failure_reasons"] == {"The earlier simulation reported test revert.": 1}
+    entry = next(row for row in merged["vaults"] if row["address"] == exported["address"])["transaction_costs"]["default"]["entry"]
+    assert entry["last_attempt"]["fee_estimate"] is None
+    assert "fee_estimate" not in entry["last_success"]
+    assert entry["last_success"]["totals"][0]["total_cost_raw"] == "600000000000000"
+    assert merged["chains"][0]["directions"]["entry"]["reference_gaps"] == {"source_price_unavailable": 1}
 
 
 def test_preview_moves_recovered_chain_errors_to_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,6 +269,11 @@ def test_price_report_requires_native_asset_and_units(monkeypatch: pytest.Monkey
         report["inventory"]["vaults"].append({**row, "eligible": True})
         report["inventory"]["evm_chain_ids"].append(total["chain_id"])
         report["observations"].append({**row, "entry": {"status": "success", "totals": [total], "fixed_fees": [{"asset": "USDC", "raw_amount": "1000000"}]}})
+    # Preserve the legacy raw fields without quoting their partial total as USD.
+    first = report["observations"][0]
+    incomplete = {**first, "vault_id": "56-4", "entry": {**first["entry"], "fee_estimate": None}}
+    report["inventory"]["vaults"].append({"vault_id": "56-4", "chain_id": 56, "protocol": "ember", "eligible": True})
+    report["observations"].append(incomplete)
     report["inventory"]["evm_chain_ids"] = sorted(set(report["inventory"]["evm_chain_ids"]))
     preview_script.add_usd_prices(report)
     assert calls == [56]
@@ -265,3 +283,5 @@ def test_price_report_requires_native_asset_and_units(monkeypatch: pytest.Monkey
     assert totals[1]["total_cost_usd"] is None
     assert totals[2]["usd_status"] == "native_cost_unavailable"
     assert report["observations"][0]["entry"]["fixed_fees"] == [{"asset": "USDC", "raw_amount": "1000000"}]
+    assert totals[3]["total_cost_usd"] is None
+    assert totals[3]["execution_cost_usd"] == "0.0600000000000000000"

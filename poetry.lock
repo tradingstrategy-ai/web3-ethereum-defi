@@ -10225,4 +10225,4 @@ test = ["pytest-xdist"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<4"
-content-hash = "cc53bba4939a6143449cd90053b90476cd3ca87f34e8e07758ce3b0ffecef665"
+content-hash = "b0e580e4dab7b4d8e6562dc74d615f47364d430d9e1ecdb0a9567ad2d3ffcd12"
