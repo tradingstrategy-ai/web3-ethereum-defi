@@ -30,3 +30,26 @@ def test_stablecoin_rate_timeout_config_falls_back_to_default(monkeypatch: pytes
     config = module._build_config()
 
     assert config.stablecoin_rate_timeout == DEFAULT_STABLECOIN_RATE_TIMEOUT
+
+
+def test_x_list_pin_and_search_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Compose pin yields to a custom list and search stays opt-in."""
+    module = _load_scan_vault_posts_module()
+    for setting in ("X_LIST_ID", "X_LIST_NAME", "USE_X_RECENT_SEARCH", "X_SEARCH_EXCLUDE_REPLIES", "X_SEARCH_EXCLUDE_REPOSTS", "X_SEARCH_BACKFILL_UNKNOWN"):
+        monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setenv("X_DEFAULT_LIST_ID", "123")
+    default = module._build_config()
+    assert default.x_list_id == "123"
+    assert not default.use_x_recent_search
+    assert not default.x_search.backfill_unknown
+    monkeypatch.setenv("X_LIST_NAME", "Custom list")
+    assert module._build_config().x_list_id is None
+    monkeypatch.setenv("X_LIST_ID", "456")
+    monkeypatch.setenv("USE_X_RECENT_SEARCH", "true")
+    monkeypatch.setenv("X_SEARCH_EXCLUDE_REPLIES", "true")
+    monkeypatch.setenv("X_SEARCH_BACKFILL_UNKNOWN", "true")
+    result = module._build_config()
+    assert result.x_list_id == "456"
+    assert result.use_x_recent_search
+    assert result.x_search.exclude == ("replies",)
+    assert result.x_search.backfill_unknown
