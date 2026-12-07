@@ -16,6 +16,7 @@ from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.pear.tags import get_pear_strategy_tags
 from eth_defi.types import Percent
 from eth_defi.vault.base import normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.exception import UnsupportedVaultProtocol
 from eth_defi.vault.fee import HighWaterMark
 from eth_defi.vault.handwritten_metadata import HandwrittenVaultMetadata, get_handwritten_vault_metadata
@@ -23,6 +24,12 @@ from eth_defi.vault.strategy_tag import StrategyTag
 
 _BASIS_POINTS_PER_UNIT = 10_000
 _ABI_WORD_BYTES = 32
+_PEAR_UNSUPPORTED_CAPABILITY = VaultDepositManagerCapability(
+    can_deposit=False,
+    can_redeem=False,
+    deposit_unsupported_reason="pear_unverified_contract_source",
+    redemption_unsupported_reason="pear_unverified_contract_source",
+)
 
 
 class PearVault(ERC4626Vault):
@@ -48,6 +55,10 @@ class PearVault(ERC4626Vault):
     #: The cost basis used at redemption belongs to the individual investor.
     high_water_mark = HighWaterMark.investor_level
 
+    #: Preserve the integration exclusion when a metadata read fails during a scan.
+    unsupported_protocol_reason = "Pear deposits and withdrawals are unsupported until the deployed implementation has verified source and a transaction ABI."
+
+    @override
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Return the unknown amount for the reviewed Pear deposit routes.
 
@@ -209,12 +220,27 @@ class PearVault(ERC4626Vault):
         }
 
     @override
+    def is_whitelisted_deposit(self) -> bool:
+        """Report unsupported execution through the scanner's admission interface.
+
+        :raise UnsupportedVaultProtocol: The deployed transaction interface lacks verified source.
+        """
+        raise UnsupportedVaultProtocol(self.unsupported_protocol_reason)
+
+    @override
+    def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:
+        """Publish the read-only adapter's execution capability and reason."""
+        return _PEAR_UNSUPPORTED_CAPABILITY
+
+    @override
     def supports_generic_deposit_manager(self) -> bool:
-        """Pear withdrawals can queue and require Pear-specific settlement."""
+        """Disable generic execution while the deployed transaction ABI is unverified."""
         return False
 
     @override
     def get_deposit_manager(self) -> ERC4626DepositManager:
-        """Refuse generic execution because the queued exit is unsupported."""
-        message = "Pear withdrawals can require protocol-specific queue settlement"
-        raise UnsupportedVaultProtocol(message)
+        """Refuse execution while the deployed transaction interface is unverified.
+
+        :raise UnsupportedVaultProtocol: The deployed transaction interface lacks verified source.
+        """
+        raise UnsupportedVaultProtocol(self.unsupported_protocol_reason)

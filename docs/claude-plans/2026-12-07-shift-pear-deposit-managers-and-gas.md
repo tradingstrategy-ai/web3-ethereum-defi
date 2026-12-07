@@ -104,12 +104,11 @@ All four ltLLP call sites returned false. The Shift policy requires version 8
 and a rehearsal with the updated module.
 
 
-Agent Pear has an unverified proxy and unverified implementation at
-`0x190e7556039eb3746a6bbb4055bfad2d51425b69`. Both Sourcify and Etherscan lacked
-a verified transaction ABI for both addresses. At HyperEVM block 53296181,
-the existing read adapter reported 0% entry and withdrawal rates, a 0.001 USDC
-withdrawal fee floor and a 20% fee on realised gains. Pear entry and exit automation
-remain disabled. [Proxy verification](https://hyperevmscan.io/address/0x65c9f4665c7d9ce96f53aafc67796dcad46f4096#code) · [Implementation verification](https://hyperevmscan.io/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69#code)
+Pear is marked unsupported for deposits and withdrawals. The
+[Pear verification table](../source/vaults/pear/index.rst#execution-support)
+records the checks that could not establish the deployed transaction ABI.
+At HyperEVM block 53296181, the read adapter reported 0% entry and withdrawal
+rates, a 0.001 USDC withdrawal fee floor and a 20% fee on realised gains.
 
 The executor still needs short-window Shift approval handling and accounting
 for unfunded intents. The library exposes the manager for explicit callers.

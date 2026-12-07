@@ -57,7 +57,7 @@ from eth_defi.research.vault_metrics import (
     prepare_daily_share_price_series,
     resample_returns,
 )
-from eth_defi.research.wrangle_vault_prices import forward_fill_vault, process_raw_vault_scan_data, materialise_daily_crypto_prices
+from eth_defi.research.wrangle_vault_prices import forward_fill_vault, materialise_daily_crypto_prices, process_raw_vault_scan_data
 from eth_defi.vault.base import VaultSpec, WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
 from eth_defi.vault.flag import CHAIN_SCOPED_VAULT_NOTES, NOT_IN_MORPHO_API, PROTOCOL_FLAGS_AND_NOTES, PROTOCOL_NOTES, SUMMER_FI_ILLIQUID, VAULT_FLAGS_AND_NOTES, VAULT_NOTES, VaultFlag
@@ -1346,6 +1346,13 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
         _detection_data=replace(row["_detection_data"], chain=spec.chain_id, address=spec.vault_address, features={ERC4626Feature.pear_like}),
         _fees=FeeData(fee_mode=None, management=0, performance=0.20, deposit=0, withdraw=0),
         _high_water_mark=HighWaterMark.investor_level,
+        _deposit_permission="unsupported_protocol",
+        _deposit_manager={
+            "can_deposit": False,
+            "can_redeem": False,
+            "deposit_unsupported_reason": "pear_unverified_contract_source",
+            "redemption_unsupported_reason": "pear_unverified_contract_source",
+        },
         _pear={"hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500", "minimum_withdrawal_fee": Decimal("0.001")},
     )
     prices = price_df.loc[price_df["id"] == source.as_string_id()].assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
@@ -1355,13 +1362,17 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
         "hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500",
         "minimum_withdrawal_fee": 0.001,
     }
-    assert (exported["management_fee"], exported["performance_fee"], exported["deposit_fee"], exported["withdraw_fee"]) == (0, 0.20, 0, 0)
     assert exported["fee_mode"] == "externalised"
     assert exported["fee_internalised"] is False
     assert exported["high_water_mark"] == "investor_level"
+    assert exported["withdraw_fee"] == 0.0
+    assert exported["gross_fees"]["performance"] == pytest.approx(0.20)
     assert exported["gross_fees"]["fee_mode"] == "externalised"
     assert exported["net_fees"]["fee_mode"] is None
     assert exported["risk"] == "Severe"
+    assert exported["deposit_permission"] == "unsupported_protocol"
+    assert exported["deposit_manager"]["can_deposit"] is False
+    assert exported["deposit_manager"]["deposit_unsupported_reason"] == "pear_unverified_contract_source"
     assert exported["lifetime_return_net"] is None
     assert any(period["returns_gross"] is not None for period in exported["period_results"])
     assert all(period["returns_net"] is None for period in exported["period_results"])
