@@ -47,14 +47,18 @@ does not imply that another vault has no credit or liquidity risk.
 The category does not imply that every risk is compensated,
 that capital is protected, or that the strategy is market-neutral.
 Keep supported instrument and mechanism tags alongside it: ``lending``
-identifies interest earned from borrowers, while ``carry_trade`` identifies
-income from holding or financing positions. K3 cirBTC retains both, together
+covers interest from supplying assets and borrowing against collateral.
+``carry_trade`` identifies income from holding or financing positions. K3 cirBTC retains both, together
 with its documented ``delta_neutral`` objective in cirBTC terms.
 """
 
 import enum
 from collections.abc import Collection, Mapping
 from typing import TypedDict
+
+
+#: Public alias slug. StrategyTag.basis_trade.value is the canonical carry_trade slug.
+BASIS_TRADE_ALIAS = "basis_trade"
 
 
 class StrategyTag(str, enum.Enum):
@@ -85,6 +89,7 @@ class StrategyTag(str, enum.Enum):
     #: Holds long positions in assets expected to rise and short positions in
     #: assets expected to fall, seeking returns from their relative performance.
     #: Market neutrality depends on how the two legs are sized and hedged.
+    #: Omit this tag for strategies classified as :attr:`carry_trade`.
     long_short_portfolio = "long_short_portfolio"
 
     #: Spreads long and short positions across many markets, with a modest share
@@ -95,6 +100,7 @@ class StrategyTag(str, enum.Enum):
     #: Portfolio strategies whose median gross exposure exceeds 120% of equity
     #: over the review period. Use complete position snapshots with positive equity,
     #: counting long and short positions at their absolute notionals. Example: Buyback Spread Engine.
+    #: Pair with :attr:`portfolio_2x` or :attr:`portfolio_3x` when exposure falls within the corresponding tier.
     leveraged_portfolio = "leveraged_portfolio"
 
     #: Pair with :attr:`leveraged_portfolio` when the unrounded median gross exposure
@@ -175,11 +181,13 @@ class StrategyTag(str, enum.Enum):
     btc_only = "btc_only"
 
     #: Captures price differences between markets or related instruments.
+    #: Use :attr:`carry_trade` for a position held to earn recurring carry.
     #: Example vault: Axis Origin (Upshift).
     arbitrage = "arbitrage"
 
     #: Seeks to offset market exposure while capturing non-directional returns.
-    #: Must always be paired with :attr:`long_short_portfolio`.
+    #: Pair with :attr:`long_short_portfolio` for relative-performance portfolios.
+    #: Pair with :attr:`carry_trade` when offsetting positions earn recurring carry.
     #: Example vault: Grvt Liquidity Provider (GLP).
     delta_neutral = "delta_neutral"
 
@@ -212,10 +220,11 @@ class StrategyTag(str, enum.Enum):
     fx = "fx"
 
     #: Captures funding-rate differences, commonly between perpetual futures markets.
+    #: Use :attr:`carry_trade` for spot and perpetual positions held to earn funding carry.
     #: Example vault: Atoma Index (Atoma).
     funding_rate_arbitrage = "funding_rate_arbitrage"
 
-    #: Supplies assets to a lending market to earn interest.
+    #: Uses lending markets to earn interest or borrow against collateral.
     #: Example vault: Morpho Gauntlet USDC Prime (Morpho).
     lending = "lending"
 
@@ -321,8 +330,12 @@ class StrategyTag(str, enum.Enum):
     venture_funding = "venture_funding"
 
     #: Seeks return from the carry of an asset or position.
+    #: Always add this tag with :attr:`basis_trade`, its public export alias.
     #: Example vault: Staked USDe (Ethena).
     carry_trade = "carry_trade"
+
+    #: Alias for :attr:`carry_trade` when the strategy trades the basis between related instruments.
+    basis_trade = "carry_trade"
 
     #: Seeks income as compensation for deliberately accepting investment risks.
     #: Requires a documented risk-premium mandate and an identifiable income
@@ -334,22 +347,23 @@ class StrategyTag(str, enum.Enum):
 
     @classmethod
     def _missing_(cls, value: object) -> "StrategyTag | None":
-        """Map retired persisted values to their canonical strategy tags.
+        """Map alternate values to their canonical strategy tags.
 
-        Retain read compatibility for prior metadata pickles while
-        canonicalising duplicate market-making values.
+        Retain read compatibility for prior metadata pickles and accept
+        alternate strategy names without exporting duplicate categories.
 
         :param value:
             Unrecognised enum value being deserialised.
         :return:
-            The canonical tag for a retired value, or ``None`` otherwise.
+            The canonical tag for a recognised alternate value, or ``None`` otherwise.
         """
 
-        legacy_tag_replacements = {
+        alternate_tags = {
             "market_maker": cls.market_making,
+            BASIS_TRADE_ALIAS: cls.carry_trade,
         }
         if isinstance(value, str):
-            return legacy_tag_replacements.get(value)
+            return alternate_tags.get(value)
         return None
 
 
@@ -502,7 +516,7 @@ For example, [HyperNeutral #1](https://tradingstrategy.ai/vaults/hyperneutral-1)
     },
     StrategyTag.lending: {
         "label": "Lending",
-        "description": "Supplies assets to [lending markets](https://tradingstrategy.ai/glossary/lending-protocol) and earns interest from borrowers.",
+        "description": "A strategy uses [lending markets](https://tradingstrategy.ai/glossary/lending-protocol) to earn interest or borrow against collateral.",
     },
     StrategyTag.lending_optimisation: {
         "label": "Lending optimisation",
@@ -586,7 +600,7 @@ For example, [HyperNeutral #1](https://tradingstrategy.ai/vaults/hyperneutral-1)
     },
     StrategyTag.carry_trade: {
         "label": "Carry trade",
-        "description": "Earns [recurring income from holding assets or balancing related positions](https://tradingstrategy.ai/glossary/carry-trade).",
+        "description": "A [carry trade](https://tradingstrategy.ai/glossary/carry-trade) earns recurring income from holding assets or offsetting positions.",
     },
     StrategyTag.risk_premium_harvest: {
         "label": "Risk premium harvesting",

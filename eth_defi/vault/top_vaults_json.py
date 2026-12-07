@@ -83,7 +83,7 @@ from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
 from eth_defi.vault.export_post_processing import run_vault_export_post_processors
 from eth_defi.vault.risk import VaultTechnicalRisk
-from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
+from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase, get_pipeline_data_dir
 from eth_defi.vault.withdrawal_capacity import configured_capacity_threshold, enrich_withdrawal_capacity
 from eth_defi.version_info import VersionInfo
@@ -1142,6 +1142,20 @@ def write_strict_json(path: Path, payload: dict, *, validated: bool = False) -> 
             handle.write(encoded)
 
 
+def add_strategy_tag_aliases(vaults: list[dict]) -> None:
+    """Publish the Basis trade alias on current and cached Carry trade records.
+
+    Apply aliases after loading cached export records so carry vaults pick up
+    the public tag on the next export without requiring a scanner refresh.
+
+    :param vaults: Public vault records to update in place.
+    """
+    for vault in vaults:
+        tags = vault.get("strategy_tags")
+        if isinstance(tags, list) and StrategyTag.carry_trade.value in tags and BASIS_TRADE_ALIAS not in tags:
+            vault["strategy_tags"] = [*tags, BASIS_TRADE_ALIAS]
+
+
 def build_strategy_categories_for_export(vaults: list[dict]) -> dict[str, StrategyCategoryExportRecord]:
     """Build public strategy-category labels and aggregates for exported vaults.
 
@@ -1223,6 +1237,10 @@ def build_strategy_categories_for_export(vaults: list[dict]) -> dict[str, Strate
         if apy_weights[tag_value] > 0:
             category["one_month_apy"] = apy_weighted_totals[tag_value] / apy_weights[tag_value]
 
+    categories[BASIS_TRADE_ALIAS] = categories[StrategyTag.carry_trade.value] | {
+        "label": "Basis trade",
+        "description": "Basis trade is an alias for [Carry trade](https://tradingstrategy.ai/vaults/strategies/carry-trade).",
+    }
     return categories
 
 
@@ -1541,6 +1559,8 @@ def main(
                 record["transaction_costs"] = cost
     except (ValueError, sqlite3.Error, OSError):
         logger.exception("Could not read the vault cost observation store")
+
+    add_strategy_tag_aliases(vaults)
     enrich_withdrawal_capacity(vaults, vault_db, threshold=configured_capacity_threshold(), now=now)
     omitted_routes = len(sticky_result.vaults) - len(vaults)
     if omitted_routes:

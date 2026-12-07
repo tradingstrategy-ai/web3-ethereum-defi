@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Classify Barker H1 as a 3x HYPE carry strategy and publish Basis trade as a Carry trade alias (2026-12-07).
+
 - feat: List every supported vault protocol, integration, data source and chain with icons in the README and documentation landing page, and link each vault protocol documentation page to its Trading Strategy vault listing (2026-12-06).
 
 - fix: Measure vault costs for a chain from its first successful scan instead of waiting for its lead discovery cache to expire, and log per chain whether a cost inventory was recorded (2026-12-06, [#1864](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1864)).

@@ -29,6 +29,7 @@ from eth_defi.erc_4626.vault_protocol.arcus.tags import get_strategy_tags as get
 from eth_defi.erc_4626.vault_protocol.atoma.tags import STRATEGY_TAGS as ATOMA_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.autopool.tags import STRATEGY_TAGS as AUTOPOOL_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.axis.tags import STRATEGY_TAGS as AXIS_STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.barker.tags import get_strategy_tags as get_barker_strategy_tags
 from eth_defi.erc_4626.vault_protocol.centrifuge.tags import STRATEGY_TAGS as CENTRIFUGE_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.ember.tags import get_strategy_tags as get_ember_strategy_tags
 from eth_defi.erc_4626.vault_protocol.ethena.tags import STRATEGY_TAGS as ETHENA_STRATEGY_TAGS
@@ -454,6 +455,12 @@ def resolve_strategy_tags(spec: VaultSpec, row: VaultRow) -> tuple[set[StrategyT
         if ember_tags is None and curator_tags is None:
             return None
         return (ember_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
+
+    if evm_feature == ERC4626Feature.barker_like:
+        adapter_tags = get_barker_strategy_tags(spec.chain_id, spec.vault_address)
+        if adapter_tags is None and curator_tags is None:
+            return None
+        return (adapter_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
 
     if evm_feature == ERC4626Feature.pear_like:
         pear_tags = get_pear_strategy_tags(spec.chain_id, spec.vault_address)
