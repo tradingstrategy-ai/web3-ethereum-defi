@@ -5,7 +5,7 @@ Purpose: Describe the allow-list requirements for both deposit and withdrawal re
 Scope: Only _whitelist_notes for the three reviewed Shift vaults on Base and Arbitrum.
 Branch: plan-deposit-manager-gas-estimate-vault-notebooks-35
 PR title: feat: support Shift deposit manager and vault gas estimates
-PR: Not opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1877
 Preserves: Permissions, capability, other metadata, prices, leads and reader state.
 Expected: Update at most three rows without RPC calls. Missing vaults are reported.
 
