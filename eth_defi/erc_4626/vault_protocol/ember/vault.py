@@ -60,8 +60,17 @@ _REVIEWED_MINIMUM_IMPLEMENTATIONS = frozenset(
     }
 )
 
+#: Ethereum vaults with a reviewed public ParkingLot deposit lifecycle.
+EMBER_QUEUE_SIMULATION_VAULTS = frozenset(
+    {
+        "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26",  # Ember TulipaPRWA
+        "0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa",  # Enigma ONE USD
+    }
+)
+
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
+    from eth_defi.vault.deposit_redeem import VaultDepositManager
 
 
 class EmberVault(ERC4626Vault):
@@ -320,6 +329,17 @@ class EmberVault(ERC4626Vault):
         from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager
 
         return EmberDepositManager(self)
+
+    def get_simulation_deposit_manager(self) -> "VaultDepositManager":
+        """Select the public deposit path for the reviewed queue deployments.
+
+        :return: Fork manager for the reviewed queue or the existing direct manager.
+        """
+        if self.chain_id == 1 and self.address.lower() in EMBER_QUEUE_SIMULATION_VAULTS:
+            from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberQueuedDepositManager
+
+            return EmberQueuedDepositManager(self)
+        return super().get_simulation_deposit_manager()
 
     def get_deposit_manager_capability(self):
         """Declare Ember's complete mixed synchronous/asynchronous lifecycle.

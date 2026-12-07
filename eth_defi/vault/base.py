@@ -1666,6 +1666,20 @@ class VaultBase(ABC):
         """Deposit manager assocaited with this vault"""
         return self.get_deposit_manager()
 
+    def get_simulation_deposit_manager(self) -> VaultDepositManager:
+        """Return the deposit manager used by the fork cost simulator.
+
+        :return: The ordinary manager unless the vault has a separate replay route.
+        """
+        return self.deposit_manager
+
+    def get_simulation_exit_delay_seconds(self) -> int:
+        """Return the minimum fork time to advance before attempting exit.
+
+        :return: Seconds to advance, or zero when no protocol delay is needed.
+        """
+        return 0
+
     def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
         """Return the earliest time this investor can request redemption.
 

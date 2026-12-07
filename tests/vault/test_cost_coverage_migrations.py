@@ -10,20 +10,24 @@ the migrations again checks that the journal recognises completed work.
 A later migration clears cost observations that failed on token funding.
 """
 
+import datetime
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from eth_typing import HexAddress
+from hexbytes import HexBytes
 
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.accountable.vault import VECTIS_ULTRAX_SPEC, AccountableVault
+from eth_defi.vault import cost_worker
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.cost_worker import DATABASE, open_store
+from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, VaultCostStep
+from eth_defi.vault.cost_worker import DATABASE, complete_publication, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.vault_protocols.repairs import vault_onboarding
@@ -130,4 +134,111 @@ def test_invalidate_unfunded_vault_costs(tmp_path: Path) -> None:
         assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (5,)
 
     # 4. Run again and check the runner skips the completed migration.
+    assert run_pending_migrations(dry_run=False, **options) == []
+
+
+def test_refresh_vault_cost_tvl_inventory_preserves_observations(tmp_path: Path) -> None:
+    """Only uploaded inventories without an existing refresh become pending."""
+    data_dir = tmp_path / "data"
+    scripts_dir = tmp_path / "scripts"
+    data_dir.mkdir()
+    scripts_dir.mkdir()
+    name = "127-refresh-vault-cost-tvl-inventories.py"
+    (scripts_dir / name).write_bytes(next(spec for spec in discover_migrations() if spec.name == name).source)
+    store = data_dir / DATABASE
+    rows = [(1, 2, 2, "[]"), (8453, 3, 2, "[]"), (999, 1, 0, None)]
+    old_attempt = '{"status":"failed","reason":"Web3RPCError"}'
+    with closing(open_store(store)) as connection, connection:
+        connection.executemany("INSERT INTO chain_inventory (chain_id, refreshed, published, candidates) VALUES (?, ?, ?, ?)", rows)
+        connection.execute("INSERT INTO observation (vault_id, revision, scenario, direction, attempt) VALUES ('1-0x01', 'r', 'default', 'entry', ?)", (old_attempt,))
+    query = "SELECT chain_id, refreshed, published, candidates FROM chain_inventory ORDER BY chain_id"
+    options = dict(data_dir=data_dir, scripts_dir=scripts_dir)
+    run_pending_migrations(dry_run=True, **options)
+    with closing(open_store(store)) as connection:
+        assert connection.execute(query).fetchall() == sorted(rows)
+    run_pending_migrations(dry_run=False, **options)
+    with closing(open_store(store)) as connection:
+        assert connection.execute(query).fetchall() == [(1, 3, 2, "[]"), (999, 1, 0, None), (8453, 3, 2, "[]")]
+        assert connection.execute("SELECT attempt FROM observation").fetchone() == (old_attempt,)
+    assert len(list(data_dir.glob("*.backup"))) == 1
+
+
+def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914
+    """Clear stale rows and backoff while scheduling only the affected directions."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    name = "127-refresh-vault-cost-tvl-inventories.py"
+    (scripts_dir / name).write_bytes(next(spec for spec in discover_migrations() if spec.name == name).source)
+
+    now = datetime.datetime.fromisoformat("2026-12-07T00:00:00")
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
+    detrade = VaultCostCandidate(1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb"), "lagoon-finance")
+    spacex = VaultCostCandidate(999, HexAddress("0x8982df557d81540678285450898f77c31d69c8b2"), "lagoon-finance")
+    tulipa = VaultCostCandidate(1, HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"), "ember")
+    other = VaultCostCandidate(1, HexAddress("0x" + "12" * 20), "ember")
+    candidates = [detrade, spacex, tulipa, other]
+    for chain_id in (1, 999):
+        record_refresh(data_dir, chain_id)
+    complete_publication(data_dir, pending_refreshes(data_dir), candidates)
+
+    success = {"status": "success", "observed_at": now.isoformat() + "Z", "adapter": "EmberDepositManager"}
+    native_only = json.dumps({**success, "steps": [{"gas_used": 50}], "totals": [{"total_cost_raw": "100"}]})
+    chargeable_only = json.dumps({**success, "steps": [{"chargeable_gas": 50}], "totals": [{"total_cost_raw": None}]})
+    incomplete = json.dumps({**success, "steps": [{"chargeable_gas": 50}, {"gas_used": 50}], "totals": [{"gas_used": 100, "total_cost_raw": None}]})
+    failed = json.dumps({"status": "failed", "reason": "Web3RPCError"})
+    replacement = json.dumps({**success, "adapter": "EmberQueuedDepositManager", "steps": [{"chargeable_gas": 50}]})
+    rows = [
+        (detrade, "entry", native_only, native_only),
+        (detrade, "exit", None, json.dumps({"status": "unavailable", "reason": "lagoon_valuation_guardrails"})),
+        (spacex, "entry", None, failed),
+        (spacex, "exit", None, json.dumps({"status": "blocked_by_entry", "reason": "Web3RPCError"})),
+        (tulipa, "entry", chargeable_only, chargeable_only),
+        (tulipa, "exit", replacement, replacement),
+        (other, "entry", incomplete, incomplete),
+        (other, "exit", chargeable_only, chargeable_only),
+    ]
+    store = data_dir / DATABASE
+    with closing(open_store(store)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt, retry_at, failures) VALUES (?, ?, 'default', ?, ?, ?, ?, 3)",
+            [(candidate.vault_id, f"{ROUTE_REVISION}:{candidate.protocol}:", direction, previous_success, attempt, (now + datetime.timedelta(days=1)).isoformat()) for candidate, direction, previous_success, attempt in rows],
+        )
+    original = store.read_bytes()
+    options = {"data_dir": data_dir, "scripts_dir": scripts_dir}
+    assert run_pending_migrations(dry_run=True, **options) == [name]
+    assert store.read_bytes() == original
+    assert not list(data_dir.glob("*.backup"))
+
+    assert run_pending_migrations(dry_run=False, **options) == [name]
+    pending = pending_refreshes(data_dir)
+    assert pending == {1: 2, 999: 2}
+    public = read_observations(data_dir, candidates)
+    assert set(public[detrade.vault_id]["default"]) == {"entry"}
+    assert spacex.vault_id not in public
+    assert set(public[tulipa.vault_id]["default"]) == {"exit"}
+    assert set(public[other.vault_id]["default"]) == {"exit"}
+    (backup,) = data_dir.glob("*.backup")
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (len(rows),)
+
+    chargeable_gas = 100
+
+    def measure(candidate: VaultCostCandidate, directions: tuple[str, ...], *, batch_payout: bool) -> dict[str, VaultCostObservation]:
+        assert not batch_payout
+        step = VaultCostStep("measure", candidate.chain_id, "0x12", 100, 150, chargeable_gas, "2", "200", "ETH")
+        return {direction: VaultCostObservation(direction, "direct_investor", now.isoformat() + "Z", 45, "0x12", status=VaultCostStatus.success, steps=[step]) for direction in directions}
+
+    simulator = Mock(spec=VaultCostSimulator, usable=True)
+    simulator.simulate.side_effect = measure
+    monkeypatch.setattr(cost_worker, "read_json_rpc_url", Mock(return_value="http://localhost:8545"))
+    monkeypatch.setattr(VaultCostSimulator, "fetch_fork_point", Mock(return_value=VaultCostForkPoint(45, HexBytes("0x12"), 2, "fork_header")))
+    monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
+    complete_publication(data_dir, pending, candidates)
+    assert simulate_published_vault_costs(data_dir, {1, 999}, max_workers=1) == {}
+    assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(other, ("entry",), batch_payout=False), call(spacex, ("entry", "exit"), batch_payout=False)]
+    public = read_observations(data_dir, candidates)
+    assert public[detrade.vault_id]["default"]["exit"]["last_success"]["totals"][0]["total_cost_raw"] == "200"
+    assert public[spacex.vault_id]["default"]["entry"]["last_success"]["steps"][0]["chargeable_gas"] == chargeable_gas
     assert run_pending_migrations(dry_run=False, **options) == []

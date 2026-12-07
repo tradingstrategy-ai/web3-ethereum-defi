@@ -27,7 +27,7 @@ from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault, VaultReaderState
-from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UpshiftDepositManager, UpshiftMultiAssetDepositManager
+from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UPSHIFT_DEPOSITS_PAUSED, UPSHIFT_WITHDRAWALS_PAUSED, UpshiftDepositManager, UpshiftMultiAssetDepositManager
 from eth_defi.erc_4626.vault_protocol.upshift.offchain_metadata import UpshiftVaultMetadata, fetch_upshift_vault_metadata
 from eth_defi.erc_4626.vault_protocol.upshift.tags import STRATEGY_TAGS
 from eth_defi.event_reader.conversion import convert_int256_bytes_to_int
@@ -870,11 +870,11 @@ class UpshiftVault(ERC4626Vault):
             # paused. Honour the selected block so a later pause does not
             # rewrite a saved metadata observation.
             if self.upshift_contract.functions.depositsPaused().call(block_identifier=self._get_block_identifier()):
-                return "Upshift depositsPaused() is true"
+                return UPSHIFT_DEPOSITS_PAUSED
             return super().fetch_deposit_closed_reason()
 
         if self.upshift_contract.functions.depositsPaused().call():
-            return "Upshift depositsPaused() is true"
+            return UPSHIFT_DEPOSITS_PAUSED
 
         functions = self.upshift_contract.functions
         raw_max_deposit = functions.maxDepositAmount().call()
@@ -897,7 +897,7 @@ class UpshiftVault(ERC4626Vault):
         """
 
         if self.upshift_contract.functions.withdrawalsPaused().call():
-            return "Upshift withdrawalsPaused() is true"
+            return UPSHIFT_WITHDRAWALS_PAUSED
 
         raw_max_withdrawal = self.upshift_contract.functions.maxWithdrawalAmount().call()
         if raw_max_withdrawal == 0:

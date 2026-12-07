@@ -1,11 +1,15 @@
 """Tests for common vault deposit and redemption flow types."""
 
+import datetime
+
+import pytest
 from eth_typing import HexAddress
 from hexbytes import HexBytes
 
 from eth_defi.erc_4626.vault_protocol.plutus.deposit_redeem import PlutusRedemptionTicket
 from eth_defi.vault.deposit_redeem import (
     AsyncVaultRequestStatus,
+    DepositTicket,
     UnsupportedVaultSimulation,
     VaultDirectPayoutEvidence,
     VaultFlowUnavailable,
@@ -87,6 +91,31 @@ def test_vault_flow_unavailable_preserves_access_context() -> None:
     assert error.error_selector == HexBytes("0x068ca9d8")
     assert error.access_delay == ACCESS_DELAY
     assert str(error) == "Access must be scheduled (caller=0x0000000000000000000000000000000000000002, direction=deposit, function_selector=6e553f65, error_selector=068ca9d8, access_delay=3600)"
+
+
+@pytest.mark.parametrize("shares_minted,transaction_hashes,expected", [(1, (HexBytes("0x02"),), True), (0, (HexBytes("0x02"),), False), (1, (), False)])
+def test_queued_deposit_settlement_requires_mint_and_receipt(shares_minted: int, transaction_hashes: tuple[HexBytes, ...], expected: bool) -> None:
+    """A consumed deposit request needs both positive shares and a settlement receipt."""
+    owner = HexAddress("0x0000000000000000000000000000000000000002")
+    ticket = DepositTicket(
+        vault_address=HexAddress("0x0000000000000000000000000000000000000001"),
+        owner=owner,
+        to=owner,
+        raw_amount=100,
+        tx_hash=HexBytes("0x01"),
+        gas_used=100,
+        block_number=1,
+        block_timestamp=datetime.datetime(2026, 12, 7),
+    )
+    settlement = VaultForcedSettlementResult(
+        ticket=ticket,
+        settlement_required=True,
+        status_before=AsyncVaultRequestStatus.pending,
+        status_after=AsyncVaultRequestStatus.none,
+        transaction_hashes=transaction_hashes,
+        deposit_shares_minted=shares_minted,
+    )
+    assert settlement.is_terminal_success() is expected
 
 
 def test_forced_settlement_result_requires_terminal_evidence() -> None:

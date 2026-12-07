@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Publish structured vault cost outcomes, apply the current TVL floor, and measure reviewed Ember queue and HyperEVM Lagoon routes (2026-12-07, [#1872](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872)).
+
 - feat: Classify Barker H1 as a 3x HYPE carry strategy and publish Basis trade as a Carry trade alias (2026-12-07).
 
 - feat: List every supported vault protocol, integration, data source and chain with icons in the README and documentation landing page, and link each vault protocol documentation page to its Trading Strategy vault listing (2026-12-06).

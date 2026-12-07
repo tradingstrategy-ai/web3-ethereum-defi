@@ -52,7 +52,8 @@ a later block because the first reviewed pTokens were deployed after that date.
 :data:`ATOMA_LIFECYCLE_FORK_BLOCK` selects the reviewed Atoma proxy
 implementation, :data:`D2_HYPE_FUNDING_FORK_BLOCK` an open D2 funding
 window, and :data:`ACCOUNTABLE_VECTIS_FORK_BLOCK` the Vectis strategy
-with its share-denominated redemption floor. The cost and execution
+with its share-denominated redemption floor. :data:`EMBER_QUEUED_DEPOSIT_FORK_BLOCK`
+selects the reviewed ParkingLot deployments. The cost and execution
 fixtures use these blocks because a change in contract version or epoch
 changes which investor transactions can succeed.
 """
@@ -67,6 +68,9 @@ ETHEREUM_MIDNIGHT_BLOCK = 25_598_869
 
 #: Ethereum block with the reviewed Vectis UltraX strategy and 100-share redemption floor.
 ACCOUNTABLE_VECTIS_FORK_BLOCK: int = 26_567_252
+
+#: Ethereum block with the reviewed TulipaPRWA and Enigma ONE USD deposit queues.
+EMBER_QUEUED_DEPOSIT_FORK_BLOCK: int = 26_578_131
 
 #: Arbitrum One (chain id 42161).
 ARBITRUM_MIDNIGHT_BLOCK = 487_039_644

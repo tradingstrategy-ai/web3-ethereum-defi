@@ -1,5 +1,17 @@
 Vault transaction cost simulation
 =================================
 
+Each direction publishes a :class:`~eth_defi.vault.cost_simulation.VaultCostStatus`
+and a readable reason when measurement cannot complete. An exit that depends
+on a failed setup deposit also sets ``blocked_by_entry``. The publisher keeps
+fork receipt gas, chargeable gas and complete native fees in separate fields.
+
+Adapters can select a fork-specific manager through
+:meth:`~eth_defi.vault.base.VaultBase.get_simulation_deposit_manager` and specify
+a minimum delay before the exit through
+:meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_simulation_exit_delay_seconds`.
+The delay advances the fork clock and adds no gas to the investor's transaction
+costs. Queued settlement receipts are recorded separately from investor gas.
+
 .. automodule:: eth_defi.vault.cost_simulation
    :members:

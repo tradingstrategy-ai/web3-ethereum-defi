@@ -12,6 +12,7 @@ These cases distinguish a usable gas measurement with an unavailable price
 from an RPC fault that calls for a new fork.
 """
 
+import datetime
 import os
 from decimal import Decimal
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from eth_typing import HexAddress
 from hexbytes import HexBytes
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from web3 import HTTPProvider, Web3
+from web3.exceptions import ContractCustomError, Web3RPCError
 
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_VAULT_ADDRESS
@@ -30,10 +32,11 @@ from eth_defi.hyperliquid.block import HYPEREVM_BIG_BLOCK_GAS_LIMIT, HYPEREVM_FA
 from eth_defi.provider import anvil
 from eth_defi.provider.anvil import make_anvil_custom_rpc_request
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
-from eth_defi.testing.fork_blocks import ACCOUNTABLE_VECTIS_FORK_BLOCK, ARBITRUM_MIDNIGHT_BLOCK, ATOMA_LIFECYCLE_FORK_BLOCK, BASE_MIDNIGHT_BLOCK, D2_HYPE_FUNDING_FORK_BLOCK, ETHEREUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import ACCOUNTABLE_VECTIS_FORK_BLOCK, ARBITRUM_MIDNIGHT_BLOCK, ATOMA_LIFECYCLE_FORK_BLOCK, BASE_MIDNIGHT_BLOCK, D2_HYPE_FUNDING_FORK_BLOCK, EMBER_QUEUED_DEPOSIT_FORK_BLOCK, ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.vault import cost_simulation
-from eth_defi.vault.cost_simulation import VaultCostCandidate, VaultCostObservation, VaultCostSimulator
+from eth_defi.vault.cost_simulation import VaultCostCandidate, VaultCostObservation, VaultCostSimulator, VaultCostStatus, classify_vault_cost_error
 from eth_defi.vault.cost_worker import observation_json
+from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowUnavailable, WhitelistingRequired
 
 
 @pytest.mark.parametrize(
@@ -51,6 +54,9 @@ from eth_defi.vault.cost_worker import observation_json
         # Default deposits mint fewer than the strategy's 100-share minimum.
         pytest.param("accountable", "JSON_RPC_ETHEREUM", 1, ACCOUNTABLE_VECTIS_FORK_BLOCK, "0x05ed3da1deeaaa57c8e09986e95ac271572dcf89", (ERC4626Feature.accountable_like.value,), 100, ("requestRedeem", "redeem"), ("100000001", "104713695"), marks=pytest.mark.xdist_group(f"fork:ethereum:accountable:{ACCOUNTABLE_VECTIS_FORK_BLOCK}:vault-cost"), id="accountable-vectis"),
         pytest.param("ember", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0xf3190a3ecc109f88e7947b849b281918c798a0c4", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("95075692", "99999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
+        # Both reviewed deposit queues were configured after the canonical fork block.
+        pytest.param("ember", "JSON_RPC_ETHEREUM", 1, EMBER_QUEUED_DEPOSIT_FORK_BLOCK, "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("96687580", "99999999"), marks=pytest.mark.xdist_group(f"fork:ethereum:ember:{EMBER_QUEUED_DEPOSIT_FORK_BLOCK}:vault-cost"), id="ember-tulipaprwa-queue"),
+        pytest.param("ember", "JSON_RPC_ETHEREUM", 1, EMBER_QUEUED_DEPOSIT_FORK_BLOCK, "0xbfda6fb6e61bdeb2a2ce3befebbd4939d0d828aa", (ERC4626Feature.ember_like.value,), 100, ("approve", "redeemShares"), ("98340615", "99999999"), marks=pytest.mark.xdist_group(f"fork:ethereum:ember:{EMBER_QUEUED_DEPOSIT_FORK_BLOCK}:vault-cost"), id="ember-enigma-queue"),
         pytest.param("yo", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x0000000f2eb9f69274678c76222b35eec7588a65", (ERC4626Feature.yo_like.value,), 100, ("redeem",), ("94612212", "99998999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("lagoon-finance", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc", (ERC4626Feature.erc_7540_like.value, ERC4626Feature.erc_7575_like.value, ERC4626Feature.lagoon_like.value), 100, ("requestRedeem", "redeem"), ("86854846633313869360", "99999982"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
         pytest.param("upshift", "JSON_RPC_ETHEREUM", 1, ETHEREUM_MIDNIGHT_BLOCK, "0x80e1048ede66ec4c364b4f22c8768fc657ff6a42", (ERC4626Feature.upshift_like.value,), 10, ("requestRedeem",), ("9463784", "9999999"), marks=pytest.mark.xdist_group("fork:ethereum:midnight:vault-cost")),
@@ -96,11 +102,15 @@ def test_measure_investor_round_trip(
     assert measured["exit"].status == "success", measured["exit"]
     if protocol == "lagoon-finance":
         assert tuple(step.action for step in measured["entry"].steps) == ("approve", "requestDeposit", "deposit")
+    else:
+        assert tuple(step.action for step in measured["entry"].steps) == ("approve", "deposit")
+    queued_ember = protocol == "ember" and block == EMBER_QUEUED_DEPOSIT_FORK_BLOCK
+    if protocol == "lagoon-finance" or queued_ember:
         for observation in measured.values():
             assert observation.settlement and observation.settlement["transaction_hashes"]
             assert not ({step.transaction_hash for step in observation.steps} & set(observation.settlement["transaction_hashes"]))
-    else:
-        assert tuple(step.action for step in measured["entry"].steps) == ("approve", "deposit")
+    elif protocol == "ember":
+        assert measured["entry"].settlement is None
     assert tuple(step.action for step in measured["exit"].steps) == expected_exit
     assert measured["entry"].output_raw == measured["exit"].input_raw
     assert (measured["entry"].output_raw, measured["exit"].output_raw) == expected_raw_amounts
@@ -169,3 +179,73 @@ def test_anvil_balance_slot_probe_restores_snapshot_on_rpc_error(monkeypatch: py
     with pytest.raises(anvil.RPCRequestError, match="storage write failed"):
         anvil.find_erc20_balance_slot(web3, "0x" + "12" * 20, "0x" + "34" * 20)
     revert.assert_called_once_with(web3, 1)
+
+
+@pytest.mark.parametrize(
+    "error,status,reason",
+    [
+        (ContractCustomError("0x8d66bceb", data="0x8d66bceb"), VaultCostStatus.unknown_smart_contract_error, "0x8d66bceb"),
+        (ContractCustomError("0x068ca9d8", data="0x068ca9d8"), VaultCostStatus.vault_permissioned, "access manager denied"),
+        (ContractCustomError("0xded0652d", data="0xded0652d"), VaultCostStatus.vault_closed, "caps are exhausted"),
+        (Web3RPCError("intrinsic gas too high -- tx.gas_limit > env.block.gas_limit"), VaultCostStatus.unknown_infrastructure_error, "fork's block gas limit"),
+        (VaultFlowUnavailable("Deposits are paused.", preflight_result="deposit_paused"), VaultCostStatus.vault_paused, "paused"),
+        (VaultFlowUnavailable("The deposit has closed.", preflight_result="deposit_closed", decoded_error="ContractCustomError"), VaultCostStatus.vault_closed, "has closed"),
+        (VaultFlowUnavailable("The simulated owner cannot send shares.", preflight_result="redemption_call_reverted", decoded_error="CannotSendShares"), VaultCostStatus.vault_permissioned, "cannot send shares"),
+        (WhitelistingRequired("The owner needs prior approval."), VaultCostStatus.vault_permissioned, "prior approval"),
+        (VaultFlowUnavailable("The IPOR AccessManager requires a role the simulated account does not hold.", preflight_result="vault_permissioned"), VaultCostStatus.vault_permissioned, "requires a role"),
+        (VaultFlowUnavailable("The IPOR AccessManager does not allow immediate vault flow.", access_delay=0), VaultCostStatus.not_supported, "immediate vault flow"),
+        (VaultFlowUnavailable("The requested amount exceeds the deposit limit.", preflight_result="deposit_capacity_limited"), VaultCostStatus.not_supported, "deposit limit"),
+        (UnsupportedVaultSimulation("The valuation guard rejected settlement.", unsupported_reason="lagoon_valuation_guardrails"), VaultCostStatus.not_supported, "valuation guard"),
+        (UnsupportedVaultSimulation("The valuation guard rejected the existing NAV.", unsupported_reason="deposit_closed_when_underwater"), VaultCostStatus.deposit_closed_when_underwater, "existing NAV"),
+    ],
+)
+def test_classify_cost_errors_observed_in_production(error: BaseException, status: VaultCostStatus, reason: str) -> None:
+    """Publish a stable status while keeping the diagnostic reason readable."""
+    actual_status, actual_reason = classify_vault_cost_error(error)
+    assert actual_status is status
+    assert reason in actual_reason
+
+
+def test_exit_only_retry_retains_valuation_refusal_from_deposit_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the catalogue closure signal when only the exit is scheduled."""
+    simulator = object.__new__(VaultCostSimulator)
+    simulator.web3 = Mock()
+    simulator.chain_id = 1
+    simulator.usable = True
+    simulator.block = {"number": 26_578_131, "hash": HexBytes("0x12")}
+    simulator.gas_price_basis = "fork_block_base_fee"
+    vault = Mock()
+    vault.get_deposit_manager_capability.return_value.deposit_flow = "asynchronous"
+    vault.get_deposit_manager_capability.return_value.supports_anvil_settlement = True
+    monkeypatch.setattr(cost_simulation, "snapshot", Mock(return_value="0x1"))
+    monkeypatch.setattr(cost_simulation, "revert", Mock(return_value=True))
+    monkeypatch.setattr(cost_simulation, "create_vault_instance", Mock(return_value=vault))
+    monkeypatch.setattr(simulator, "_deposit", Mock(side_effect=UnsupportedVaultSimulation("Lagoon rejected the proposed valuation.", unsupported_reason="deposit_closed_when_underwater")))
+    candidate = VaultCostCandidate(1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb"), "lagoon-finance", (ERC4626Feature.lagoon_like.value,))
+
+    result = simulator.simulate(candidate, ("exit",))
+
+    assert set(result) == {"exit"}
+    assert result["exit"].status is VaultCostStatus.deposit_closed_when_underwater
+    assert result["exit"].blocked_by_entry
+    assert "Lagoon rejected the proposed valuation" in result["exit"].reason
+
+
+@pytest.mark.parametrize("delay,lock_seconds,advanced", [(0, None, 0), (1, None, 1), (1, 10, 11), (0, -5, 0)])
+def test_exit_clock_honours_manager_delay_and_share_lock(delay: int, lock_seconds: int | None, advanced: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Advance the fork once to the later of the two exit constraints."""
+    timestamp = 1_790_000_000
+    simulator = object.__new__(VaultCostSimulator)
+    simulator.web3 = Mock()
+    simulator.web3.eth.get_block.return_value = {"timestamp": timestamp}
+    unlock = None if lock_seconds is None else datetime.datetime.fromtimestamp(timestamp + lock_seconds, tz=datetime.UTC).replace(tzinfo=None)
+    manager = Mock()
+    manager.get_simulation_exit_delay_seconds.return_value = delay
+    manager.vault.fetch_redemption_request_unlock.return_value = unlock
+    mine = Mock()
+    monkeypatch.setattr(cost_simulation, "mine", mine)
+    assert simulator._advance_exit_clock(manager, HexAddress("0x" + "11" * 20)) == advanced
+    if advanced:
+        mine.assert_called_once_with(simulator.web3, timestamp=timestamp + advanced)
+    else:
+        mine.assert_not_called()

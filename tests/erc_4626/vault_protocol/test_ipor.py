@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from web3 import Web3
+from web3.exceptions import ContractLogicError
 
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
@@ -218,11 +219,29 @@ def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
     assert isinstance(manager, IPORDepositManager)
     assert manager.can_create_deposit_request(REPORT_CALLER) is False
 
-    with pytest.raises(VaultFlowUnavailable, match="does not allow immediate") as exc_info:
+    with pytest.raises(VaultFlowUnavailable, match="requires a role") as exc_info:
         manager.create_deposit_request(REPORT_CALLER, raw_amount=1)
 
     assert exc_info.value.function_selector == restricted_vault.get_deposit_function_selector()
     assert exc_info.value.access_delay == 0
+    assert exc_info.value.preflight_result == "vault_permissioned"
+
+
+@pytest.mark.parametrize("target_closed,expected", [(True, "deposit_closed"), (ContractLogicError("execution reverted"), None)])
+def test_ipor_deposit_denial_respects_optional_access_diagnostics(target_closed: bool | ContractLogicError, expected: str | None) -> None:
+    """Diagnose a closed target and keep a plain denial if its view reverts."""
+    vault = MagicMock(spec=IPORVault)
+    vault.address = IPOR_RESTRICTED_ETHEREUM
+    vault.fetch_selector_access.return_value = (False, 0)
+    closed = vault.access_manager.functions.isTargetClosed.return_value.call
+    if isinstance(target_closed, ContractLogicError):
+        closed.side_effect = target_closed
+    else:
+        closed.return_value = target_closed
+    with pytest.raises(VaultFlowUnavailable) as error:
+        IPORDepositManager(vault).create_deposit_request(REPORT_CALLER, raw_amount=1)
+    assert error.value.preflight_result == expected
+    assert error.value.access_delay == 0
 
 
 def test_ipor_without_access_manager_uses_generic_manager() -> None:

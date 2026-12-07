@@ -31,7 +31,7 @@ from decimal import Decimal, localcontext
 from statistics import median
 
 from eth_defi.chain import CHAIN_NAMES
-from eth_defi.vault.cost_simulation import DIRECTIONS
+from eth_defi.vault.cost_simulation import DIRECTIONS, VaultCostStatus, normalise_vault_cost_attempt
 
 #: Report keys for investor routes, with the optional batch exit kept separate.
 REPORT_DIRECTIONS: tuple[str, ...] = (*DIRECTIONS, "third_party_batch")
@@ -93,10 +93,10 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
     failure_reasons = Counter()
     unattempted_reasons = Counter()
     for row in observations:
-        if any(direction in row for direction in REPORT_DIRECTIONS):
+        if any(direction in row and row[direction]["status"] != VaultCostStatus.too_small_tvl for direction in REPORT_DIRECTIONS):
             counts["attempted"] += 1
         else:
-            unattempted_reasons[row.get("missing_reason", "interrupted")] += 1
+            unattempted_reasons[row.get("entry", {}).get("status") or row.get("missing_reason", "interrupted")] += 1
         if reason := row.get("missing_reason"):
             failure_reasons[reason] += 1
         counts["round_trips"] += bool(row.get("round_trip"))
@@ -104,7 +104,7 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
 
     directions = {}
     for direction in REPORT_DIRECTIONS:
-        statuses = dict.fromkeys(("success", "failed", "unavailable", "blocked_by_entry", "missing"), 0)
+        statuses = dict.fromkeys((*[status.value for status in VaultCostStatus], "missing"), 0)
         gas = []
         usd_samples = {"execution_cost_usd": [], "total_cost_usd": []}
         execution_native = total_native = 0
@@ -112,9 +112,10 @@ def _summarise_group(inventory: list[dict], observations: list[dict], capped_out
             if direction == "third_party_batch" and not row.get("batch_expected"):
                 continue
             attempt = row.get(direction)
+            attempt = normalise_vault_cost_attempt(attempt) if attempt else None
             status = attempt["status"] if attempt else "missing"
             statuses[status] += 1
-            if status in ("failed", "unavailable"):
+            if attempt and status not in (VaultCostStatus.success, VaultCostStatus.too_small_tvl) and not attempt.get("blocked_by_entry"):
                 failure_reasons[attempt.get("reason") or status] += 1
             if status != "success":
                 continue
@@ -157,7 +158,8 @@ def summarise_cost_report(report: dict) -> None:
     report["chains"] = [{"chain_id": chain_id, "chain_name": CHAIN_NAMES.get(chain_id), **_summarise_group(by_chain[chain_id], observed_by_chain[chain_id], capped_out, priced)} for chain_id in inventory["evm_chain_ids"]]
     report["chain_protocols"] = [{"chain_id": chain_id, "protocol": slug, **_summarise_group(rows, observed_by_pair[chain_id, slug], capped_out, priced)} for (chain_id, slug), rows in sorted(by_pair.items())]
     successes = sum(not row.get("missing_reason") and all(row.get(direction, {}).get("status") == "success" for direction in DIRECTIONS) and (not row.get("batch_expected") or row.get("third_party_batch", {}).get("status") == "success") for row in report["observations"])
-    report["counts"] = {"succeeded": successes, "failed": len(report["observations"]) - successes}
+    skipped = sum(row.get("entry", {}).get("status") == VaultCostStatus.too_small_tvl for row in report["observations"])
+    report["counts"] = {"succeeded": successes, "failed": len(report["observations"]) - successes - skipped, "skipped": skipped}
     report["protocol_counts"] = dict(sorted(Counter(row["protocol"] for row in report["observations"]).items()))
 
 

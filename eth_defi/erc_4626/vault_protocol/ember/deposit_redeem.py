@@ -21,20 +21,22 @@ to send.
 
 import datetime
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
 import eth_abi
 from eth_typing import HexAddress
 from hexbytes import HexBytes
 from web3 import Web3
 from web3._utils.events import EventLogErrorFlags
+from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_topic_signature_from_event
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract, get_topic_signature_from_event
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest
 from eth_defi.erc_4626.flow import deposit_4626
 from eth_defi.provider.anvil import fund_erc20_on_anvil, is_anvil, make_anvil_custom_rpc_request
@@ -45,6 +47,7 @@ from eth_defi.vault.deposit_redeem import (
     CannotParseRedemptionTransaction,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
+    DepositRequest,
     DepositTicket,
     RedemptionRequest,
     RedemptionTicket,
@@ -52,6 +55,7 @@ from eth_defi.vault.deposit_redeem import (
     VaultDirectPayoutEvidence,
     VaultFlowUnavailable,
     VaultForcedSettlementResult,
+    WhitelistingRequired,
     create_synchronous_settlement_result,
     extract_revert_data,
 )
@@ -1173,3 +1177,131 @@ class EmberDepositManager(ERC4626DepositManager):
             raise ValueError("Ember RequestProcessed receiver does not match ticket")
         if int(args["shares"]) != ticket.raw_shares:
             raise ValueError("Ember RequestProcessed shares do not match ticket")
+
+
+class EmberQueuedDepositManager(EmberDepositManager):
+    """Replay the reviewed public Ember deposit queue on a fork.
+
+    The investor approves the vault's ParkingLot and submits an escrow
+    request there. The operator processes the queue through that request
+    and mints shares directly to its receiver. Redemptions retain the Ember
+    withdrawal lifecycle.
+    """
+
+    @cached_property
+    def parking_lot(self) -> Contract:
+        """Resolve the configured and reviewed queue, or refuse to use it."""
+        vault = get_deployed_contract(self.web3, "ember/EmberQueuedVault.json", self.vault.address)
+        address = vault.functions.parkingLot().call()
+        implementation = fetch_eip1967_implementation(self.web3, address) if address != ZERO_ADDRESS_STR else ZERO_ADDRESS_STR
+        if implementation.lower() != "0xfd00acf014df2fa91ca1e55b843c2d4d32909564":
+            raise UnsupportedVaultSimulation("The Ember vault has no reviewed deposit queue.", unsupported_reason="ember_parking_lot_unsupported")
+        queue = get_deployed_contract(self.web3, "ember/EmberDepositParkingLot.json", address)
+        if queue.functions.vault().call() != vault.address or queue.functions.collateralToken().call() != self.vault.denomination_token.address:
+            raise UnsupportedVaultSimulation("The Ember deposit queue points to a different vault or deposit token.", unsupported_reason="ember_parking_lot_mismatch")
+        return queue
+
+    def get_deposit_approval_target(self) -> HexAddress:
+        return self.parking_lot.address
+
+    def has_synchronous_deposit(self) -> bool:
+        return False
+
+    def create_deposit_request(
+        self,
+        owner: HexAddress,
+        to: HexAddress | None = None,
+        amount: Decimal | None = None,
+        raw_amount: int | None = None,
+        check_max_deposit: bool = True,
+        check_enough_token: bool = True,
+    ) -> DepositRequest:
+        """Prepare the investor's escrow transaction for the public queue.
+
+        :param owner: Account supplying the denomination token.
+        :param to: Share receiver, defaulting to the owner.
+        :param amount: Deposit amount in denomination tokens.
+        :param raw_amount: Deposit amount in the token's smallest units.
+        :param check_max_deposit: Check the vault's current maximum deposit.
+        :param check_enough_token: Check the owner's token balance.
+        :return: The deposit queue call. The investor must approve the queue.
+        """
+        token = self.vault.denomination_token
+        if (amount is None) == (raw_amount is None):
+            raise ValueError("Give exactly one of amount or raw_amount")
+        if raw_amount is None:
+            raw_amount = token.convert_to_raw(amount)
+        receiver = to if to is not None else owner
+        if raw_amount <= 0 or receiver == ZERO_ADDRESS_STR:
+            raise ValueError("Ember deposit requires a positive amount and a valid receiver")
+        queue = self.parking_lot
+        if self._deposits_paused() or queue.functions.depositsPaused().call():
+            raise VaultFlowUnavailable("The Ember deposit queue is paused.", preflight_result="deposit_paused")
+        if not queue.functions.isDepositAllowed(owner).call():
+            raise WhitelistingRequired(
+                f"Ember vault {self.vault.address} on chain {self.vault.chain_id} requires queue approval for {owner}.",
+                vault_address=self.vault.address,
+                caller=owner,
+                direction="deposit",
+                phase="preflight",
+            )
+        if check_max_deposit and raw_amount > self.vault.vault_contract.functions.maxDeposit(receiver).call():
+            raise VaultFlowUnavailable("The Ember deposit exceeds the vault's current capacity.", preflight_result="deposit_capacity_limited")
+        if check_enough_token and token.fetch_raw_balance_of(owner) < raw_amount:
+            raise ValueError("Insufficient Ember deposit token balance")
+        return DepositRequest(self.vault, owner, receiver, token.convert_to_decimals(raw_amount), raw_amount, [queue.functions.deposit(raw_amount, receiver)])
+
+    def force_settle(
+        self,
+        ticket: DepositTicket | RedemptionTicket | None,
+        *,
+        mock: object | None = None,
+        ignore_liquidity: bool = True,
+    ) -> VaultForcedSettlementResult:
+        """Process the investor's exact queued deposit on the disposable fork.
+
+        Prove minting with the request's forwarding event and receiver balance
+        delta. The operator receipt is separate from the investor's gas.
+
+        :param ticket: Deposit or redemption request parsed from a receipt.
+        :param mock: Optional mock supported by the inherited redemption driver.
+        :param ignore_liquidity: Allow inherited redemption-only fork funding.
+        :return: Settlement result with the operator transaction hash.
+        """
+        if not isinstance(ticket, DepositTicket):
+            return super().force_settle(ticket, mock=mock, ignore_liquidity=ignore_liquidity)
+        if not is_anvil(self.web3) or mock is not None:
+            raise UnsupportedVaultSimulation("The Ember deposit queue driver requires a disposable Anvil fork.", unsupported_reason="anvil_provider_required")
+
+        queue = self.parking_lot
+        receipt = self.web3.eth.get_transaction_receipt(ticket.tx_hash)
+        requested = [event for event in queue.events.DepositRequested().process_receipt(receipt, errors=EventLogErrorFlags.Discard) if event["address"] == queue.address]
+        if len(requested) != 1 or not self._matches_deposit_event(requested[0]["args"], ticket):
+            raise CannotParseRedemptionTransaction("The Ember deposit queue receipt does not identify this request.")
+        sequence = requested[0]["args"]["sequenceNumber"]
+
+        share = self.vault.share_token
+        before = share.fetch_raw_balance_of(ticket.to)
+        operator = queue.functions.operator().call()
+        if operator == ZERO_ADDRESS_STR:
+            raise UnsupportedVaultSimulation("The Ember deposit queue has no operator.", unsupported_reason="ember_operator_not_discoverable")
+        make_anvil_custom_rpc_request(self.web3, "anvil_impersonateAccount", [operator])
+        try:
+            if self.web3.eth.get_balance(operator) < 10**18:
+                make_anvil_custom_rpc_request(self.web3, "anvil_setBalance", [operator, hex(10**18)])
+            tx_hash = queue.functions.processDepositsUpTo(sequence).transact({"from": operator})
+            settlement = assert_transaction_success_with_explanation(self.web3, tx_hash)
+        finally:
+            make_anvil_custom_rpc_request(self.web3, "anvil_stopImpersonatingAccount", [operator])
+
+        forwarded = queue.events.DepositForwarded().process_receipt(settlement, errors=EventLogErrorFlags.Discard)
+        matches = [event["args"] for event in forwarded if event["address"] == queue.address and event["args"]["sequenceNumber"] == sequence and self._matches_deposit_event(event["args"], ticket)]
+        minted = share.fetch_raw_balance_of(ticket.to) - before
+        if len(matches) != 1 or minted <= 0 or minted != matches[0]["sharesMinted"]:
+            raise UnsupportedVaultSimulation("The Ember queue did not prove that the investor's request minted shares.", unsupported_reason="ember_deposit_forward_not_proven")
+        return VaultForcedSettlementResult(ticket, True, AsyncVaultRequestStatus.pending, AsyncVaultRequestStatus.none, (tx_hash,), deposit_shares_minted=minted)
+
+    @staticmethod
+    def _matches_deposit_event(event: Mapping[str, Any], ticket: DepositTicket) -> bool:
+        """Match a queue receipt event to the investor, receiver and assets."""
+        return event["vault"].lower() == ticket.vault_address.lower() and event["depositor"].lower() == ticket.owner.lower() and event["receiver"].lower() == ticket.to.lower() and event["assets"] == ticket.raw_amount
