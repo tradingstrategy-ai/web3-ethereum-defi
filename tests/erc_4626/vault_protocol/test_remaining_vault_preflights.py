@@ -13,24 +13,25 @@ from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.classification import create_vault_instance
-from eth_defi.erc_4626.core import ERC4626Feature, GENERIC_ERC4626_PROTOCOL_NAME, get_vault_protocol_name
+from eth_defi.erc_4626.core import GENERIC_ERC4626_PROTOCOL_NAME, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
-from eth_defi.erc_4626.vault_protocol.ipor.deposit_redeem import IPORDepositManager, IPOR_EXTERNAL_STATE_PRE_HOOK_STALE_SELECTOR
-from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
+from eth_defi.erc_4626.vault import ERC4626HistoricalReader
+from eth_defi.erc_4626.vault_protocol.ipor.deposit_redeem import IPOR_EXTERNAL_STATE_PRE_HOOK_STALE_SELECTOR, IPORDepositManager
 from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
-from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
-from eth_defi.erc_4626.vault_protocol.vault_morpho.vault import VaultMorphoVault, VaultMorphoDepositManager
+from eth_defi.erc_4626.vault_protocol.lagoon.testing import force_lagoon_settle
+from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
 from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV2DepositManager
 from eth_defi.erc_4626.vault_protocol.morpho.recovery import MorphoRecoveryTicket
-from eth_defi.erc_4626.vault_protocol.lagoon.testing import force_lagoon_settle
-from eth_defi.vault.exception import UnsupportedVaultProtocol
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, UnsupportedVaultSimulation
-from eth_defi.vault.risk import get_vault_risk
-from eth_defi.erc_4626.vault import ERC4626HistoricalReader
+from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
+from eth_defi.erc_4626.vault_protocol.vault_morpho.vault import VaultMorphoDepositManager, VaultMorphoVault
 from eth_defi.event_reader.multicall_batcher import EncodedCallResult
 from eth_defi.vault.base import VaultHistoricalRead
+from eth_defi.vault.cost_simulation import classify_vault_cost_error
+from eth_defi.vault.cost_status import VaultCostStatus
+from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowUnavailable
+from eth_defi.vault.exception import UnsupportedVaultProtocol
+from eth_defi.vault.risk import get_vault_risk
 from eth_defi.vault.strategy_tag import StrategyTag
-
 
 OWNER = "0x1111111111111111111111111111111111111111"
 
@@ -149,11 +150,15 @@ def test_ipor_stale_state_is_not_hidden_by_positive_capacity() -> None:
     assert exc.value.decoded_error == "ExternalStatePreHookStale"
 
 
-def test_lagoon_guardrail_refusal_needs_operator_valuation() -> None:
+@pytest.mark.parametrize(
+    "raw_nav,reason_code,expected_status",
+    [(None, "deposit_closed_when_underwater", VaultCostStatus.deposit_closed_when_underwater), (280393673720, "lagoon_valuation_guardrails", VaultCostStatus.not_supported)],
+)
+def test_lagoon_guardrail_refusal_needs_operator_valuation(raw_nav: int | None, reason_code: str, expected_status: VaultCostStatus) -> None:
     """An operator valuation cannot be replaced by a NAV chosen to pass the guard.
 
     1. Model the real guardrail error on a disposable fork.
-    2. Attempt settlement using the supplied valuation.
+    2. Attempt settlement using the recorded NAV or a supplied valuation.
     3. Check the refusal occurs before a valuation transaction is sent.
     """
     # 1. Mock transaction transport; deployed guard arithmetic is checked separately.
@@ -162,15 +167,19 @@ def test_lagoon_guardrail_refusal_needs_operator_valuation() -> None:
     vault.address = OWNER
     vault.web3 = Mock()
     vault.web3.eth.get_balance.return_value = 10**18
+    vault.denomination_token.convert_to_raw.return_value = 280393673720
     vault.vault_contract.functions.isTotalAssetsValid.return_value.call.return_value = False
     valuation = vault.vault_contract.functions.updateNewTotalAssets.return_value
     valuation.call.side_effect = ContractLogicError("execution reverted", data="0x21aa421f")
     # 2. Refuse the known guardrail failure without modifying its configuration.
     with patch("eth_defi.erc_4626.vault_protocol.lagoon.testing.is_anvil", return_value=True):
         with pytest.raises(UnsupportedVaultSimulation) as exc:
-            force_lagoon_settle(vault, OWNER, raw_nav=280393673720)
+            force_lagoon_settle(vault, OWNER, raw_nav=raw_nav)
     # 3. Preserve an explicit operator dependency, not a fabricated settlement.
-    assert exc.value.unsupported_reason == "lagoon_valuation_guardrails"
+    assert exc.value.unsupported_reason == reason_code
+    status, reason = classify_vault_cost_error(exc.value)
+    assert status is expected_status
+    assert "requires a justified valuation from the operator" in reason
     valuation.transact.assert_not_called()
 
 

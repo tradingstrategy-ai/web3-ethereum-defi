@@ -41,11 +41,13 @@ from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LA
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.event_reader.multicall_batcher import EncodedCall
+from eth_defi.hyperliquid.block import is_hyperevm
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.safe.safe_compat import create_safe_ethereum_client
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.types import Percent
 from eth_defi.vault.base import VaultFlowManager, VaultInfo, VaultSpec, WithdrawalDelayType, WithdrawalPeriod, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.fee import FeeData, HighWaterMark
@@ -67,6 +69,9 @@ DEFAULT_LAGOON_SETTLE_GAS = 500_000
 
 #: Lagoon fee rates use basis points, where 10,000 is 100%.
 LAGOON_FEE_RATE_DENOMINATOR = 10_000
+
+#: Ethereum DeTrade Morpho X-Chain USDC, now listed as Murmurr USDC One.
+_DETRADE_MORPHO_X_CHAIN_USDC_ID = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
 
 #: JSON-RPC error code used for an EVM execution revert.
 JSON_RPC_EXECUTION_REVERT_CODE = 3
@@ -1601,6 +1606,43 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         if self.fetch_deposit_capacity() == 0:
             return "Lagoon maxCap reached, including pending deposits"
         return super().fetch_deposit_closed_reason()
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:
+        if last_success is not None:
+            return False
+        chain_id = vault_id.partition("-")[0]
+        # A fixed settlement gas allowance could exceed the HyperEVM small-block
+        # limit. Retry those routes and DeTrade's Ethereum exit, whose old result
+        # lacks the specific valuation refusal used by the catalogue.
+        return (chain_id.isdecimal() and is_hyperevm(int(chain_id))) or (vault_id == _DETRADE_MORPHO_X_CHAIN_USDC_ID and direction == "exit")
+
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        if vault_id != _DETRADE_MORPHO_X_CHAIN_USDC_ID:
+            return
+
+        # DeTrade incident, 7 December 2026, Ethereum block 26,578,131.
+        # https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699
+        # The catalogue showed open deposits. On the fork, the investor completed
+        # a deposit and queued a redemption through requestRedeem. Lagoon then
+        # rejected the unchanged net asset value (NAV) because DeTrade requires
+        # minimum growth. A successful entry can therefore coexist with a valuation
+        # refusal that blocks settlement of the exit queue.
+        statuses = [(default_costs.get(direction, {}).get("last_attempt") or {}).get("status") for direction in DIRECTIONS]
+        if VaultCostStatus.deposit_closed_when_underwater in statuses:
+            state_entry["valuation_refused"] = True
+        elif all(status == VaultCostStatus.success for status in statuses):
+            state_entry.pop("valuation_refused", None)
+
+        # Keep the closure through exports with missing observations. Recovery
+        # requires successful latest attempts in both directions. The retry
+        # scheduler still needs the original account policy and adapter capability.
+        if state_entry.get("valuation_refused"):
+            record["deposits_open"] = False
+            if not record.get("deposit_closed_reason"):
+                record["deposit_closed_reason"] = "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
+                record["deposit_next_open"] = None
 
     def get_link(self, referral: str | None = None) -> str:  # noqa: ARG002 - Signature follows the shared vault API.
         return self._get_verified_operator_site() or f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"

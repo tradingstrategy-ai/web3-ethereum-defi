@@ -3829,6 +3829,84 @@ available. Unsupported protocols and native data sources lack measurements.
 Upshift also measures a third-party batch payout for vaults with a claimable
 redemption route.
 
+The current catalogue NAV is checked separately against the existing
+USD 10,000 tiny-TVL threshold. The cost export marks these vaults as
+`too_small_tvl` in both directions and the worker skips their fork simulation.
+Missing current NAV leaves the route eligible for measurement. The catalogue
+and usable historical measurements remain available to existing holders.
+Migration 127 republishes the cost inventories with current TVL. It also
+backs up the cost store and clears successful observations that have neither
+chargeable gas for every investor step nor a complete native cost, and old
+Ember observations for both queue vaults. It also clears retry backoff for
+Lagoon vaults on HyperEVM and DeTrade's exit where no usable success remains.
+Cleared directions are due on the next successful cost scan
+if the candidate is still eligible. The following catalogue upload publishes
+the replacement observations. Preview and apply migration 127 from the stamped
+scanner image before restarting the scanner. Follow the [production migration
+runbook](../../.claude/docs/migration-scripts.md#production-runbook).
+The first upload after migration precedes remeasurement, so it may show the
+stored catalogue admission for DeTrade until the next upload carries the new
+valuation result.
+
+Per-direction `status` is a `VaultCostStatus`
+value. `reason` is a human-readable explanation. Failed exit setup sets
+`blocked_by_entry` and reports `not_supported` or the specific valuation
+refusal. A successful fork route can still have an unset native fee total when
+a chain-specific fee component is unavailable. The reader translates legacy
+failure statuses from existing SQLite observations.
+
+
+### Timing and queued entry on forks
+
+A manager can supply a minimum simulation delay before exit. The default is
+zero and delegates to the vault adapter. The simulator advances the disposable
+fork to the later of this delay and the investor's existing redemption unlock
+time. It records the seconds advanced in `unlock_time_advanced_seconds`.
+Lagoon v0.6 uses a one-second delay so the next valuation cannot have the same
+timestamp as entry settlement. A valuation rejected by guardrails when the
+helper proposes the existing NAV produces `deposit_closed_when_underwater`.
+The status can appear on either direction because both settlements require an
+accepted valuation. On DeTrade's exit it identifies a flat update below the
+configured minimum growth rate. The report retains the successful entry while
+the exit awaits an accepted operator valuation. [Lagoon valuation guardrails](https://github.com/hopperlabsxyz/lagoon-v0/blob/c39fe2ba60e78790558c271f38e01ed300144abd/src/v0.6.0/libraries/GuardrailsLib.sol#L42-L82)
+
+For DeTrade Morpho X-Chain USDC, the public catalogue marks deposits closed
+when this status appears in the latest default attempt for either direction.
+A successful entry during the same round trip can coexist with the exit
+valuation refusal. The catalogue still publishes the independently measured
+account permission and keeps the vault eligible for cost retries. The closure
+survives missing observations. The exporter clears it when the latest entry
+and exit attempts both succeed. [DeTrade incident](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699)
+
+The Ember cost simulator uses the public ParkingLot route for the reviewed
+Ethereum TulipaPRWA and Enigma ONE USD deployments. Their vaults allow direct
+deposits only from the queue or explicitly approved direct depositors. The
+simulated investor uses the queue even when the direct vault adapter advertises
+a positive deposit maximum. [Ember deposit gate](https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberVault.sol#L1912-L1926)
+
+1. Read the vault's current ParkingLot and verify the queue implementation,
+   vault and collateral token. Check both deposit pauses and the queue's
+   account allowlist.
+2. Approve the **queue** for the denomination token. Its `deposit` call
+   escrows the assets and emits `DepositRequested`. The investor has no
+   newly minted shares at this point.
+3. On Anvil only, impersonate the configured operator and call
+   `processDepositsUpTo` with the request sequence from the investor receipt.
+   The queue processes earlier requests in order. A successful operator
+   transaction alone does not establish that the selected request succeeded,
+   because the queue can skip and refund an individual request.
+4. Require the exact request's `DepositForwarded` event and matching positive
+   share balance increase. Shares arrive directly without an investor claim.
+   Only approval and queue submission enter investor gas. The report retains
+   the operator receipt separately. The existing Ember redemption queue then
+   measures the exit from the minted shares.
+   [Ember operator queue](https://github.com/ember-protocol/Ember-Vaults-EVM/blob/1fe2b69ad29eb7f3c5718119caa48bdc178a3c31/contracts/EmberDepositParkingLot.sol#L528-L622)
+
+The queue adapter is selected by the fork cost simulator. The existing live
+deposit manager and guard integrations retain their direct deposit contract.
+Live queued execution needs ticket persistence, operator completion lookup and
+guard support for approvals and deposits addressed to the ParkingLot.
+
 As its final stage, `scan-vaults-all-chains.py` measures costs for the configured
 discovery chains after post-processing successfully uploads the top-vaults JSON.
 The scanner dispatches due routes to four worker processes by default. Each
@@ -3876,13 +3954,15 @@ After the cost stage, the scanner logs one line per discovery chain, including
 chains without an inventory:
 
 ```text
-Vault cost coverage chain=Base inventory=published candidates=606 entry_gas=412 exit_gas=301 failed=37 unavailable=150 not_attempted=24
+Vault cost coverage chain=Base inventory=published candidates=606 entry_gas=412 exit_gas=301 failed=37 unavailable=150 too_small_tvl=18 not_attempted=24
 ```
 
-`entry_gas` and `exit_gas` count vaults with a gas estimate, including one
-kept from an earlier success. `failed` and `unavailable` count the latest
-attempts across both directions, and `not_attempted` counts candidates not
-measured yet. `inventory` is `missing`, `pending` (waiting for its first
+`entry_gas` and `exit_gas` count vaults with fork receipt gas from a successful
+route, including a measurement kept from an earlier success. `failed` and
+`unavailable` count the latest attempts across both directions.
+`too_small_tvl` counts vaults excluded by the current TVL floor, and
+`not_attempted` counts candidates without an observation or eligibility decision.
+`inventory` is `missing`, `pending` (waiting for its first
 upload) or `published`. The public listing picks these numbers up on its next
 upload, because the cost stage runs after the upload. To check coverage:
 

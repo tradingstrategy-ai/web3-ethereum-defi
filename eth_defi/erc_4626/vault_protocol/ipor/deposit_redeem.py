@@ -2,19 +2,23 @@
 
 # ruff: noqa: FBT001, FBT002, PLR0917
 
+import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
 from eth_abi import decode
 from eth_typing import HexAddress
 from hexbytes import HexBytes
-from web3.exceptions import ContractLogicError
+from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
+
+logger = logging.getLogger(__name__)
 
 #: ``FailedInnerCall()`` emitted by OpenZeppelin's ``Address`` utility when
 #: PlasmaVault cannot withdraw enough underlying from one of its configured
@@ -115,15 +119,12 @@ class IPORDepositManager(ERC4626DepositManager):
 
     OpenZeppelin AccessManager, checked per caller and selector.
     :meth:`_assert_immediate_access` reads ``canCall(caller, vault, selector)``
-    returning ``(immediate, delay)``: ``immediate`` admits the transaction; a
-    ``delay > 0`` means the call must be scheduled and is refused as
-    :class:`VaultFlowUnavailable` (``"IPOR access requires delayed execution"``,
-    carrying ``access_delay``); a ``(False, 0)`` result — an unauthorised caller,
-    a closed target or an IPOR-specific temporary redemption lock — is refused as
-    ``"IPOR AccessManager does not allow immediate vault flow"``. Both refusals
-    carry the guarded ``function_selector``. A deployment without a readable
-    AccessManager raises :class:`NotImplementedError` from the preflight (and, at
-    vault construction, is routed to the generic manager instead).
+    to determine whether the caller can execute immediately or needs to
+    schedule the call. When the call is denied without a delay, the manager
+    checks for a closed target or a missing account role before assigning a
+    closure or ``vault_permissioned`` status. These :class:`VaultFlowUnavailable`
+    refusals carry the guarded ``function_selector`` and ``access_delay``.
+    A deployment without a readable AccessManager uses the generic manager.
     :meth:`IPORVault.is_whitelisted_deposit` reports whether the deposit selector
     is restricted away from ``PUBLIC_ROLE``.
 
@@ -175,15 +176,27 @@ class IPORDepositManager(ERC4626DepositManager):
         if immediate:
             return
 
-        if delay > 0:
-            reason = "IPOR access requires delayed execution"
-            decoded_error = None
-        else:
-            # ``canCall() == (False, 0)`` can mean an unauthorised caller, a
-            # closed target, or an IPOR-specific temporary redemption lock.
-            # It does not decode a particular revert error by itself.
-            reason = "IPOR AccessManager does not allow immediate vault flow"
-            decoded_error = None
+        reason = "IPOR access requires delayed execution" if delay else "IPOR AccessManager does not allow immediate vault flow"
+        preflight_result = None
+        if not delay and (access_manager := self.vault.access_manager) is not None:
+            functions = access_manager.functions
+            target = Web3.to_checksum_address(self.vault.address)
+            # A denied canCall result can reflect a closed target, a missing
+            # account role or a temporary restriction. Check each available view
+            # before assigning a closure or permission status.
+            try:
+                if functions.isTargetClosed(target).call():
+                    reason = "The IPOR AccessManager has closed this vault."
+                    preflight_result = "deposit_closed" if direction == "deposit" else "redemption_closed"
+                else:
+                    role = functions.getTargetFunctionRole(target, selector).call()
+                    if role != functions.PUBLIC_ROLE().call() and not functions.hasRole(role, Web3.to_checksum_address(owner)).call()[0]:
+                        reason = "The IPOR AccessManager requires a role the simulated account does not hold."
+                        preflight_result = "vault_permissioned"
+            except (BadFunctionCallOutput, ContractLogicError) as error:
+                # Some AccessManager implementations omit the diagnostic views.
+                # Keep the denial reported by canCall for those implementations.
+                logger.debug("IPOR AccessManager could not explain the denial for %s (%s)", target, type(error).__name__)
 
         raise VaultFlowUnavailable(
             reason,
@@ -192,7 +205,7 @@ class IPORDepositManager(ERC4626DepositManager):
             caller=owner,
             direction=direction,
             phase="preflight",
-            decoded_error=decoded_error,
+            preflight_result=preflight_result,
             function_selector=selector,
             access_delay=delay,
         )

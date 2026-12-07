@@ -31,6 +31,7 @@ from eth_defi.erc_4626.estimate import estimate_4626_deposit, estimate_4626_rede
 from eth_defi.erc_4626.flow import deposit_4626, redeem_4626
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trade import TradeFail, TradeSuccess
+from eth_defi.vault.base import DEPOSIT_CLOSED_PAUSED
 from eth_defi.vault.deposit_redeem import DepositRedeemEventAnalysis, DepositRedeemEventFailure, DepositRequest, DepositTicket, RedemptionRequest, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
@@ -209,7 +210,7 @@ class ERC4626DepositManager(VaultDepositManager):
                     caller=owner,
                     direction="deposit",
                     phase="preflight",
-                    preflight_result="deposit_closed",
+                    preflight_result="deposit_paused" if closed_reason == DEPOSIT_CLOSED_PAUSED else "deposit_closed",
                     requested_raw_amount=raw_amount,
                     available_raw_amount=0,
                 )

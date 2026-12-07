@@ -21,7 +21,7 @@ from hexbytes import HexBytes
 from requests.exceptions import Timeout
 
 from eth_defi.vault.cost_report import merge_cost_reports
-from eth_defi.vault.cost_simulation import VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep
+from eth_defi.vault.cost_simulation import VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, VaultCostStep
 from eth_defi.vault.cost_worker import inspect_inventory, make_candidates
 from eth_defi.vault.deposit_redeem import VaultRequestInvariantViolation
 
@@ -39,7 +39,7 @@ def preview_script() -> ModuleType:
 
 def _vault(chain_id: int, index: int, **overrides: object) -> dict:
     """Create the published fields used for candidate selection."""
-    return {"chain_id": chain_id, "address": f"0x{index:040x}", "protocol_slug": "ember", "denomination": "USDC", "current_nav": index, "deposit_permission": "permissionless", **overrides}
+    return {"chain_id": chain_id, "address": f"0x{index:040x}", "protocol_slug": "ember", "denomination": "USDC", "current_nav": 10_000 + index, "deposit_permission": "permissionless", **overrides}
 
 
 def _fork(monkeypatch: pytest.MonkeyPatch, *, failing_chain: int | None = None, interrupted_chain: int | None = None) -> None:
@@ -60,7 +60,7 @@ def _fork(monkeypatch: pytest.MonkeyPatch, *, failing_chain: int | None = None, 
                     "2026-12-05T00:00:00Z",
                     42,
                     "0x12",
-                    status="success",
+                    status=VaultCostStatus.success,
                     settlement={"transaction_hashes": ["0x99"], "time_advanced_seconds": 1, "synthetic_assets_injected_raw": "0"},
                     steps=[VaultCostStep("approve", candidate.chain_id, "0x13", gas, gas, gas, "6000000000", "600000000000000", "ETH")],
                 )
@@ -91,6 +91,7 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
         _vault(1, 1),
         _vault(1, 2),
         _vault(10, 3),
+        _vault(10, 11, current_nav=56.99, peak_nav=18_089.48),
         _vault(8453, 4),
         _vault(8453, 5, protocol_slug="morpho", deposit_manager=None),
         _vault(143, 6, denomination="WETH"),
@@ -115,7 +116,7 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
     assert failure.value.code == 1
     report = json.loads(path.read_text())
     assert calls == [1]
-    assert report["counts"] == {"succeeded": 4, "failed": 3}
+    assert report["counts"] == {"succeeded": 4, "failed": 3, "skipped": 1}
     assert report["inventory"]["mode"] == "saved_export"
     assert report["inventory"]["non_evm_chains"] == [{"chain_id": 9999, "published": 1}]
     assert report["chain_errors"] == [
@@ -129,7 +130,11 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
     assert mainnet["counts"]["published"] == mainnet["counts"]["selected"] == 2
     assert mainnet["directions"]["entry"]["gas_used"] == {"count": 2, "min": 100_001, "median": 100_001.5, "max": 100_002}
     assert groups[8453, "morpho"]["counts"]["ineligible"] == 1
-    assert groups[10, "ember"]["directions"]["exit"]["gas_used"]["median"] is None
+    optimism = groups[10, "ember"]
+    assert optimism["directions"]["exit"]["gas_used"]["median"] is None
+    assert optimism["counts"]["attempted"] == 0
+    assert optimism["unattempted_reasons"] == {"missing_rpc": 1, "too_small_tvl": 1}
+    assert optimism["failure_reasons"] == {"missing_rpc": 1}
     batch = groups[1, "upshift"]["directions"]["third_party_batch"]
     assert batch["gas_used"]["count"] == 1 and batch["gas_used"]["median"] == 100_009
 
@@ -149,7 +154,7 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
     monkeypatch.setattr(preview_script, "get_current_gas_token_price", fail_quote)
     preview_script.main()
     report = json.loads(path.read_text())
-    assert report["counts"] == {"succeeded": 3, "failed": 0}
+    assert report["counts"] == {"succeeded": 3, "failed": 0, "skipped": 0}
     assert report["usd_quotes"]["ETH"]["status"] == "provider_error"
     assert report["observations"][0]["entry"]["totals"][0]["total_cost_usd"] is None
 
@@ -177,11 +182,11 @@ def test_preview_caps_per_pair_and_retains_retry_evidence(tmp_path: Path, monkey
     retry["observations"][1]["exit"]["reason"] = "test_revert"
     retry["observations"][1]["round_trip"] = False
     merged = merge_cost_reports([capped, retry])
-    assert merged["counts"] == {"succeeded": 2, "failed": 1}
+    assert merged["counts"] == {"succeeded": 2, "failed": 1, "skipped": 0}
     assert len(merged["observations"]) == 3
     assert merged["chains"][0]["counts"]["round_trips"] == 1
     assert merged["retry_history"][0]["exit"]["status"] == "success"
-    assert merged["chain_protocols"][0]["failure_reasons"] == {"test_revert": 1}
+    assert merged["chain_protocols"][0]["failure_reasons"] == {"The earlier simulation reported test revert.": 1}
 
 
 def test_preview_moves_recovered_chain_errors_to_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,10 +207,10 @@ def test_preview_moves_recovered_chain_errors_to_history(tmp_path: Path, monkeyp
         slices.append(json.loads(path.read_text()))
 
     partial = merge_cost_reports(slices[:2])
-    assert partial["counts"] == {"succeeded": 1, "failed": 1}
+    assert partial["counts"] == {"succeeded": 1, "failed": 1, "skipped": 0}
     assert partial["chain_errors"] == failed["chain_errors"]
     recovered = merge_cost_reports(slices)
-    assert recovered["counts"] == {"succeeded": 2, "failed": 0}
+    assert recovered["counts"] == {"succeeded": 2, "failed": 0, "skipped": 0}
     assert recovered["chain_errors"] == []
     assert recovered["chain_error_history"] == failed["chain_errors"]
 
@@ -224,7 +229,7 @@ def test_catalogue_preview_uses_the_exporters_candidate_set(tmp_path: Path, monk
 
     monkeypatch.setattr("eth_defi.vault.top_vaults_json.main", export)
     path = tmp_path / "report.json"
-    assert inspect_inventory(tmp_path, path) == {"succeeded": 1, "failed": 0}
+    assert inspect_inventory(tmp_path, path) == {"succeeded": 1, "failed": 0, "skipped": 0}
     report = json.loads(path.read_text())
     assert report["inventory"]["mode"] == "catalogue"
     assert report["chains"][0]["counts"]["ineligible"] == 1

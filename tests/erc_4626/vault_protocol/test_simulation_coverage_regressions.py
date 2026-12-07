@@ -3,28 +3,29 @@
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import pytest
 from eth_abi import encode
 from web3.exceptions import ContractLogicError
 
-import pytest
-
+from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.erc_4626.classification import create_vault_instance
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
+from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault_protocol.accountable.deposit_redeem import AccountableDepositManager
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
-from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
-from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV2DepositManager
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, WhitelistingRequired
-from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
-from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
-from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
-from eth_defi.erc_4626.vault_protocol.lagoon.testing import force_lagoon_settle
 from eth_defi.erc_4626.vault_protocol.fluid.vault import FluidVault
+from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
+from eth_defi.erc_4626.vault_protocol.lagoon.testing import force_lagoon_settle
+from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
 from eth_defi.erc_4626.vault_protocol.maat.vault import MaatVault
-from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
-from eth_defi.erc_4626.classification import create_vault_instance
+from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV2DepositManager
+from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
+from eth_defi.hyperliquid.block import is_hyperevm
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, WhitelistingRequired
 from eth_defi.vault_protocols.migration import discover_migrations
-from eth_defi.abi import ZERO_ADDRESS_STR
 
 
 def test_accountable_mined_request_reconstruction() -> None:
@@ -175,8 +176,17 @@ def test_lagoon_deposit_modes(version, valid, mode, expected) -> None:
         vault.vault_contract.functions.syncMode.assert_not_called()
 
 
-@pytest.mark.parametrize("version,valid,signature", [(LagoonVersion.legacy, False, "settleDeposit()"), (LagoonVersion.legacy, False, "settleDeposit(uint256)"), (LagoonVersion.v_0_4_0, False, "settleDeposit(uint256)"), (LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)")])
-def test_lagoon_settlement_selector_and_expiry(version: LagoonVersion, valid: bool, signature: str) -> None:
+@pytest.mark.parametrize(
+    "version,valid,signature,chain_id",
+    [
+        pytest.param(LagoonVersion.legacy, False, "settleDeposit()", 1, id="legacy-no-arg"),
+        pytest.param(LagoonVersion.legacy, False, "settleDeposit(uint256)", 1, id="legacy-selector-retry"),
+        pytest.param(LagoonVersion.v_0_4_0, False, "settleDeposit(uint256)", 1, id="v04-without-expiry"),
+        pytest.param(LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)", 1, id="ethereum-expiry-fixed-gas"),
+        pytest.param(LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)", 999, id="hyperevm-expiry-auto-gas"),
+    ],
+)
+def test_lagoon_settlement_selector_and_expiry(*, version: LagoonVersion, valid: bool, signature: str, chain_id: int) -> None:
     """Keep legacy/v0.4 calls compatible and expire valid NAV from the Safe.
 
     1. Stub only transaction transport; the helper constructs real call metadata.
@@ -188,6 +198,7 @@ def test_lagoon_settlement_selector_and_expiry(version: LagoonVersion, valid: bo
     vault.version = version
     vault.address = "0x1111111111111111111111111111111111111111"
     vault.web3 = Mock()
+    vault.web3.eth.chain_id = chain_id
     vault.web3.eth.get_balance.return_value = 10**18
     vault.web3.eth.send_transaction.return_value = b"\x03" * 32
     if version is LagoonVersion.legacy and signature == "settleDeposit(uint256)":
@@ -202,13 +213,16 @@ def test_lagoon_settlement_selector_and_expiry(version: LagoonVersion, valid: bo
     # 3. Old versions must not call the missing validity view.
     assert encode.call_args.kwargs["function"] == signature
     assert encode.call_args.kwargs["data"] == (b"" if signature == "settleDeposit()" else (123).to_bytes(32, "big"))
+    gas_options = {} if is_hyperevm(chain_id) else {"gas": 15_000_000}
     vault.web3.eth.send_transaction.assert_called_once()
+    assert {key: value for key, value in vault.web3.eth.send_transaction.call_args.args[0].items() if key == "gas"} == gas_options
+    vault.vault_contract.functions.updateNewTotalAssets.return_value.transact.assert_called_once_with({"from": vault.address, **gas_options})
     if version is LagoonVersion.legacy:
         assert vault.web3.eth.call.call_count == (2 if signature == "settleDeposit(uint256)" else 1)
     if version in (LagoonVersion.legacy, LagoonVersion.v_0_4_0):
         vault.vault_contract.functions.isTotalAssetsValid.assert_not_called()
     else:
-        vault.vault_contract.functions.expireTotalAssets.return_value.transact.assert_called_once_with({"from": safe, "gas": 15000000})
+        vault.vault_contract.functions.expireTotalAssets.return_value.transact.assert_called_once_with({"from": safe, **gas_options})
 
 
 def test_lagoon_closed_is_not_valid_nav_refusal() -> None:

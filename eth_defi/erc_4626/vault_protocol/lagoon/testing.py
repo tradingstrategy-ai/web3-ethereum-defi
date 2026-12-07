@@ -11,11 +11,12 @@ from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.lagoon.funding import fund_lagoon_vault  # noqa: F401
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
-from eth_defi.provider.anvil import is_anvil
-from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.event_reader.conversion import convert_uin256_to_bytes
 from eth_defi.event_reader.multicall_batcher import EncodedCall
 from eth_defi.hotwallet import HotWallet
+from eth_defi.hyperliquid.block import is_hyperevm
+from eth_defi.provider.anvil import is_anvil
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.token import TokenDiskCache
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, extract_revert_data
@@ -136,7 +137,7 @@ def force_lagoon_settle(
     asset_manager: HexAddress,
     settlement_manager: HexAddress | None = None,
     raw_nav: int | None = None,
-    gas_limit: int = 15_000_000,
+    gas_limit: int | None = None,
 ) -> tuple[HexBytes, ...]:
     """Advance a Lagoon queue on Anvil using its deployed settlement interface.
 
@@ -155,7 +156,8 @@ def force_lagoon_settle(
     :param raw_nav:
         Proposed assets in raw denomination units; defaults to the current NAV.
     :param gas_limit:
-        Gas allowance for each privileged fork transaction.
+        Explicit gas allowance for each privileged fork transaction. By default,
+        use automatic estimation on HyperEVM and 15 million gas elsewhere.
     :return:
         Mined expiry (when needed), valuation and settlement transaction hashes.
     :raises UnsupportedVaultSimulation:
@@ -170,19 +172,26 @@ def force_lagoon_settle(
 
     web3 = vault.web3
     assert is_anvil(web3), "Forced Lagoon settlement requires Anvil"
+    if gas_limit is None and not is_hyperevm(web3.eth.chain_id):
+        gas_limit = 15_000_000
+    # Leave gas unset on HyperEVM so Web3 estimates each call against the
+    # current fork state. Small blocks can reject the fixed allowance before
+    # execution even when the settlement itself fits.
+    gas_options = {} if gas_limit is None else {"gas": gas_limit}
     for account in (asset_manager, settlement_manager):
         balance = web3.eth.get_balance(account)
         if balance < 10**18:
             tx_hash = web3.eth.send_transaction({"to": account, "from": web3.eth.accounts[0], "value": 5 * 10**18})
             assert_transaction_success_with_explanation(web3, tx_hash)
 
+    using_current_nav = raw_nav is None
     if raw_nav is None:
         nav = vault.fetch_nav()
         raw_nav = vault.denomination_token.convert_to_raw(nav)
 
     expiry_hashes = ()
     if vault.version in (LagoonVersion.v_0_5_0, LagoonVersion.v_0_5_2, LagoonVersion.v_0_6_0) and vault.vault_contract.functions.isTotalAssetsValid().call():
-        expiry_hash = vault.vault_contract.functions.expireTotalAssets().transact({"from": settlement_manager, "gas": gas_limit})
+        expiry_hash = vault.vault_contract.functions.expireTotalAssets().transact({"from": settlement_manager, **gas_options})
         assert_transaction_success_with_explanation(web3, expiry_hash)
         expiry_hashes = (expiry_hash,)
     valuation = vault.vault_contract.functions.updateNewTotalAssets(raw_nav)
@@ -193,12 +202,12 @@ def force_lagoon_settle(
         if data and data[:4] == bytes.fromhex("21aa421f"):
             raise UnsupportedVaultSimulation(
                 f"Lagoon valuation guard rejects proposed raw NAV {raw_nav}; settlement requires a justified valuation from the operator",
-                unsupported_reason="lagoon_valuation_guardrails",
+                unsupported_reason="deposit_closed_when_underwater" if using_current_nav else "lagoon_valuation_guardrails",
                 protocol="Lagoon",
                 vault_address=vault.address,
             ) from error
         raise
-    valuation_tx_hash = valuation.transact({"from": asset_manager, "gas": gas_limit})
+    valuation_tx_hash = valuation.transact({"from": asset_manager, **gas_options})
     assert_transaction_success_with_explanation(web3, valuation_tx_hash)
 
     legacy = vault.version is LagoonVersion.legacy
@@ -210,10 +219,7 @@ def force_lagoon_settle(
         data=b"" if legacy else convert_uin256_to_bytes(raw_nav),
         extra_data=None,
     )
-    tx_data = call.transact(
-        from_=settlement_manager,
-        gas_limit=gas_limit,
-    )
+    tx_data = {"from": settlement_manager, "to": call.address, "data": call.data.hex(), **gas_options}
     if legacy:
         # A missing version() does not identify the settlement ABI: upgraded
         # beacon vaults can require the NAV argument. Probe without persisting
@@ -228,7 +234,7 @@ def force_lagoon_settle(
                 data=convert_uin256_to_bytes(raw_nav),
                 extra_data=None,
             )
-            tx_data = call.transact(from_=settlement_manager, gas_limit=gas_limit)
+            tx_data["data"] = call.data.hex()
             web3.eth.call(tx_data)
     settlement_tx_hash = web3.eth.send_transaction(tx_data)
     assert_transaction_success_with_explanation(web3, settlement_tx_hash)

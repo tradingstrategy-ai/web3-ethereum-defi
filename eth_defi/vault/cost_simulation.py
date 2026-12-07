@@ -69,13 +69,16 @@ from eth_defi.research.vault_metrics import slugify_protocol
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import TokenDetailError
 from eth_defi.trace import TransactionAssertionError, assert_transaction_success_with_explanation
+from eth_defi.vault import cost_status
 from eth_defi.vault.base import VaultBase, VaultSpec
-from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, CannotParseRedemptionTransaction, DepositTicket, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError, VaultForcedSettlementResult, VaultRequestInvariantViolation
+from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, CannotParseRedemptionTransaction, DepositTicket, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowError, VaultForcedSettlementResult, VaultRequestInvariantViolation, VaultTransactionFailed, WhitelistingRequired, extract_revert_data
+from eth_defi.vault.withdrawal_capacity import TINY_TVL_THRESHOLD_USD
 
 logger = logging.getLogger(__name__)
 
-#: Investor transaction sequences measured separately for each vault.
-DIRECTIONS: tuple[str, ...] = ("entry", "exit")
+# Keep the simulator's public imports available after moving the shared types.
+DIRECTIONS = cost_status.DIRECTIONS
+VaultCostStatus = cost_status.VaultCostStatus
 
 #: Bump when route changes make previously recorded gas measurements incompatible.
 ROUTE_REVISION: int = 1
@@ -164,6 +167,15 @@ class VaultCostCandidate:
     protocol: str
     #: Scanner feature values used by the adapter factory. An empty tuple requests live detection.
     features: tuple[str, ...] = ()
+    #: Current stablecoin catalogue NAV used as a USD estimate. Older inventories may omit it.
+    current_tvl_usd: float | None = None
+
+    @property
+    def low_tvl_reason(self) -> str | None:
+        """Explain why current TVL excludes the vault from cost measurement."""
+        if self.current_tvl_usd is not None and self.current_tvl_usd < TINY_TVL_THRESHOLD_USD:
+            return f"The vault's current TVL is ${self.current_tvl_usd:,.2f}, below the ${TINY_TVL_THRESHOLD_USD:,.0f} minimum."
+        return None
 
     @property
     def vault_id(self) -> str:
@@ -246,6 +258,80 @@ class VaultCostSettlement(TypedDict):
     synthetic_assets_injected_raw: str
 
 
+#: Recognised protocol and legacy observation codes. A positive capacity below
+#: the sample amount limits the requested route without establishing closure.
+_COST_STATUS_BY_CODE = {
+    "deposit_closed_when_underwater": VaultCostStatus.deposit_closed_when_underwater,
+    **dict.fromkeys(("deposit_closed", "redemption_closed", "redemption_window_closed", "AllCapsReached", "ZeroAbsoluteCap"), VaultCostStatus.vault_closed),
+    **dict.fromkeys(("deposit_paused", "redemption_paused", "OperationPaused", "token_transfers_paused"), VaultCostStatus.vault_paused),
+    **dict.fromkeys(("WhitelistingRequired", "NotWhitelisted", "AddressNotAllowed", "AccessManagedUnauthorized", "CannotSendShares", "whitelisting-needed", "vault_permissioned"), VaultCostStatus.vault_permissioned),
+    **dict.fromkeys(("ContractCustomError", "ContractLogicError", "TransactionAssertionError"), VaultCostStatus.unknown_smart_contract_error),
+    **dict.fromkeys(("Web3RPCError", "RPCRequestError", "fork_timeout", "CannotParseRedemptionTransaction"), VaultCostStatus.unknown_infrastructure_error),
+}
+
+#: Selectors from the verified AccessManager and MetaMorpho interfaces.
+_COST_REVERT_REASONS = {
+    bytes.fromhex("068ca9d8"): ("AccessManagedUnauthorized", "The contract's access manager denied the requested operation."),
+    bytes.fromhex("ded0652d"): ("AllCapsReached", "The vault's allocation caps are exhausted."),
+}
+
+
+def classify_vault_cost_error(error: BaseException) -> tuple[VaultCostStatus, str]:
+    """Classify a simulation error while preserving a safe explanation.
+
+    Prefer specific adapter evidence over generic availability codes. Publish
+    curated infrastructure messages because raw provider errors can carry
+    request details. The simulator logs redacted tracebacks separately.
+
+    :param error: Exception raised while measuring a route.
+    :return: Machine-readable status and a human-readable reason.
+    """
+    codes = (getattr(error, name, None) for name in ("unsupported_reason", "preflight_result", "decoded_error"))
+    for code in codes:
+        if status := _COST_STATUS_BY_CODE.get(code):
+            return status, redact_rpc_urls(str(getattr(error, "reason", error)))
+    if isinstance(error, WhitelistingRequired):
+        return VaultCostStatus.vault_permissioned, redact_rpc_urls(error.reason)
+    if isinstance(error, VaultTransactionFailed):
+        return VaultCostStatus.unknown_smart_contract_error, redact_rpc_urls(str(error))
+    if isinstance(error, (VaultFlowError, UnsupportedVaultSimulation, NotImplementedError)):
+        return VaultCostStatus.not_supported, redact_rpc_urls(str(getattr(error, "reason", error))) or "The requested route is unsupported."
+    if isinstance(error, (ContractLogicError, TransactionAssertionError)):
+        data = extract_revert_data(error)
+        if data and (known := _COST_REVERT_REASONS.get(bytes(data[:4]))):
+            code, reason = known
+            return _COST_STATUS_BY_CODE[code], reason
+        if data:
+            return VaultCostStatus.unknown_smart_contract_error, f"The vault transaction reverted with selector 0x{data[:4].hex()}."
+        return VaultCostStatus.unknown_smart_contract_error, "The vault transaction reverted."
+    if isinstance(error, VaultCostAttemptTimeout):
+        return VaultCostStatus.unknown_infrastructure_error, "The fork simulation exceeded its time limit."
+    if "tx.gas_limit > env.block.gas_limit" in str(error):
+        return VaultCostStatus.unknown_infrastructure_error, "The transaction gas allowance exceeded the fork's block gas limit."
+    return VaultCostStatus.unknown_infrastructure_error, f"The fork simulation could not complete ({type(error).__name__})."
+
+
+def normalise_vault_cost_attempt(attempt: dict) -> dict:
+    """Read an observation written before the result enum was introduced.
+
+    :param attempt: Stored or exported directional attempt.
+    :return: Attempt in the current schema. Existing receipts are preserved.
+    """
+    status = attempt["status"]
+    if status not in {"failed", "unavailable", "blocked_by_entry"}:
+        return attempt
+    reason = attempt.get("reason")
+    blocked = status == "blocked_by_entry"
+    default = VaultCostStatus.unknown_infrastructure_error if status == "failed" else VaultCostStatus.not_supported
+    summary = reason.replace("_", " ") if reason else None
+    return {
+        **attempt,
+        "status": (VaultCostStatus.not_supported if blocked else _COST_STATUS_BY_CODE.get(reason, default)).value,
+        "reason": f"The earlier simulation reported {summary}." if summary else "The earlier simulation did not record a reason.",
+        "blocked_by_entry": blocked,
+    }
+
+
 @dataclass(slots=True)
 class VaultCostObservation:
     """Result of one entry or exit attempt at a specific fork block.
@@ -259,16 +345,18 @@ class VaultCostObservation:
     direction: str
     #: Investor route, including who pays or claims when an exit is queued.
     route: str
-    #: UTC wall-clock timestamp at the start of the fork simulation.
-    observed_at: str
-    #: Source chain block number used to start the fork.
-    fork_block: int
-    #: Hash of the source chain block used to start the fork.
-    fork_block_hash: str
-    #: One of ``success``, ``failed``, ``unavailable`` or ``blocked_by_entry``.
-    status: str = "failed"
-    #: Failure reason safe to expose in the export.
+    #: UTC attempt timestamp, or None for a catalogue eligibility decision.
+    observed_at: str | None
+    #: Source block number, or None if the vault was skipped before forking.
+    fork_block: int | None
+    #: Source block hash, or None if the vault was skipped before forking.
+    fork_block_hash: str | None
+    #: Machine-readable result of this measurement.
+    status: VaultCostStatus = VaultCostStatus.unknown_infrastructure_error
+    #: Human-readable failure reason safe to expose in the export.
     reason: str | None = None
+    #: Exit setup could not acquire shares because its deposit failed.
+    blocked_by_entry: bool = False
     #: Address of the denomination token or vault share consumed.
     input_asset: HexAddress | None = None
     #: Number of decimal places in the input token.
@@ -573,6 +661,27 @@ class VaultCostSimulator:
         observation.output_raw = str(minted)
         return minted
 
+    def _advance_exit_clock(self, manager: VaultDepositManager, owner: HexAddress) -> int:
+        """Advance the local fork past the manager delay and any share lock.
+
+        :param manager: Active deposit manager on the fork.
+        :param owner: Investor whose shares may have a redemption lock.
+        :return: Number of seconds advanced on the fork.
+        """
+        delay = manager.get_simulation_exit_delay_seconds()
+        assert delay >= 0
+        unlock = manager.vault.fetch_redemption_request_unlock(owner)
+        has_unlock = isinstance(unlock, datetime.datetime)
+        if not delay and not has_unlock:
+            return 0
+        current = self.web3.eth.get_block("latest")["timestamp"]
+        target = current + delay
+        if has_unlock:
+            target = max(target, int(unlock.replace(tzinfo=datetime.UTC).timestamp()) + 1)
+        if target > current:
+            mine(self.web3, timestamp=target)
+        return target - current
+
     def _redeem(self, manager: VaultDepositManager, observation: VaultCostObservation, shares: int, *, batch_payout: bool) -> None:
         """Measure the investor's exit through receipt of the denomination token.
 
@@ -593,13 +702,7 @@ class VaultCostSimulator:
         observation.input_decimals = vault.share_token.decimals
         observation.input_raw = str(shares)
         balance_before = token.fetch_raw_balance_of(owner)
-        locked = vault.fetch_redemption_request_unlock(owner)
-        if isinstance(locked, datetime.datetime):
-            timestamp = int(locked.replace(tzinfo=datetime.UTC).timestamp())
-            current = self.web3.eth.get_block("latest")["timestamp"]
-            if timestamp >= current:
-                mine(self.web3, timestamp=timestamp + 1)
-                observation.unlock_time_advanced_seconds = timestamp + 1 - current
+        observation.unlock_time_advanced_seconds = self._advance_exit_clock(manager, owner)
         request = manager.create_redemption_request(owner, raw_shares=shares)
         hashes = [self._send(call, observation) for call in request.funcs]
         if not manager.has_synchronous_redemption():
@@ -658,6 +761,11 @@ class VaultCostSimulator:
             )
             for direction in DIRECTIONS
         }
+        if reason := candidate.low_tvl_reason:
+            for observation in observations.values():
+                observation.status = VaultCostStatus.too_small_tvl
+                observation.reason = reason
+            return {direction: observations[direction] for direction in directions}
         previous_alarm = signal.signal(signal.SIGALRM, _attempt_timeout)
         snapshot_id = None
         stage = "entry"
@@ -681,13 +789,13 @@ class VaultCostSimulator:
             denomination = vault.denomination_token
             if denomination is None or not denomination.is_stablecoin_like():
                 raise UnsupportedVaultSimulation("Current denomination is outside the stablecoin simulation scope", unsupported_reason="unsupported_denomination")
-            manager = vault.deposit_manager
+            manager = vault.get_simulation_deposit_manager()
             for observation in observations.values():
                 observation.adapter = type(manager).__name__
             if batch_payout and ("third_party_batch" not in vault.cost_simulation_routes or manager.has_synchronous_redemption()):
                 raise ValueError("Third-party batch requires a supported queued exit")
             shares = self._deposit(manager, observations["entry"], amount)
-            observations["entry"].status = "success"
+            observations["entry"].status = VaultCostStatus.success
             stage = "exit"
             if "exit" in directions:
                 if not capability.can_redeem:
@@ -695,7 +803,7 @@ class VaultCostSimulator:
                 if capability.redemption_flow == "asynchronous" and capability.supports_anvil_settlement is False:
                     raise UnsupportedVaultSimulation("Redemption cannot settle on Anvil", unsupported_reason=capability.anvil_settlement_unsupported_reason)
                 self._redeem(manager, observations["exit"], shares, batch_payout=batch_payout)
-                observations["exit"].status = "success"
+                observations["exit"].status = VaultCostStatus.success
         except (
             *VAULT_COST_FORK_ERRORS,
             CannotParseRedemptionTransaction,
@@ -715,18 +823,15 @@ class VaultCostSimulator:
             # Web3 can wrap a failed Anvil read as an ABI decode error.
             self.usable = not (isinstance(error, VAULT_COST_FORK_ERRORS) or isinstance(error.__cause__, VAULT_COST_FORK_ERRORS) or (isinstance(error, BadFunctionCallOutput) and isinstance(error.__context__, ProbablyNodeHasNoBlock)))
             failed = observations[stage]
-            # Structured adapter codes are safe for the export. Detailed
-            # provider messages and selectors belong in redacted diagnostics.
-            codes = (getattr(error, name, None) for name in ("unsupported_reason", "preflight_result", "decoded_error"))
-            failed.reason = next((code for code in codes if isinstance(code, str) and code.isascii() and code.isidentifier()), type(error).__name__)
-            if isinstance(error, VaultCostAttemptTimeout):
-                failed.reason = "fork_timeout"
-            logger.debug("Vault %s %s simulation ended with %s\n%s", candidate.vault_id, stage, failed.reason, redact_rpc_urls(traceback.format_exc()))
-            if isinstance(error, (UnsupportedVaultSimulation, VaultFlowError)):
-                failed.status = "unavailable"
+            failed.status, failed.reason = classify_vault_cost_error(error)
+            logger.debug("Vault %s %s simulation ended with %s\n%s", candidate.vault_id, stage, failed.status, redact_rpc_urls(traceback.format_exc()))
             if stage == "entry":
-                observations["exit"].status = "blocked_by_entry"
-                observations["exit"].reason = failed.reason
+                # Exit-only retries discard the setup entry observation. Keep a
+                # valuation refusal on the returned row so the catalogue can
+                # still detect DeTrade's deposit closure during such a retry.
+                observations["exit"].status = failed.status if failed.status is VaultCostStatus.deposit_closed_when_underwater else VaultCostStatus.not_supported
+                observations["exit"].reason = f"The exit setup deposit failed. {failed.reason}"
+                observations["exit"].blocked_by_entry = True
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous_alarm)

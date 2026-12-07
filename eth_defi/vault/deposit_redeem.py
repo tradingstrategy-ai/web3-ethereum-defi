@@ -756,9 +756,11 @@ class VaultForcedSettlementResult:
     liquidity_constraints_ignored: bool = False
 
     #: Evidence for terminal direct-payout protocols such as Ember.  It is
-    #: required whenever ``status_after`` is ``none`` for an asynchronous
-    #: settlement result.
+    #: required when ``status_after`` is ``none`` for an asynchronous redemption.
     direct_payout_evidence: VaultDirectPayoutEvidence | None = None
+    #: Raw shares minted directly to a queued depositor. Set only by a driver
+    #: that verifies the request-specific mint receipt and receiver balance delta.
+    deposit_shares_minted: int = 0
 
     def is_terminal_success(self) -> bool:
         """Return whether this result proves its protocol settlement finished.
@@ -766,7 +768,9 @@ class VaultForcedSettlementResult:
         Claimable tickets are terminal settlement success: the caller can now
         execute the ordinary protocol claim.  A protocol that pays directly
         may instead return ``none`` only with request-specific event evidence
-        and a positive receiver balance delta.  A pending, missing, or
+        and a positive receiver balance delta. A direct-mint deposit driver
+        instead records the raw shares proven by the forwarding receipt and
+        the receiver balance delta. A pending, missing, or
         evidence-free consumed status is never a successful forced settlement.
         This evaluates settlement state only: callers requiring live-liquidity
         evidence must also assert ``synthetic_assets_injected_raw == 0`` and
@@ -774,7 +778,7 @@ class VaultForcedSettlementResult:
 
         :return:
             ``True`` for a synchronous no-op, a claimable async ticket, or a
-            validated direct-payout terminal transition.
+            validated direct payout or direct share mint.
         """
         if not self.settlement_required:
             if self.ticket is None:
@@ -786,6 +790,9 @@ class VaultForcedSettlementResult:
 
         if self.status_after is AsyncVaultRequestStatus.claimable:
             return self.direct_payout_evidence is None
+
+        if isinstance(self.ticket, DepositTicket):
+            return self.status_after is AsyncVaultRequestStatus.none and self.deposit_shares_minted > 0
 
         evidence = self.direct_payout_evidence
         if self.status_after is not AsyncVaultRequestStatus.none or evidence is None or not isinstance(self.ticket, RedemptionTicket):
@@ -1453,6 +1460,13 @@ class VaultDepositManager(ABC):
             vault_address=self.vault.address,
             direction="redeem",
         )
+
+    def get_simulation_exit_delay_seconds(self) -> int:
+        """Return the minimum fork time to advance before attempting exit.
+
+        :return: Seconds requested by the vault, or zero when no delay is needed.
+        """
+        return self.vault.get_simulation_exit_delay_seconds()
 
     def force_settle(
         self,

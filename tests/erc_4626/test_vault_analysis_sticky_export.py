@@ -5,17 +5,26 @@ from __future__ import annotations
 import datetime
 import json
 import re
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
+from eth_typing import HexAddress
 
+from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.vault import top_vaults_json
+from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostStatus
+from eth_defi.vault.cost_worker import DATABASE, open_store
 from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
+from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.version_info import VersionInfo
 
 
@@ -86,6 +95,99 @@ def make_lifetime_df(*rows: dict) -> pd.DataFrame:
 def make_export_record(module, **kwargs) -> dict:
     """Build a JSON-safe exported row for state seeding."""
     return module.export_lifetime_row(pd.Series(make_metrics_row(**kwargs)))
+
+
+def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914 - Exercise the export through closure and recovery with a shared store.
+    """Retain the DeTrade closure until both directions have recovered."""
+    monkeypatch.delenv("VAULT_EXPORT_STATE_PATH", raising=False)
+    monkeypatch.delenv("VAULT_METRICS_STATE_PATH", raising=False)
+    now = datetime.datetime.fromisoformat("2026-12-07T08:40:11")
+    monkeypatch.setattr(top_vaults_json, "native_datetime_utc_now", lambda: now)
+    detrade = VaultSpec(1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb"))
+    other_lagoon = VaultSpec(1, HexAddress("0x845339546d90e6e21fdb9638cc7d8d15ebb5e4ac"))
+    vaults = (detrade, other_lagoon)
+    VaultDatabase(
+        rows={
+            spec: {
+                "Denomination": "USDC",
+                "Protocol": "Lagoon Finance",
+                "features": {ERC4626Feature.lagoon_like},
+                "_detection_data": SimpleNamespace(chain=1, address=spec.vault_address),
+            }
+            for spec in vaults
+        }
+    ).write(tmp_path / "vault-metadata-db.pickle")
+    pd.DataFrame([{"id": spec.as_string_id(), "chain": 1, "address": spec.vault_address, "share_price": 1.0, "total_assets": 20_000.0, "timestamp": now - datetime.timedelta(days=days), "block_number": 26_578_131 - days} for spec in vaults for days in (1, 0)]).set_index("timestamp").to_parquet(tmp_path / "cleaned-vault-prices-1h.parquet")
+    rows = [
+        {
+            **make_metrics_row(address=spec.vault_address, protocol_slug="lagoon-finance", last_updated_at=now, peak_nav=20_000.0),
+            "denomination": "USDC",
+            "deposits_open": True,
+            "deposit_closed_reason": None,
+            "deposit_permission": "permissionless",
+            "whitelist": {"status": "permissionless", "notes": None},
+            "deposit_manager": {"can_deposit": True, "deposit_permission": "permissionless"},
+        }
+        for spec in vaults
+    ]
+    monkeypatch.setattr(top_vaults_json, "run_vault_export_post_processors", Mock(return_value=set()))
+    metrics = Mock(return_value=make_lifetime_df(*rows))
+    monkeypatch.setattr(top_vaults_json, "calculate_lifetime_metrics", metrics)
+    store = tmp_path / DATABASE
+    success = json.dumps({"status": VaultCostStatus.success, "fork_block": 26_578_131})
+    rejected = json.dumps({"status": VaultCostStatus.deposit_closed_when_underwater, "fork_block": 26_578_131})
+    with closing(open_store(store)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', ?, ?, ?)",
+            [(spec.as_string_id(), f"{ROUTE_REVISION}:lagoon-finance:lagoon_like", direction, previous, attempt) for spec in vaults for direction, previous, attempt in (("entry", success, success), ("exit", None, rejected))],
+        )
+
+    def publish() -> dict[str, dict]:
+        output = top_vaults_json.main(data_dir=tmp_path, core3_db_path=tmp_path / "absent-core3.duckdb", feed_db_path=tmp_path / "absent-feed.duckdb")
+        on_disk = json.loads((tmp_path / top_vaults_json.DEFAULT_OUTPUT_FILENAME).read_text())
+        assert on_disk["vaults"] == output["vaults"]
+        return {record["id"]: record for record in on_disk["vaults"]}
+
+    published = publish()
+    record = published[detrade.as_string_id()]
+    assert record["deposits_open"] is False
+    assert record["deposit_closed_reason"] == "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
+    assert record["deposit_next_open"] is None
+    assert record["deposit_permission"] == record["whitelist"]["status"] == "permissionless"
+    assert record["deposit_manager"]["can_deposit"] is True
+    assert record["transaction_costs"]["default"]["entry"]["last_success"]["status"] == "success"
+    assert published[other_lagoon.as_string_id()]["deposits_open"] is True
+    assert published[other_lagoon.as_string_id()]["deposit_closed_reason"] is None
+
+    with closing(open_store(store)) as connection, connection:
+        connection.execute("DELETE FROM observation WHERE vault_id=? AND direction='exit'", (detrade.as_string_id(),))
+    pending = publish()[detrade.as_string_id()]
+    assert "exit" not in pending["transaction_costs"]["default"]
+    assert pending["deposits_open"] is False
+    assert pending["deposit_closed_reason"] == record["deposit_closed_reason"]
+
+    metrics.return_value = pd.DataFrame()
+    fallback = publish()[detrade.as_string_id()]
+    assert fallback["stale_export"] is True
+    assert "transaction_costs" not in fallback
+    assert fallback["deposits_open"] is False
+    assert fallback["deposit_closed_reason"] == record["deposit_closed_reason"]
+
+    scheduled_open = "2026-12-08T08:40:11Z"
+    metrics.return_value = make_lifetime_df({**rows[0], "deposits_open": False, "deposit_closed_reason": "The deposit window is closed.", "deposit_next_open": scheduled_open}, rows[1])
+    independently_closed = publish()[detrade.as_string_id()]
+    assert independently_closed["deposit_closed_reason"] == "The deposit window is closed."
+    assert independently_closed["deposit_next_open"] == scheduled_open
+
+    metrics.return_value = make_lifetime_df(*rows)
+    with closing(open_store(store)) as connection, connection:
+        connection.execute(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', 'exit', ?, ?)",
+            (detrade.as_string_id(), f"{ROUTE_REVISION}:lagoon-finance:lagoon_like", success, success),
+        )
+    reopened = publish()[detrade.as_string_id()]
+    assert reopened["deposits_open"] is True
+    assert reopened["deposit_closed_reason"] is None
 
 
 def test_pear_export_removes_name_prefix_and_preserves_route() -> None:

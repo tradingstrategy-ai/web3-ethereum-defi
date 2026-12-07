@@ -36,7 +36,7 @@ from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.rpc_url import register_rpc_url
 from eth_defi.trace import TransactionAssertionError
 from eth_defi.vault import cost_simulation, cost_worker, scan_all_chains
-from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStep, get_cost_simulation_adapter
+from eth_defi.vault.cost_simulation import VaultCostAttemptTimeout, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, VaultCostStep, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import DATABASE, complete_publication, make_candidates, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.deposit_redeem import CannotParseRedemptionTransaction, VaultDepositManager, VaultRequestInvariantViolation, VaultTransactionFailed
 
@@ -52,7 +52,7 @@ def test_publish_cost_inventory_after_completed_upload(tmp_path: Path, monkeypat
     """Measure the latest uploaded candidates and ignore replayed acknowledgements."""
     candidate, removed = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("45", "46"))
     simulator = Mock(spec=VaultCostSimulator, usable=True)
-    simulator.simulate.return_value = {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 25, "first", status="success") for direction in ("entry", "exit")}
+    simulator.simulate.return_value = {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 25, "first", status=VaultCostStatus.success) for direction in ("entry", "exit")}
     fork = Mock(return_value=nullcontext(simulator))
     monkeypatch.setattr(VaultCostSimulator, "fork", fork)
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
@@ -148,16 +148,56 @@ def test_morpho_cost_dispatch_preserves_the_vault_version() -> None:
     assert make_candidates([{**row, "features": [ERC4626Feature.vault_morpho_like.value, ERC4626Feature.morpho_like.value]}]) == []
 
 
+def test_current_tvl_excludes_cost_measurement_without_hiding_old_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A low current NAV overrides peak qualification for new measurements."""
+    row = {
+        "chain_id": 1,
+        "address": "0xef53663bb775a51181f04d590f88fc38d6bd5751",
+        "protocol_slug": "ipor-fusion",
+        "denomination": "USDC",
+        "current_nav": 56.99,
+        "peak_nav": 18_089.48,
+    }
+    (candidate,) = make_candidates([row])
+    first_export = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
+    assert first_export["entry"]["last_attempt"]["status"] == VaultCostStatus.too_small_tvl
+    record_refresh(tmp_path, 1)
+    complete_publication(tmp_path, pending_refreshes(tmp_path), [candidate])
+    old = '{"status":"success","totals":[{"gas_used":123456}]}'
+    legacy = '{"status":"unavailable","reason":"deposit_capacity_limited"}'
+    with closing(open_store(tmp_path / DATABASE)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', ?, ?, ?)",
+            [(candidate.vault_id, cost_worker._identity(candidate), "entry", old, old), (candidate.vault_id, cost_worker._identity(candidate), "exit", None, legacy)],
+        )
+    launch = Mock(side_effect=AssertionError("Below-floor vaults must not fork"))
+    monkeypatch.setattr(VaultCostSimulator, "fetch_fork_point", launch)
+    assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    launch.assert_not_called()
+    summary = summarise_cost_coverage(tmp_path, [1])[1]
+    assert summary["too_small_tvl"] == 1 and summary["unavailable"] == 0
+    observations = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
+    assert observations["entry"]["last_success"]["totals"] == [{"gas_used": 123456}]
+    for direction in ("entry", "exit"):
+        attempt = observations[direction]["last_attempt"]
+        assert attempt["status"] == VaultCostStatus.too_small_tvl
+        assert attempt["fork_block"] is None
+        assert "$56.99" in attempt["reason"] and "$10,000" in attempt["reason"]
+
+    (qualified,) = make_candidates([{**row, "current_nav": 10_000}])
+    resumed = read_observations(tmp_path, [qualified])[candidate.vault_id]["default"]
+    assert resumed["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
+
+
 @pytest.mark.parametrize(
-    "error_type,restore,reason,chain_error",
+    "error_type,restore,status,chain_error",
     [
-        (CannotParseRedemptionTransaction, True, "CannotParseRedemptionTransaction", None),
-        (TransactionAssertionError, True, "TransactionAssertionError", None),
-        (VaultTransactionFailed, True, "InsufficientLiquidity", None),
+        (TransactionAssertionError, True, VaultCostStatus.unknown_smart_contract_error, None),
+        (VaultTransactionFailed, True, VaultCostStatus.unknown_smart_contract_error, None),
         (VaultRequestInvariantViolation, True, None, "VaultRequestInvariantViolation"),
         (KeyError, True, None, None),
-        (CannotParseRedemptionTransaction, False, "CannotParseRedemptionTransaction", None),
-        (VaultCostAttemptTimeout, True, "fork_timeout", None),
+        (CannotParseRedemptionTransaction, False, VaultCostStatus.unknown_infrastructure_error, None),
+        (VaultCostAttemptTimeout, True, VaultCostStatus.unknown_infrastructure_error, None),
     ],
 )
 def test_worker_handles_exit_failure_at_the_fork_boundary(
@@ -166,7 +206,7 @@ def test_worker_handles_exit_failure_at_the_fork_boundary(
     caplog: pytest.LogCaptureFixture,
     error_type: type[BaseException],
     restore: bool,
-    reason: str | None,
+    status: VaultCostStatus | None,
     chain_error: str | None,
 ) -> None:
     """An exit failure can preserve costs and allow a fresh vault snapshot."""
@@ -189,7 +229,7 @@ def test_worker_handles_exit_failure_at_the_fork_boundary(
     vault = SimpleNamespace(
         get_deposit_manager_capability=lambda: SimpleNamespace(can_deposit=True, can_redeem=True, deposit_flow="synchronous", redemption_flow="synchronous"),
         denomination_token=SimpleNamespace(is_stablecoin_like=lambda: True),
-        deposit_manager=manager,
+        get_simulation_deposit_manager=lambda: manager,
     )
     monkeypatch.setattr(cost_simulation, "create_vault_instance", Mock(return_value=vault))
     monkeypatch.setattr(cost_simulation, "detect_vault_features", Mock(return_value=set()))
@@ -222,7 +262,7 @@ def test_worker_handles_exit_failure_at_the_fork_boundary(
     now = datetime.datetime(2026, 12, 5)
     prior = now - datetime.timedelta(days=60)
     monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: prior)
-    saved = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 44, "0x11", status="success")
+    saved = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 44, "0x11", status=VaultCostStatus.success)
     first_run = Mock(spec=VaultCostSimulator, usable=True)
     first_run.simulate.return_value = {"exit": saved}
     with monkeypatch.context() as override:
@@ -239,10 +279,11 @@ def test_worker_handles_exit_failure_at_the_fork_boundary(
     results = read_observations(tmp_path, [first, second])
     first_routes = results[first.vault_id]["default"]
     assert first_routes["exit"]["last_success"]["observed_at"] == saved.observed_at
-    if reason:
+    if status:
         assert first_routes["entry"]["last_success"]
         attempt = first_routes["exit"]["last_attempt"]
-        assert attempt["reason"] == reason
+        assert attempt["status"] == status
+        assert attempt["reason"]
         assert attempt["steps"][0]["gas_used"] == 50_000
         assert attempt["totals"][0]["execution_cost_raw"] is None
     else:
@@ -292,7 +333,7 @@ def test_cost_pool_keeps_four_workers_busy_past_a_slow_vault(tmp_path: Path, mon
         if candidate == candidates[4]:
             fifth_job_started.set()
         return cost_worker._ForkResult(
-            {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", point.number, point.block_hash.hex(), status="success") for direction in directions},
+            {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", point.number, point.block_hash.hex(), status=VaultCostStatus.success) for direction in directions},
             started=True,
         )
 
@@ -320,7 +361,7 @@ def test_cost_pool_recovers_for_the_next_chain(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setenv("JSON_RPC_BASE", "http://localhost:8545")
 
     success = cost_worker._ForkResult(
-        {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 45, "0x12", status="success") for direction in ("entry", "exit")},
+        {direction: VaultCostObservation(direction, "direct_investor", "2026-12-05T00:00:00Z", 45, "0x12", status=VaultCostStatus.success) for direction in ("entry", "exit")},
         started=True,
     )
     saved: Future[cost_worker._ForkResult] = Future()
@@ -365,7 +406,7 @@ def test_cost_refresh_is_staggered_by_vault(tmp_path: Path, monkeypatch: pytest.
 
     def measure(_candidate: VaultCostCandidate, directions: tuple[str, ...], *, batch_payout: bool) -> dict[str, VaultCostObservation]:
         assert not batch_payout
-        return {direction: VaultCostObservation(direction, "direct_investor", now.isoformat() + "Z", 45, "0x12", status="success") for direction in directions}
+        return {direction: VaultCostObservation(direction, "direct_investor", now.isoformat() + "Z", 45, "0x12", status=VaultCostStatus.success) for direction in directions}
 
     simulator = Mock(spec=VaultCostSimulator, usable=True)
     simulator.simulate.side_effect = measure
@@ -409,11 +450,11 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
     candidate = VaultCostCandidate(1, HexAddress(HexStr("0x" + "45" * 20)), "ember")
     now = datetime.datetime(2026, 12, 5)
     prior = now - cost_worker._refresh_age(candidate.vault_id)
-    success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status="success")
-    entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status="success")
-    failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status="unavailable")
+    success = VaultCostObservation("exit", "direct_investor", prior.isoformat() + "Z", 25, "first", status=VaultCostStatus.success)
+    entry = VaultCostObservation("entry", "direct_investor", (prior + datetime.timedelta(hours=1)).isoformat() + "Z", 25, "first", status=VaultCostStatus.success)
+    failed = VaultCostObservation("exit", "direct_investor", now.isoformat() + "Z", 26, "second", status=VaultCostStatus.not_supported)
     retry_at = now + datetime.timedelta(minutes=5)
-    recovered = VaultCostObservation("exit", "direct_investor", retry_at.isoformat() + "Z", 27, "third", status="success")
+    recovered = VaultCostObservation("exit", "direct_investor", retry_at.isoformat() + "Z", 27, "third", status=VaultCostStatus.success)
     simulator = Mock(spec=VaultCostSimulator, usable=True)
     simulator.simulate.side_effect = [{"entry": entry, "exit": success}, {"exit": failed}, {"exit": recovered}]
     fork = Mock(return_value=nullcontext(simulator))
@@ -440,7 +481,7 @@ def test_worker_keeps_success_after_failed_remeasurement(tmp_path: Path, monkeyp
     snapshot = read_observations(tmp_path, [candidate])[candidate.vault_id]["default"]
     assert snapshot["entry"]["last_success"]["observed_at"] == entry.observed_at
     assert snapshot["exit"]["last_success"]["observed_at"] == success.observed_at
-    assert snapshot["exit"]["last_attempt"]["status"] == "unavailable"
+    assert snapshot["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
 
     fork.reset_mock()
     clock = retry_at - datetime.timedelta(seconds=1)
@@ -521,53 +562,70 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
     assert (tmp_path / "post-processing-pending.json").exists() == (published is False)
     coverage_lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Vault cost coverage")]
     if published:
-        assert coverage_lines == ["Vault cost coverage chain=Ethereum inventory=missing candidates=0 entry_gas=0 exit_gas=0 failed=0 unavailable=0 not_attempted=0"]
+        assert coverage_lines == ["Vault cost coverage chain=Ethereum inventory=missing candidates=0 entry_gas=0 exit_gas=0 failed=0 unavailable=0 too_small_tvl=0 not_attempted=0"]
     elif published is False:
         assert coverage_lines == ["Vault cost coverage not updated: the top-vaults JSON was not uploaded in this tick"]
 
 
 def test_cost_coverage_counts_published_estimates_per_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The coverage summary counts the gas estimates the next export publishes, per chain.
+    """Count the new and legacy gas estimates each published inventory exposes.
 
-    Issue #1867: Base, Avalanche and HyperEVM had no estimates and nothing in
-    the scanner log said so. The summary must report chains without an
-    inventory, chains waiting for their first upload, and per-direction
-    estimates and failures for measured chains.
-
-    1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
-    2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
-    3. Check the counts for Ethereum, Base and a chain without an inventory.
+    Issue #1867 exposed gaps between chains. Count directions with applicable
+    estimates even when a later attempt failed, and count a blocked exit once
+    through its entry failure. Distinguish inventories awaiting upload from
+    chains with no inventory.
     """
-    # 1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
     round_trip, closed, stuck = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("41", "42", "43"))
+    now = datetime.datetime.fromisoformat("2026-12-06T00:00:00")
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
     record_refresh(tmp_path, 1)
     complete_publication(tmp_path, pending_refreshes(tmp_path), [round_trip, closed, stuck])
     record_refresh(tmp_path, 8453, only_if_missing=True)
 
-    # 2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
-    def observation(direction: str, status: str, gas: int = 0, reason: str | None = None) -> VaultCostObservation:
-        result = VaultCostObservation(direction, "direct_investor", "2026-12-06T00:00:00Z", 25, "0x12", status=status, reason=reason)
-        if gas:
-            result.steps.append(VaultCostStep("deposit" if direction == "entry" else "redeem", 1, "0x34", gas, gas * 2, None, None, None, "ETH"))
-        return result
-
-    outcomes = {
-        round_trip: {"entry": observation("entry", "success", 200_000), "exit": observation("exit", "success", 150_000)},
-        closed: {"entry": observation("entry", "unavailable", reason="deposit_closed"), "exit": observation("exit", "blocked_by_entry", reason="deposit_closed")},
-        stuck: {"entry": observation("entry", "success", 210_000), "exit": observation("exit", "failed", reason="ContractCustomError")},
-    }
+    legacy_success = {"status": "success", "observed_at": "2026-12-05T00:00:00Z", "totals": [{"gas_used": 150_000}]}
+    success_json = json.dumps(legacy_success)
+    rows = [
+        (closed, "entry", None, '{"status":"unavailable","reason":"deposit_closed"}'),
+        (closed, "exit", None, '{"status":"blocked_by_entry","reason":"deposit_closed"}'),
+        (stuck, "entry", success_json, success_json),
+        (stuck, "exit", success_json, '{"status":"failed","reason":"SomeProviderError"}'),
+    ]
+    retry_at = (now + datetime.timedelta(hours=1)).isoformat()
+    with closing(open_store(tmp_path / DATABASE)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt, retry_at) VALUES (?, ?, 'default', ?, ?, ?, ?)",
+            [(candidate.vault_id, cost_worker._identity(candidate), direction, success, attempt, retry_at) for candidate, direction, success, attempt in rows],
+        )
     simulator = Mock(spec=VaultCostSimulator, usable=True)
-    simulator.simulate.side_effect = lambda candidate, directions, batch_payout: outcomes[candidate]
-    # The fork itself is covered by the simulation tests; here only the stored outcomes matter.
+    simulator.simulate.return_value = {
+        direction: VaultCostObservation(
+            direction,
+            "direct_investor",
+            now.isoformat() + "Z",
+            25,
+            "0x12",
+            status=VaultCostStatus.success,
+            steps=[VaultCostStep(action, 1, "0x34", gas, gas * 2, None, None, None, "ETH")],
+        )
+        for direction, action, gas in (("entry", "deposit", 200_000), ("exit", "redeem", 150_000))
+    }
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
     assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    simulator.simulate.assert_called_once_with(round_trip, ("entry", "exit"), batch_payout=False)
 
-    # 3. Check the counts for Ethereum, Base and a chain without an inventory.
+    observations = read_observations(tmp_path, [round_trip, closed, stuck])
+    closed_routes = observations[closed.vault_id]["default"]
+    assert closed_routes["entry"]["last_attempt"]["status"] == VaultCostStatus.vault_closed
+    assert closed_routes["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
+    assert closed_routes["exit"]["last_attempt"]["blocked_by_entry"] is True
+    failed_exit = observations[stuck.vault_id]["default"]["exit"]
+    assert failed_exit["last_attempt"]["status"] == VaultCostStatus.unknown_infrastructure_error
+    assert failed_exit["last_success"] == legacy_success
     coverage = summarise_cost_coverage(tmp_path, [1, 8453, 999])
-    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 1, "failed": 1, "unavailable": 1, "not_attempted": 0}
+    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 2, "failed": 1, "unavailable": 1, "too_small_tvl": 0, "not_attempted": 0}
     assert coverage[8453]["inventory"] == "pending"
-    assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "not_attempted": 0}
+    assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "too_small_tvl": 0, "not_attempted": 0}
 
 
 def test_scan_seeds_inventory_on_lead_discovery_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

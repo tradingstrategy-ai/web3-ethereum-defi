@@ -1666,6 +1666,52 @@ class VaultBase(ABC):
         """Deposit manager assocaited with this vault"""
         return self.get_deposit_manager()
 
+    def get_simulation_deposit_manager(self) -> VaultDepositManager:
+        """Return the deposit manager used by the fork cost simulator.
+
+        :return: The ordinary manager unless the vault has a separate replay route.
+        """
+        return self.deposit_manager
+
+    def get_simulation_exit_delay_seconds(self) -> int:  # noqa: PLR6301 - Adapters can derive the delay from the vault instance.
+        """Return the minimum fork time to advance before attempting exit.
+
+        The fork simulator applies this delay before constructing a redemption
+        request, alongside any account-specific redemption lock.
+
+        :return: Seconds to advance, or zero when no protocol delay is needed.
+        """
+        return 0
+
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        """Apply protocol-specific cost evidence to a public catalogue row.
+
+        The exporter calls this hook without constructing a vault instance or
+        opening an RPC connection. Adapters may retain their evidence in the
+        sticky state when a subsequent export has no cost observations.
+
+        :param vault_id: Canonical chain-and-address identity of the exported vault.
+        :param record: Mutable public catalogue row for this export.
+        :param state_entry: Mutable per-vault sticky export state.
+        :param default_costs: Latest and last successful observations by direction, or an empty mapping.
+        :return: None. Implementations can update the catalogue row and sticky state in place.
+        """
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:  # noqa: ARG004 - The default has no adapter-specific invalidation rules.
+        """Check whether an adapter change requires remeasuring a stored route.
+
+        Migrations call this hook on the adapter class without RPC access.
+        The hook only handles protocol-specific changes to stored measurements.
+
+        :param vault_id: Canonical chain-and-address identity of the measured vault.
+        :param direction: Investor direction, either ``entry`` or ``exit``.
+        :param last_success: Stored successful observation, if the route has one.
+        :return: Whether to discard this direction's observation and retry backoff.
+        """
+        return False
+
     def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
         """Return the earliest time this investor can request redemption.
 

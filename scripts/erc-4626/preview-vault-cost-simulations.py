@@ -161,22 +161,24 @@ def _log_breakdown(report: dict) -> None:
 
     :param report: Completed local smoke report with optional USD summaries.
     """
-    logger.info(
-        "\n%s",
-        tabulate(
-            [
-                (
-                    row["chain_id"],
-                    row["chain_name"] or "",
-                    *(row["counts"][key] for key in ("published", "eligible", "selected", "attempted", "round_trips")),
-                    *(row["directions"][direction]["outcomes"][status] for direction in ("entry", "exit") for status in ("success", "failed", "unavailable")),
-                    ", ".join(row["unattempted_reasons"]),
-                )
-                for row in report["chains"]
-            ],
-            headers=("Chain ID", "Chain", "Published", "Eligible", "Selected", "Attempted", "Round trips", "Entry gas", "Entry failed", "Entry unavailable", "Exit gas", "Exit failed", "Exit unavailable", "Unattempted reasons"),
-        ),
-    )
+    chain_rows = []
+    for row in report["chains"]:
+        entry = row["directions"]["entry"]["outcomes"]
+        exit_ = row["directions"]["exit"]["outcomes"]
+        chain_rows.append(
+            (
+                row["chain_id"],
+                row["chain_name"] or "",
+                *(row["counts"][key] for key in ("published", "eligible", "selected", "attempted", "round_trips")),
+                entry["success"],
+                sum(entry.values()) - entry["success"],
+                exit_["success"],
+                sum(exit_.values()) - exit_["success"],
+                ", ".join(row["unattempted_reasons"]),
+            )
+        )
+    chain_headers = ("Chain ID", "Chain", "Published", "Eligible", "Selected", "Attempted", "Round trips", "Entry success", "Entry incomplete", "Exit success", "Exit incomplete", "Unattempted reasons")
+    logger.info("\n%s", tabulate(chain_rows, headers=chain_headers))
     priced = "usd_quotes" in report
     headers = ("Chain ID", "Protocol", "Route", "Published", "Eligible", "Selected", "Successes", "Gas min / median / max")
     if priced:

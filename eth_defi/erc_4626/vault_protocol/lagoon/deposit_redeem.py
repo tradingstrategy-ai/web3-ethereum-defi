@@ -4,14 +4,12 @@ import logging
 from decimal import Decimal
 
 from eth_typing import HexAddress, HexStr
-from web3 import Web3
+from hexbytes import HexBytes
 from web3.exceptions import ContractLogicError
-from eth_defi.provider.fallback import ExtraValueError
+
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest
-from hexbytes import HexBytes
-
-from eth_defi.erc_4626.vault_protocol.lagoon.vault import LAGOON_MODERN_VERSIONS, LagoonVault
+from eth_defi.erc_4626.vault_protocol.lagoon.vault import LAGOON_MODERN_VERSIONS, LagoonVault, LagoonVersion
 from eth_defi.erc_7540.deposit_redeem import (
     ERC7540DepositManager as GenericERC7540DepositManager,
 )
@@ -24,6 +22,7 @@ from eth_defi.erc_7540.deposit_redeem import (
     ERC7540RedemptionTicket,
 )
 from eth_defi.provider.anvil import fund_erc20_on_anvil, is_anvil, make_anvil_custom_rpc_request
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
     AsyncVaultRequestStatus,
@@ -270,6 +269,13 @@ class LagoonDepositManager(GenericERC7540DepositManager):
                 return self.create_deposit_request(owner=owner, raw_amount=raw_amount, check_max_deposit=False, check_enough_token=False)
             return super().create_deposit_request_for_guard_validation(owner, raw_amount)
         return GenericERC7540DepositRequest(vault=self.vault, owner=owner, to=owner, amount=self.vault.denomination_token.convert_to_decimals(raw_amount), raw_amount=raw_amount, funcs=[self.vault.vault_contract.functions.requestDeposit(raw_amount, owner, owner)])
+
+    def get_simulation_exit_delay_seconds(self) -> int:
+        """Allow the next valuation to follow the entry settlement timestamp.
+
+        :return: At least one second for v0.6.0, otherwise the vault's delay.
+        """
+        return max(super().get_simulation_exit_delay_seconds(), int(self.vault.version is LagoonVersion.v_0_6_0))
 
     def force_settle(
         self,
@@ -586,6 +592,7 @@ class LagoonDepositManager(GenericERC7540DepositManager):
                 caller=owner,
                 direction="deposit",
                 phase="preflight",
+                preflight_result="deposit_paused",
             )
 
         try:

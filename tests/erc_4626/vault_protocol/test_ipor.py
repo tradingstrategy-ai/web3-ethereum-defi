@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from web3 import Web3
+from web3.exceptions import ContractLogicError
 
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
@@ -21,6 +22,8 @@ from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK, ETHEREUM_MIDNIGHT_
 from eth_defi.token import USDC_WHALE
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.cost_simulation import classify_vault_cost_error
+from eth_defi.vault.cost_status import VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 
@@ -198,7 +201,7 @@ def test_ipor_preview_deposit_is_net_of_onboarding_fee(vault: IPORVault):
     assert implied_fee == pytest.approx(IPOR_BDUSD_DEPOSIT_FEE, abs=0.001)
 
 
-def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
+def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3) -> None:
     """Map IPOR AccessManager policy and reject its known private caller.
 
     The test deliberately uses a raw amount of one: admission must fail before
@@ -218,11 +221,41 @@ def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3):
     assert isinstance(manager, IPORDepositManager)
     assert manager.can_create_deposit_request(REPORT_CALLER) is False
 
-    with pytest.raises(VaultFlowUnavailable, match="does not allow immediate") as exc_info:
+    with pytest.raises(VaultFlowUnavailable, match="requires a role") as exc_info:
         manager.create_deposit_request(REPORT_CALLER, raw_amount=1)
 
     assert exc_info.value.function_selector == restricted_vault.get_deposit_function_selector()
     assert exc_info.value.access_delay == 0
+    assert exc_info.value.preflight_result == "vault_permissioned"
+    status, reason = classify_vault_cost_error(exc_info.value)
+    assert status is VaultCostStatus.vault_permissioned
+    assert "requires a role" in reason
+
+
+@pytest.mark.parametrize(
+    "target_closed,expected_preflight,expected_status,expected_reason",
+    [
+        (True, "deposit_closed", VaultCostStatus.vault_closed, "has closed this vault"),
+        (ContractLogicError("execution reverted"), None, VaultCostStatus.not_supported, "does not allow immediate vault flow"),
+    ],
+)
+def test_ipor_deposit_denial_respects_optional_access_diagnostics(*, target_closed: bool | ContractLogicError, expected_preflight: str | None, expected_status: VaultCostStatus, expected_reason: str) -> None:
+    """Diagnose a closed target and keep a plain denial if its view reverts."""
+    vault = MagicMock(spec=IPORVault)
+    vault.address = IPOR_RESTRICTED_ETHEREUM
+    vault.fetch_selector_access.return_value = (False, 0)
+    closed = vault.access_manager.functions.isTargetClosed.return_value.call
+    if isinstance(target_closed, ContractLogicError):
+        closed.side_effect = target_closed
+    else:
+        closed.return_value = target_closed
+    with pytest.raises(VaultFlowUnavailable) as error:
+        IPORDepositManager(vault).create_deposit_request(REPORT_CALLER, raw_amount=1)
+    assert error.value.preflight_result == expected_preflight
+    assert error.value.access_delay == 0
+    status, reason = classify_vault_cost_error(error.value)
+    assert status is expected_status
+    assert expected_reason in reason
 
 
 def test_ipor_without_access_manager_uses_generic_manager() -> None:

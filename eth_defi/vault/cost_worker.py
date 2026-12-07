@@ -43,8 +43,9 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import file_digest, sha256
+from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.util import Finalize
 from pathlib import Path
@@ -63,7 +64,8 @@ from eth_defi.solana import SOLANA_CHAIN_ID
 from eth_defi.token import is_stablecoin_like
 from eth_defi.vault.backup import write_json_atomic
 from eth_defi.vault.cost_report import SCHEMA_VERSION, summarise_cost_report
-from eth_defi.vault.cost_simulation import DIRECTIONS, ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_routes
+from eth_defi.vault.cost_simulation import ROUTE_REVISION, VAULT_COST_FORK_ERRORS, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, get_cost_simulation_adapter, get_cost_simulation_routes, normalise_vault_cost_attempt
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultRequestInvariantViolation
 from eth_defi.vault.vaultdb import VaultRow
 
@@ -221,6 +223,9 @@ def make_candidates(records: Iterable[dict], catalogue: dict[str, VaultRow] | No
                 continue
             # Keep catalogue-only flags such as Yearn registry exclusions.
             candidate = VaultCostCandidate(chain_id, address, slug, tuple(sorted(feature.value for feature in features)))
+        current_nav = record.get("current_nav")
+        if isinstance(current_nav, (int, float)) and not isinstance(current_nav, bool) and isfinite(current_nav) and current_nav >= 0:
+            candidate = replace(candidate, current_tvl_usd=float(current_nav))
         candidates[candidate.vault_id] = candidate
     return list(candidates.values())
 
@@ -338,6 +343,7 @@ def observation_json(observation: VaultCostObservation, chain_id: int) -> dict:
         chain asset’s smallest units. Unavailable totals are None.
     """
     output = asdict(observation)
+    output["status"] = str(observation.status)
     steps = observation.steps
     if not steps:
         output["totals"] = []
@@ -464,18 +470,18 @@ def read_observations(data_dir: Path, candidates: Iterable[VaultCostCandidate]) 
 
     :param data_dir: Scanner state directory.
     :param candidates: Qualified identities from this export, including adapter features.
-    :return: Export-ready costs keyed by vault ID. A missing store yields an empty mapping.
+    :return: Export-ready costs keyed by vault ID. Without a store, only catalogue eligibility decisions are returned.
     """
     path = data_dir / DATABASE
     if not path.exists():
-        return {}
+        return _read_observations(None, candidates)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         return _read_observations(connection, candidates)
 
 
 def _published_candidates(chain_id: int, candidates: str) -> list[VaultCostCandidate]:
     """Decode the candidate list that :func:`complete_publication` stored for a chain."""
-    return [VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"])) for row in json.loads(candidates)]
+    return [VaultCostCandidate(chain_id, row["address"], row["protocol"], tuple(row["features"]), row.get("current_tvl_usd")) for row in json.loads(candidates)]
 
 
 def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, dict]:
@@ -493,13 +499,14 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
     :return: Per chain: ``inventory`` (``missing``, ``pending`` until its first
         upload, or ``published``), ``candidates``, vaults with an ``entry_gas``
         and ``exit_gas`` estimate, ``failed`` and ``unavailable`` latest
-        attempts across both directions, and ``not_attempted`` candidates.
+        attempts across both directions, ``too_small_tvl`` excluded vaults, and
+        ``not_attempted`` candidates.
         Estimates retained from an earlier success count even when the
         latest attempt failed, as they do in the listing.
     :raise sqlite3.Error: If the store cannot be read.
     :raise ValueError: If a stored candidate list or observation is not valid JSON.
     """
-    coverage = {chain_id: {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "not_attempted": 0} for chain_id in chains}
+    coverage = {chain_id: {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "too_small_tvl": 0, "not_attempted": 0} for chain_id in chains}
     path = data_dir / DATABASE
     if not path.exists():
         return coverage
@@ -517,6 +524,8 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
             summary["candidates"] = len(candidates)
             observations = _read_observations(connection, candidates)
             for candidate in candidates:
+                if candidate.low_tvl_reason:
+                    summary["too_small_tvl"] += 1
                 default = observations.get(candidate.vault_id, {}).get("default", {})
                 if not default:
                     summary["not_attempted"] += 1
@@ -524,25 +533,46 @@ def summarise_cost_coverage(data_dir: Path, chains: Iterable[int]) -> dict[int, 
                     success = outcome["last_success"]
                     if success and sum(total["gas_used"] for total in success["totals"]) > 0:
                         summary[f"{direction}_gas"] += 1
-                    if (status := outcome["last_attempt"]["status"]) in ("failed", "unavailable"):
-                        summary[status] += 1
+                    attempt = outcome["last_attempt"]
+                    status = attempt["status"]
+                    if status not in {VaultCostStatus.success, VaultCostStatus.too_small_tvl} and not attempt.get("blocked_by_entry"):
+                        summary["failed" if status in {VaultCostStatus.unknown_smart_contract_error, VaultCostStatus.unknown_infrastructure_error} else "unavailable"] += 1
     return coverage
 
 
-def _read_observations(connection: sqlite3.Connection, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
+def _read_observations(connection: sqlite3.Connection | None, candidates: Iterable[VaultCostCandidate]) -> dict[str, dict]:
     """Keep the export and local preview on the same observation schema."""
+    candidates = list(candidates)
     revisions = {candidate.vault_id: _identity(candidate) for candidate in candidates}
     vaults = {}
-    if revisions:
+    if connection is not None and revisions:
         for vault_id, revision, scenario, direction, success, attempt in connection.execute("SELECT vault_id, revision, scenario, direction, success, attempt FROM observation WHERE attempt IS NOT NULL"):
             if revisions.get(vault_id) == revision:
                 directions = vaults.setdefault(vault_id, {}).setdefault(scenario, {})
-                directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": json.loads(attempt)}
+                directions[direction] = {"last_success": json.loads(success) if success else None, "last_attempt": normalise_vault_cost_attempt(json.loads(attempt))}
+    for candidate in candidates:
+        if reason := candidate.low_tvl_reason:
+            default = vaults.setdefault(candidate.vault_id, {}).setdefault("default", {})
+            for direction in DIRECTIONS:
+                # The current catalogue decision supersedes the last attempt.
+                # Successful historical measurements remain available to holders.
+                observation = VaultCostObservation(
+                    direction,
+                    "direct_investor",
+                    None,
+                    None,
+                    None,
+                    status=VaultCostStatus.too_small_tvl,
+                    reason=reason,
+                )
+                default.setdefault(direction, {"last_success": None})["last_attempt"] = observation_json(observation, candidate.chain_id)
     return vaults
 
 
 def _due_routes(connection: sqlite3.Connection, candidate: VaultCostCandidate, inventory_time: datetime.datetime) -> Iterator[tuple[str, dict[str, int]]]:
     """Plan a batch payout after its default exit observation has been saved."""
+    if candidate.low_tvl_reason:
+        return
     for scenario in candidate.routes:
         if scenario == "third_party_batch" and not _measure_batch_route(connection, candidate):
             continue
@@ -810,7 +840,8 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
 
     candidates_by_chain = defaultdict(list)
     for candidate in candidates:
-        candidates_by_chain[candidate.chain_id].append(candidate)
+        if not candidate.low_tvl_reason:
+            candidates_by_chain[candidate.chain_id].append(candidate)
 
     inventories = {}
     blockers = {}
@@ -847,7 +878,7 @@ def inspect_inventory(data_dir: Path, report_path: Path) -> dict[str, int]:
         if batch := routes.get("third_party_batch"):
             row["third_party_batch"] = batch["exit"]["last_attempt"]
         exit_success = default.get("exit", {}).get("last_success")
-        row["batch_expected"] = bool(exit_success and exit_success["route"] == "direct_investor_claim" and "third_party_batch" in candidate.routes)
+        row["batch_expected"] = bool(not candidate.low_tvl_reason and exit_success and exit_success["route"] == "direct_investor_claim" and "third_party_batch" in candidate.routes)
         row["round_trip"] = all(row.get(direction, {}).get("status") == "success" for direction in DIRECTIONS)
         if not all(direction in default for direction in DIRECTIONS) or (row["batch_expected"] and not batch):
             blocker = blockers.get(candidate.chain_id, {})

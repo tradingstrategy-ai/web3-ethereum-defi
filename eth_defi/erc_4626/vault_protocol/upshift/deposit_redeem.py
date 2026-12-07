@@ -39,6 +39,10 @@ from eth_defi.vault.deposit_redeem import (
 )
 from eth_defi.vault.flow_events import fetch_vault_flow_logs_hypersync, run_vault_flow_log_fetch
 
+#: Closure messages shared by the vault scanner and request preflight.
+UPSHIFT_DEPOSITS_PAUSED = "Upshift depositsPaused() is true"
+UPSHIFT_WITHDRAWALS_PAUSED = "Upshift withdrawalsPaused() is true"
+
 
 @dataclass(slots=True)
 class UpshiftQueuedRedemptionTicket(RedemptionTicket):
@@ -152,6 +156,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         phase: str,
         *,
         asset: HexAddress | None = None,
+        preflight_result: str | None = None,
         requested_raw_amount: int | None = None,
         available_raw_amount: int | None = None,
     ) -> VaultFlowUnavailable:
@@ -165,6 +170,8 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             Deposit or redemption direction.
         :param phase:
             Lifecycle phase that rejected the flow.
+        :param preflight_result:
+            Stable code for a known protocol condition.
         :param asset:
             Selected deposit asset, when available.
         :param requested_raw_amount:
@@ -182,6 +189,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             asset_address=asset,
             direction=direction,
             phase=phase,
+            preflight_result=preflight_result,
             requested_raw_amount=requested_raw_amount,
             available_raw_amount=available_raw_amount,
         )
@@ -478,7 +486,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raise self._create_unavailable("Upshift deposit rounds to zero shares", owner, "deposit", "preflight", asset=asset.address)
         closed_reason = self.vault.fetch_deposit_closed_reason()
         if closed_reason is not None:
-            raise self._create_unavailable(closed_reason, owner, "deposit", "preflight", asset=asset.address)
+            raise self._create_unavailable(closed_reason, owner, "deposit", "preflight", asset=asset.address, preflight_result="deposit_paused" if closed_reason == UPSHIFT_DEPOSITS_PAUSED else "deposit_closed")
         if check_max_deposit:
             max_deposit = self.fetch_max_deposit_for_asset(asset.address)
             if raw_amount > max_deposit:
@@ -571,7 +579,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raise ValueError("Upshift redemption shares must be positive")
         closed_reason = self.vault.fetch_redemption_closed_reason()
         if closed_reason is not None:
-            raise self._create_unavailable(closed_reason, owner, "redeem", "preflight")
+            raise self._create_unavailable(closed_reason, owner, "redeem", "preflight", preflight_result="redemption_paused" if closed_reason == UPSHIFT_WITHDRAWALS_PAUSED else "redemption_closed")
         if check_enough_token:
             balance = int(self.vault.share_token.fetch_raw_balance_of(owner))
             if balance < raw_shares:

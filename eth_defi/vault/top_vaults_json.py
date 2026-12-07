@@ -77,7 +77,7 @@ from eth_defi.research.vault_metrics import (
 from eth_defi.token import is_stablecoin_like, normalise_token_symbol
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
-from eth_defi.vault.cost_simulation import VaultCostCandidate
+from eth_defi.vault.cost_simulation import VaultCostCandidate, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import make_candidates, read_observations
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
@@ -1554,11 +1554,22 @@ def main(
     vaults = list(select_preferred_nest_routes(sticky_result.vaults))
     try:
         costs = read_observations(vault_db_path.parent, cost_candidates)
-        for record in vaults:
-            if cost := costs.get(make_vault_export_state_key_from_record(record)):
-                record["transaction_costs"] = cost
     except (ValueError, sqlite3.Error, OSError):
         logger.exception("Could not read the vault cost observation store")
+        costs = {}
+    for record in vaults:
+        vault_id = make_vault_export_state_key_from_record(record)
+        cost = costs.get(vault_id, {})
+        if cost:
+            record["transaction_costs"] = cost
+        protocol = record.get("protocol_slug")
+        if isinstance(protocol, str):
+            # Resolve from catalogue metadata even on a sticky fallback, which
+            # can carry adapter policy state without a current cost candidate.
+            metadata = usd_vaults_by_id.get(vault_id, {})
+            features = metadata.get("features") or getattr(metadata.get("_detection_data"), "features", None)
+            if adapter := get_cost_simulation_adapter(protocol, features):
+                adapter.apply_cost_observations_to_export(vault_id, record, sticky_result.state["vaults"][vault_id], cost.get("default", {}))
 
     add_strategy_tag_aliases(vaults)
     enrich_withdrawal_capacity(vaults, vault_db, threshold=configured_capacity_threshold(), now=now)
