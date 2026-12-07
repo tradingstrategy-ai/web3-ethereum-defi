@@ -166,6 +166,13 @@ def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch:
     assert pending["deposits_open"] is False
     assert pending["deposit_closed_reason"] == record["deposit_closed_reason"]
 
+    metrics.return_value = pd.DataFrame()
+    fallback = publish()[detrade.as_string_id()]
+    assert fallback["stale_export"] is True
+    assert "transaction_costs" not in fallback
+    assert fallback["deposits_open"] is False
+    assert fallback["deposit_closed_reason"] == record["deposit_closed_reason"]
+
     scheduled_open = "2026-12-08T08:40:11Z"
     metrics.return_value = make_lifetime_df({**rows[0], "deposits_open": False, "deposit_closed_reason": "The deposit window is closed.", "deposit_next_open": scheduled_open}, rows[1])
     independently_closed = publish()[detrade.as_string_id()]

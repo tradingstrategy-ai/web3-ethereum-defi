@@ -1680,6 +1680,20 @@ class VaultBase(ABC):
         """
         return 0
 
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        """Apply protocol-specific cost evidence to a public catalogue row.
+
+        The exporter calls this hook without constructing a vault instance or
+        opening an RPC connection. Adapters may retain their evidence in the
+        sticky state when a subsequent export has no cost observations.
+
+        :param vault_id: Canonical chain-and-address identity of the exported vault.
+        :param record: Mutable public catalogue row for this export.
+        :param state_entry: Mutable per-vault sticky export state.
+        :param default_costs: Latest and last successful observations by direction, or an empty mapping.
+        """
+
     def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
         """Return the earliest time this investor can request redemption.
 

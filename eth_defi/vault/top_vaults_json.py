@@ -77,7 +77,7 @@ from eth_defi.research.vault_metrics import (
 from eth_defi.token import is_stablecoin_like, normalise_token_symbol
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
-from eth_defi.vault.cost_simulation import DIRECTIONS, VaultCostCandidate, VaultCostStatus
+from eth_defi.vault.cost_simulation import VaultCostCandidate, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import make_candidates, read_observations
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
@@ -146,9 +146,6 @@ def resolve_export_threshold_tvl(record: dict, default_threshold: float) -> floa
 #: Default output filename when no ``output_path`` is passed to :py:func:`main`.
 #: Standalone calls may override it with ``OUTPUT_JSON``.
 DEFAULT_OUTPUT_FILENAME = "stablecoin-vault-metrics.json"
-
-#: Ethereum DeTrade Morpho X-Chain USDC, now listed as Murmurr USDC One.
-_DETRADE_MORPHO_X_CHAIN_USDC_ID = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
 
 STICKY_EXPORT_STATE_SCHEMA_VERSION = 1
 STICKY_STALE_WARNING_AGE_DAYS_DEFAULT = 14
@@ -339,37 +336,6 @@ def make_vault_export_state_key_from_record(record: dict) -> str:
             chain_id_text, address = vault_id.split("-", 1)
             chain_id = int(chain_id_text)
     return make_vault_export_state_key(chain_id, address)
-
-
-def _apply_detrade_valuation_closure(record: dict, state_entry: dict, default_costs: dict) -> None:
-    """Export DeTrade's deposit closure while the valuation refusal is unresolved.
-
-    :param record: Mutable DeTrade catalogue record.
-    :param state_entry: DeTrade sticky export state, retaining the closure between publications.
-    :param default_costs: Directional observations from the default investor route.
-    """
-    # DeTrade incident, 7 December 2026, Ethereum block 26,578,131.
-    # https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699
-    # The catalogue showed open deposits, and the fork could settle entry and
-    # submit requestRedeem. Lagoon then rejected an unchanged NAV under DeTrade's
-    # minimum growth guardrail. An earlier successful entry receipt can therefore
-    # coexist with a valuation refusal that prevents normal queue settlement.
-    statuses = [(default_costs.get(direction, {}).get("last_attempt") or {}).get("status") for direction in DIRECTIONS]
-    if VaultCostStatus.deposit_closed_when_underwater in statuses:
-        state_entry["valuation_refused"] = True
-    elif all(status == VaultCostStatus.success for status in statuses):
-        state_entry.pop("valuation_refused", None)
-
-    # A missing observation, stale fallback or skipped simulation supplies no
-    # recovery evidence. Keep the closure in export state until both latest
-    # attempts succeed. The temporary policy applies only to catalogue deposit
-    # availability. Account allowlisting and adapter capability remain factual,
-    # and the scanner can keep retrying to detect recovery.
-    if state_entry.get("valuation_refused"):
-        record["deposits_open"] = False
-        if not record.get("deposit_closed_reason"):
-            record["deposit_closed_reason"] = "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
-            record["deposit_next_open"] = None
 
 
 def _find_stale_post_processed_vault_ids(
@@ -1596,8 +1562,14 @@ def main(
         cost = costs.get(vault_id, {})
         if cost:
             record["transaction_costs"] = cost
-        if vault_id == _DETRADE_MORPHO_X_CHAIN_USDC_ID:
-            _apply_detrade_valuation_closure(record, sticky_result.state["vaults"][vault_id], cost.get("default", {}))
+        protocol = record.get("protocol_slug")
+        if isinstance(protocol, str):
+            # Resolve from catalogue metadata even on a sticky fallback, which
+            # can carry adapter policy state without a current cost candidate.
+            metadata = usd_vaults_by_id.get(vault_id, {})
+            features = metadata.get("features") or getattr(metadata.get("_detection_data"), "features", None)
+            if adapter := get_cost_simulation_adapter(protocol, features):
+                adapter.apply_cost_observations_to_export(vault_id, record, sticky_result.state["vaults"][vault_id], cost.get("default", {}))
 
     add_strategy_tag_aliases(vaults)
     enrich_withdrawal_capacity(vaults, vault_db, threshold=configured_capacity_threshold(), now=now)

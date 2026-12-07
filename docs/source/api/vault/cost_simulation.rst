@@ -13,5 +13,9 @@ a minimum delay before the exit through
 The delay advances the fork clock and adds no gas to the investor's transaction
 costs. Queued settlement receipts are recorded separately from investor gas.
 
+The catalogue dispatches protocol-specific interpretation of these observations
+through :meth:`~eth_defi.vault.base.VaultBase.apply_cost_observations_to_export`.
+The hook uses the existing export row and sticky state without making RPC calls.
+
 .. automodule:: eth_defi.vault.cost_simulation
    :members:

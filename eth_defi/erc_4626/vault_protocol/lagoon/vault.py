@@ -68,6 +68,9 @@ DEFAULT_LAGOON_SETTLE_GAS = 500_000
 #: Lagoon fee rates use basis points, where 10,000 is 100%.
 LAGOON_FEE_RATE_DENOMINATOR = 10_000
 
+#: Ethereum DeTrade Morpho X-Chain USDC, now listed as Murmurr USDC One.
+_DETRADE_MORPHO_X_CHAIN_USDC_ID = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
+
 #: JSON-RPC error code used for an EVM execution revert.
 JSON_RPC_EXECUTION_REVERT_CODE = 3
 
@@ -1601,6 +1604,37 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         if self.fetch_deposit_capacity() == 0:
             return "Lagoon maxCap reached, including pending deposits"
         return super().fetch_deposit_closed_reason()
+
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        if vault_id != _DETRADE_MORPHO_X_CHAIN_USDC_ID:
+            return
+
+        # The cost simulator imports the adapter factory, which resolves this class.
+        from eth_defi.vault.cost_simulation import DIRECTIONS, VaultCostStatus  # noqa: PLC0415
+
+        # DeTrade incident, 7 December 2026, Ethereum block 26,578,131.
+        # https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699
+        # The catalogue showed open deposits, and the fork could settle entry and
+        # submit requestRedeem. Lagoon then rejected an unchanged NAV under DeTrade's
+        # minimum growth guardrail. An earlier successful entry receipt can therefore
+        # coexist with a valuation refusal that prevents normal queue settlement.
+        statuses = [(default_costs.get(direction, {}).get("last_attempt") or {}).get("status") for direction in DIRECTIONS]
+        if VaultCostStatus.deposit_closed_when_underwater in statuses:
+            state_entry["valuation_refused"] = True
+        elif all(status == VaultCostStatus.success for status in statuses):
+            state_entry.pop("valuation_refused", None)
+
+        # A missing observation, stale fallback or skipped simulation supplies no
+        # recovery evidence. Keep the closure in export state until both latest
+        # attempts succeed. The temporary policy applies only to catalogue deposit
+        # availability. Account allowlisting and adapter capability remain factual,
+        # and the scanner can keep retrying to detect recovery.
+        if state_entry.get("valuation_refused"):
+            record["deposits_open"] = False
+            if not record.get("deposit_closed_reason"):
+                record["deposit_closed_reason"] = "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
+                record["deposit_next_open"] = None
 
     def get_link(self, referral: str | None = None) -> str:  # noqa: ARG002 - Signature follows the shared vault API.
         return self._get_verified_operator_site() or f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
