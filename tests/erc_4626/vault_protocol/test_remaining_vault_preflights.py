@@ -26,6 +26,8 @@ from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 from eth_defi.erc_4626.vault_protocol.vault_morpho.vault import VaultMorphoDepositManager, VaultMorphoVault
 from eth_defi.event_reader.multicall_batcher import EncodedCallResult
 from eth_defi.vault.base import VaultHistoricalRead
+from eth_defi.vault.cost_simulation import classify_vault_cost_error
+from eth_defi.vault.cost_status import VaultCostStatus
 from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowUnavailable
 from eth_defi.vault.exception import UnsupportedVaultProtocol
 from eth_defi.vault.risk import get_vault_risk
@@ -148,8 +150,11 @@ def test_ipor_stale_state_is_not_hidden_by_positive_capacity() -> None:
     assert exc.value.decoded_error == "ExternalStatePreHookStale"
 
 
-@pytest.mark.parametrize("raw_nav,reason", [(None, "deposit_closed_when_underwater"), (280393673720, "lagoon_valuation_guardrails")])
-def test_lagoon_guardrail_refusal_needs_operator_valuation(raw_nav: int | None, reason: str) -> None:
+@pytest.mark.parametrize(
+    "raw_nav,reason_code,expected_status",
+    [(None, "deposit_closed_when_underwater", VaultCostStatus.deposit_closed_when_underwater), (280393673720, "lagoon_valuation_guardrails", VaultCostStatus.not_supported)],
+)
+def test_lagoon_guardrail_refusal_needs_operator_valuation(raw_nav: int | None, reason_code: str, expected_status: VaultCostStatus) -> None:
     """An operator valuation cannot be replaced by a NAV chosen to pass the guard.
 
     1. Model the real guardrail error on a disposable fork.
@@ -171,7 +176,10 @@ def test_lagoon_guardrail_refusal_needs_operator_valuation(raw_nav: int | None, 
         with pytest.raises(UnsupportedVaultSimulation) as exc:
             force_lagoon_settle(vault, OWNER, raw_nav=raw_nav)
     # 3. Preserve an explicit operator dependency, not a fabricated settlement.
-    assert exc.value.unsupported_reason == reason
+    assert exc.value.unsupported_reason == reason_code
+    status, reason = classify_vault_cost_error(exc.value)
+    assert status is expected_status
+    assert "requires a justified valuation from the operator" in reason
     valuation.transact.assert_not_called()
 
 

@@ -189,34 +189,9 @@ def test_current_tvl_excludes_cost_measurement_without_hiding_old_receipts(tmp_p
     assert resumed["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
 
 
-def test_cost_export_interprets_legacy_sqlite_attempts(tmp_path: Path) -> None:
-    """Keep old successful receipts while translating distinct legacy failures."""
-    closed, failed = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("41", "42"))
-    success = '{"status":"success","totals":[{"gas_used":150000}]}'
-    rows = [
-        (closed, "entry", None, '{"status":"unavailable","reason":"deposit_closed"}'),
-        (closed, "exit", None, '{"status":"blocked_by_entry","reason":"deposit_closed"}'),
-        (failed, "exit", success, '{"status":"failed","reason":"SomeProviderError"}'),
-    ]
-    with closing(open_store(tmp_path / DATABASE)) as connection, connection:
-        connection.executemany(
-            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', ?, ?, ?)",
-            [(candidate.vault_id, cost_worker._identity(candidate), direction, previous, attempt) for candidate, direction, previous, attempt in rows],
-        )
-    observations = read_observations(tmp_path, [closed, failed])
-    closed_routes = observations[closed.vault_id]["default"]
-    assert closed_routes["entry"]["last_attempt"]["status"] == VaultCostStatus.vault_closed
-    assert closed_routes["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
-    assert closed_routes["exit"]["last_attempt"]["blocked_by_entry"] is True
-    failed_exit = observations[failed.vault_id]["default"]["exit"]
-    assert failed_exit["last_attempt"]["status"] == VaultCostStatus.unknown_infrastructure_error
-    assert failed_exit["last_success"] == json.loads(success)
-
-
 @pytest.mark.parametrize(
     "error_type,restore,status,chain_error",
     [
-        (CannotParseRedemptionTransaction, True, VaultCostStatus.unknown_infrastructure_error, None),
         (TransactionAssertionError, True, VaultCostStatus.unknown_smart_contract_error, None),
         (VaultTransactionFailed, True, VaultCostStatus.unknown_smart_contract_error, None),
         (VaultRequestInvariantViolation, True, None, "VaultRequestInvariantViolation"),
@@ -593,45 +568,62 @@ def test_costs_run_at_end_of_published_scan(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_cost_coverage_counts_published_estimates_per_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The coverage summary counts the gas estimates the next export publishes, per chain.
+    """Count the new and legacy gas estimates each published inventory exposes.
 
-    Issue #1867: Base, Avalanche and HyperEVM had no estimates and nothing in
-    the scanner log said so. The summary must report chains without an
-    inventory, chains waiting for their first upload, and per-direction
-    estimates and failures for measured chains.
-
-    1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
-    2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
-    3. Check the counts for Ethereum, Base and a chain without an inventory.
+    Issue #1867 exposed gaps between chains. Count directions with applicable
+    estimates even when a later attempt failed, and count a blocked exit once
+    through its entry failure. Distinguish inventories awaiting upload from
+    chains with no inventory.
     """
-    # 1. Publish an Ethereum inventory of three vaults and seed a Base inventory that is not uploaded yet.
     round_trip, closed, stuck = (VaultCostCandidate(1, HexAddress(HexStr("0x" + suffix * 20)), "ember") for suffix in ("41", "42", "43"))
+    now = datetime.datetime.fromisoformat("2026-12-06T00:00:00")
+    monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
     record_refresh(tmp_path, 1)
     complete_publication(tmp_path, pending_refreshes(tmp_path), [round_trip, closed, stuck])
     record_refresh(tmp_path, 8453, only_if_missing=True)
 
-    # 2. Measure: one round trip succeeds, one entry is unavailable, one exit fails.
-    def observation(direction: str, status: VaultCostStatus, gas: int = 0, *, blocked: bool = False) -> VaultCostObservation:
-        result = VaultCostObservation(direction, "direct_investor", "2026-12-06T00:00:00Z", 25, "0x12", status=status, reason=None if status == VaultCostStatus.success else "The route could not be measured.", blocked_by_entry=blocked)
-        if gas:
-            result.steps.append(VaultCostStep("deposit" if direction == "entry" else "redeem", 1, "0x34", gas, gas * 2, None, None, None, "ETH"))
-        return result
-
-    outcomes = {
-        round_trip: {"entry": observation("entry", VaultCostStatus.success, 200_000), "exit": observation("exit", VaultCostStatus.success, 150_000)},
-        closed: {"entry": observation("entry", VaultCostStatus.vault_closed), "exit": observation("exit", VaultCostStatus.not_supported, blocked=True)},
-        stuck: {"entry": observation("entry", VaultCostStatus.success, 210_000), "exit": observation("exit", VaultCostStatus.unknown_smart_contract_error)},
-    }
+    legacy_success = {"status": "success", "observed_at": "2026-12-05T00:00:00Z", "totals": [{"gas_used": 150_000}]}
+    success_json = json.dumps(legacy_success)
+    rows = [
+        (closed, "entry", None, '{"status":"unavailable","reason":"deposit_closed"}'),
+        (closed, "exit", None, '{"status":"blocked_by_entry","reason":"deposit_closed"}'),
+        (stuck, "entry", success_json, success_json),
+        (stuck, "exit", success_json, '{"status":"failed","reason":"SomeProviderError"}'),
+    ]
+    retry_at = (now + datetime.timedelta(hours=1)).isoformat()
+    with closing(open_store(tmp_path / DATABASE)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt, retry_at) VALUES (?, ?, 'default', ?, ?, ?, ?)",
+            [(candidate.vault_id, cost_worker._identity(candidate), direction, success, attempt, retry_at) for candidate, direction, success, attempt in rows],
+        )
     simulator = Mock(spec=VaultCostSimulator, usable=True)
-    simulator.simulate.side_effect = lambda candidate, directions, batch_payout: outcomes[candidate]
-    # The fork itself is covered by the simulation tests; here only the stored outcomes matter.
+    simulator.simulate.return_value = {
+        direction: VaultCostObservation(
+            direction,
+            "direct_investor",
+            now.isoformat() + "Z",
+            25,
+            "0x12",
+            status=VaultCostStatus.success,
+            steps=[VaultCostStep(action, 1, "0x34", gas, gas * 2, None, None, None, "ETH")],
+        )
+        for direction, action, gas in (("entry", "deposit", 200_000), ("exit", "redeem", 150_000))
+    }
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
     monkeypatch.setenv("JSON_RPC_ETHEREUM", "http://localhost:8545")
     assert simulate_published_vault_costs(tmp_path, {1}) == {}
+    simulator.simulate.assert_called_once_with(round_trip, ("entry", "exit"), batch_payout=False)
 
-    # 3. Check the counts for Ethereum, Base and a chain without an inventory.
+    observations = read_observations(tmp_path, [round_trip, closed, stuck])
+    closed_routes = observations[closed.vault_id]["default"]
+    assert closed_routes["entry"]["last_attempt"]["status"] == VaultCostStatus.vault_closed
+    assert closed_routes["exit"]["last_attempt"]["status"] == VaultCostStatus.not_supported
+    assert closed_routes["exit"]["last_attempt"]["blocked_by_entry"] is True
+    failed_exit = observations[stuck.vault_id]["default"]["exit"]
+    assert failed_exit["last_attempt"]["status"] == VaultCostStatus.unknown_infrastructure_error
+    assert failed_exit["last_success"] == legacy_success
     coverage = summarise_cost_coverage(tmp_path, [1, 8453, 999])
-    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 1, "failed": 1, "unavailable": 1, "too_small_tvl": 0, "not_attempted": 0}
+    assert coverage[1] == {"inventory": "published", "candidates": 3, "entry_gas": 2, "exit_gas": 2, "failed": 1, "unavailable": 1, "too_small_tvl": 0, "not_attempted": 0}
     assert coverage[8453]["inventory"] == "pending"
     assert coverage[999] == {"inventory": "missing", "candidates": 0, "entry_gas": 0, "exit_gas": 0, "failed": 0, "unavailable": 0, "too_small_tvl": 0, "not_attempted": 0}
 

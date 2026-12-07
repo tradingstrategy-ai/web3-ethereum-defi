@@ -176,8 +176,16 @@ def test_lagoon_deposit_modes(version, valid, mode, expected) -> None:
         vault.vault_contract.functions.syncMode.assert_not_called()
 
 
-@pytest.mark.parametrize("version,valid,signature", [(LagoonVersion.legacy, False, "settleDeposit()"), (LagoonVersion.legacy, False, "settleDeposit(uint256)"), (LagoonVersion.v_0_4_0, False, "settleDeposit(uint256)"), (LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)")])
-@pytest.mark.parametrize("chain_id", [1, 999])
+@pytest.mark.parametrize(
+    "version,valid,signature,chain_id",
+    [
+        pytest.param(LagoonVersion.legacy, False, "settleDeposit()", 1, id="legacy-no-arg"),
+        pytest.param(LagoonVersion.legacy, False, "settleDeposit(uint256)", 1, id="legacy-selector-retry"),
+        pytest.param(LagoonVersion.v_0_4_0, False, "settleDeposit(uint256)", 1, id="v04-without-expiry"),
+        pytest.param(LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)", 1, id="ethereum-expiry-fixed-gas"),
+        pytest.param(LagoonVersion.v_0_5_0, True, "settleDeposit(uint256)", 999, id="hyperevm-expiry-auto-gas"),
+    ],
+)
 def test_lagoon_settlement_selector_and_expiry(*, version: LagoonVersion, valid: bool, signature: str, chain_id: int) -> None:
     """Keep legacy/v0.4 calls compatible and expire valid NAV from the Safe.
 

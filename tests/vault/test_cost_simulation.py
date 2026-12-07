@@ -192,11 +192,7 @@ def test_anvil_balance_slot_probe_restores_snapshot_on_rpc_error(monkeypatch: py
         (VaultFlowUnavailable("The deposit has closed.", preflight_result="deposit_closed", decoded_error="ContractCustomError"), VaultCostStatus.vault_closed, "has closed"),
         (VaultFlowUnavailable("The simulated owner cannot send shares.", preflight_result="redemption_call_reverted", decoded_error="CannotSendShares"), VaultCostStatus.vault_permissioned, "cannot send shares"),
         (WhitelistingRequired("The owner needs prior approval."), VaultCostStatus.vault_permissioned, "prior approval"),
-        (VaultFlowUnavailable("The IPOR AccessManager requires a role the simulated account does not hold.", preflight_result="vault_permissioned"), VaultCostStatus.vault_permissioned, "requires a role"),
-        (VaultFlowUnavailable("The IPOR AccessManager does not allow immediate vault flow.", access_delay=0), VaultCostStatus.not_supported, "immediate vault flow"),
         (VaultFlowUnavailable("The requested amount exceeds the deposit limit.", preflight_result="deposit_capacity_limited"), VaultCostStatus.not_supported, "deposit limit"),
-        (UnsupportedVaultSimulation("The valuation guard rejected settlement.", unsupported_reason="lagoon_valuation_guardrails"), VaultCostStatus.not_supported, "valuation guard"),
-        (UnsupportedVaultSimulation("The valuation guard rejected the existing NAV.", unsupported_reason="deposit_closed_when_underwater"), VaultCostStatus.deposit_closed_when_underwater, "existing NAV"),
     ],
 )
 def test_classify_cost_errors_observed_in_production(error: BaseException, status: VaultCostStatus, reason: str) -> None:

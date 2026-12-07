@@ -91,6 +91,7 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
         _vault(1, 1),
         _vault(1, 2),
         _vault(10, 3),
+        _vault(10, 11, current_nav=56.99, peak_nav=18_089.48),
         _vault(8453, 4),
         _vault(8453, 5, protocol_slug="morpho", deposit_manager=None),
         _vault(143, 6, denomination="WETH"),
@@ -115,7 +116,7 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
     assert failure.value.code == 1
     report = json.loads(path.read_text())
     assert calls == [1]
-    assert report["counts"] == {"succeeded": 4, "failed": 3, "skipped": 0}
+    assert report["counts"] == {"succeeded": 4, "failed": 3, "skipped": 1}
     assert report["inventory"]["mode"] == "saved_export"
     assert report["inventory"]["non_evm_chains"] == [{"chain_id": 9999, "published": 1}]
     assert report["chain_errors"] == [
@@ -129,7 +130,11 @@ def test_preview_breaks_down_coverage_and_preserves_quote_failures(tmp_path: Pat
     assert mainnet["counts"]["published"] == mainnet["counts"]["selected"] == 2
     assert mainnet["directions"]["entry"]["gas_used"] == {"count": 2, "min": 100_001, "median": 100_001.5, "max": 100_002}
     assert groups[8453, "morpho"]["counts"]["ineligible"] == 1
-    assert groups[10, "ember"]["directions"]["exit"]["gas_used"]["median"] is None
+    optimism = groups[10, "ember"]
+    assert optimism["directions"]["exit"]["gas_used"]["median"] is None
+    assert optimism["counts"]["attempted"] == 0
+    assert optimism["unattempted_reasons"] == {"missing_rpc": 1, "too_small_tvl": 1}
+    assert optimism["failure_reasons"] == {"missing_rpc": 1}
     batch = groups[1, "upshift"]["directions"]["third_party_batch"]
     assert batch["gas_used"]["count"] == 1 and batch["gas_used"]["median"] == 100_009
 
@@ -260,15 +265,3 @@ def test_price_report_requires_native_asset_and_units(monkeypatch: pytest.Monkey
     assert totals[1]["total_cost_usd"] is None
     assert totals[2]["usd_status"] == "native_cost_unavailable"
     assert report["observations"][0]["entry"]["fixed_fees"] == [{"asset": "USDC", "raw_amount": "1000000"}]
-
-
-def test_preview_counts_low_tvl_as_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The preview reports low current TVL even without an RPC connection."""
-    monkeypatch.delenv("JSON_RPC_ETHEREUM", raising=False)
-    (tmp_path / "top_vaults_by_chain.json").write_text(json.dumps({"vaults": [_vault(1, 1, current_nav=56.99, peak_nav=18_089.48)]}))
-    report_path = tmp_path / "preview.json"
-    assert inspect_inventory(tmp_path, report_path) == {"succeeded": 0, "failed": 0, "skipped": 1}
-    chain = json.loads(report_path.read_text())["chains"][0]
-    assert chain["counts"]["attempted"] == 0
-    assert chain["unattempted_reasons"] == {"too_small_tvl": 1}
-    assert chain["failure_reasons"] == {}

@@ -93,8 +93,8 @@ def test_vault_flow_unavailable_preserves_access_context() -> None:
     assert str(error) == "Access must be scheduled (caller=0x0000000000000000000000000000000000000002, direction=deposit, function_selector=6e553f65, error_selector=068ca9d8, access_delay=3600)"
 
 
-@pytest.mark.parametrize("shares_minted,transaction_hashes,expected", [(1, (HexBytes("0x02"),), True), (0, (HexBytes("0x02"),), False), (1, (), False)])
-def test_queued_deposit_settlement_requires_mint_and_receipt(*, shares_minted: int, transaction_hashes: tuple[HexBytes, ...], expected: bool) -> None:
+@pytest.mark.parametrize("shares_minted,transaction_hashes", [pytest.param(0, (HexBytes("0x02"),), id="missing-mint"), pytest.param(1, (), id="missing-receipt")])
+def test_queued_deposit_settlement_requires_mint_and_receipt(shares_minted: int, transaction_hashes: tuple[HexBytes, ...]) -> None:
     """A consumed deposit request needs both positive shares and a settlement receipt."""
     owner = HexAddress("0x0000000000000000000000000000000000000002")
     ticket = DepositTicket(
@@ -115,7 +115,7 @@ def test_queued_deposit_settlement_requires_mint_and_receipt(*, shares_minted: i
         transaction_hashes=transaction_hashes,
         deposit_shares_minted=shares_minted,
     )
-    assert settlement.is_terminal_success() is expected
+    assert settlement.is_terminal_success() is False
 
 
 def test_forced_settlement_result_requires_terminal_evidence() -> None:

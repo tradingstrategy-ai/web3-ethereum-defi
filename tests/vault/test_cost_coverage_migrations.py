@@ -137,32 +137,6 @@ def test_invalidate_unfunded_vault_costs(tmp_path: Path) -> None:
     assert run_pending_migrations(dry_run=False, **options) == []
 
 
-def test_refresh_vault_cost_tvl_inventory_preserves_observations(tmp_path: Path) -> None:
-    """Only uploaded inventories without an existing refresh become pending."""
-    data_dir = tmp_path / "data"
-    scripts_dir = tmp_path / "scripts"
-    data_dir.mkdir()
-    scripts_dir.mkdir()
-    name = "127-refresh-vault-cost-tvl-inventories.py"
-    (scripts_dir / name).write_bytes(next(spec for spec in discover_migrations() if spec.name == name).source)
-    store = data_dir / DATABASE
-    rows = [(1, 2, 2, "[]"), (8453, 3, 2, "[]"), (999, 1, 0, None)]
-    old_attempt = '{"status":"failed","reason":"Web3RPCError"}'
-    with closing(open_store(store)) as connection, connection:
-        connection.executemany("INSERT INTO chain_inventory (chain_id, refreshed, published, candidates) VALUES (?, ?, ?, ?)", rows)
-        connection.execute("INSERT INTO observation (vault_id, revision, scenario, direction, attempt) VALUES ('1-0x01', 'r', 'default', 'entry', ?)", (old_attempt,))
-    query = "SELECT chain_id, refreshed, published, candidates FROM chain_inventory ORDER BY chain_id"
-    options = {"data_dir": data_dir, "scripts_dir": scripts_dir}
-    run_pending_migrations(dry_run=True, **options)
-    with closing(open_store(store)) as connection:
-        assert connection.execute(query).fetchall() == sorted(rows)
-    run_pending_migrations(dry_run=False, **options)
-    with closing(open_store(store)) as connection:
-        assert connection.execute(query).fetchall() == [(1, 3, 2, "[]"), (999, 1, 0, None), (8453, 3, 2, "[]")]
-        assert connection.execute("SELECT attempt FROM observation").fetchone() == (old_attempt,)
-    assert len(list(data_dir.glob("*.backup"))) == 1
-
-
 @pytest.mark.parametrize("hyperevm_chain_id", [998, 999])
 def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hyperevm_chain_id: int) -> None:  # noqa: PLR0914
     """Clear stale rows and backoff while scheduling only the affected directions."""
@@ -209,7 +183,11 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
         *((control, direction, None, failed) for control in (ethereum_lagoon, hyperevm_other) for direction in ("entry", "exit")),
     ]
     store = data_dir / DATABASE
+    # One inventory already has a refresh pending and the other has yet to be published.
+    untouched_inventories = [(8453, 3, 2, "[]"), (43114, 1, 0, None)]
     with closing(open_store(store)) as connection, connection:
+        connection.executemany("INSERT INTO chain_inventory (chain_id, refreshed, published, candidates) VALUES (?, ?, ?, ?)", untouched_inventories)
+        connection.execute("INSERT INTO observation (vault_id, revision, scenario, direction, attempt) VALUES ('1-0x01', 'r', 'default', 'entry', ?)", (failed,))
         connection.executemany(
             "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt, retry_at, failures) VALUES (?, ?, 'default', ?, ?, ?, ?, 3)",
             [(candidate.vault_id, f"{ROUTE_REVISION}:{candidate.protocol}:", direction, previous_success, attempt, (now + datetime.timedelta(days=1)).isoformat()) for candidate, direction, previous_success, attempt in rows],
@@ -222,7 +200,10 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
 
     assert run_pending_migrations(dry_run=False, **options) == [name]
     pending = pending_refreshes(data_dir)
-    assert pending == {1: 2, hyperevm_chain_id: 2}
+    assert pending == {1: 2, hyperevm_chain_id: 2, 8453: 3, 43114: 1}
+    with closing(open_store(store)) as connection:
+        assert connection.execute("SELECT chain_id, refreshed, published, candidates FROM chain_inventory WHERE chain_id IN (8453, 43114) ORDER BY chain_id").fetchall() == untouched_inventories
+        assert connection.execute("SELECT attempt FROM observation WHERE vault_id = '1-0x01'").fetchone() == (failed,)
     public = read_observations(data_dir, candidates)
     assert set(public[detrade.vault_id]["default"]) == {"entry"}
     assert hyperevm_lagoon.vault_id not in public
@@ -233,7 +214,7 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     assert set(public[other.vault_id]["default"]) == {"exit"}
     (backup,) = data_dir.glob("*.backup")
     with closing(sqlite3.connect(backup)) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (len(rows),)
+        assert connection.execute("SELECT COUNT(*) FROM observation").fetchone() == (len(rows) + 1,)
 
     chargeable_gas = 100
 
@@ -247,7 +228,7 @@ def test_cost_migration_clears_invalid_directions_and_remeasures_next_scan(tmp_p
     monkeypatch.setattr(cost_worker, "read_json_rpc_url", Mock(return_value="http://localhost:8545"))
     monkeypatch.setattr(VaultCostSimulator, "fetch_fork_point", Mock(return_value=VaultCostForkPoint(45, HexBytes("0x12"), 2, "fork_header")))
     monkeypatch.setattr(VaultCostSimulator, "fork", Mock(return_value=nullcontext(simulator)))
-    complete_publication(data_dir, pending, candidates)
+    complete_publication(data_dir, {chain_id: pending[chain_id] for chain_id in (1, hyperevm_chain_id)}, candidates)
     assert simulate_published_vault_costs(data_dir, {1, hyperevm_chain_id}, max_workers=1) == {}
     assert simulator.simulate.call_args_list == [call(detrade, ("exit",), batch_payout=False), call(tulipa, ("entry",), batch_payout=False), call(enigma, ("entry", "exit"), batch_payout=False), call(other, ("entry",), batch_payout=False), call(hyperevm_lagoon, ("entry", "exit"), batch_payout=False)]
     public = read_observations(data_dir, candidates)
