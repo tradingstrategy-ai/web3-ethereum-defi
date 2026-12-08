@@ -8,7 +8,7 @@ Scope: Thirteen default directions across seven reviewed ECO vaults on
     Base, Arbitrum and Monad, under their published inventory revisions.
 Branch: fix/eco-incomplete-vault-fee-backfill
 PR title: fix: remeasure legacy ECO vault receipts with incomplete fees
-PR: Pending. Tracks https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1879
 Preserves: Complete fees, observations from the new estimator, latest
     attempts, non-default routes, other vaults and existing inventories.
     A SQLite backup retains every original receipt.
