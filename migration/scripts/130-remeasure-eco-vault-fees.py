@@ -14,7 +14,10 @@ Preserves: Complete fees, observations from the new estimator, latest
     A SQLite backup retains every original receipt.
 Expected: Up to seven entries and six exits become due for the next cost
     pass if the vault still qualifies. The following upload publishes the
-    remeasurement results. Normal deposit, redemption and TVL checks apply.
+    remeasurement results. The old unpriced success is absent from the
+    catalogue until a new simulation succeeds. The backup retains the
+    original receipt. Normal deposit, redemption and TVL checks apply.
+    The report lists any reviewed directions that were skipped.
 
 LLM-generated operational migration. Changes require human review.
 """
@@ -93,27 +96,34 @@ def migrate(context: MigrationContext) -> None:
     :param context: Numbered runner context owning preview and apply state.
     """
     path = context.data_dir / cost_worker.DATABASE
-    if not path.exists():
-        context.report(changed_rows=0, reset_entry_rows=0, reset_exit_rows=0, cost_store="missing")
-        return
-
-    mode = "ro" if context.dry_run else "rw"
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)) as connection:
-        resets = _find_legacy_directions(connection)
-        if resets and not context.dry_run:
-            backup_path = path.with_name(f"{path.name}.{native_datetime_utc_now():%Y%m%dT%H%M%S%f}.backup")
-            with closing(sqlite3.connect(backup_path)) as backup:
-                connection.backup(backup)
-            context.record_modified_file(backup_path, backup=True)
-            with connection:
-                connection.executemany(
-                    """
-                    UPDATE observation SET success = NULL, retry_at = NULL, failures = 0
-                    WHERE vault_id = ? AND revision = ? AND scenario = 'default' AND direction = ?
-                    """,
-                    resets,
-                )
-            context.record_modified_file(path)
+    store_present = path.exists()
+    resets = []
+    if store_present:
+        mode = "ro" if context.dry_run else "rw"
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)) as connection:
+            resets = _find_legacy_directions(connection)
+            if resets and not context.dry_run:
+                backup_path = path.with_name(f"{path.name}.{native_datetime_utc_now():%Y%m%dT%H%M%S%f}.backup")
+                with closing(sqlite3.connect(backup_path)) as backup:
+                    connection.backup(backup)
+                context.record_modified_file(backup_path, backup=True)
+                with connection:
+                    connection.executemany(
+                        """
+                        UPDATE observation SET success = NULL, retry_at = NULL, failures = 0
+                        WHERE vault_id = ? AND revision = ? AND scenario = 'default' AND direction = ?
+                        """,
+                        resets,
+                    )
+                context.record_modified_file(path)
 
     counts = Counter(direction for _, _, direction in resets)
-    context.report(changed_rows=len(resets), reset_entry_rows=counts["entry"], reset_exit_rows=counts["exit"])
+    reviewed = {f"{chain_id}-{address}:{direction}" for chain_id, targets in TARGETS.items() for address, directions in targets.items() for direction in directions}
+    reset_ids = {f"{vault_id.lower()}:{direction}" for vault_id, _, direction in resets}
+    context.report(
+        changed_rows=len(resets),
+        reset_entry_rows=counts["entry"],
+        reset_exit_rows=counts["exit"],
+        not_reset=sorted(reviewed - reset_ids),
+        cost_store="present" if store_present else "missing",
+    )

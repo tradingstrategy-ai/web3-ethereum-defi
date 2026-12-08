@@ -15,13 +15,13 @@ from eth_defi.vault import cost_worker
 from eth_defi.vault.cost_fee import VaultStepFee
 from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostCandidate, VaultCostForkPoint, VaultCostObservation, VaultCostSimulator, VaultCostStatus, VaultCostStep
 from eth_defi.vault.cost_worker import DATABASE, complete_publication, open_store, pending_refreshes, read_observations, record_refresh, simulate_published_vault_costs
-from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
+from eth_defi.vault_protocols.migration import discover_migrations, load_state, run_pending_migrations
 
 
 def test_remeasure_incomplete_eco_fees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914
     """Make only the still-unpriced legacy receipts due for the new estimator.
 
-    1. Publish an inventory with a reviewed vault and an unrelated vault.
+    1. Publish an inventory with legacy and new-estimator receipts.
     2. Preview and apply the numbered migration, preserving the original receipts.
     3. Run the normal scanner scheduler and check the new fee can be exported.
     """
@@ -36,19 +36,23 @@ def test_remeasure_incomplete_eco_fees(tmp_path: Path, monkeypatch: pytest.Monke
     now = datetime.datetime.fromisoformat("2026-12-08T14:00:00")
     monkeypatch.setattr(cost_worker, "native_datetime_utc_now", lambda: now)
     detrade = VaultCostCandidate(8453, HexAddress("0x8092ca384d44260ea4feaf7457b629b8dc6f88f0"), "lagoon-finance")
+    yo_looper = VaultCostCandidate(8453, HexAddress("0x1166250d1d6b5a1dbb73526257f6bb2bbe235295"), "ipor-fusion")
     other = VaultCostCandidate(8453, HexAddress("0x" + "12" * 20), "lagoon-finance")
     record_refresh(data_dir, 8453)
-    complete_publication(data_dir, pending_refreshes(data_dir), [detrade, other])
+    complete_publication(data_dir, pending_refreshes(data_dir), [detrade, yo_looper, other])
 
     legacy = {"status": "success", "observed_at": now.isoformat() + "Z", "totals": [{"total_cost_raw": None}]}
-    complete = {**legacy, "fee_estimate": {"totals": [{"total_cost_raw": "900"}]}}
+    legacy_priced = {**legacy, "totals": [{"total_cost_raw": "900"}]}
+    estimator_unpriced = {**legacy, "fee_estimate": None}
     retry_at = (now + datetime.timedelta(hours=1)).isoformat()
     revision = f"{ROUTE_REVISION}:lagoon-finance:"
     rows = {
         (detrade.vault_id, revision, "default", "entry"): legacy,
-        (detrade.vault_id, revision, "default", "exit"): complete,
+        (detrade.vault_id, revision, "default", "exit"): legacy_priced,
         (detrade.vault_id, revision, "third_party_batch", "exit"): legacy,
         (detrade.vault_id, "old revision", "default", "entry"): legacy,
+        (yo_looper.vault_id, f"{ROUTE_REVISION}:ipor-fusion:", "default", "entry"): estimator_unpriced,
+        (yo_looper.vault_id, f"{ROUTE_REVISION}:ipor-fusion:", "default", "exit"): legacy_priced,
         (other.vault_id, revision, "default", "entry"): legacy,
         (other.vault_id, revision, "default", "exit"): legacy,
     }
@@ -66,6 +70,10 @@ def test_remeasure_incomplete_eco_fees(tmp_path: Path, monkeypatch: pytest.Monke
     assert store.read_bytes() == original
     assert list(data_dir.iterdir()) == [store]
     assert run_pending_migrations(dry_run=False, **options) == [name]
+    not_reset = load_state(data_dir / "migration.json")[name]["other_data"]["not_reset"]
+    assert f"{detrade.vault_id}:entry" not in not_reset
+    assert f"{detrade.vault_id}:exit" in not_reset
+    assert f"{yo_looper.vault_id}:entry" in not_reset
     assert pending_refreshes(data_dir) == {}
     with closing(open_store(store)) as connection:
         saved = {tuple(row[:4]): tuple(row[4:]) for row in connection.execute("SELECT * FROM observation")}
