@@ -52,6 +52,12 @@ The minimum can apply even if the percentage rate is zero.
 Execution support
 ~~~~~~~~~~~~~~~~~
 
+Trading Strategy rates Pear's protocol technical risk as **Dangerous**.
+Pear's deployed vault source code is unpublished, and we could not tie
+Agent Pear's running code to the version reviewed in the public audit.
+See `Pear's public repositories <https://github.com/orgs/pear-protocol/repositories>`__
+and the verification results below.
+
 The adapter marks Pear deposits and withdrawals as unsupported because we
 could not obtain verified source or a complete transaction ABI for the
 deployed implementation. Pear can settle a withdrawal immediately or queue it

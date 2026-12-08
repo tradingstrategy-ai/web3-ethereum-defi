@@ -464,9 +464,17 @@ VAULT_NOTES: dict[str, str] = {
     EUTBL_TOKEN_ADDRESS: SPIKO_EUTBL_NOTE,
 }
 
+#: Pear technical risk on HyperEVM, reviewed on 8 December 2026.
+#: Agent Pear example: https://tradingstrategy.ai/vaults/pear-vault-agent-pear
+#: https://hyperevmscan.io/address/0x190e7556039eb3746a6bbb4055bfad2d51425b69#code
+PEAR_UNPUBLISHED_VAULT_SOURCE_NOTE = """We found no public source code for the deployed Pear vault contracts.
+We could not confirm that Agent Pear runs the version covered by the public audit.
+[Pear's public repositories](https://github.com/orgs/pear-protocol/repositories) · [Vault verification checks](https://web3-ethereum-defi.readthedocs.io/vaults/pear/index.html#execution-support)"""
+
 #: Protocol-wide descriptive notes that do not flag products as problematic.
 PROTOCOL_NOTES: dict[str, str] = {
     "GMX": GMX_SINGLE_SIDED_USDC_NOTE,
+    "Pear": PEAR_UNPUBLISHED_VAULT_SOURCE_NOTE,
     "YieldBasis": YIELD_BASIS_NOTE,
 }
 
