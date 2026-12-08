@@ -39,6 +39,24 @@ an explicitly authorised integration can still use the membership preflight.
 Numbered migration 019 repairs cached admission fields across existing Upshift
 records; normal scanner publication is needed before consumers see the fix.
 
+Fees
+~~~~
+
+Fees are read from the vault contracts. Multi-asset vaults expose a
+management fee in basis points and a performance fee in parts per million.
+TokenizedAccount and LendingPool vaults expose only ``managementFeePercent()``
+and have no performance fee. The unit of that getter depends on the
+implementation: LendingPoolv2 on Avalanche uses whole percentages, while the
+other reviewed implementations use basis points. The adapter therefore reads
+the fee only for implementations whose verified source has been checked, and
+leaves the fees of any other implementation unknown.
+
+All reviewed contracts pay fees from vault assets in the underlying token, so
+the exported fee mode is ``internalised_skimming``. The fees shown in the
+Upshift app and API are display values that can differ from the contracts;
+the ``UpshiftVault`` class documentation explains them. Numbered migration 132
+refreshes cached fees of existing TokenizedAccount and LendingPool records.
+
 Denomination and deposit tokens
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -75,6 +75,34 @@ UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[int, frozenset[str]] = {
     43114: frozenset({"0x237f498c29bb8479a7b7252fcd7df2042f3beb4e"}),
 }
 
+#: Verified TokenizedAccount and LendingPool implementations, mapped to the
+#: divisor that turns ``managementFeePercent()`` into a fraction. None of them
+#: has performance-fee code. The fee unit differs per contract version, so an
+#: implementation is added only after its ``chargeManagementFee()`` formula has
+#: been read. :py:meth:`UpshiftVault.fetch_minimum_deposit` links the sources.
+UPSHIFT_MANAGEMENT_FEE_DENOMINATORS: dict[int, dict[str, int]] = {
+    1: dict.fromkeys(
+        (
+            "0x0bf8399dc6967734c9e9bfec72cda07863b076d2",
+            "0x1175f223c088d3583ce76f6766778a848d1b8ae7",
+            "0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6",
+            "0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa",
+            "0x57243032c98d9f3e868509613dd796b5f28f6b94",
+            "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
+            "0x8e91d0c719d7d1c0e6cef764c2437744763f7283",
+            "0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13",
+            "0xc0026e559da7f2d4ee573616c09a8f721fa599bd",
+            "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
+        ),
+        UPSHIFT_BASIS_POINTS_DENOMINATOR,
+    ),
+    56: {"0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2": UPSHIFT_BASIS_POINTS_DENOMINATOR},
+    143: {"0xfd2f793c248dd673c830df610a95a045054de267": UPSHIFT_BASIS_POINTS_DENOMINATOR},
+    # LendingPoolv2's calculateManagementFee() divides by 100, so the getter is
+    # a whole percentage despite its "2 decimal places" NatSpec comment.
+    43114: {"0x237f498c29bb8479a7b7252fcd7df2042f3beb4e": 100},
+}
+
 
 class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
     """Read Upshift multi-asset vault accounting history.
@@ -272,10 +300,64 @@ class UpshiftVault(ERC4626Vault):
 
     - ``withdrawalFee()``: Fee charged on standard withdrawals
     - ``instantRedemptionFee()``: Higher fee for immediate redemptions bypassing the claim queue
-    - Management fees are charged periodically via ``chargeManagementFee()``
+    - ``managementFeePercent()``: Annual management fee on vault assets
+
+    In TokenizedAccount and LendingPool vaults, anyone (or, in LendingPoolv2,
+    the owner) calls ``chargeManagementFee()``, which adds the fee accrued
+    since the last charge to ``totalCollectableFees``. ``collectFees()`` later
+    pays it to the fee collector in the underlying token. Most implementations
+    exclude ``totalCollectableFees`` from ``totalAssets()``, so the share price
+    drops when the fee is charged. TokenizedAccount ``0x1175f223`` and
+    LendingPoolv2 ``0x237f498c`` do not, so their share price drops only when
+    ``collectFees()`` moves the fee out of the vault. These contracts have no
+    performance fee. Multi-asset vaults can also charge one, read with
+    ``performanceFeeRate()``.
 
     See the `TokenizedAccount implementation <https://etherscan.io/address/0x83AF2736AD2f59BA60F2da1493DE95730Bc0649d#code>`__
     for the fee collection logic.
+
+    Fees shown in the Upshift app:
+
+    The adapter reads fees from the contracts only. The fees in the Upshift app
+    and API are display values that Upshift staff set by hand in its backend.
+    The vault never reads them. The `Upshift SDK <https://www.npmjs.com/package/@upshiftfinance/sdk>`__
+    (1.6.2, ``lib/modules/vaults/utils.js``) builds its displayed fees from
+    two fields of the
+    `tokenized-vault endpoint <https://api.upshift.finance/v1/tokenized_vaults>`__:
+
+    - ``platform_fee_override.management_fee`` is the displayed management
+      fee. Despite the name, it is not a separate platform fee. The name dates
+      from SDK 2.3.0 (January 2025), when this backend value replaced the
+      onchain getter as the displayed fee. The value is a whole percentage:
+      ``2`` means 2%.
+    - ``weekly_performance_fee_bps`` is the displayed performance fee. Despite
+      the ``_bps`` suffix, it is also a whole percentage: NEMO USDC Yield shows
+      ``20``, and its ``performanceFeeRate()`` of 200,000 parts per million is
+      20%.
+    - ``platform_fee_override.is_fee_waived``, with the
+      ``*_fee_waived_until_date`` and ``*_fee_waived_until_tvl`` fields, only
+      controls a "Fee waived" badge in the app.
+
+    On 2026-12-08 the displayed values matched the contracts for most of the
+    46 Upshift vaults the API returned. The management fee matched for all
+    30 multi-asset vaults and 12 of 16 TokenizedAccount and LendingPool vaults.
+    The performance fee matched for 25 of 30 multi-asset vaults. The mismatches
+    ran both ways:
+
+    - Upshift Edge USDC, Ethena Growth sUSDe and sAUSD showed no management
+      fee, but their contracts charge 0.5%, 1.5% and 2%.
+    - Sylva Concentrated Liquidity showed a 1% management fee; its contract
+      charges none.
+    - LiquityV2 Airdrop Farming Vault showed a 15% performance fee; its
+      contract charges 0.1%.
+    - Upshift Injective, Alpine Coinshift USDC, Alpine USDC Flagship and Sylva
+      showed 10–20% performance fees, although their TokenizedAccount
+      contracts have no performance-fee code. A fee could still be taken
+      offchain through the operator-reported ``externalAssets``. The share
+      price would then be net of it, but the rate cannot be verified onchain.
+
+    ``chargeManagementFee()`` uses the onchain value, so the adapter does not
+    use the API fees.
     """
 
     cost_simulation_routes = ("default", "third_party_batch")
@@ -641,19 +723,28 @@ class UpshiftVault(ERC4626Vault):
         """Upshift has withdrawal and instant redemption fees."""
         return True
 
-    def get_fee_mode(self) -> VaultFeeMode | None:
-        """Return the fee-accounting model when the vault exposes it.
+    def _fetch_management_fee_denominator(self, block_identifier: BlockIdentifier) -> int | None:
+        """Look up the reviewed fee unit of the implementation behind this proxy.
 
-        Multi-asset vaults accrue management and performance fees against vault
-        assets, making the share price net of those fees.  TokenizedAccount
-        vaults do not expose those configuration values, so their overall fee
-        mode remains unknown.
+        :param block_identifier: Block for the ERC-1967 implementation read.
+        :return: Divisor from :py:data:`UPSHIFT_MANAGEMENT_FEE_DENOMINATORS`,
+            or ``None`` for an implementation whose fee code is unreviewed.
+        """
+        reviewed = UPSHIFT_MANAGEMENT_FEE_DENOMINATORS.get(self.chain_id, {})
+        return reviewed.get(fetch_eip1967_implementation(self.web3, self.address, block_identifier))
+
+    def get_fee_mode(self) -> VaultFeeMode | None:
+        """Return the fee-accounting model when it has been verified.
+
+        All reviewed Upshift contracts take their fees from vault assets in the
+        underlying token, so the share price is net of them.
 
         :return:
-            ``internalised_skimming`` for multi-asset vaults, otherwise
+            ``internalised_skimming`` for multi-asset vaults and reviewed
+            TokenizedAccount and LendingPool implementations, otherwise
             ``None``.
         """
-        if self.multi_asset_like:
+        if self.multi_asset_like or self._fetch_management_fee_denominator(self._get_block_identifier()):
             return VaultFeeMode.internalised_skimming
         return None
 
@@ -661,37 +752,46 @@ class UpshiftVault(ERC4626Vault):
         """Get management fee.
 
         Multi-asset vaults expose ``managementFeePercent()`` in basis points.
-        TokenizedAccount contracts do not expose an equivalent fee getter, so
-        their management fee remains unknown rather than being treated as zero.
+        TokenizedAccount and LendingPool vaults expose the same getter, but its
+        unit depends on the implementation, see
+        :py:data:`UPSHIFT_MANAGEMENT_FEE_DENOMINATORS`.
 
         :param block_identifier:
             Block number or ``"latest"``.
 
         :return:
-            Decimal management-fee fraction, or ``None`` when unavailable.
+            Decimal management-fee fraction, or ``None`` for an unreviewed
+            implementation.
         """
-        if not self.multi_asset_like:
-            return None
+        if self.multi_asset_like:
+            raw_bps = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block_identifier)
+            return raw_bps / UPSHIFT_BASIS_POINTS_DENOMINATOR
 
-        raw_bps = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block_identifier)
-        return raw_bps / UPSHIFT_BASIS_POINTS_DENOMINATOR
+        # Read the implementation and the fee at the same block, so a proxy
+        # upgrade in between cannot pair a fee with the wrong unit.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        denominator = self._fetch_management_fee_denominator(block)
+        if denominator is None:
+            return None
+        raw_fee = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block)
+        return raw_fee / denominator
 
     def get_performance_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get performance fee.
 
         Multi-asset vaults expose ``performanceFeeRate()`` in parts per
-        million.
-        TokenizedAccount contracts do not expose an equivalent fee getter, so
-        their performance fee remains unknown rather than being treated as zero.
+        million. Reviewed TokenizedAccount and LendingPool implementations have
+        no performance fee.
 
         :param block_identifier:
             Block number or ``"latest"``.
 
         :return:
-            Decimal performance-fee fraction, or ``None`` when unavailable.
+            Decimal performance-fee fraction, or ``None`` for an unreviewed
+            implementation.
         """
         if not self.multi_asset_like:
-            return None
+            return 0.0 if self._fetch_management_fee_denominator(block_identifier) else None
 
         raw_ppm = self.upshift_contract.functions.performanceFeeRate().call(block_identifier=block_identifier)
         return raw_ppm / UPSHIFT_PERFORMANCE_FEE_DENOMINATOR

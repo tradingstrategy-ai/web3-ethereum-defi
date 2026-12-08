@@ -1,11 +1,41 @@
 # Upshift ABI files
 
+| Filename | Source | Fetched at (UTC) | Reason to fetch |
+| --- | --- | --- | --- |
+| `TokenizedAccount.json` | Complete verified ABI of Ethereum implementation [`0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d`](https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code) behind Core USDC proxy `0xE9B725010A9E419412ed67d0fA5f3A5f40159D32`, from the Etherscan v2 `getabi` API. Sourcify returned 404. | 2026-12-08T22:09:27+00:00 | Legacy deposit, redemption, claim and fee reads, including `managementFeePercent()` |
+| `MultiAssetVault.json` | Reduced from the shared multi-asset implementation, see below | Unrecorded | Multi-asset accounting, deposits and redemptions |
+| `EnableOnlyAssetsWhitelist.json` | Reduced from the shared multi-asset implementation, see below | Unrecorded | Denomination-token whitelist |
+| `ISendersAllocationWhitelist.json` | Exported from the shared multi-asset source, see below | Unrecorded | Sender admission and quota checks |
+| `IMultiAssetVaultEvents.json` | Event-only interface from the shared multi-asset implementation, see below | Unrecorded | Multi-asset vault discovery |
+
 `TokenizedAccount.json` includes the verified legacy deposit, dated request,
-claim and native events. It was refreshed on 2026-10-30 against Core USDC proxy
-`0xE9B725010A9E419412ed67d0fA5f3A5f40159D32` and implementation
-[`0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d`](https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code),
-using Etherscan's verified implementation ABI. Its three-argument
-`requestRedeem` pays immediately at zero lag; standard `redeem` reverts.
+claim and native events. Its three-argument `requestRedeem` pays immediately at
+zero lag; standard `redeem` reverts. Until 2026-12-08 the file held a 40-entry
+subset of this ABI; the refresh added the remaining entries without changing
+existing ones.
+
+## TokenizedAccount and LendingPool management fee
+
+`UpshiftVault` reads `managementFeePercent()` through `TokenizedAccount.json`
+for every non-multi-asset implementation, including LendingPoolv2/v3, which
+expose the same getter. The verified sources were read on 2026-12-08. The
+implementation links are in `UpshiftVault.fetch_minimum_deposit()`.
+
+| Implementation | Contract | Fee unit | `totalAssets()` net of accrued fees |
+| --- | --- | --- | --- |
+| Ethereum `0x0bf8…`, `0x2b8f…`, `0x54d7…`, `0x5724…`, `0x83af…`, `0x8e91…`, `0xa47e…`, `0xf2cd…`; BNB `0xc689…`; Monad `0xfd2f…` | TokenizedAccount | Basis points | Yes |
+| Ethereum `0x1175…` | TokenizedAccount | Basis points | No, deducted on `collectFees()` |
+| Ethereum `0xc002…` | LendingPoolv3 | Basis points | Yes |
+| Avalanche `0x237f…` | LendingPoolv2 | Whole percent (`/ 100`) | No, deducted on `collectFees()` |
+
+`chargeManagementFee()` adds
+`totalAssets * managementFeePercent * elapsed / year / unit` to
+`totalCollectableFees`, and `collectFees()` transfers that amount of the
+underlying token to the fee collector. None of these sources contains a
+performance fee, and `performanceFeeRate()` reverts on all of them.
+LendingPoolv2's NatSpec calls the value "a percentage with 2 decimal places",
+but its formula divides by 100. On 2026-12-08 Upshift Avalanche AUSD returned
+`2`, which is a 2% annual fee.
 
 `MultiAssetVault.json` is the narrow runtime interface used by the Upshift
 multi-asset adapter. It was reduced from the shared verified implementation ABI

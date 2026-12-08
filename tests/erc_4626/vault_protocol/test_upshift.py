@@ -20,7 +20,7 @@ from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
-from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import AVALANCHE_MIDNIGHT_BLOCK, ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.token import USDC_NATIVE_TOKEN, TokenDiskCache
 from eth_defi.vault.base import WithdrawalDelayType
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
@@ -28,6 +28,7 @@ from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.risk import VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
+JSON_RPC_AVALANCHE = os.environ.get("JSON_RPC_AVALANCHE")
 
 pytestmark = pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run these tests")
 
@@ -102,11 +103,11 @@ def test_upshift(
     assert vault.name == "Upshift AZT"
     assert vault.symbol == "upAZT"
 
-    # Upshift has custom fees but they are not directly exposed
+    # Instant redemption fees sit outside the shared fee schema
     assert vault.has_custom_fees() is True
-    assert vault.get_management_fee("latest") is None
-    assert vault.get_performance_fee("latest") is None
-    assert vault.get_fee_mode() is None
+    assert vault.get_management_fee("latest") == 0.0
+    assert vault.get_performance_fee("latest") == 0.0
+    assert vault.get_fee_mode() == VaultFeeMode.internalised_skimming
 
     # Upshift uses a daily claim processing system
     assert vault.get_estimated_lock_up().days == 1
@@ -343,6 +344,82 @@ def test_upshift_multi_asset_fee_units(web3: Web3) -> None:
     fee_data = vault.get_fee_data()
     assert fee_data.management == UPSHIFT_GAMMA_BTC_MANAGEMENT_FEE
     assert fee_data.performance == UPSHIFT_GAMMA_BTC_PERFORMANCE_FEE
+
+
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+@pytest.mark.parametrize(
+    ("vault_address", "expected_management_fee"),
+    [
+        # TokenizedAccount 0xa47e4dc2 with managementFeePercent() = 50
+        ("0xeaa3b922e9febca37d1c02d2142a59595094c605", 0.005),
+        # Older TokenizedAccount 0x1175f223 with managementFeePercent() = 100
+        ("0x396a3f77ee1faf5a3c46e878ba7b7a2dcbe55517", 0.01),
+        # LendingPoolv3 0xc0026e55 with managementFeePercent() = 150
+        ("0xd684af965b1c17d628ee0d77cae94259c41260f4", 0.015),
+    ],
+)
+def test_upshift_legacy_fee_data(sentora_web3: Web3, vault_address: str, expected_management_fee: float) -> None:
+    """Read basis-point management fees from non-multi-asset Upshift vaults.
+
+    These contracts take the management fee from vault assets and have no
+    performance fee.
+
+    :param sentora_web3: Web3 client connected to the canonical Ethereum fork.
+    :param vault_address: Upshift Edge USDC, Multipli Upshift USDC or Ethena Growth sUSDe.
+    :param expected_management_fee: Annual fee fraction at the fork block.
+    """
+    vault = create_vault_instance_autodetect(sentora_web3, vault_address=vault_address)
+
+    assert isinstance(vault, UpshiftVault)
+    assert vault.multi_asset_like is False
+    fee_data = vault.get_fee_data()
+    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
+    assert fee_data.management == pytest.approx(expected_management_fee)
+    assert fee_data.performance == 0.0
+    assert fee_data.withdraw == 0.0
+
+
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+def test_upshift_unreviewed_implementation_fees(sentora_web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep fees unknown when the proxy points to an unreviewed implementation.
+
+    The fee unit differs between Upshift contract versions, so reading the
+    getter of an unreviewed implementation could publish a wrong fee.
+
+    :param sentora_web3: Web3 client connected to the canonical Ethereum fork.
+    :param monkeypatch: Replaces the ERC-1967 implementation read.
+    """
+    vault = create_vault_instance_autodetect(sentora_web3, vault_address="0xeaa3b922e9febca37d1c02d2142a59595094c605")
+    monkeypatch.setattr(
+        "eth_defi.erc_4626.vault_protocol.upshift.vault.fetch_eip1967_implementation",
+        lambda *args: "0x0000000000000000000000000000000000000001",
+    )
+
+    fee_data = vault.get_fee_data()
+    assert fee_data.fee_mode is None
+    assert fee_data.management is None
+    assert fee_data.performance is None
+
+
+@pytest.mark.skipif(JSON_RPC_AVALANCHE is None, reason="JSON_RPC_AVALANCHE needed to run this test")
+@pytest.mark.xdist_group("fork:avalanche:midnight")
+def test_upshift_lending_pool_v2_percent_fee(anvil_fork_pool: AnvilForkPool) -> None:
+    """Read LendingPoolv2's whole-percent management fee.
+
+    Upshift Avalanche AUSD uses LendingPoolv2 ``0x237f498c``, whose
+    ``calculateManagementFee()`` divides by 100 instead of 10,000. The raw
+    getter value 2 is therefore a 2% annual fee, not 2 basis points.
+
+    :param anvil_fork_pool: Session fork pool for the canonical Avalanche block.
+    """
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_AVALANCHE, AVALANCHE_MIDNIGHT_BLOCK)
+    vault = create_vault_instance_autodetect(web3, vault_address="0x3408b22d8895753c9a3e14e4222e981d4e9a599e")
+
+    assert isinstance(vault, UpshiftVault)
+    fee_data = vault.get_fee_data()
+    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
+    assert fee_data.management == pytest.approx(0.02)
+    assert fee_data.performance == 0.0
 
 
 # CI flaky since 2026-07-22: a fixed-fork historical RPC read timed out; the
