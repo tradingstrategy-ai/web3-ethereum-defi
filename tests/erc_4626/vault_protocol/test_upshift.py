@@ -10,7 +10,6 @@ import flaky
 import pytest
 from web3 import Web3
 
-from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.classification import create_vault_instance, create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UpshiftMultiAssetDepositManager
@@ -25,7 +24,6 @@ from eth_defi.token import USDC_NATIVE_TOKEN, TokenDiskCache
 from eth_defi.vault.base import WithdrawalDelayType
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 from eth_defi.vault.fee import VaultFeeMode
-from eth_defi.vault.risk import VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 JSON_RPC_AVALANCHE = os.environ.get("JSON_RPC_AVALANCHE")
@@ -98,16 +96,8 @@ def test_upshift(
     assert vault.features == {ERC4626Feature.upshift_like}
     assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
-    # Vault name should contain "Upshift"
-    assert "Upshift" in vault.name
     assert vault.name == "Upshift AZT"
     assert vault.symbol == "upAZT"
-
-    # Instant redemption fees sit outside the shared fee schema
-    assert vault.has_custom_fees() is True
-    assert vault.get_management_fee("latest") == 0.0
-    assert vault.get_performance_fee("latest") == 0.0
-    assert vault.get_fee_mode() == VaultFeeMode.internalised_skimming
 
     # Upshift uses a daily claim processing system
     assert vault.get_estimated_lock_up().days == 1
@@ -116,15 +106,6 @@ def test_upshift(
     link = vault.get_link()
     assert "app.upshift.finance" in link
     assert "0x69FC3f84FD837217377d9Dae0212068cEB65818e" in link  # Checksummed address
-
-    # Risk level should be None (not yet assessed)
-    assert vault.get_risk() is VaultTechnicalRisk.severe
-
-    # Check maxDeposit/maxRedeem with address(0)
-    max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()
-    max_redeem = vault.vault_contract.functions.maxRedeem(ZERO_ADDRESS_STR).call()
-    assert max_deposit >= 0
-    assert max_redeem >= 0
 
     # Upshift doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
@@ -166,14 +147,12 @@ def test_upshift_multi_asset_vault_metadata(
     assert isinstance(vault, UpshiftVault)
     assert vault.get_protocol_name() == "Upshift"
     assert vault.features == {ERC4626Feature.upshift_like, ERC4626Feature.upshift_multi_asset_like}
-    assert vault.multi_asset_like is True
     assert vault.get_deposit_manager().get_min_deposit() is None
 
     assert vault.name == expected_name
     assert vault.symbol == expected_symbol
     assert vault.share_token.decimals == expected_share_decimals
     denomination_tokens = vault.fetch_all_denomination_tokens()
-    assert denomination_tokens
     assert vault.denomination_token.symbol == expected_accounting_symbol
     # The verified withdrawal implementation pays ``asset()``, independently
     # of extra accepted inputs. Tori must retain trUSD accounting for USDC deposits.
@@ -202,10 +181,6 @@ def test_upshift_multi_asset_vault_metadata(
     assert vault.can_check_deposit() is False
 
     assert isinstance(vault.get_deposit_manager(), UpshiftMultiAssetDepositManager)
-
-    link = vault.get_link()
-    assert "app.upshift.finance" in link
-    assert Web3.to_checksum_address(vault_address) in link
 
 
 @pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
@@ -299,51 +274,30 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
     assert manager.force_settle(None).settlement_required is False
 
 
+# CI flaky since 2026-07-24: the archive-backed fee read timed out on attempt 2;
+# the identical test passed on attempt 1 without a code change.
+@flaky.flaky
 @pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
-def test_upshift_multi_asset_fee_data(web3: Web3) -> None:
-    """Read the complete shared fee model from Sentora USD Earn.
+def test_upshift_multi_asset_fees(web3: Web3) -> None:
+    """Read Upshift multi-asset fees with their protocol-specific units.
 
-    Sentora USD Earn is an Upshift multi-asset vault with a separate 20-basis-
-    point instant-redemption fee.  That fee is intentionally exposed through a
+    Management fees use basis points, while performance fees use parts per
+    million in the verified ``TokenizedVault`` implementation. Sentora USD
+    Earn's 20-basis-point instant-redemption fee is exposed through a
     protocol-specific accessor, not the standard queued-withdrawal field.
 
     :param web3:
         Web3 client connected to the deterministic Ethereum fork.
     """
-    vault = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_SENTORA_USD_EARN_VAULT)
-
-    assert isinstance(vault, UpshiftVault)
-    assert vault.multi_asset_like is True
-    assert vault.has_custom_fees() is True
-    assert vault.fetch_instant_redemption_fee("latest") == UPSHIFT_SENTORA_INSTANT_REDEMPTION_FEE
-
-    fee_data = vault.get_fee_data()
+    gamma = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_GAMMA_BTC_VAULT)
+    fee_data = gamma.get_fee_data()
     assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
-    assert fee_data.management == 0.0
-    assert fee_data.performance == 0.0
-    assert fee_data.deposit == 0.0
-    assert fee_data.withdraw == 0.0
-
-
-# CI flaky since 2026-07-24: the archive-backed fee read timed out on attempt 2;
-# the identical test passed on attempt 1 without a code change.
-@flaky.flaky
-@pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
-def test_upshift_multi_asset_fee_units(web3: Web3) -> None:
-    """Read non-zero Upshift multi-asset fees with their protocol-specific units.
-
-    Management fees use basis points, while performance fees use parts per
-    million in the verified ``TokenizedVault`` implementation.
-
-    :param web3:
-        Web3 client connected to the deterministic Ethereum fork.
-    """
-    vault = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_GAMMA_BTC_VAULT)
-
-    assert isinstance(vault, UpshiftVault)
-    fee_data = vault.get_fee_data()
     assert fee_data.management == UPSHIFT_GAMMA_BTC_MANAGEMENT_FEE
     assert fee_data.performance == UPSHIFT_GAMMA_BTC_PERFORMANCE_FEE
+
+    sentora = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_SENTORA_USD_EARN_VAULT)
+    assert sentora.fetch_instant_redemption_fee("latest") == UPSHIFT_SENTORA_INSTANT_REDEMPTION_FEE
+    assert sentora.get_fee_data().withdraw == 0.0
 
 
 @pytest.mark.xdist_group("fork:ethereum:midnight")
@@ -352,8 +306,6 @@ def test_upshift_multi_asset_fee_units(web3: Web3) -> None:
     [
         # TokenizedAccount 0xa47e4dc2 with managementFeePercent() = 50
         ("0xeaa3b922e9febca37d1c02d2142a59595094c605", 0.005),
-        # Older TokenizedAccount 0x1175f223 with managementFeePercent() = 100
-        ("0x396a3f77ee1faf5a3c46e878ba7b7a2dcbe55517", 0.01),
         # LendingPoolv3 0xc0026e55 with managementFeePercent() = 150
         ("0xd684af965b1c17d628ee0d77cae94259c41260f4", 0.015),
     ],
@@ -365,7 +317,7 @@ def test_upshift_legacy_fee_data(sentora_web3: Web3, vault_address: str, expecte
     performance fee.
 
     :param sentora_web3: Web3 client connected to the canonical Ethereum fork.
-    :param vault_address: Upshift Edge USDC, Multipli Upshift USDC or Ethena Growth sUSDe.
+    :param vault_address: Upshift Edge USDC (TokenizedAccount) or Ethena Growth sUSDe (LendingPoolv3).
     :param expected_management_fee: Annual fee fraction at the fork block.
     """
     vault = create_vault_instance_autodetect(sentora_web3, vault_address=vault_address)

@@ -93,29 +93,6 @@ def fee_provider(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return provider
 
 
-def test_upshift_fee_refresh(fee_database: VaultDatabase, fee_provider: MagicMock) -> None:
-    """Fill fees for reviewed implementations and leave every other row alone.
-
-    :param fee_database: Rows with the previous adapter's unknown fees.
-    :param fee_provider: Mocked Ethereum provider.
-    """
-    before = copy.deepcopy(fee_database.rows)
-    result = upshift.refresh_upshift_fees(fee_database, lambda chain: fee_provider)
-
-    assert result["inspected_rows"] == 2
-    assert result["changed_rows"] == 1
-    assert result["read_blocks"] == {"1": 123}
-    reviewed = fee_database.rows[REVIEWED]
-    assert reviewed["_fees"] == FeeData(fee_mode=VaultFeeMode.internalised_skimming, management=0.005, performance=0.0, deposit=0.0, withdraw=0.0)
-    assert reviewed["Mgmt fee"] == pytest.approx(0.005)
-    assert reviewed["Perf fee"] == 0.0
-    assert reviewed["_notes"] == "Keep existing note"
-    for spec in (UNREVIEWED, MULTI_ASSET, OTHER_CHAIN):
-        assert fee_database.rows[spec] == before[spec]
-
-    assert upshift.refresh_upshift_fees(fee_database, lambda chain: fee_provider)["changed_rows"] == 0
-
-
 def test_upshift_fee_refresh_failed_read_is_atomic(fee_database: VaultDatabase, fee_provider: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
     """A later failed read leaves the earlier vault's proposed update unstaged.
 
@@ -144,8 +121,12 @@ def test_upshift_fee_refresh_failed_read_is_atomic(fee_database: VaultDatabase, 
     assert fee_database.rows == before
 
 
-def test_upshift_fee_migration_preview_apply(tmp_path: Path, fee_database: VaultDatabase, fee_provider: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the packaged migration through preview and apply.
+def test_upshift_fee_migration(tmp_path: Path, fee_database: VaultDatabase, fee_provider: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preview, apply and repeat the packaged fee migration.
+
+    Only the row behind a reviewed implementation gains fees. Unreviewed,
+    multi-asset and other-chain rows stay unchanged, and repeating the
+    transformation on the reopened database changes nothing.
 
     :param tmp_path: Disposable data and scripts directories.
     :param fee_database: Rows with the previous adapter's unknown fees.
@@ -156,6 +137,7 @@ def test_upshift_fee_migration_preview_apply(tmp_path: Path, fee_database: Vault
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(upshift, "read_json_rpc_url", lambda chain: "unused")
     monkeypatch.setattr(upshift, "create_multi_provider_web3", lambda url: fee_provider)
+    before_rows = copy.deepcopy(fee_database.rows)
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     metadata = data_dir / "vault-metadata-db.pickle"
@@ -169,4 +151,18 @@ def test_upshift_fee_migration_preview_apply(tmp_path: Path, fee_database: Vault
     assert runner.run_pending_migrations(data_dir=data_dir, scripts_dir=scripts_dir, dry_run=True) == [script.name]
     assert metadata.read_bytes() == before
     assert runner.run_pending_migrations(data_dir=data_dir, scripts_dir=scripts_dir, dry_run=False) == [script.name]
-    assert VaultDatabase.read(metadata).rows[REVIEWED]["Mgmt fee"] == pytest.approx(0.005)
+
+    report = runner.load_state(data_dir / "migration.json")[script.name]["other_data"]
+    assert report["inspected_rows"] == 2
+    assert report["changed_rows"] == 1
+    assert report["read_blocks"] == {"1": 123}
+    after = VaultDatabase.read(metadata)
+    reviewed = after.rows[REVIEWED]
+    assert reviewed["_fees"] == FeeData(fee_mode=VaultFeeMode.internalised_skimming, management=0.005, performance=0.0, deposit=0.0, withdraw=0.0)
+    assert reviewed["Mgmt fee"] == pytest.approx(0.005)
+    assert reviewed["Perf fee"] == 0.0
+    assert reviewed["_notes"] == "Keep existing note"
+    for spec in (UNREVIEWED, MULTI_ASSET, OTHER_CHAIN):
+        assert after.rows[spec] == before_rows[spec]
+
+    assert upshift.refresh_upshift_fees(after, lambda chain: fee_provider)["changed_rows"] == 0
