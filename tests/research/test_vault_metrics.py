@@ -1328,7 +1328,7 @@ def test_lagoon_vault_json_preserves_settled_fee_adjusted_returns(
 
 
 def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
-    """Publish the fee model, including the floor on a zero-rate withdrawal.
+    """Publish Pear's fee model and the rationale for its technical risk rating.
 
     A cached fee record needs the current classification. Preserve the gross
     returns and suppress investor figures until the exit calculation exists.
@@ -1343,6 +1343,7 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
         Address=spec.vault_address,
         Protocol="Pear",
         _risk=None,
+        _notes=None,
         _detection_data=replace(row["_detection_data"], chain=spec.chain_id, address=spec.vault_address, features={ERC4626Feature.pear_like}),
         _fees=FeeData(fee_mode=None, management=0, performance=0.20, deposit=0, withdraw=0),
         _high_water_mark=HighWaterMark.investor_level,
@@ -1369,7 +1370,8 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
     assert exported["gross_fees"]["performance"] == pytest.approx(0.20)
     assert exported["gross_fees"]["fee_mode"] == "externalised"
     assert exported["net_fees"]["fee_mode"] is None
-    assert exported["risk"] == "Severe"
+    assert exported["risk"] == "Dangerous"
+    assert "https://github.com/orgs/pear-protocol/repositories" in exported["notes"]
     assert exported["deposit_permission"] == "unsupported_protocol"
     assert exported["deposit_manager"]["can_deposit"] is False
     assert exported["deposit_manager"]["deposit_unsupported_reason"] == "pear_unverified_contract_source"

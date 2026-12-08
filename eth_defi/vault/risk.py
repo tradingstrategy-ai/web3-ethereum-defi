@@ -314,8 +314,10 @@ VAULT_PROTOCOL_RISK_MATRIX = {
     "ForgeYields": None,
     # CrystalClear - verified contracts on Hyperscan, UUPS proxy, no public audits yet
     "CrystalClear": None,
-    # Pear's smart contract development does not have a public repository.
-    "Pear": VaultTechnicalRisk.severe,
+    # Pear's deployed HyperEVM vault source is unpublished. The public audit
+    # could not be tied to the live implementation. See the Pear verification table.
+    # https://web3-ethereum-defi.readthedocs.io/vaults/pear/index.html#execution-support
+    "Pear": VaultTechnicalRisk.dangerous,
     # Aave - v4 Tokenization Spoke; blue-chip lending protocol, audited (ChainSecurity)
     # and a 6-week public security contest, open source contracts.
     "Aave": VaultTechnicalRisk.low,
