@@ -506,6 +506,16 @@ export is required. An unstamped image cannot apply migrations. Do not rebuild
 or retag `vault-scanner:local` during maintenance. A host checkout update alone
 does not update the code or console entrypoint inside the image.
 
+Before starting writers on DuckDB 2.x, run
+[migration 131](../../migration/scripts/131-back-up-duckdb-before-v2.py)
+with writers stopped and the Core3, vault-post and ApeX databases checkpointed
+under DuckDB 1.x. Check its journal for the verified backup paths. The Core3
+and vault-post writers rebuild older files in the latest format on first open.
+For a rollback, stop the writers and restore the pre-upgrade copies before
+starting the DuckDB 1.x image. The restored files contain data through the
+backup checkpoint. New files created with DuckDB 2.x's default storage
+format also require DuckDB 2.x or newer.
+
 List migrations:
 
 ```shell

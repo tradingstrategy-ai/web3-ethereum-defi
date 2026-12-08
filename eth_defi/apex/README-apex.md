@@ -335,8 +335,11 @@ accumulate connection pools from completed joblib workers. A session pool
 allows only one active scan, and exceptional joblib completion waits for
 sibling history workers to leave their scopes before their sessions are closed.
 
-Ranking failures abort before any database mutation. Per-vault history failures
-are recorded independently and remain retryable without erasing other vaults.
+Ranking failures abort before any database mutation. History fetch failures
+and the DuckDB empty-row-group assertion reported in
+[#1880](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1880)
+are recorded for the affected vault so the scanner can retry its history
+and continue processing other vaults.
 A stabilised empty ranking is also rejected when the database already contains
 vaults, preventing one anomalous response from marking the full universe
 missing.

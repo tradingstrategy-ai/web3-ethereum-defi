@@ -156,8 +156,12 @@ zstandard = "^0.25.0"
 boto3 = {version = "^1.41.0", optional = true}
 ccxt = {version = "^4.5.16", optional = true}
 
-# Timestamp cache
-duckdb = {version = "^1.4.2", optional = true}
+# DuckDB 2.0.1 fixes ApeX history aggregation after row-group pruning (issue #1880).
+# Python 3.10 uses the fixed 1.5 release because DuckDB 2 requires Python 3.11.
+duckdb = [
+    {version = "1.5.6", python = ">=3.10,<3.11", optional = true},
+    {version = "2.0.1", python = ">=3.11", optional = true},
+]
 # RSS and Atom parsing for vault post tracking
 feedparser = {version = "^6.0.11", optional = true}
 # X/Twitter API v2 client for tweet collection
