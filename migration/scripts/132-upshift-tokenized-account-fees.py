@@ -10,7 +10,7 @@ Scope: Every existing metadata row on Ethereum, BNB Chain, Monad and Avalanche
     _fees, Mgmt fee, Perf fee, Deposit fee, Withdraw fee and Protocol fee change.
 Branch: fix/upshift-tokenized-account-fees
 PR title: fix: read Upshift TokenizedAccount and LendingPool fees
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1882
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1883
 Preserves: Multi-asset Upshift rows, other protocols, unrelated metadata,
     prices, leads, reader state and timestamp caches.
 Expected: The 2026-12-08 catalogue lists 18 such vaults: 15 on Ethereum and
