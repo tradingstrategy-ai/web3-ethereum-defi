@@ -815,7 +815,7 @@ class ApexMetricsDatabase:
             self._replace_sync([state])
 
     def record_history_error(self, vault_id: str, error: str, attempted_at: datetime.datetime) -> None:
-        """Record one retryable history API failure without touching prices.
+        """Record one retryable history fetch or write failure without touching prices.
 
         The isolated state transaction preserves every retained price row and
         non-empty response diagnostic.
@@ -823,7 +823,7 @@ class ApexMetricsDatabase:
         :param vault_id:
             Existing ApeX platform vault ID.
         :param error:
-            Human-readable bounded API failure.
+            Human-readable bounded failure message.
         :param attempted_at:
             Naive UTC failure timestamp.
         :return:
@@ -1206,12 +1206,22 @@ def _run_scan(  # noqa: PLR0914
     failed = 0
     for result in results:
         attempted_at = native_datetime_utc_now()
+        error = result.error
         if result.points is not None:
-            database.apply_history_success(result.vault_id, result.points, attempted_at)
-            successful += 1
-        else:
-            database.record_history_error(result.vault_id, result.error or "Unknown ApeX history error", attempted_at)
-            failed += 1
+            try:
+                database.apply_history_success(result.vault_id, result.points, attempted_at)
+            except duckdb.InternalException as exc:
+                # Issue #1880: DuckDB can fail to aggregate when it prunes every
+                # row group. The history transaction has already rolled back.
+                error = str(exc).partition("\n")[0]
+                if error != "INTERNAL Error: Attempted to access index 0 within vector of size 0":
+                    raise
+                logger.exception("Could not write ApeX history for vault %s", result.vault_id)
+            else:
+                successful += 1
+                continue
+        database.record_history_error(result.vault_id, error or "Unknown ApeX history error", attempted_at)
+        failed += 1
     database.checkpoint()
     return ApexScanResult(
         observed_at=observed_at,

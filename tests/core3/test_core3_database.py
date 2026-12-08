@@ -60,7 +60,7 @@ def test_migrate_legacy_database_to_latest_storage_with_zstd_payloads(tmp_path: 
     )
     section_payload = json.dumps({"audit": "Passed. " * 1_000})
 
-    legacy = duckdb.connect(str(database_path))
+    legacy = duckdb.connect(str(database_path), config={"storage_compatibility_version": "v1.4.0"})
     try:
         legacy.execute("""
             CREATE TABLE project_snapshots (

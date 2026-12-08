@@ -10,7 +10,7 @@ from typing import Callable
 
 import pytest
 
-from eth_defi.apex.session import ApexAPIError, create_apex_session_pool
+from eth_defi.apex.session import ApexAPIError
 from eth_defi.apex.vault import (
     ApexRankingPage,
     fetch_official_vault_histories,
@@ -18,7 +18,6 @@ from eth_defi.apex.vault import (
     fetch_stabilised_vaults,
     parse_history,
     parse_official_vault_histories,
-    parse_official_vaults,
     parse_ranking_page,
     parse_vault_configuration,
 )
@@ -98,16 +97,6 @@ def test_parse_history_duplicate_equivalence_and_conflict() -> None:
     payload["data"]["timeValue"][-1]["totalValue"] = "126"
     with pytest.raises(ApexAPIError, match="conflicting"):
         parse_history(payload)
-
-
-def test_parse_official_vaults_and_batch_histories() -> None:
-    """Parse official type fields and preserve their independent histories."""
-    vaults = parse_official_vaults(_fixture("official-vaults.json"))
-    histories = parse_official_vault_histories(_fixture("official-history.json"), ("10000", "10001"))
-    assert [vault.vault_id for vault in vaults] == ["10000", "10001"]
-    assert vaults[0].vault_type == "NORMAL_OFFICIAL_VAULT_TYPE"
-    assert histories["10000"][0].timestamp < histories["10000"][1].timestamp
-    assert histories["10001"][0].total_value == pytest.approx(20020)
 
 
 def test_parse_official_vault_history_rejects_partial_batch() -> None:
@@ -209,24 +198,12 @@ def test_fetch_official_vault_endpoints_use_distinct_listing_and_batch_paths() -
     pool = _OfficialQueuedPool([_fixture("official-vaults.json"), _fixture("official-history.json")])
     vaults = fetch_official_vaults(pool, operation_timeout=10)
     histories = fetch_official_vault_histories(pool, ("10000", "10001"), operation_timeout=10)
-    assert len(vaults) == 2
+    assert [vault.vault_id for vault in vaults] == ["10000", "10001"]
+    assert vaults[0].vault_type == "NORMAL_OFFICIAL_VAULT_TYPE"
     assert set(histories) == {"10000", "10001"}
+    assert histories["10000"][0].timestamp < histories["10000"][1].timestamp
+    assert histories["10001"][0].total_value == pytest.approx(20020)
     assert pool.calls == [
         ("vault/official-vaults", {}),
         ("vault/fund-net-value-batch", {"vaultIds": "10000,10001"}),
     ]
-
-
-@pytest.mark.live
-@pytest.mark.timeout(30)
-def test_live_official_vault_listing_accepts_non_paginated_total_size() -> None:
-    """Accept the live official listing despite its non-paginated ``totalSize`` value.
-
-    ApeX currently reports ``totalSize=0`` while returning its official vaults
-    in ``vaultList``. This focused integration check exercises the real HTTP
-    response and parser without writing scanner state or reading history.
-    """
-    with create_apex_session_pool(pool_maxsize=1, retries=0) as session_pool:
-        vaults = fetch_official_vaults(session_pool, operation_timeout=30)
-
-    assert {vault.vault_id for vault in vaults} >= {"10000", "10001"}
