@@ -16,10 +16,7 @@ import pytest
 from eth_account import Account
 
 from eth_defi.derive.authentication import DeriveApiClient
-from eth_defi.derive.onboarding import (
-    fetch_derive_wallet_address,
-    verify_session_key,
-)
+from eth_defi.derive.onboarding import verify_session_key
 
 
 logger = logging.getLogger(__name__)
@@ -47,12 +44,6 @@ def owner_account(owner_private_key):
 
 
 @pytest.fixture(scope="module")
-def derive_wallet_address(owner_account):
-    """Resolve LightAccount wallet address from owner EOA."""
-    return fetch_derive_wallet_address(owner_account.address, is_testnet=True)
-
-
-@pytest.fixture(scope="module")
 def authenticated_client(owner_account, session_key_private):
     """Derive API client authenticated with the session key.
 
@@ -64,15 +55,6 @@ def authenticated_client(owner_account, session_key_private):
         is_testnet=True,
         session_key_private=session_key_private,
     )
-
-
-def test_derive_wallet_address_resolution(owner_account, derive_wallet_address):
-    """Resolve the LightAccount wallet address for an owner EOA."""
-    assert derive_wallet_address.startswith("0x")
-    assert len(derive_wallet_address) == 42
-    # LightAccount address should differ from owner EOA
-    assert derive_wallet_address.lower() != owner_account.address.lower()
-    logger.info("Owner %s -> LightAccount %s", owner_account.address, derive_wallet_address)
 
 
 @pytest.mark.skip(reason="Derive v3 migration: the testnet account and its session key need to be set up again (deposit on Ethereum Sepolia, then private/set_session_key)")

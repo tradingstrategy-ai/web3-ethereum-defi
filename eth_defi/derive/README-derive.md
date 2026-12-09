@@ -175,12 +175,12 @@ The notebook displays:
 ```shell
 # Funding rate tests
 source .local-test.env && poetry run pytest tests/derive/test_funding_rate_history.py -v --timeout=180
-
-# Open interest tests
-source .local-test.env && poetry run pytest tests/derive/test_open_interest_history.py -v --timeout=180
 ```
 
-Tests use the public Derive Chain RPC and REST API (no credentials needed).
+Tests use the public v3 REST API (no credentials needed). The legacy Derive
+Chain open interest tests were removed after Derive retired the chain's public
+RPC (`rpc.derive.xyz`) with the v3 migration; the onchain open interest reader
+now needs a legacy Derive Chain archive RPC.
 
 ## API quirks
 
