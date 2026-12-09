@@ -1224,6 +1224,17 @@ def scan_historical_prices_to_parquet(
             logger.info("No previous state, using first vault detection block as start block")
             start_block = first_detect_block
 
+        # Routine scans end a chain-specific number of blocks behind the head
+        # (get_almost_latest_block_number), but the saved cursor or a newly
+        # detected vault can already lie inside that window. Scan an empty
+        # numbered range rather than fail on a reversed one; the next scan
+        # resumes from the same cursor. The remaining block reads (timestamp
+        # prefetch, Monad probe, freshness horizon) stay at or below the raw
+        # head an earlier scan already read.
+        if start_block > end_block:
+            logger.info("Chain %s: resume block %s is ahead of end block %s, no numbered blocks to scan", chain_id, f"{start_block:,}", f"{end_block:,}")
+            end_block = start_block
+
     if chain_id == MONAD_CHAIN_ID:
         start_block = fetch_monad_historical_state_start_block(
             web3,

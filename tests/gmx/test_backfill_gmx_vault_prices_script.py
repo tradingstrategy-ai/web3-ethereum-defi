@@ -109,6 +109,7 @@ def test_gmx_blacklist_scopes_source_fetch_and_price_replacement(monkeypatch: py
     price_path.write_bytes(b"existing prices must remain available")
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=42161, block_number=100))
     monkeypatch.setattr(module, "create_multi_provider_web3", lambda *_args, **_kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number)
     monkeypatch.setattr(module, "MultiProviderWeb3Factory", lambda *_args, **_kwargs: None)
 
     def prepare_hypersync(*_args: object, **_kwargs: object) -> SimpleNamespace:

@@ -191,6 +191,8 @@ def test_address_scoped_repair_bypasses_not_due_admission_hint(tmp_path: Path, m
     monkeypatch.setattr(scan_all_chains, "native_datetime_utc_now", lambda: now)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=123))
     monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *args, **kwargs: web3)
+    # A routine scan ends behind the reported head, not at it.
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number - 20)
     monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: SimpleNamespace())
     monkeypatch.setattr(scan_all_chains, "configure_hypersync_from_env", lambda *args, **kwargs: SimpleNamespace(hypersync_client=None))
     vault = SimpleNamespace(address=detection.address, first_seen_at_block=1, get_spec=detection.get_spec)
@@ -216,6 +218,7 @@ def test_address_scoped_repair_bypasses_not_due_admission_hint(tmp_path: Path, m
         :param workers: Configured read concurrency.
         :return: Verified meaningful USD admission outcomes.
         """
+        assert block == 103
         probed.extend(vaults)
         return [(candidate, Decimal(1800), False) for candidate in vaults]
 
@@ -227,7 +230,8 @@ def test_address_scoped_repair_bypasses_not_due_admission_hint(tmp_path: Path, m
         """
         assert kwargs["vaults"] == [vault]
         assert kwargs["vault_addresses"] == {detection.address}
-        return {"reader_states": {}, "rows_written": 1, "freshness_rows_written": 0, "freshness_eligible_vaults": 0, "overdue_vaults": {}, "unknown_conversion_vaults": [], "start_block": 1, "end_block": 123}
+        assert kwargs["end_block"] == 103
+        return {"reader_states": {}, "rows_written": 1, "freshness_rows_written": 0, "freshness_eligible_vaults": 0, "overdue_vaults": {}, "unknown_conversion_vaults": [], "start_block": 1, "end_block": 103}
 
     monkeypatch.setattr(scan_all_chains, "create_vault_instance", construct)
     monkeypatch.setattr(scan_all_chains, "fetch_batched_tvl_probes", fetch_probes)
@@ -251,6 +255,7 @@ def test_active_constructor_outage_stays_failed(tmp_path: Path, monkeypatch: pyt
     database.write(path)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=123))
     monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *args, **kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number)
     monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: SimpleNamespace())
 
     def fail(*args, **kwargs):
@@ -289,6 +294,7 @@ def test_price_selection_distinguishes_blacklist_from_unsupported_version(tmp_pa
         pickle.dump({detections[0].get_spec(): old_state}, output)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=123))
     monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *args, **kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number)
     monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: SimpleNamespace())
     monkeypatch.setattr(scan_all_chains, "configure_hypersync_from_env", lambda *args, **kwargs: SimpleNamespace(hypersync_client=None))
     good = SimpleNamespace(address=detections[1].address, first_seen_at_block=1, get_spec=detections[1].get_spec)
@@ -410,6 +416,7 @@ def test_low_activity_constructor_transport_failure_keeps_active_prices(tmp_path
     database.write(path)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=123))
     monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *args, **kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number)
     monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: SimpleNamespace())
     monkeypatch.setattr(scan_all_chains, "configure_hypersync_from_env", lambda *args, **kwargs: SimpleNamespace(hypersync_client=None))
     good = SimpleNamespace(address=detections[1].address, first_seen_at_block=1, get_spec=detections[1].get_spec)

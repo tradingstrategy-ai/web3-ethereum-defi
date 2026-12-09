@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: Retry a transient eRPC "block not available" refusal on the next configured RPC provider instead of failing the chain's vault price scan, and apply the chain tip delay to routine numbered vault price scans, with a 20-block default on HyperEVM and Arbitrum One (2026-12-09, [#1885](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1885)).
+
 - fix: Drop Python 3.10 support and fix DuckDB 2 connection errors in the block timestamp cache, Infinit history and Lighter daily scan (2026-12-09).
 
 - feat: Add guarded Shift deposit and withdrawal requests and estimate gas for wrapped vault transactions (2026-12-07).

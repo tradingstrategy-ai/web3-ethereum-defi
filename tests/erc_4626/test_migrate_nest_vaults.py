@@ -167,6 +167,7 @@ def test_seeded_nest_history_start_survives_routine_admission(chain_id: int, arc
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id, block_number=27_000_000))
     vault = SimpleNamespace(address=ARC_VAULT_ADDRESS, first_seen_at_block=None, get_spec=lambda: spec)
     monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *_args, **_kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: connection.eth.block_number)
     monkeypatch.setattr(scan_all_chains, "TokenDiskCache", SimpleNamespace)
     monkeypatch.setattr(scan_all_chains, "configure_hypersync_from_env", lambda *_args, **_kwargs: SimpleNamespace(hypersync_client=None))
     monkeypatch.setattr(scan_all_chains, "create_vault_instance", lambda *_args, **_kwargs: vault)
