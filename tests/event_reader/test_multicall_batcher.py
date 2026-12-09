@@ -8,10 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from eth_abi import encode
 from web3 import HTTPProvider, Web3
 
 from eth_defi.erc_4626.vault import VaultReaderState
 from eth_defi.event_reader import multicall_batcher
+from eth_defi.provider.fallback import FallbackProvider
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.vault.base import VaultSpec
 
@@ -77,6 +79,48 @@ def test_drpc_pruned_history_is_retried_on_the_same_endpoint() -> None:
 
     assert not multicall_batcher.is_historical_state_unavailable_error(parsed_error)
     assert any(clue in parsed_error for clue in multicall_batcher.MULTICALL_RETRYABLE_MESSAGE_CLUES)
+
+
+def test_erpc_block_not_available_fails_over_to_next_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry an eRPC "block not available" refusal on the next configured provider.
+
+    On 2026-12-09 Goldsky's eRPC gateway refused a HyperEVM Multicall3
+    ``eth_call`` for a 20-hour-old block with code ``-32014`` inside an HTTP 200
+    response. The batcher classified this as non-retryable and failed the whole
+    chain scan, although dRPC, the second provider, had the block. See issue #1885.
+
+    :param monkeypatch: Replace the transport and retry sleeps.
+    :return: Nothing.
+    """
+    block = 53_363_669
+    refusal = {"code": -32014, "message": "block not available: upstream does not have the requested block yet"}
+    served = "0x" + encode(["uint256", "bytes32", "(bool,bytes)[]"], [block, b"\0" * 32, [(True, (7).to_bytes(32, "big"))]]).hex()
+    eth_calls: list[str] = []
+
+    def create_provider(name: str, response: dict) -> HTTPProvider:
+        """Answer eth_call with a fixed JSON-RPC result or error."""
+        provider = HTTPProvider(f"https://{name}.example", exception_retry_configuration=None)
+
+        def request(method: str, params: list) -> dict:
+            """Serve the HyperEVM chain id and record each historical eth_call."""
+            if method == "eth_chainId":
+                return {"jsonrpc": "2.0", "id": 1, "result": hex(999)}
+            assert (method, params[1]) == ("eth_call", hex(block))
+            eth_calls.append(name)
+            return {"jsonrpc": "2.0", "id": 1, **response}
+
+        monkeypatch.setattr(provider, "make_request", request)
+        return provider
+
+    monkeypatch.setattr(multicall_batcher.time, "sleep", lambda _seconds: None)
+    fallback = FallbackProvider([create_provider("goldsky", {"error": refusal}), create_provider("drpc", {"result": served})])
+    reader = multicall_batcher.MultiprocessMulticallReader(Web3(fallback))
+    call = multicall_batcher.EncodedCall("test", "0x0000000000000000000000000000000000000001", b"\x01\xe1\xd1\x14", extra_data={})
+
+    [output] = reader.process_calls(block, [call])
+
+    assert output.success and int.from_bytes(output.result, "big") == 7
+    assert eth_calls == ["goldsky", "drpc"]
 
 
 def test_historical_state_exception_is_not_same_provider_retryable() -> None:

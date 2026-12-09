@@ -385,6 +385,13 @@ def test_audit_failure_keeps_published_prices_and_continuation(tmp_path: Path, m
     first = scan_historical_prices_to_parquet(**kwargs, start_block=1, end_block=3, reader_states={})
     assert first["audit_error"] == "AttributeError: injected final audit failure"
     assert first["reader_states"][vault.spec]["last_block"] == 2
+    # A routine end block held back from the chain head can fall behind the
+    # saved cursor. Scan an empty range instead of failing on a reversed one.
+    # Pass a copy: this fake replaces read_historical, so its readers are not
+    # restored from the saved states as production readers are.
+    behind = scan_historical_prices_to_parquet(**kwargs, end_block=2, reader_states=dict(first["reader_states"]))
+    assert (behind["start_block"], behind["end_block"], behind["rows_written"], behind["rows_deleted"]) == (3, 3, 0, 0)
+    assert pq.read_table(path, columns=["block_number"])["block_number"].to_pylist() == [1, 2]
     second = scan_historical_prices_to_parquet(**kwargs, end_block=4, reader_states=first["reader_states"])
     assert second["start_block"] == 3
     assert pq.read_table(path, columns=["block_number"])["block_number"].to_pylist() == [1, 2, 3]

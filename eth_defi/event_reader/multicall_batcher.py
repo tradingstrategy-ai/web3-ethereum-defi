@@ -1225,6 +1225,16 @@ MULTICALL_RETRYABLE_MESSAGE_CLUES: Final[frozenset[str]] = frozenset(
         #   flaky retry, while test_4626_historical_prices passed;
         # - both tests passed locally against the same RPC configuration.
         "pruned history unavailable",
+        # Goldsky's eRPC gateway refusing a block, here a 20-hour-old one on
+        # HyperEVM, without asking any upstream node:
+        #
+        #   {'code': -32014, 'message': 'block not available: upstream does not have the requested block yet'}
+        #
+        # The refusal is transient and another configured provider usually has
+        # the block, so retry and switch provider instead of failing the chain
+        # scan. Matched by message: -32014 is eRPC-specific, and Arbitrum sends
+        # the same message under -32603. See issue #1885.
+        "upstream does not have the requested block yet",
         "Failed to call: InvalidTransaction",
         "failsafe timeout policy exceeded",
         # dRPC out of credit?

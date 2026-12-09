@@ -91,6 +91,20 @@ def test_drpc_pruned_history_is_retryable():
     assert is_retryable_http_exception(exc)
 
 
+def test_erpc_block_not_available_is_retryable() -> None:
+    """Fail over when an eRPC gateway refuses a block under its own error code.
+
+    Goldsky's eRPC gateway answers ``-32014``, which is not in the retryable
+    code list, so the message must drive this classification. The payload was
+    seen on HyperEVM on 2026-12-09; see issue #1885.
+
+    :return:
+        None.
+    """
+    exc = ValueError({"code": -32014, "message": "block not available: upstream does not have the requested block yet"})
+    assert is_retryable_http_exception(exc)
+
+
 def test_pruned_node_errors_are_retried_by_rpc_proxy() -> None:
     """Retry other pruned-node wordings through the fallback provider and the Anvil RPC proxy.
 

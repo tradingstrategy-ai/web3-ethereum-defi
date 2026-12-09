@@ -221,6 +221,12 @@ DEFAULT_RETRYABLE_RPC_ERROR_MESSAGES = {
     # CI run 46748796556 on 2026-12-01.
     "old data not available due to pruning",
     "historical state",
+    # A load balancer or eRPC gateway refusing a block it thinks its upstream
+    # nodes lack. Arbitrum sends it under -32603, already retried by code;
+    # Goldsky's eRPC gateway sends it under -32014. Multicall eth_calls pass
+    # ignore_error and skip this list, so MULTICALL_RETRYABLE_MESSAGE_CLUES
+    # has its own copy. See issue #1885.
+    "upstream does not have the requested block yet",
 }
 
 #: Ethereum JSON-RPC calls where the value never changes

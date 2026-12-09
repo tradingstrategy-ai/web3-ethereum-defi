@@ -952,7 +952,8 @@ def scan_prices_for_chain(
         unselected and product-filtered vaults remain under generic ownership.
     :param historical_context_path: Optional shared contextual-reader DuckDB path.
     :param start_block: Optional inclusive manual scan boundary.
-    :param end_block: Optional exclusive manual scan boundary.
+    :param end_block: Optional exclusive manual scan boundary. Defaults to the
+        chain head less the tip delay from :py:func:`~eth_defi.provider.broken_provider.get_almost_latest_block_number`.
     :param vault_addresses: Optional lower-case address subset for a bounded repair.
     :param greylist:
         Caller-selected targets for this chain; passed unchanged to the atomic
@@ -1040,7 +1041,10 @@ def scan_prices_for_chain(
         flying_tulip_rows = [row for row in chain_vaults if row["_detection_data"].features & flying_tulip_features]
         rysk_rows = [row for row in chain_vaults if ERC4626Feature.rysk_premium_like in row["_detection_data"].features]
 
-        current_end_block = end_block if end_block is not None else web3.eth.block_number
+        # Stay a chain-specific number of blocks behind the reported head, so a
+        # sample landing near the tip does not reach a provider that has not
+        # caught up yet. See DEFAULT_BLOCK_TIP_LATENCY_BY_CHAIN_ID.
+        current_end_block = end_block if end_block is not None else get_almost_latest_block_number(web3)
         live_freshness = persist_reader_state and start_block is None
         if chain_id == 143 and live_freshness:
             # Measure a bounded recent window once per day/provider, independently

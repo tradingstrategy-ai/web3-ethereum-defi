@@ -14,13 +14,14 @@ from eth_defi.provider.fallback import ExtraValueError, FallbackProvider
 from eth_defi.provider.mev_blocker import MEVBlockerProvider
 
 
+@pytest.mark.parametrize("chain_id", [42161, 999])
 @pytest.mark.parametrize("provider_type", [HTTPProvider, FallbackProvider, MEVBlockerProvider])
-def test_arbitrum_block_tip_latency(provider_type: type) -> None:
-    """Use a 20-block buffer on Arbitrum regardless of provider wrapper."""
+def test_chain_block_tip_latency(provider_type: type, chain_id: int) -> None:
+    """Use a 20-block buffer on Arbitrum and HyperEVM regardless of provider wrapper."""
     web3 = Mock(
         spec=Web3,
         provider=Mock(spec=provider_type),
-        eth=SimpleNamespace(chain_id=42161, block_number=100),
+        eth=SimpleNamespace(chain_id=chain_id, block_number=100),
         client_version="nitro/v3",
     )
 

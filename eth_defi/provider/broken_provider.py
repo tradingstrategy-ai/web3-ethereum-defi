@@ -41,6 +41,13 @@ DEFAULT_BLOCK_TIP_LATENCY_BY_CHAIN_ID: dict[int, int] = {
     # Arbitrum One produces blocks quickly, so even the four-block fallback
     # buffer can leave contract reads ahead of the RPC upstream serving them.
     42161: 20,
+    # HyperEVM small blocks arrive about once a second, so 20 blocks gives
+    # providers about 20 seconds to catch up with the reported head. Keep this
+    # well below the roughly 128 recent blocks whose full execution state the
+    # nodes retain: older reads through Goldsky's eRPC consensus can fail with
+    # "not enough agreement among responses".
+    # See docs/README-hyperevm-goldsky-failure.md and issue #1885.
+    999: 20,
 }
 
 
