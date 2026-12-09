@@ -30,7 +30,6 @@ from eth_defi.hypersync.hypersync_timestamp import (
     fetch_sparse_block_timestamps_using_hypersync_cached_async,
     fetch_timestamp_cache_headers_async,
     get_hypersync_block_height_with_retries,
-    is_hypersync_next_block_range_error,
     is_hypersync_rate_limit_error,
     raise_if_recoverable_hypersync_flaky,
 )
@@ -63,37 +62,14 @@ def test_timestamp_pages_request_only_cache_fields() -> None:
     assert headers[-1].timestamp == 1700001004
 
 
-def test_is_hypersync_rate_limit_error_matches_textual_form():
-    """Verify the rate limit classifier matches both HTTP and textual server forms.
-
-    The Envio/HyperSync Rust client surfaces an exhausted request budget in two
-    shapes: as an HTTP ``429`` status, or as a textual ``rate limited by server``
-    message wrapped inside an ``inner receiver`` error. The textual form
-    contains no ``429`` and previously slipped past the classifier, so the whole
-    chain scan crashed instead of being retried.
-
-    1. Match the exact production textual rate limit message.
-    2. Match the legacy HTTP 429 form.
-    3. Reject unrelated runtime errors and non-RuntimeError exceptions.
-    """
-
-    # 1. Match the exact production textual rate limit message.
-    production_message = "inner receiver\n\nCaused by:\n    0: get initial data\n    1: rate limited by server (remaining=0/100 reqs, resets_in=15s). To increase your rate limits, upgrade your plan at https://envio.dev/app/api-tokens\n    2: "
-    assert is_hypersync_rate_limit_error(RuntimeError(production_message)) is True
-
-    # 2. Match the legacy HTTP 429 form and a "Too Many Requests" phrasing.
-    assert is_hypersync_rate_limit_error(RuntimeError("HTTP 429 Too Many Requests")) is True
-
-    # 3. Reject unrelated runtime errors and non-RuntimeError exceptions.
-    assert is_hypersync_rate_limit_error(RuntimeError("connection reset")) is False
-    assert is_hypersync_rate_limit_error(ValueError("rate limited")) is False
-
-
 def test_timestamp_cache_coalesces_nearby_holes(tmp_path: Path) -> None:
-    """Fetch nearby missing headers together and keep cached rows unique.
+    """Detect interior holes and fetch nearby missing headers together.
 
-    Re-reading the short interval between holes costs fewer provider requests
-    than opening a stream for every missing block.
+    A partial backfill that saved some chunks before a 429 leaves holes
+    whose first and last cached blocks already cover the requested range.
+    The holes must still be detected and re-read. Re-reading the short
+    interval between holes costs fewer provider requests than opening a
+    stream for every missing block, and cached rows stay unique.
 
     :param tmp_path: Isolated persistent timestamp-cache directory.
     """
@@ -116,6 +92,7 @@ def test_timestamp_cache_coalesces_nearby_holes(tmp_path: Path) -> None:
     try:
         assert requested == [(1020, 1080)]
         assert len(slicer) == 100
+        assert slicer[1050] == datetime.datetime(2023, 11, 14, 22, 30, 50)
     finally:
         slicer.close()
 
@@ -130,7 +107,7 @@ def test_timestamp_cache_bridges_existing_and_requested_ranges(tmp_path: Path) -
     """
     database = BlockTimestampDatabase.create(1, tmp_path)
     try:
-        database.import_chain_data(1, pd.Series([1700000000 + number for number in range(1, 101)], index=range(1, 101)))
+        database.import_chain_data(1, pd.Series([1700000000 + number for number in range(1, 21)], index=range(1, 21)))
     finally:
         database.close()
     requested: list[tuple[int, int]] = []
@@ -141,46 +118,46 @@ def test_timestamp_cache_bridges_existing_and_requested_ranges(tmp_path: Path) -
             yield _make_block_header(number)
 
     with patch("eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async", side_effect=fetch_headers):
-        slicer = fetch_block_timestamps_using_hypersync_cached(MagicMock(), 1, 1000, 1010, cache_path=tmp_path, display_progress=False)
+        slicer = fetch_block_timestamps_using_hypersync_cached(MagicMock(), 1, 80, 90, cache_path=tmp_path, display_progress=False)
     try:
-        assert requested == [(101, 1010)]
-        assert len(slicer) == 1010  # noqa: PLR2004 -- fixed synthetic interval row count.
+        assert requested == [(21, 90)]
+        assert len(slicer) == 90  # noqa: PLR2004 -- fixed synthetic interval row count.
     finally:
         slicer.close()
 
 
 def test_raise_if_recoverable_hypersync_flaky_wraps_and_passes_through():
-    """Verify the shared wrapper converts recoverable errors and ignores others.
+    """Classify recoverable Hypersync errors and wrap them for retry loops.
 
-    The consolidated helper replaces four near-identical ``except RuntimeError``
-    blocks. It must wrap rate-limit and pagination errors as
-    :py:class:`HypersyncFlaky` so retry loops recover, while leaving unrelated
-    errors untouched for the caller's bare ``raise``.
+    The Envio/HyperSync Rust client surfaces an exhausted request budget in two
+    shapes: as an HTTP ``429`` status, or as a textual ``rate limited by server``
+    message wrapped inside an ``inner receiver`` error. The textual form
+    contains no ``429`` and previously slipped past the classifier, so the whole
+    chain scan crashed instead of being retried. Near-head pagination failures
+    must also be retryable. Unrelated errors are left for the caller's bare
+    ``raise``.
 
-    1. A textual rate limit error becomes a HypersyncFlaky mentioning "rate limited".
-    2. A next_block_range pagination error becomes a HypersyncFlaky mentioning "stream pagination failed".
-    3. An unrelated RuntimeError is left untouched (helper returns None).
+    1. The production textual rate limit message becomes a HypersyncFlaky.
+    2. The HTTP 429 form is classified as a rate limit; non-RuntimeError exceptions are not.
+    3. A next_block_range pagination error becomes a HypersyncFlaky mentioning "stream pagination failed".
+    4. An unrelated RuntimeError is left untouched (helper returns None).
     """
 
-    # 1. A textual rate limit error becomes a HypersyncFlaky mentioning "rate limited".
-    try:
-        raise_if_recoverable_hypersync_flaky(RuntimeError("rate limited by server"), "stream setup [unit-test]")
-    except HypersyncFlaky as e:
-        assert "rate limited" in str(e)
-        assert "stream setup [unit-test]" in str(e)
-    else:
-        assert False, "Expected HypersyncFlaky for rate limit error"
+    # 1. The production textual rate limit message becomes a HypersyncFlaky.
+    production_message = "inner receiver\n\nCaused by:\n    0: get initial data\n    1: rate limited by server (remaining=0/100 reqs, resets_in=15s). To increase your rate limits, upgrade your plan at https://envio.dev/app/api-tokens\n    2: "
+    with pytest.raises(HypersyncFlaky, match="rate limited during stream setup \\[unit-test\\]"):
+        raise_if_recoverable_hypersync_flaky(RuntimeError(production_message), "stream setup [unit-test]")
 
-    # 2. A next_block_range pagination error becomes a HypersyncFlaky mentioning "stream pagination failed".
-    pagination_message = "inner receiver\n\nCaused by:\n    server returned next_block 100 outside the requested range [100..200)"
-    try:
+    # 2. The HTTP 429 form is classified as a rate limit; non-RuntimeError exceptions are not.
+    assert is_hypersync_rate_limit_error(RuntimeError("HTTP 429 Too Many Requests")) is True
+    assert is_hypersync_rate_limit_error(ValueError("rate limited")) is False
+
+    # 3. A next_block_range pagination error becomes a HypersyncFlaky mentioning "stream pagination failed".
+    pagination_message = "inner receiver\n\nCaused by:\n    server returned next_block 24535975 outside the requested range [24535975..24535985)"
+    with pytest.raises(HypersyncFlaky, match="stream pagination failed"):
         raise_if_recoverable_hypersync_flaky(RuntimeError(pagination_message), "streaming [unit-test]")
-    except HypersyncFlaky as e:
-        assert "stream pagination failed" in str(e)
-    else:
-        assert False, "Expected HypersyncFlaky for pagination error"
 
-    # 3. An unrelated RuntimeError is left untouched (helper returns None).
+    # 4. An unrelated RuntimeError is left untouched (helper returns None).
     assert raise_if_recoverable_hypersync_flaky(RuntimeError("connection reset"), "streaming [unit-test]") is None
 
 
@@ -257,50 +234,6 @@ def test_hypersync_gap_healing(tmp_path):
     slicer.close()
 
 
-def test_hypersync_gap_healing_no_gaps(tmp_path):
-    """Verify that when HyperSync returns all blocks, no healing is needed."""
-
-    chain_id = 1
-    start_block = 1000
-    end_block = 1049
-
-    call_count = 0
-
-    async def mock_get_timestamps(client, chain_id, start_block, end_block, timeout=120.0, display_progress=True, progress_throttle=10_000, validate_chain_id=True, reason=None):
-        nonlocal call_count
-        call_count += 1
-
-        for block_num in range(start_block, end_block + 1):
-            yield _make_block_header(block_num)
-
-    async def _run():
-        mock_client = MagicMock()
-
-        with patch(
-            "eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async",
-            side_effect=mock_get_timestamps,
-        ):
-            slicer = await fetch_block_timestamps_using_hypersync_cached_async(
-                client=mock_client,
-                chain_id=chain_id,
-                start_block=start_block,
-                end_block=end_block,
-                cache_path=tmp_path,
-                display_progress=False,
-            )
-
-        return slicer
-
-    slicer = asyncio.run(_run())
-
-    assert len(slicer) == 50
-
-    # Only the initial fetch, no healing needed
-    assert call_count == 1
-
-    slicer.close()
-
-
 def test_legacy_sparse_hypersync_fetch_keeps_dense_cache(tmp_path):
     """Wide historical sampling still fills every intervening block.
 
@@ -309,9 +242,9 @@ def test_legacy_sparse_hypersync_fetch_keeps_dense_cache(tmp_path):
     """
 
     chain_id = 1
-    cached_block = 1_100
+    cached_block = 1_010
     timestamp_db = BlockTimestampDatabase.create(chain_id, tmp_path)
-    timestamp_db.import_chain_data(chain_id, pd.Series([1_700_001_100], index=[cached_block]))
+    timestamp_db.import_chain_data(chain_id, pd.Series([1_700_001_010], index=[cached_block]))
     timestamp_db.close()
     fetch_calls: list[tuple[int, int]] = []
 
@@ -329,8 +262,8 @@ def test_legacy_sparse_hypersync_fetch_keeps_dense_cache(tmp_path):
                 client=MagicMock(),
                 chain_id=chain_id,
                 start_block=1_000,
-                end_block=1_400,
-                step=100,
+                end_block=1_040,
+                step=10,
                 cache_path=tmp_path,
                 display_progress=False,
                 checkpoint_frequency=2,
@@ -338,9 +271,10 @@ def test_legacy_sparse_hypersync_fetch_keeps_dense_cache(tmp_path):
 
     slicer = asyncio.run(_run())
 
-    assert fetch_calls == [(1_000, 1_300)]
-    assert len(slicer) == 301  # noqa: PLR2004 -- fixed synthetic interval row count.
-    assert all(slicer[block_number] is not None for block_number in (1_000, 1_100, 1_200, 1_300))
+    # The exclusive end bound drops block 1 040 from the sampling grid
+    assert fetch_calls == [(1_000, 1_030)]
+    assert len(slicer) == 31  # noqa: PLR2004 -- fixed synthetic interval row count.
+    assert slicer.get_last_block() == 1_030
     slicer.close()
 
 
@@ -372,17 +306,16 @@ def test_exact_hypersync_timestamp_fetch_accepts_irregular_blocks(tmp_path: Path
             return await fetch_exact_block_timestamps_using_hypersync_cached_async(
                 client=MagicMock(),
                 chain_id=1,
-                block_numbers=(1_000, 1_333, 1_000),
+                block_numbers=(1_000, 1_033, 1_000),
                 cache_path=tmp_path,
                 display_progress=False,
             )
 
     slicer = asyncio.run(_run())
 
-    assert fetch_calls == [(1_000, 1_333)]
-    assert len(slicer) == 334  # noqa: PLR2004 -- fixed synthetic interval row count.
-    assert slicer[1_000] is not None
-    assert slicer[1_333] is not None
+    assert fetch_calls == [(1_000, 1_033)]
+    assert len(slicer) == 34  # noqa: PLR2004 -- fixed synthetic interval row count.
+    assert slicer[1_033] == datetime.datetime(2023, 11, 14, 22, 30, 33)
     slicer.close()
 
 
@@ -415,13 +348,6 @@ def test_exact_timestamp_beyond_indexed_height_is_deferred(tmp_path: Path) -> No
         assert database.get_count() == 6  # noqa: PLR2004 -- fixed synthetic interval row count.
     finally:
         database.close()
-
-
-def test_hypersync_next_block_range_error_is_flaky():
-    """Verify that Hypersync near-head pagination failures are retryable."""
-    err = RuntimeError("inner receiver\n\nCaused by:\n    server returned next_block 24535975 outside the requested range [24535975..24535985)")
-
-    assert is_hypersync_next_block_range_error(err)
 
 
 def test_hypersync_block_height_retry_helper_retries_flaky_error():
@@ -498,65 +424,10 @@ def test_hypersync_cached_sync_retries_next_block_range_error(tmp_path):
     slicer.close()
 
 
-def test_hypersync_timestamp_fetch_clips_to_indexed_height(tmp_path):
-    """Verify that timestamp fetch does not stream past Hypersync indexed height."""
-
-    chain_id = 1
-    fetch_calls = []
-
-    async def mock_get_timestamps(client, chain_id, start_block, end_block, timeout=120.0, display_progress=True, progress_throttle=10_000, validate_chain_id=True, reason=None):
-        fetch_calls.append((start_block, end_block))
-        for block_num in range(start_block, end_block + 1):
-            yield _make_block_header(block_num)
-
-    async def _run():
-        with (
-            patch(
-                "eth_defi.hypersync.hypersync_timestamp.is_hypersync_client",
-                return_value=True,
-            ),
-            patch(
-                "eth_defi.hypersync.hypersync_timestamp._validate_hypersync_chain_id_async",
-                new_callable=AsyncMock,
-            ),
-            patch(
-                "eth_defi.hypersync.hypersync_timestamp._fetch_hypersync_block_height_async",
-                new_callable=AsyncMock,
-                return_value=1050,
-            ),
-            patch(
-                "eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async",
-                side_effect=mock_get_timestamps,
-            ),
-        ):
-            slicer = await fetch_block_timestamps_using_hypersync_cached_async(
-                client=MagicMock(),
-                chain_id=chain_id,
-                start_block=1000,
-                end_block=1099,
-                cache_path=tmp_path,
-                display_progress=False,
-            )
-
-        return slicer
-
-    slicer = asyncio.run(_run())
-
-    assert fetch_calls == [(1000, 1050)]
-    assert len(slicer) == 51
-    assert slicer.get_last_block() == 1050
-
-    slicer.close()
-
-
 def test_hypersync_timestamp_fetch_uses_warm_cache_without_height_check(tmp_path):
     """Verify that a fully cached range does not call Hypersync."""
 
     chain_id = 1
-
-    import pandas as pd
-
-    from eth_defi.event_reader.timestamp_cache import BlockTimestampDatabase
 
     db = BlockTimestampDatabase.create(chain_id, tmp_path)
     existing_index = list(range(1000, 1100))
@@ -603,16 +474,21 @@ def test_hypersync_timestamp_fetch_uses_warm_cache_without_height_check(tmp_path
 
 
 def test_hypersync_head_backfill_respects_clipped_indexed_height(tmp_path):
-    """Verify that head backfills do not fetch past clipped Hypersync height."""
+    """Never stream past the Hypersync indexed height, including head backfills.
+
+    Near-head overreads can surface as Rust receiver pagination errors, so the
+    request end is clipped to the indexed height and the fetch ranges are
+    rebuilt. The cached tail beyond the height stays readable.
+
+    1. Cache has blocks 60-79; Hypersync has indexed only up to block 40
+    2. Caller requests blocks 1-100
+    3. Only blocks 1-40 are fetched in a single stream
+    """
 
     chain_id = 1
 
-    import pandas as pd
-
-    from eth_defi.event_reader.timestamp_cache import BlockTimestampDatabase
-
     db = BlockTimestampDatabase.create(chain_id, tmp_path)
-    existing_index = list(range(1000, 1100))
+    existing_index = list(range(60, 80))
     existing_values = [1_700_000_000 + b for b in existing_index]
     db.import_chain_data(chain_id, pd.Series(data=existing_values, index=existing_index))
     db.close()
@@ -637,7 +513,7 @@ def test_hypersync_head_backfill_respects_clipped_indexed_height(tmp_path):
             patch(
                 "eth_defi.hypersync.hypersync_timestamp._fetch_hypersync_block_height_async",
                 new_callable=AsyncMock,
-                return_value=500,
+                return_value=40,
             ),
             patch(
                 "eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async",
@@ -648,7 +524,7 @@ def test_hypersync_head_backfill_respects_clipped_indexed_height(tmp_path):
                 client=MagicMock(),
                 chain_id=chain_id,
                 start_block=1,
-                end_block=1200,
+                end_block=100,
                 cache_path=tmp_path,
                 display_progress=False,
             )
@@ -657,9 +533,9 @@ def test_hypersync_head_backfill_respects_clipped_indexed_height(tmp_path):
 
     slicer = asyncio.run(_run())
 
-    assert fetch_calls == [(1, 500)]
-    assert len(slicer) == 600
-    assert slicer.get_last_block() == 1099
+    assert fetch_calls == [(1, 40)]
+    assert len(slicer) == 60
+    assert slicer.get_last_block() == 79
 
     slicer.close()
 
@@ -754,26 +630,18 @@ def test_dense_timestamp_omitted_boundary_is_rejected(tmp_path: Path, missing: i
 def test_hypersync_head_backfill_no_holes(tmp_path):
     """Verify that head-backfill correctly fetches only the missing head range.
 
-    1. Cache already has blocks 1000-2000
-    2. Caller requests blocks 1-1200 (needs head backfill)
-    3. The function should fetch only blocks 1-999 (the head gap)
-    4. All requested blocks 1-1200 must be accessible
+    1. Cache already has blocks 50-99
+    2. Caller requests blocks 1-60 (needs head backfill)
+    3. The function should fetch only blocks 1-49 (the head gap)
+    4. All requested blocks 1-60 must be accessible with their own timestamps
     """
 
     chain_id = 1
 
-    # Pre-populate cache with blocks 1000-2000
-    import pandas as pd
-
-    from eth_defi.event_reader.timestamp_cache import BlockTimestampDatabase
-
     db = BlockTimestampDatabase.create(chain_id, tmp_path)
-    existing_index = list(range(1000, 2001))
+    existing_index = list(range(50, 100))
     existing_values = [1_700_000_000 + b for b in existing_index]
     db.import_chain_data(chain_id, pd.Series(data=existing_values, index=existing_index))
-    first, last = db.get_first_and_last_block()
-    assert first == 1000
-    assert last == 2000
     db.close()
 
     fetch_calls = []
@@ -784,17 +652,15 @@ def test_hypersync_head_backfill_no_holes(tmp_path):
             yield _make_block_header(block_num)
 
     async def _run():
-        mock_client = MagicMock()
-
         with patch(
             "eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async",
             side_effect=mock_get_timestamps,
         ):
             slicer = await fetch_block_timestamps_using_hypersync_cached_async(
-                client=mock_client,
+                client=MagicMock(),
                 chain_id=chain_id,
                 start_block=1,
-                end_block=1200,
+                end_block=60,
                 cache_path=tmp_path,
                 display_progress=False,
             )
@@ -803,95 +669,13 @@ def test_hypersync_head_backfill_no_holes(tmp_path):
 
     slicer = asyncio.run(_run())
 
-    # All blocks 1-2000 should be present (head backfill 1-999 + existing 1000-2000)
-    assert len(slicer) == 2000
+    assert fetch_calls == [(1, 49)]
+    # Head backfill 1-49 plus the existing 50-99
+    assert len(slicer) == 99
 
-    # Verify no holes — every block from 1 to 1200 (the requested range) is accessible
-    for block_num in range(1, 1201):
-        ts = slicer[block_num]
+    # Verify no holes — every block in the requested range is accessible
+    for block_num in range(1, 61):
         expected = datetime.datetime(2023, 11, 14, 22, 13, 20) + datetime.timedelta(seconds=block_num)
-        assert ts == expected, f"Block {block_num}: expected {expected}, got {ts}"
-
-    # Should have fetched head range only (possibly as multiple chunks)
-    assert len(fetch_calls) >= 1
-    # First fetch must start at 1, last fetch must end at or before 999
-    assert fetch_calls[0][0] == 1
-    assert all(end <= 999 for _, end in fetch_calls)
-
-    slicer.close()
-
-
-def test_hypersync_interior_gap_detected_on_retry(tmp_path):
-    """Verify that interior gaps from partial backfill are detected and filled on retry.
-
-    Simulates the state after a failed partial head-backfill:
-
-    1. Cache has blocks 1-99 + 1000-2000 (partial backfill left a hole at 100-999)
-    2. Caller requests blocks 1-1200
-    3. MIN=1, MAX=2000 look fully covered, but blocks 100-999 are missing
-    4. The function must detect the interior gap and fetch it
-    """
-
-    chain_id = 1
-
-    import pandas as pd
-
-    from eth_defi.event_reader.timestamp_cache import BlockTimestampDatabase
-
-    # Pre-populate cache simulating partial backfill state:
-    # blocks 1-99 (saved before 429) + blocks 1000-2000 (original cache)
-    db = BlockTimestampDatabase.create(chain_id, tmp_path)
-    partial_index = list(range(1, 100)) + list(range(1000, 2001))
-    partial_values = [1_700_000_000 + b for b in partial_index]
-    db.import_chain_data(chain_id, pd.Series(data=partial_values, index=partial_index))
-    first, last = db.get_first_and_last_block()
-    assert first == 1
-    assert last == 2000
-    assert db.get_count() == 1100  # 99 + 1001, gap at 100-999
-    db.close()
-
-    fetch_calls = []
-
-    async def mock_get_timestamps(client, chain_id, start_block, end_block, timeout=120.0, display_progress=True, progress_throttle=10_000, validate_chain_id=True, reason=None):
-        fetch_calls.append((start_block, end_block))
-        for block_num in range(start_block, end_block + 1):
-            yield _make_block_header(block_num)
-
-    async def _run():
-        mock_client = MagicMock()
-
-        with patch(
-            "eth_defi.hypersync.hypersync_timestamp.fetch_timestamp_cache_headers_async",
-            side_effect=mock_get_timestamps,
-        ):
-            slicer = await fetch_block_timestamps_using_hypersync_cached_async(
-                client=mock_client,
-                chain_id=chain_id,
-                start_block=1,
-                end_block=1200,
-                cache_path=tmp_path,
-                display_progress=False,
-            )
-
-        return slicer
-
-    slicer = asyncio.run(_run())
-
-    # All blocks 1-2000 must be present — no holes
-    assert len(slicer) == 2000
-
-    # Verify the previously-missing range is filled
-    for block_num in range(100, 1000):
-        ts = slicer[block_num]
-        expected = datetime.datetime(2023, 11, 14, 22, 13, 20) + datetime.timedelta(seconds=block_num)
-        assert ts == expected, f"Block {block_num}: expected {expected}, got {ts}"
-
-    # Must have fetched the gap range (100-999)
-    assert len(fetch_calls) >= 1
-    fetched_blocks = set()
-    for s, e in fetch_calls:
-        fetched_blocks.update(range(s, e + 1))
-    # All gap blocks must have been requested
-    assert all(b in fetched_blocks for b in range(100, 1000))
+        assert slicer[block_num] == expected, f"Block {block_num}: expected {expected}"
 
     slicer.close()

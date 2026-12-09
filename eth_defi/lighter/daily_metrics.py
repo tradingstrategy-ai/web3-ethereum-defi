@@ -26,6 +26,7 @@ Example::
 import datetime
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -242,6 +243,9 @@ class LighterDailyMetricsDatabase:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         self.con = duckdb.connect(str(path), read_only=read_only)
+        #: Serialises pool writes from ``run_daily_scan()`` worker threads.
+        #: DuckDB 2 refuses concurrent calls on one connection instead of waiting.
+        self._db_lock = threading.Lock()
         if read_only:
             return
         self._init_schema()
@@ -557,46 +561,47 @@ class LighterDailyMetricsDatabase:
         :param created_at:
             Pool creation timestamp.
         """
-        self.con.execute(
-            """
-            INSERT INTO pool_metadata (
-                deployment, account_index, name, description, l1_address, is_llp,
-                status, operator_fee, total_asset_value, annual_percentage_yield,
-                sharpe_ratio, total_shares, operator_shares, created_at, last_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (deployment, account_index) DO UPDATE SET
-                name = excluded.name,
-                description = excluded.description,
-                l1_address = excluded.l1_address,
-                is_llp = excluded.is_llp,
-                status = excluded.status,
-                operator_fee = excluded.operator_fee,
-                total_asset_value = excluded.total_asset_value,
-                annual_percentage_yield = excluded.annual_percentage_yield,
-                sharpe_ratio = excluded.sharpe_ratio,
-                total_shares = excluded.total_shares,
-                operator_shares = excluded.operator_shares,
-                created_at = excluded.created_at,
-                last_updated = excluded.last_updated
-            """,
-            [
-                deployment,
-                account_index,
-                name,
-                description,
-                l1_address,
-                is_llp,
-                status,
-                operator_fee,
-                total_asset_value,
-                annual_percentage_yield,
-                sharpe_ratio,
-                total_shares,
-                operator_shares,
-                created_at,
-                native_datetime_utc_now(),
-            ],
-        )
+        with self._db_lock:
+            self.con.execute(
+                """
+                INSERT INTO pool_metadata (
+                    deployment, account_index, name, description, l1_address, is_llp,
+                    status, operator_fee, total_asset_value, annual_percentage_yield,
+                    sharpe_ratio, total_shares, operator_shares, created_at, last_updated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (deployment, account_index) DO UPDATE SET
+                    name = excluded.name,
+                    description = excluded.description,
+                    l1_address = excluded.l1_address,
+                    is_llp = excluded.is_llp,
+                    status = excluded.status,
+                    operator_fee = excluded.operator_fee,
+                    total_asset_value = excluded.total_asset_value,
+                    annual_percentage_yield = excluded.annual_percentage_yield,
+                    sharpe_ratio = excluded.sharpe_ratio,
+                    total_shares = excluded.total_shares,
+                    operator_shares = excluded.operator_shares,
+                    created_at = excluded.created_at,
+                    last_updated = excluded.last_updated
+                """,
+                [
+                    deployment,
+                    account_index,
+                    name,
+                    description,
+                    l1_address,
+                    is_llp,
+                    status,
+                    operator_fee,
+                    total_asset_value,
+                    annual_percentage_yield,
+                    sharpe_ratio,
+                    total_shares,
+                    operator_shares,
+                    created_at,
+                    native_datetime_utc_now(),
+                ],
+            )
 
     def upsert_daily_prices(
         self,
@@ -614,49 +619,50 @@ class LighterDailyMetricsDatabase:
             If provided, only store rows up to this date (inclusive).
             Used for incremental scanning / testing.
         """
-        normalised_rows = [_normalise_daily_price_row(row) for row in rows]
-        if cutoff_date is not None:
-            normalised_rows = [row for row in normalised_rows if row[1] <= cutoff_date]
+        with self._db_lock:
+            normalised_rows = [_normalise_daily_price_row(row) for row in rows]
+            if cutoff_date is not None:
+                normalised_rows = [row for row in normalised_rows if row[1] <= cutoff_date]
 
-        if not normalised_rows:
-            return
+            if not normalised_rows:
+                return
 
-        self.con.executemany(
-            """
-            INSERT INTO pool_daily_prices (
-                deployment, account_index, date, share_price, tvl,
-                daily_return, annual_percentage_yield, total_shares,
-                cumulative_pool_inflow, cumulative_pool_outflow, written_at,
-                cumulative_account_inflow, cumulative_account_outflow,
-                cumulative_spot_inflow, cumulative_spot_outflow,
-                cumulative_staking_inflow, cumulative_staking_outflow,
-                trade_pnl, trade_spot_pnl, pool_pnl, staking_pnl, volume
-            ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            self.con.executemany(
+                """
+                INSERT INTO pool_daily_prices (
+                    deployment, account_index, date, share_price, tvl,
+                    daily_return, annual_percentage_yield, total_shares,
+                    cumulative_pool_inflow, cumulative_pool_outflow, written_at,
+                    cumulative_account_inflow, cumulative_account_outflow,
+                    cumulative_spot_inflow, cumulative_spot_outflow,
+                    cumulative_staking_inflow, cumulative_staking_outflow,
+                    trade_pnl, trade_spot_pnl, pool_pnl, staking_pnl, volume
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                ON CONFLICT (deployment, account_index, date) DO UPDATE SET
+                    share_price = excluded.share_price,
+                    tvl = excluded.tvl,
+                    daily_return = excluded.daily_return,
+                    annual_percentage_yield = excluded.annual_percentage_yield,
+                    total_shares = COALESCE(excluded.total_shares, pool_daily_prices.total_shares),
+                    cumulative_pool_inflow = COALESCE(excluded.cumulative_pool_inflow, pool_daily_prices.cumulative_pool_inflow),
+                    cumulative_pool_outflow = COALESCE(excluded.cumulative_pool_outflow, pool_daily_prices.cumulative_pool_outflow),
+                    written_at = excluded.written_at,
+                    cumulative_account_inflow = COALESCE(excluded.cumulative_account_inflow, pool_daily_prices.cumulative_account_inflow),
+                    cumulative_account_outflow = COALESCE(excluded.cumulative_account_outflow, pool_daily_prices.cumulative_account_outflow),
+                    cumulative_spot_inflow = COALESCE(excluded.cumulative_spot_inflow, pool_daily_prices.cumulative_spot_inflow),
+                    cumulative_spot_outflow = COALESCE(excluded.cumulative_spot_outflow, pool_daily_prices.cumulative_spot_outflow),
+                    cumulative_staking_inflow = COALESCE(excluded.cumulative_staking_inflow, pool_daily_prices.cumulative_staking_inflow),
+                    cumulative_staking_outflow = COALESCE(excluded.cumulative_staking_outflow, pool_daily_prices.cumulative_staking_outflow),
+                    trade_pnl = COALESCE(excluded.trade_pnl, pool_daily_prices.trade_pnl),
+                    trade_spot_pnl = COALESCE(excluded.trade_spot_pnl, pool_daily_prices.trade_spot_pnl),
+                    pool_pnl = COALESCE(excluded.pool_pnl, pool_daily_prices.pool_pnl),
+                    staking_pnl = COALESCE(excluded.staking_pnl, pool_daily_prices.staking_pnl),
+                    volume = COALESCE(excluded.volume, pool_daily_prices.volume)
+                """,
+                [(deployment, *row) for row in normalised_rows],
             )
-            ON CONFLICT (deployment, account_index, date) DO UPDATE SET
-                share_price = excluded.share_price,
-                tvl = excluded.tvl,
-                daily_return = excluded.daily_return,
-                annual_percentage_yield = excluded.annual_percentage_yield,
-                total_shares = COALESCE(excluded.total_shares, pool_daily_prices.total_shares),
-                cumulative_pool_inflow = COALESCE(excluded.cumulative_pool_inflow, pool_daily_prices.cumulative_pool_inflow),
-                cumulative_pool_outflow = COALESCE(excluded.cumulative_pool_outflow, pool_daily_prices.cumulative_pool_outflow),
-                written_at = excluded.written_at,
-                cumulative_account_inflow = COALESCE(excluded.cumulative_account_inflow, pool_daily_prices.cumulative_account_inflow),
-                cumulative_account_outflow = COALESCE(excluded.cumulative_account_outflow, pool_daily_prices.cumulative_account_outflow),
-                cumulative_spot_inflow = COALESCE(excluded.cumulative_spot_inflow, pool_daily_prices.cumulative_spot_inflow),
-                cumulative_spot_outflow = COALESCE(excluded.cumulative_spot_outflow, pool_daily_prices.cumulative_spot_outflow),
-                cumulative_staking_inflow = COALESCE(excluded.cumulative_staking_inflow, pool_daily_prices.cumulative_staking_inflow),
-                cumulative_staking_outflow = COALESCE(excluded.cumulative_staking_outflow, pool_daily_prices.cumulative_staking_outflow),
-                trade_pnl = COALESCE(excluded.trade_pnl, pool_daily_prices.trade_pnl),
-                trade_spot_pnl = COALESCE(excluded.trade_spot_pnl, pool_daily_prices.trade_spot_pnl),
-                pool_pnl = COALESCE(excluded.pool_pnl, pool_daily_prices.pool_pnl),
-                staking_pnl = COALESCE(excluded.staking_pnl, pool_daily_prices.staking_pnl),
-                volume = COALESCE(excluded.volume, pool_daily_prices.volume)
-            """,
-            [(deployment, *row) for row in normalised_rows],
-        )
 
     def insert_pool_snapshot(
         self,
@@ -677,71 +683,72 @@ class LighterDailyMetricsDatabase:
         :param deployment:
             Stable deployment slug. Defaults to Ethereum for compatibility.
         """
-        self.con.execute(
-            """
-            INSERT INTO pool_snapshots (
-                deployment, snapshot_timestamp, account_index, account_status, pool_status,
-                account_type, account_trading_mode,
-                total_asset_value, cross_asset_value, collateral, available_balance,
-                initial_margin_requirement, maintenance_margin_requirement,
-                operator_fee, min_operator_share_rate, annual_percentage_yield,
-                sharpe_ratio, total_shares, operator_shares, operator_share_fraction,
-                pending_order_count, total_order_count, total_isolated_order_count,
-                transaction_time, position_count,
-                gross_position_value, net_position_value, long_position_value,
-                short_position_value, top_position_fraction, allocated_margin,
-                unrealised_pnl, realised_pnl, funding_paid_out, open_order_count,
-                asset_count, strategy_count, strategy_collateral, pending_unlock_count,
-                source_account_json
-            ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        with self._db_lock:
+            self.con.execute(
+                """
+                INSERT INTO pool_snapshots (
+                    deployment, snapshot_timestamp, account_index, account_status, pool_status,
+                    account_type, account_trading_mode,
+                    total_asset_value, cross_asset_value, collateral, available_balance,
+                    initial_margin_requirement, maintenance_margin_requirement,
+                    operator_fee, min_operator_share_rate, annual_percentage_yield,
+                    sharpe_ratio, total_shares, operator_shares, operator_share_fraction,
+                    pending_order_count, total_order_count, total_isolated_order_count,
+                    transaction_time, position_count,
+                    gross_position_value, net_position_value, long_position_value,
+                    short_position_value, top_position_fraction, allocated_margin,
+                    unrealised_pnl, realised_pnl, funding_paid_out, open_order_count,
+                    asset_count, strategy_count, strategy_collateral, pending_unlock_count,
+                    source_account_json
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                ON CONFLICT (deployment, snapshot_timestamp, account_index) DO NOTHING
+                """,
+                [
+                    deployment,
+                    snapshot.snapshot_timestamp,
+                    snapshot.account_index,
+                    snapshot.account_status,
+                    snapshot.pool_status,
+                    snapshot.account_type,
+                    snapshot.account_trading_mode,
+                    snapshot.total_asset_value,
+                    snapshot.cross_asset_value,
+                    snapshot.collateral,
+                    snapshot.available_balance,
+                    snapshot.initial_margin_requirement,
+                    snapshot.maintenance_margin_requirement,
+                    snapshot.operator_fee,
+                    snapshot.min_operator_share_rate,
+                    snapshot.annual_percentage_yield,
+                    snapshot.sharpe_ratio,
+                    snapshot.total_shares,
+                    snapshot.operator_shares,
+                    snapshot.operator_share_fraction,
+                    snapshot.pending_order_count,
+                    snapshot.total_order_count,
+                    snapshot.total_isolated_order_count,
+                    snapshot.transaction_time,
+                    snapshot.position_count,
+                    snapshot.gross_position_value,
+                    snapshot.net_position_value,
+                    snapshot.long_position_value,
+                    snapshot.short_position_value,
+                    snapshot.top_position_fraction,
+                    snapshot.allocated_margin,
+                    snapshot.unrealised_pnl,
+                    snapshot.realised_pnl,
+                    snapshot.funding_paid_out,
+                    snapshot.open_order_count,
+                    snapshot.asset_count,
+                    snapshot.strategy_count,
+                    snapshot.strategy_collateral,
+                    snapshot.pending_unlock_count,
+                    json.dumps(snapshot.source_account),
+                ],
             )
-            ON CONFLICT (deployment, snapshot_timestamp, account_index) DO NOTHING
-            """,
-            [
-                deployment,
-                snapshot.snapshot_timestamp,
-                snapshot.account_index,
-                snapshot.account_status,
-                snapshot.pool_status,
-                snapshot.account_type,
-                snapshot.account_trading_mode,
-                snapshot.total_asset_value,
-                snapshot.cross_asset_value,
-                snapshot.collateral,
-                snapshot.available_balance,
-                snapshot.initial_margin_requirement,
-                snapshot.maintenance_margin_requirement,
-                snapshot.operator_fee,
-                snapshot.min_operator_share_rate,
-                snapshot.annual_percentage_yield,
-                snapshot.sharpe_ratio,
-                snapshot.total_shares,
-                snapshot.operator_shares,
-                snapshot.operator_share_fraction,
-                snapshot.pending_order_count,
-                snapshot.total_order_count,
-                snapshot.total_isolated_order_count,
-                snapshot.transaction_time,
-                snapshot.position_count,
-                snapshot.gross_position_value,
-                snapshot.net_position_value,
-                snapshot.long_position_value,
-                snapshot.short_position_value,
-                snapshot.top_position_fraction,
-                snapshot.allocated_margin,
-                snapshot.unrealised_pnl,
-                snapshot.realised_pnl,
-                snapshot.funding_paid_out,
-                snapshot.open_order_count,
-                snapshot.asset_count,
-                snapshot.strategy_count,
-                snapshot.strategy_collateral,
-                snapshot.pending_unlock_count,
-                json.dumps(snapshot.source_account),
-            ],
-        )
 
     def get_pool_snapshot_history(
         self,

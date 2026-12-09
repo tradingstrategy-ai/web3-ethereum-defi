@@ -46,8 +46,9 @@ every header between the earliest and latest requested block. After this
 change landed, `test_antarctic_live_events_to_prices_and_json` asked for 23
 event timestamps spread over 35.6 million Arbitrum blocks and downloaded all
 of them: about 260 seconds on a CI runner alone, and over the 15-minute job
-limit when several CI runs shared the HyperSync rate limit. It is now skipped
-until it can use a prepared cache.
+limit when several CI runs shared the HyperSync rate limit. The test was
+removed; the offline all-chain Antarctic test covers the same events to
+prices and JSON path.
 
 - Only the cache's own internal tests may call these readers, with at most
   100 blocks per test.

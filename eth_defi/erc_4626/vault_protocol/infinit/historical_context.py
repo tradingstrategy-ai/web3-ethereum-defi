@@ -114,6 +114,8 @@ def map_source_blocks(points: Sequence[InfinitPricePoint], cache_path: Path, sta
         if requested.empty:
             msg = "Infinit source has no observations inside the requested horizon"
             raise ValueError(msg)
+        # DuckDB 2 rejects register() while the coverage fetchone() result is unfinished.
+        con.complete()
         con.register("infinit_requested_seconds", requested)
         # Block timestamps never decrease, so the latest second at or before
         # the source second holds the greatest block at or before it.
@@ -226,6 +228,7 @@ class InfinitHistoricalContextStore(AbstractContextManager):
         con = self.connection
         previous_end = con.execute("SELECT max(end_block) FROM infinit_scan_state WHERE vault_address=?", [product.address]).fetchone()[0]
         staged = pd.DataFrame([(product.address, p.timestamp, str(p.price), blocks[p.timestamp]) for p in points], columns=["vault_address", "timestamp", "price", "block_number"])
+        con.complete()
         con.register("infinit_price_stage", staged)
         digest = hashlib.sha256(history.raw_response.encode()).hexdigest()
         con.execute("BEGIN TRANSACTION")

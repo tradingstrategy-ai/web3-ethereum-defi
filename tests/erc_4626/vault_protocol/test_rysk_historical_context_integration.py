@@ -62,7 +62,6 @@ def test_rysk_price_becomes_observable_at_epoch_execution(tmp_path: Path) -> Non
     observation = observations[0]
     assert observation.epoch == RYSK_FINAL_EPOCH
     assert observation.block_number == RYSK_EPOCH_7_EXECUTION_BLOCK
-    assert observation.block_number != RYSK_EPOCH_7_PRICE_SET_BLOCK
     assert observation.raw_deposit_pps == RYSK_FINAL_RAW_PPS
     assert observation.raw_withdrawal_pps == RYSK_FINAL_RAW_PPS
 

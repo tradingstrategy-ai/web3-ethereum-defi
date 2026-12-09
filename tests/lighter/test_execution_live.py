@@ -14,8 +14,11 @@ from eth_defi.lighter.valuation import fetch_lighter_account_by_index
 from eth_defi.lighter.vault import fetch_system_config
 
 
-def test_current_pool_state_uses_live_equity(lighter_session: LighterSession) -> None:
-    """Decode current raw share supply and LLP constraints from real responses."""
+def test_current_pool_state_and_strict_account_from_real_provider(lighter_session: LighterSession) -> None:
+    """Decode current LLP constraints and the strict execution account schema.
+
+    The public funding-rebate account exposes the strict execution schema.
+    """
     config = fetch_system_config(lighter_session)
     state = fetch_pool_state(lighter_session, int(config["liquidity_pool_index"]))
     assert state.is_llp
@@ -23,10 +26,6 @@ def test_current_pool_state_uses_live_equity(lighter_session: LighterSession) ->
     assert state.share_value * state.total_shares == pytest.approx(state.equity)
     assert state.cooldown.total_seconds() >= 0
 
-
-def test_strict_account_fields_from_real_provider(lighter_session: LighterSession) -> None:
-    """The public funding-rebate account exposes the strict execution schema."""
-    config = fetch_system_config(lighter_session)
     account, equity = fetch_execution_account(lighter_session, int(config["funding_fee_rebate_account_index"]))
     assert isinstance(account["shares"], list)
     assert equity.collateral.is_finite() and isinstance(equity.available_balance, Decimal)

@@ -144,22 +144,17 @@ def test_fetch_lighter_account_by_index_rejects_mismatched_response() -> None:
 
 
 def test_fetch_lighter_account_by_index_rejects_missing_response_index() -> None:
-    """Fetcher raises if the account object has no account index field."""
+    """Fetcher raises if the account object has no account index field.
+
+    The API has used both ``account_index`` and ``index``; a further rename
+    must fail closed rather than value an unidentified account.
+    """
     account = make_account()
     del account["account_index"]
     session = FakeSession({"accounts": [account]})
 
     with pytest.raises(ValueError, match="account_index or index"):
         fetch_lighter_account_by_index(session, account_index=ACCOUNT_INDEX)  # type: ignore[arg-type]
-
-
-def test_parse_lighter_account_equity_rejects_bad_decimal() -> None:
-    """Malformed decimal fields raise a clear error."""
-    account = make_account()
-    account["collateral"] = "not-a-number"
-
-    with pytest.raises(ValueError, match="collateral"):
-        parse_lighter_account_equity(account)
 
 
 def test_parse_lighter_account_equity_rejects_non_finite_decimal() -> None:

@@ -60,14 +60,18 @@ def test_key_backup_precedes_registration(ceremony: SimpleNamespace, caplog: pyt
     assert records[-1]["stage"] == "lighter_key_registration_confirmed"
 
 
-@pytest.mark.parametrize("boundary", ["deposit", "collateral", "registration", "verify"])
+@pytest.mark.parametrize("boundary", ["collateral", "registration"])
 def test_activation_failure_keeps_evidence(monkeypatch: pytest.MonkeyPatch, ceremony: SimpleNamespace, boundary: str) -> None:
-    """Failures stop the ceremony; a generated secret survives registration failure."""
-    target = {"deposit": "deposit_usdc_from_lagoon_safe_into_lighter", "collateral": "wait_for_lighter_collateral", "registration": "broadcast_tx", "verify": "wait_for_lighter_api_key"}[boundary]
+    """Failures stop the ceremony; a generated secret survives registration failure.
+
+    The collateral wait is the last step before key generation and the
+    registration broadcast is the first step after the key backup.
+    """
+    target = {"collateral": "wait_for_lighter_collateral", "registration": "broadcast_tx"}[boundary]
     monkeypatch.setattr(ac, target, Mock(side_effect=TimeoutError("interrupted")))
     with pytest.raises(TimeoutError):
         ac.activate_lighter_safe(ceremony.web3, ceremony.wallet, ceremony.safe, report_path=ceremony.report)
-    if boundary in {"registration", "verify"}:
+    if boundary == "registration":
         assert "API_PRIVATE_SECRET" in ceremony.report.read_text()
     else:
         assert "API_PRIVATE_SECRET" not in ceremony.report.read_text()

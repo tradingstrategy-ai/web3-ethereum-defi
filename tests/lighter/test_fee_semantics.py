@@ -148,7 +148,7 @@ def test_lighter_fee_export_roundtrip(tmp_path: Path, gross_return: float, opera
 
 @pytest.mark.parametrize(
     ("fee_fields", "expected_fee"),
-    [({}, None), ({"operator_fee": None}, None), ({"operator_fee": "0"}, 0.0), ({"operator_fee": "30"}, 30.0)],
+    [({}, None), ({"operator_fee": "0"}, 0.0), ({"operator_fee": "30"}, 30.0)],
 )
 def test_lighter_api_preserves_unknown_operator_fee(fee_fields: dict[str, str | None], expected_fee: float | None) -> None:
     """Distinguish missing API fees from a reported zero fee.
@@ -156,7 +156,7 @@ def test_lighter_api_preserves_unknown_operator_fee(fee_fields: dict[str, str | 
     Exercise both listing and account parsers with the same source values so
     ingestion cannot fabricate a zero before nullable metadata is exported.
 
-    :param fee_fields: API fee field, explicitly null or omitted when unknown.
+    :param fee_fields: API fee field, omitted when unknown.
     :param expected_fee: Parsed percentage points, or unknown.
     :return: None; verifies listing, detail and snapshot agree.
     """

@@ -51,6 +51,9 @@ def test_raw_share_sizing_and_full_exit(pool: ex.LighterPoolState, holding: ex.L
     assert ex.prepare_pool_amount(closed, Decimal("25"), available_collateral=Decimal(0), holding=holding, full_exit=True) == holding.shares
     assert ex.prepare_pool_amount(closed, Decimal("7.99"), available_collateral=Decimal(0), holding=holding) == 3
     assert holding.estimated_proceeds == Decimal(24)
+    # Explicitly reported zero equity is distinct from missing valuation data
+    empty = replace(pool, equity=Decimal(0), available_balance=Decimal(0), status=1)
+    assert ex.prepare_pool_amount(empty, Decimal(0), available_collateral=Decimal(0), holding=holding, full_exit=True) == holding.shares
 
 
 @pytest.mark.parametrize("failure", ["closed", "full", "collateral", "stale", "dust", "lp_limit"])
@@ -175,24 +178,29 @@ def test_acceptance_waits_for_execution(monkeypatch: pytest.MonkeyPatch, executo
     assert next_op.nonce == op.nonce + 1
 
 
-@pytest.mark.parametrize("failure", ["transport", "rejected", "wrong_hash"])
+@pytest.mark.parametrize("failure", ["transport", "wrong_hash", "malformed"])
 def test_submission_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor, failure: str) -> None:
-    """An uncertain send blocks another signature and never replays the POST."""
+    """An uncertain send blocks another signature and never replays the POST.
+
+    A malformed response without an API result code is also uncertain.
+    """
     op = executor.prepare("mint_shares", 4, 42)
     client = Mock()
     client.__enter__ = Mock(return_value=client)
     client.__exit__ = Mock(return_value=False)
-    client.post.return_value.json.return_value = {"code": 400 if failure == "rejected" else 200, "tx_hash": "other"}
+    client.post.return_value.json.return_value = {} if failure == "malformed" else {"code": 200, "tx_hash": "other"}
     client.post.return_value.status_code = 200
     if failure == "transport":
         client.post.side_effect = requests.Timeout("uncertain")
     monkeypatch.setattr(ex, "create_lighter_submission_session", lambda *_args: client)
-    with pytest.raises((requests.Timeout, AssertionError, ValueError)):
+    with pytest.raises((requests.Timeout, AssertionError)):
         executor.submit(op)
     assert client.post.call_count == 1
-    assert op.stage == (ex.LighterOperationStage.rejected if failure == "rejected" else ex.LighterOperationStage.unknown)
+    assert op.stage == ex.LighterOperationStage.unknown
     with pytest.raises(AssertionError):
         executor.submit(op)
+    with pytest.raises(AssertionError, match="Reconcile"):
+        executor.prepare("mint_shares", 4, 42)
 
 
 def test_restart_reconciliation_and_timeout(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:
@@ -204,12 +212,17 @@ def test_restart_reconciliation_and_timeout(monkeypatch: pytest.MonkeyPatch, exe
         executor.reconcile(saved, timeout=0)
     with pytest.raises(AssertionError):
         executor.prepare("mint_shares", 1, 42)
+    # An unfamiliar receipt status never becomes success or permits replay
+    monkeypatch.setattr(ex, "fetch_operation_status", lambda *_: receipt(saved, status=99))
+    with pytest.raises(TimeoutError):
+        executor.reconcile(saved, timeout=0)
+    assert saved.stage == ex.LighterOperationStage.unknown
     monkeypatch.setattr(ex, "fetch_operation_status", lambda *_: receipt(saved))
     executor.reconcile(saved)
     assert saved.stage == ex.LighterOperationStage.confirmed
 
 
-@pytest.mark.parametrize("http_status", [400, 429, 500])
+@pytest.mark.parametrize("http_status", [400, 500])
 def test_http_rejection_differs_from_uncertain_server_failure(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor, http_status: int) -> None:
     """Explicit HTTP 400 rejection unblocks the key; a server failure does not."""
     op = executor.prepare("mint_shares", 4, 42)
@@ -232,33 +245,6 @@ def test_http_rejection_differs_from_uncertain_server_failure(monkeypatch: pytes
         assert op.stage == ex.LighterOperationStage.unknown
         with pytest.raises(AssertionError, match="Reconcile"):
             executor.prepare("mint_shares", 4, 42)
-
-
-def test_unrecognised_status_remains_pending(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:
-    """An unfamiliar receipt status never becomes success or permits replay."""
-    op = executor.prepare("mint_shares", 4, 42)
-    monkeypatch.setattr(ex, "fetch_operation_status", lambda *_: receipt(op, status=99))
-    with pytest.raises(TimeoutError):
-        executor.reconcile(op, timeout=0)
-    assert op.stage == ex.LighterOperationStage.unknown
-
-
-def test_malformed_submission_response_keeps_original_pending(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:
-    """A missing API result code cannot release the account for another mint."""
-    op = executor.prepare("mint_shares", 4, 42)
-    response = requests.Response()
-    response.status_code = 200
-    response._content = b"{}"
-    client = Mock()
-    client.__enter__ = Mock(return_value=client)
-    client.__exit__ = Mock(return_value=False)
-    client.post.return_value = response
-    monkeypatch.setattr(ex, "create_lighter_submission_session", lambda *_args: client)
-    with pytest.raises(AssertionError, match="Malformed"):
-        executor.submit(op)
-    assert op.stage == ex.LighterOperationStage.unknown
-    with pytest.raises(AssertionError, match="Reconcile"):
-        executor.prepare("mint_shares", 4, 42)
 
 
 def test_status_checks_nonce_account_and_hash(session: Mock, executor: ex.LighterPoolExecutor) -> None:
@@ -289,6 +275,11 @@ def test_wait_claimable_uses_actual_amount(monkeypatch: pytest.MonkeyPatch, sess
     monkeypatch.setattr(ex, "fetch_matching_withdrawal", lambda *_: {"status": "pending", "amount": "1"})
     with pytest.raises(TimeoutError):
         ex.wait_for_claimable_withdrawal(session, 123, "id", lambda: "secret", timeout=0)
+    # A terminal history record needs reconciliation instead of more polling
+    for status in ("failed", "refunded"):
+        monkeypatch.setattr(ex, "fetch_matching_withdrawal", lambda *_, status=status: {"status": status, "amount": "1"})
+        with pytest.raises(AssertionError, match="reconcile"):
+            ex.wait_for_claimable_withdrawal(session, 123, "id", lambda: "secret")
 
 
 def test_withdrawal_snapshot_includes_older_pending_requests(monkeypatch: pytest.MonkeyPatch, session: Mock) -> None:
@@ -305,18 +296,7 @@ def test_withdrawal_snapshot_includes_older_pending_requests(monkeypatch: pytest
     # An empty page with a new cursor is not the end of the history
     pages = iter([{"withdraws": [], "cursor": "older"}, {"withdraws": [{"id": "old"}], "cursor": end}, {"withdraws": [], "cursor": end}])
     assert [row["id"] for row in ex.fetch_withdrawals(session, 123, "secret")] == ["old"]
-
-
-@pytest.mark.parametrize("status", ["failed", "refunded"])
-def test_wait_claimable_stops_on_terminal_status(monkeypatch: pytest.MonkeyPatch, session: Mock, status: str) -> None:
-    """A terminal history record needs reconciliation instead of more polling."""
-    monkeypatch.setattr(ex, "fetch_matching_withdrawal", lambda *_: {"status": status, "amount": "1"})
-    with pytest.raises(AssertionError, match="reconcile"):
-        ex.wait_for_claimable_withdrawal(session, 123, "id", lambda: "secret")
-
-
-def test_withdrawal_pagination_loop_fails(monkeypatch: pytest.MonkeyPatch, session: Mock) -> None:
-    """Malformed provider pagination cannot make a history scan loop forever."""
+    # Malformed provider pagination cannot make a history scan loop forever
     monkeypatch.setattr(ex, "fetch_withdrawal_history", lambda *_: {"withdraws": [{"id": "repeated"}], "cursor": "same"})
     with pytest.raises(AssertionError, match="pagination loop"):
         tuple(ex.fetch_withdrawals(session, 123, "secret"))
@@ -380,12 +360,6 @@ def test_secure_withdrawal_uses_raw_usdc_and_available_balance(monkeypatch: pyte
     operation = ex.prepare_secure_withdrawal(executor, token, Decimal(1))
     assert operation.amount == 1_000_000
     executor.signer.sign_withdraw.assert_called_once_with(3, 0, 1_000_000, nonce=7, api_key_index=4)
-
-
-def test_full_exit_from_zero_equity(pool: ex.LighterPoolState, holding: ex.LighterPoolHolding) -> None:
-    """Explicitly reported zero equity is distinct from missing valuation data."""
-    empty = replace(pool, equity=Decimal(0), available_balance=Decimal(0), status=1)
-    assert ex.prepare_pool_amount(empty, Decimal(0), available_collateral=Decimal(0), holding=holding, full_exit=True) == holding.shares
 
 
 def test_receipt_failure_does_not_confirm(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:

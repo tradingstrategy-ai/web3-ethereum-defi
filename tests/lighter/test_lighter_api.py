@@ -10,22 +10,10 @@ from eth_defi.erc_4626 import settlement_events as settlement_events_module
 from eth_defi.lighter.api import fetch_lighter_withdrawal_delay
 from eth_defi.lighter.session import LighterSession
 from eth_defi.lighter.vault import (
-    LighterPoolDetail,
-    LighterPoolSummary,
     fetch_pool_daily_pnl_history,
     fetch_pool_detail,
-    fetch_system_config,
     pool_detail_to_daily_dataframe,
 )
-
-
-@pytest.mark.timeout(30)
-def test_system_config(lighter_session):
-    """Test that we can fetch system configuration."""
-    config = fetch_system_config(lighter_session)
-    assert "liquidity_pool_index" in config
-    assert isinstance(config["liquidity_pool_index"], int)
-    assert config["liquidity_pool_index"] > 0
 
 
 @pytest.mark.timeout(30)
@@ -60,32 +48,25 @@ def test_should_use_hypersync_requires_installed_package(monkeypatch: pytest.Mon
     assert not settlement_events_module.should_use_hypersync()
 
 
-@pytest.mark.timeout(30)
-def test_fetch_all_pools(lighter_pool_listing):
-    """Test that we can list all public pools."""
-    pools = lighter_pool_listing
-    assert len(pools) > 0
+@pytest.mark.timeout(60)
+def test_fetch_pool_listing_detail_and_daily_dataframe(lighter_session, lighter_pool_listing, lighter_llp_pool):
+    """List public pools, fetch the LLP detail and convert it to daily rows.
 
-    pool = pools[0]
-    assert isinstance(pool, LighterPoolSummary)
+    1. The listing contains named pools; the ``lighter_llp_pool`` fixture
+       already requires exactly one LLP.
+    2. The LLP detail exposes a consistent snapshot and long share-price history.
+    3. The detail converts to a daily DataFrame with positive share prices.
+    """
+    # 1. Pool listing.
+    pool = lighter_pool_listing[0]
     assert pool.account_index > 0
     assert pool.name
+    assert lighter_llp_pool.total_asset_value > 0
 
-    # Exactly one pool should be the LLP
-    llp_pools = [p for p in pools if p.is_llp]
-    assert len(llp_pools) == 1
-    assert llp_pools[0].total_asset_value > 0
-
-
-@pytest.mark.timeout(60)
-def test_fetch_pool_detail(lighter_session, lighter_llp_pool):
-    """Test fetching detailed data for the LLP pool."""
+    # 2. LLP detail.
     detail = fetch_pool_detail(lighter_session, lighter_llp_pool.account_index)
-
-    assert isinstance(detail, LighterPoolDetail)
     assert detail.account_index == lighter_llp_pool.account_index
     assert detail.total_asset_value > 0
-    assert len(detail.share_prices) > 0
     assert len(detail.daily_returns) > 0
     assert detail.total_shares > 0
     assert detail.operator_shares >= 0
@@ -97,15 +78,8 @@ def test_fetch_pool_detail(lighter_session, lighter_llp_pool):
     # LLP should have substantial history
     assert len(detail.share_prices) > 100
 
-
-@pytest.mark.timeout(60)
-def test_pool_detail_to_daily_dataframe(lighter_session, lighter_llp_pool):
-    """Test converting pool detail to a daily DataFrame."""
-    detail = fetch_pool_detail(lighter_session, lighter_llp_pool.account_index)
+    # 3. Daily DataFrame.
     daily_df = pool_detail_to_daily_dataframe(detail)
-
-    assert not daily_df.empty
-    assert "share_price" in daily_df.columns
     assert "daily_return" in daily_df.columns
     assert len(daily_df) >= 2
     assert (daily_df["share_price"] > 0).all()

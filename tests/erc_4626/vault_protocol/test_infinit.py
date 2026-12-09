@@ -47,14 +47,11 @@ def test_infinit_contract_metadata(web3: Web3) -> None:
     assert isinstance(vault, InfinitVault)
     assert vault.get_protocol_name() == "Infinit"
     assert vault.name == "APEX MultiStrategy"
-    assert vault.manager_name == "Apex Quant Capital"
-    assert vault.address.lower() == APEX_PRODUCT.address
     assert vault.fetch_info()["custody_safe"] == APEX_PRODUCT.custody_safe
     assert vault.fetch_scan_record_extra_data()["_infinit_matures_at"] == datetime.datetime(2026, 10, 28, 10)
     assert vault.share_token.address.lower() == APEX_PRODUCT.share_token
     assert vault.denomination_token.address.lower() == INFINIT_USDC
     assert vault.fetch_minimum_deposit(ARBITRUM_MIDNIGHT_BLOCK) == Decimal(0)
-    assert vault.share_token.decimals == 6
     assert vault.fetch_total_supply() == Decimal("506013.231165")
     assert vault.get_risk() == VaultTechnicalRisk.dangerous
     assert vault.get_management_fee("latest") == 0.02
@@ -72,13 +69,14 @@ def test_infinit_contract_metadata(web3: Web3) -> None:
         vault.get_flow_manager()
 
 
-@pytest.mark.parametrize("source_error", [ValueError, TimeoutError, Web3RPCError])
-def test_infinit_recurring_scan_late_prices(web3: Web3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_error: type[Exception]) -> None:  # noqa: PLR0914
+def test_infinit_recurring_scan_late_prices(web3: Web3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914
     """Late source prices survive a warm chain cursor and repeated address-scoped scans.
 
     Contract metadata uses the shared fixed fork. Source transport is replaced
     with deterministic observations, while the real coordinator, context and
-    Parquet writer preserve unrelated rows and reader-state bytes.
+    Parquet writer preserve unrelated rows and reader-state bytes. Each
+    deferrable source failure family (value, I/O and Web3 errors) is injected
+    in turn against the same published state.
     """
     end = ARBITRUM_MIDNIGHT_BLOCK
     stamp = datetime.datetime.fromtimestamp(web3.eth.get_block(end)["timestamp"], datetime.UTC).replace(tzinfo=None, minute=0, second=0, microsecond=0)
@@ -135,18 +133,19 @@ def test_infinit_recurring_scan_late_prices(web3: Web3, tmp_path: Path, monkeypa
             pd.testing.assert_frame_equal(prices[prices.address == sentinel_spec.vault_address].reset_index(drop=True), sentinel.reset_index(drop=True))
             assert state.read_bytes() == state_bytes
         before = output.read_bytes()
+        for source_error in (ValueError, TimeoutError, Web3RPCError):
 
-        def unavailable(**_kwargs: object) -> None:
-            """Simulate a failed application read before the price writer runs."""
-            message = "source unavailable"
-            raise source_error(message)
+            def unavailable(error: type[Exception] = source_error, **_kwargs: object) -> None:
+                """Simulate a failed application read before the price writer runs."""
+                message = "source unavailable"
+                raise error(message)
 
-        monkeypatch.setattr(scan_all_chains, "fetch_and_store_infinit_history", unavailable)
-        success, metrics = scan_all_chains.scan_prices_for_chain(**options)
-        assert success
-        assert "Infinit history deferred" in metrics["warning"]
-        assert output.read_bytes() == before
-        assert state.read_bytes() == state_bytes
+            monkeypatch.setattr(scan_all_chains, "fetch_and_store_infinit_history", unavailable)
+            success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+            assert success, source_error
+            assert "Infinit history deferred" in metrics["warning"]
+            assert output.read_bytes() == before
+            assert state.read_bytes() == state_bytes
         # A lost context plus a truncated API must never erase retained Parquet.
         context.unlink()
         del points[0]

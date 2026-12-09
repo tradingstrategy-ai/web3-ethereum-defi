@@ -1,8 +1,6 @@
 # ruff: noqa: PLR2004 -- fixed synthetic cache row counts.
 """File-backed coverage for additive, resumable timestamp repairs."""
 
-import datetime
-import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,9 +8,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from eth_defi.event_reader.multicall_timestamp import fetch_block_timestamps_multiprocess_auto_backend
 from eth_defi.event_reader.timestamp_cache import BlockTimestampDatabase
-from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.vault_protocols.migration import MigrationContext, run_pending_migrations
 from eth_defi.vault_protocols.repairs import dense_timestamps
 
@@ -48,32 +44,15 @@ def repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[MigrationCo
     return context, root
 
 
-def test_dense_timestamp_preview_preserves_files(repair: tuple[MigrationContext, Path]) -> None:
-    """Report missing blocks without creating backups or changing cache bytes.
-
-    Preview is an inventory operation; it never starts the provider collector.
-
-    :param repair: Isolated sparse cache and migration context.
-    :return: None after checking the report and byte identity.
-    """
-    context, root = repair
-    context.dry_run = True
-    path = root / "42161-timestamps.duckdb"
-    before = path.read_bytes()
-    dense_timestamps.repair_dense_timestamp_caches(context)
-    assert path.read_bytes() == before
-    assert set(root.iterdir()) == {path}
-    assert context.other_data["dense_42161"]["missing_rows"] == 28
-    assert not context.modified_files
-
-
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_dense_timestamp_space_preflight_covers_sparse_growth(repair: tuple[MigrationContext, Path], monkeypatch: pytest.MonkeyPatch, *, dry_run: bool) -> None:
     """Budget the whole dense inventory before changing the first chain.
 
     A tiny second file spans a million blocks. Disk space sufficient under the
     old file-size heuristic must be refused before even the small first repair
-    writes a backup or candidate; preview still reports the shortage.
+    writes a backup or candidate. Preview is an inventory operation: it still
+    reports the shortage and missing rows, never starts the provider collector
+    and leaves the cache bytes unchanged.
 
     :param repair: Isolated sparse Arbitrum cache and migration context.
     :param monkeypatch: Supply a filesystem with limited free space.
@@ -91,6 +70,7 @@ def test_dense_timestamp_space_preflight_covers_sparse_growth(repair: tuple[Migr
     monkeypatch.setattr(dense_timestamps.shutil, "disk_usage", lambda _path: SimpleNamespace(free=128 * 1024**2))
     if dry_run:
         dense_timestamps.repair_dense_timestamp_caches(context)
+        assert context.other_data["dense_42161"]["missing_rows"] == 28
     else:
         with pytest.raises(OSError, match="Insufficient free space for dense timestamp repair"):
             dense_timestamps.repair_dense_timestamp_caches(context)
@@ -98,7 +78,8 @@ def test_dense_timestamp_space_preflight_covers_sparse_growth(repair: tuple[Migr
     assert space["required_free_bytes"] > space["available_free_bytes"]
     assert set(space["per_chain_bytes"]) == {"42161", "8453"}
     assert {path: path.read_bytes() for path in root.glob("*-timestamps.duckdb")} == original
-    assert not (root / ".timestamp-recovery").exists()
+    # No backup, candidate or recovery directory is created
+    assert set(root.iterdir()) == set(original)
     assert not context.modified_files
 
 
@@ -130,52 +111,13 @@ def test_dense_timestamp_apply_and_repeat(repair: tuple[MigrationContext, Path])
     assert len(context.other_data["backup_paths"]) == 1
 
 
-def test_dense_timestamp_failure_resumes_candidate(repair: tuple[MigrationContext, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the canonical cache intact and reuse durable provider progress.
-
-    A provider interruption after a partial chunk must retain its candidate,
-    then a later attempt can finish and publish without a second backup.
-
-    :param repair: Isolated sparse cache and migration context.
-    :param monkeypatch: Interrupt the first collector call after committing rows.
-    :return: None after a successful resumed repair.
-    """
-    context, root = repair
-    path = root / "42161-timestamps.duckdb"
-    original = path.read_bytes()
-    collector = dense_timestamps.fetch_block_timestamps_using_hypersync_cached
-
-    def interrupted(_client: object, chain_id: int, _first: int, _last: int, cache_path: Path, **_kwargs: object) -> None:
-        """Persist a partial chunk before reporting a provider failure."""
-        database = BlockTimestampDatabase(chain_id, cache_path / path.name)
-        try:
-            database.import_chain_data(chain_id, pd.Series({1001: 1700001001}))
-        finally:
-            database.close()
-        msg = "provider unavailable"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr(dense_timestamps, "fetch_block_timestamps_using_hypersync_cached", interrupted)
-    with pytest.raises(RuntimeError, match="provider unavailable"):
-        dense_timestamps.repair_dense_timestamp_caches(context)
-    assert path.read_bytes() == original
-    entry = context.other_data["dense_timestamp_recovery"][str(path)]
-    assert entry["stage_ready"]
-    stage = BlockTimestampDatabase(42161, Path(entry["stage"]))
-    try:
-        assert stage.get_count() == 4
-    finally:
-        stage.close()
-    monkeypatch.setattr(dense_timestamps, "fetch_block_timestamps_using_hypersync_cached", collector)
-    dense_timestamps.repair_dense_timestamp_caches(context)
-    assert context.other_data["dense_42161"]["added_rows"] == 28
-
-
 def test_dense_timestamp_runner_preserves_recovery_on_restart(repair: tuple[MigrationContext, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Resume a failed numbered run from its persisted candidate and journal.
 
-    A fresh runner invocation must restore recovery fields rather than silently
-    copy the source again and discard downloaded progress.
+    A provider interruption after a partial chunk must keep the canonical cache
+    intact. A fresh runner invocation must restore recovery fields rather than
+    silently copy the source again and discard downloaded progress, then
+    publish complete coverage without a second backup.
 
     :param repair: Isolated sparse cache and deterministic collector.
     :param monkeypatch: Interrupt the first collection and inspect the retry.
@@ -183,6 +125,8 @@ def test_dense_timestamp_runner_preserves_recovery_on_restart(repair: tuple[Migr
     :return: None after apply, retry and successful skip.
     """
     context, root = repair
+    path = root / "42161-timestamps.duckdb"
+    original = path.read_bytes()
     context.data_dir.mkdir()
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -210,9 +154,16 @@ def test_dense_timestamp_runner_preserves_recovery_on_restart(repair: tuple[Migr
     monkeypatch.setattr(dense_timestamps, "fetch_block_timestamps_using_hypersync_cached", interrupted)
     with pytest.raises(RuntimeError, match="provider unavailable"):
         run_pending_migrations(dry_run=False, data_dir=context.data_dir, scripts_dir=scripts)
+    assert path.read_bytes() == original
     assert run_pending_migrations(dry_run=False, data_dir=context.data_dir, scripts_dir=scripts) == [script.name]
     assert stages[0] == stages[1]
     assert len(tuple((root / ".timestamp-recovery").iterdir())) == 1
+    database = BlockTimestampDatabase(42161, path)
+    try:
+        assert database.get_count() == 31
+        assert database.find_gaps() == []
+    finally:
+        database.close()
     assert run_pending_migrations(dry_run=False, data_dir=context.data_dir, scripts_dir=scripts) == []
 
 
@@ -271,34 +222,3 @@ def test_dense_timestamp_changed_original_is_rejected(repair: tuple[MigrationCon
     with pytest.raises(ValueError, match="changed an original"):
         dense_timestamps.repair_dense_timestamp_caches(context)
     assert path.read_bytes() == original
-
-
-@pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="Requires supplied HyperSync credentials")
-# 2026-11-13: shared CI quota produced 429s; the isolated local read passed.
-@pytest.mark.hypersync_retry
-def test_dense_arbitrum_live(tmp_path: Path) -> None:
-    """Check real Envio headers stay dense despite wide price sampling.
-
-    Use an isolated cache and a short fixed Arbitrum interval. The source is
-    the actual configured provider, without replacing requests or responses.
-
-    :param tmp_path: Temporary cache, independent of operator databases.
-    :return: None after checking every block and a known timestamp.
-    """
-    config = configure_hypersync_from_env(42161)
-    slicer = fetch_block_timestamps_multiprocess_auto_backend(
-        chain_id=42161,
-        web3factory=None,
-        start_block=483358787,
-        end_block=483358987,
-        step=100,
-        cache_path=tmp_path,
-        hypersync_client=config.hypersync_client,
-        display_progress=False,
-    )
-    try:
-        assert slicer.timestamp_db.get_count() == 201
-        assert slicer.timestamp_db.find_gaps() == []
-        assert int(slicer[483358787].replace(tzinfo=datetime.UTC).timestamp()) == 1783930721
-    finally:
-        slicer.close()
