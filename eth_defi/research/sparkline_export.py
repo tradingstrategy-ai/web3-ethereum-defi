@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import islice
 from pathlib import Path
-from typing import Any, Literal, TypedDict, TypeVar
+from typing import Any, Literal, NotRequired, TypedDict, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -89,20 +89,16 @@ SUPPORTED_SPARKLINE_FAMILIES = frozenset(
 )
 
 
-class _RenderVariant(TypedDict, total=False):
-    """Optional asset variant, compatible with Python 3.10 TypedDict."""
-
-    #: Omitted for legacy SVG/square PNG objects.
-    variant: Literal["table"]
-
-
-class RenderData(_RenderVariant):
+class RenderData(TypedDict):
     """Rendered image payload for one vault and one output format."""
 
     vault_id: str
     payload: bytes
     content_type: str
     extension: str
+
+    #: Optional asset variant. Omitted for legacy SVG/square PNG objects.
+    variant: NotRequired[Literal["table"]]
 
 
 @dataclass(slots=True)

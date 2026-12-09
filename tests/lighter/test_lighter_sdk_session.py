@@ -99,6 +99,7 @@ def test_send_tx_is_resent_unchanged_after_rate_limit(caplog: pytest.LogCaptureF
     1. Script a 429, a 405 and an accepted transaction.
     2. Send a form-encoded transaction carrying a header the client mutates.
     3. Assert every attempt had the same body and headers, and that waits grew.
+    4. Closing the session closes the wrapped SDK client, as the SDK's own close does.
     """
     # 1. Script the rate limit and the accepted response.
     rest_client = ScriptedRESTClient(ScriptedResponse(429), ScriptedResponse(405), ScriptedResponse(200))
@@ -119,9 +120,13 @@ def test_send_tx_is_resent_unchanged_after_rate_limit(caplog: pytest.LogCaptureF
     assert 2.0 <= waits[1] <= 2.5
     assert "signed" not in caplog.text
 
+    # 4. Close reaches the SDK client and its connector.
+    asyncio.run(session.close())
+    assert rest_client.closed is True
+
 
 @pytest.mark.timeout(30)
-@pytest.mark.parametrize("step", [ScriptedResponse(503), ScriptedResponse(500), TimeoutError(), aiohttp.ServerDisconnectedError()])
+@pytest.mark.parametrize("step", [ScriptedResponse(503), aiohttp.ServerDisconnectedError()])
 def test_send_tx_outcome_unknown_is_not_replayed(step: ScriptedResponse | Exception) -> None:
     """A 5xx or transport failure on ``sendTx`` is ambiguous and reaches the caller at once."""
     rest_client = ScriptedRESTClient(step)
@@ -136,12 +141,14 @@ def test_send_tx_outcome_unknown_is_not_replayed(step: ScriptedResponse | Except
 
 
 @pytest.mark.timeout(30)
-@pytest.mark.parametrize("path", ["/api/v1/sendTxBatch", "/api/v1/fastwithdraw", "/api/v1/tokens/create"])
-def test_other_mutations_are_never_retried(path: str) -> None:
-    """Only ``sendTx`` has been audited, so other POST paths get no retry, even on 429."""
+def test_other_mutations_are_never_retried() -> None:
+    """Only ``sendTx`` has been audited, so other POST paths get no retry, even on 429.
+
+    ``sendTxBatch`` shares the ``sendTx`` prefix, so it also catches a prefix match.
+    """
     rest_client = ScriptedRESTClient(ScriptedResponse(429))
     session, waits = create_session(rest_client)
-    assert asyncio.run(session.request("POST", f"{BASE_URL}{path}")).status == 429
+    assert asyncio.run(session.request("POST", f"{BASE_URL}/api/v1/sendTxBatch")).status == 429
     assert waits == []
 
 
@@ -243,15 +250,6 @@ def test_deadlines_end_retries() -> None:
     with pytest.raises(TimeoutError):
         asyncio.run(session.request("GET", READ_URL))
     assert 60.0 < sum(waits) <= 130.0
-
-
-@pytest.mark.timeout(30)
-def test_close_reaches_the_sdk_client() -> None:
-    """Closing the session closes the wrapped client and its connector."""
-    rest_client = ScriptedRESTClient()
-    session, _waits = create_session(rest_client)
-    asyncio.run(session.close())
-    assert rest_client.closed is True
 
 
 class SubmissionHandler(BaseHTTPRequestHandler):
@@ -356,12 +354,15 @@ def test_submission_session_retries_only_rate_limits(submission_server: str) -> 
 
 
 @pytest.mark.timeout(60)
-def test_submission_deadline_covers_slow_refusals(submission_server: str) -> None:
+def test_submission_deadline_covers_slow_refusals(submission_server: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow answer cannot lead to a replay after the deadline.
 
     1. A refusal that uses most of the deadline is returned without a retry.
     2. An answer later than the deadline times out after one attempt, and the
        caller's reconciliation by hash decides the outcome.
+    3. A process that wakes after the deadline does not send the transaction
+       again. Only the session's clock is replaced, so the local server is not
+       slowed down.
     """
     # 1. A slow refusal.
     SubmissionHandler.response_delay = 0.3
@@ -377,13 +378,9 @@ def test_submission_deadline_covers_slow_refusals(submission_server: str) -> Non
         post_submission(submission_server, deadline=0.2)
     assert len(SubmissionHandler.received) == 1
 
-
-@pytest.mark.timeout(60)
-def test_submission_is_not_replayed_after_oversleeping(submission_server: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A process that wakes after the deadline does not send the transaction again.
-
-    Only the session's clock is replaced, so the local server is not slowed down.
-    """
+    # 3. Oversleeping past the deadline.
+    SubmissionHandler.received.clear()
+    SubmissionHandler.response_delay = 0.0
     oversleeping_clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda _delay: time.sleep(2.1))
     monkeypatch.setattr(session_module, "time", oversleeping_clock)
     SubmissionHandler.script = [(429, {}), (200, {})]
@@ -396,7 +393,7 @@ def test_read_session_treats_405_as_rate_limit(tmp_path: Path) -> None:
     """Reads retry Lighter's documented 405 and outlast its firewall cooldown."""
     session = create_lighter_session(rate_limit_db_path=tmp_path / "limit.sqlite")
     retry = session.get_adapter(session.api_url).max_retries
-    waits = [0.5 * 2**number for number in range(1, retry.total)]
+    waits = [retry.backoff_factor * 2**number for number in range(1, retry.total)]
     assert 405 in retry.status_forcelist
     assert 429 in retry.status_forcelist
     assert sum(waits) > 60

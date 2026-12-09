@@ -27,7 +27,7 @@ See [supported protocols, data sources and chains](#supported-protocols-data-sou
 
 ## Prerequisites
 
-The package declares support for Python 3.10 and later in the 3.x series. The repository uses Python 3.14 for development. Use Linux, macOS or Windows Subsystem for Linux.
+The package declares support for Python 3.11 and later in the 3.x series. The repository uses Python 3.14 for development. Use Linux, macOS or Windows Subsystem for Linux.
 
 ## Install
 

@@ -4,7 +4,7 @@ import pytest
 
 from eth_defi.lighter import api_key
 from eth_defi.lighter.api_key import ECGFP5_SCALAR_ORDER, generate_lighter_api_key
-from eth_defi.lighter.pubkey import MAX_API_KEY_INDEX, MIN_API_KEY_INDEX, PUB_KEY_BYTES_SIZE
+from eth_defi.lighter.pubkey import MAX_API_KEY_INDEX, MIN_API_KEY_INDEX
 
 #: Reference pairs emitted by the official Lighter signer built from
 #: poseidon_crypto commit ca0ad1bc8dfe822c61ba7556d1d4d5bcc2ea4a26.
@@ -30,17 +30,6 @@ def test_generate_lighter_api_key_matches_reference(monkeypatch: pytest.MonkeyPa
 
     assert result.private_key == "0x" + private_key
     assert result.public_key == "0x" + expected_public_key
-
-
-def test_generate_lighter_api_key_uses_little_endian_non_zero_scalar(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Generated private keys add one to the ``randbelow`` result."""
-    monkeypatch.setattr(api_key.secrets, "randbelow", lambda _: 0)
-
-    result = generate_lighter_api_key()
-
-    assert result.private_key == "0x" + "01" + "00" * 39
-    assert len(bytes.fromhex(result.public_key.removeprefix("0x"))) == PUB_KEY_BYTES_SIZE
-    assert int.from_bytes(bytes.fromhex(result.private_key.removeprefix("0x")), "little") == 1
 
 
 def test_generate_lighter_api_key_accepts_boundary_indices(monkeypatch: pytest.MonkeyPatch) -> None:

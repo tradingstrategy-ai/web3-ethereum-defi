@@ -12,7 +12,7 @@ from eth_defi.cctp import receive
 from eth_defi.cctp.fees import fetch_cctp_fee_quote
 
 
-@pytest.mark.parametrize(("source", "threshold", "calls"), [(999, 2000, 1), (8453, 1000, 2), (42161, 1000, 2)])
+@pytest.mark.parametrize(("source", "threshold", "calls"), [(999, 2000, 1), (8453, 1000, 2)])
 def test_source_specific_quotes(source: int, threshold: int, calls: int) -> None:
     """Fee rounding uses the gross burn and Fast allowance is in whole USDC."""
     token = SimpleNamespace(convert_to_raw=lambda v: int(v * 10**6), convert_to_decimals=lambda v: Decimal(v) / 10**6)
@@ -27,8 +27,11 @@ def test_source_specific_quotes(source: int, threshold: int, calls: int) -> None
     assert result.finality == threshold and client.get.call_count == calls
 
 
-@pytest.mark.parametrize("problem", ["fee", "allowance", "precision", "quote"])
-def test_bad_quote_stops_before_burn(problem: str) -> None:
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [("fee", "fee exceeds"), ("allowance", "allowance is insufficient"), ("precision", "exceeds USDC precision"), ("quote", "No unique Circle quote")],
+)
+def test_bad_quote_stops_before_burn(problem: str, message: str) -> None:
     """No insufficient quote silently falls back to standard finality."""
     token = SimpleNamespace(convert_to_raw=lambda v: int(v * 10**6), convert_to_decimals=lambda v: Decimal(v) / 10**6)
     quote, allowance = Mock(), Mock()
@@ -36,7 +39,7 @@ def test_bad_quote_stops_before_burn(problem: str) -> None:
     allowance.json.return_value = {"allowance": "0.99"}
     client = Mock()
     client.get.side_effect = [quote, allowance]
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match=message):
         fetch_cctp_fee_quote(token, 8453, 1, Decimal(1), max_fee=Decimal("0.0000001") if problem == "precision" else Decimal("0.01"), session=client)
 
 

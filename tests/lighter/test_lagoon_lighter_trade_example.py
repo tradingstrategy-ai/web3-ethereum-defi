@@ -73,8 +73,12 @@ def test_calculate_eth_trade_plan_honours_live_market_precision() -> None:
     assert plan.deposit_usdc == Decimal("20.000000")
 
 
-def test_calculate_eth_trade_plan_rejects_silent_position_increase() -> None:
-    """An explicit position below the conservative floor fails visibly."""
+def test_calculate_eth_trade_plan_rejects_invalid_sizing() -> None:
+    """Undersized positions and unsupported SDK precision fail visibly.
+
+    1. An explicit position below the conservative floor is not silently increased.
+    2. SDK base precision must fit the integer order-size scale.
+    """
     market = SimpleNamespace(
         symbol="ETH",
         market_id=0,
@@ -86,23 +90,12 @@ def test_calculate_eth_trade_plan_rejects_silent_position_increase() -> None:
         supported_size_decimals=4,
     )
 
+    # 1. An explicit position below the conservative floor is not silently increased.
     with pytest.raises(ValueError, match="conservative sizing floor"):
         tutorial.calculate_eth_trade_plan(market, position_usdc=Decimal("5"))
 
-
-def test_calculate_eth_trade_plan_rejects_unsupported_precision() -> None:
-    """SDK base precision must fit the integer order-size scale."""
-    market = SimpleNamespace(
-        symbol="ETH",
-        market_id=0,
-        market_type="perp",
-        min_quote_amount="10",
-        min_base_amount="0.005",
-        last_trade_price="3000",
-        size_decimals=4,
-        supported_size_decimals=5,
-    )
-
+    # 2. SDK base precision must fit the integer order-size scale.
+    market.supported_size_decimals = 5
     with pytest.raises(ValueError, match="supported_size_decimals"):
         tutorial.calculate_eth_trade_plan(market)
 

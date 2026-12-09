@@ -40,6 +40,8 @@ SUB_2 = LIGHTER_SUB_ACCOUNT_INDEX_START + 8
 POOL_INDEX = LIGHTER_SUB_ACCOUNT_INDEX_START + 5
 #: Live sub-account of a third-party owner observed on 2026-10-26.
 LIVE_SUB_ACCOUNT_INDEX = 281474976710639
+#: The SDK's error string when Lighter refuses a creation for an empty master.
+TOO_MANY_SUB_ACCOUNTS_ERROR = "HTTP response body: code=21129 message='too many sub accounts'"
 
 
 class FakeResponse:
@@ -133,7 +135,7 @@ class FakeSignerClient:
         """Accept or reject one sub-account creation signed through the nonce manager."""
         assert api_key_index == 255
         if self.reject:
-            return None, None, "rejected"
+            return None, None, TOO_MANY_SUB_ACCOUNTS_ERROR
         self.created += 1
         return "{}", SimpleNamespace(code=200, tx_hash=f"0xcreate{self.created}"), None
 
@@ -161,7 +163,8 @@ def test_create_lighter_sub_accounts_signs_with_master_key(mocker: MockerFixture
 
     1. Create two sub-accounts for a master that already owns one.
     2. Assert the new indices in creation order and that the signer was closed.
-    3. Raise a public error when Lighter rejects a creation.
+    3. Raise a public error when Lighter rejects a creation, keeping the SDK's
+       error string and hinting at the empty-master case.
     """
     # 1. Create two sub-accounts for a master that already owns one.
     existing = LIGHTER_SUB_ACCOUNT_INDEX_START + 10
@@ -179,22 +182,19 @@ def test_create_lighter_sub_accounts_signs_with_master_key(mocker: MockerFixture
     # 3. Raise a public error when Lighter rejects a creation.
     rejecting_client = FakeSignerClient(MASTER_INDEX, reject=True)
     mocker.patch.object(sub_account_module, "create_lighter_signer_client", side_effect=lambda *_args, **_kwargs: _require_event_loop(rejecting_client))
-    with pytest.raises(LighterSubAccountError, match="rejected"):
+    with pytest.raises(LighterSubAccountError, match="21129.*holding no funds"):
         create_lighter_sub_accounts(session=FakeSession([_accounts_payload()]), l1_address=OWNER, master_account_index=MASTER_INDEX, api_key_index=4, api_private_key="0x" + "22" * 40, count=1, timeout=1)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    ("response", "error"),
-    [
-        (None, "HTTP response body: code=21129 message='too many sub accounts'"),
-        (SimpleNamespace(code=21129, message="too many sub accounts"), None),
-    ],
-)
-def test_rejected_creation_explains_the_empty_master_case(mocker: MockerFixture, response: Any, error: str | None) -> None:
-    """The rejection keeps Lighter's reason, wherever the SDK puts it, and hints at funding."""
+def test_rejected_creation_reads_the_reason_from_the_response(mocker: MockerFixture) -> None:
+    """A rejection reported in the response object keeps Lighter's reason and hints at funding.
 
-    async def create_sub_account() -> tuple[None, Any, str | None]:
-        return None, response, error
+    The error-string form is covered through the public entry point in
+    :py:func:`test_create_lighter_sub_accounts_signs_with_master_key`.
+    """
+
+    async def create_sub_account() -> tuple[None, Any, None]:
+        return None, SimpleNamespace(code=21129, message="too many sub accounts"), None
 
     async def close() -> None:
         return None

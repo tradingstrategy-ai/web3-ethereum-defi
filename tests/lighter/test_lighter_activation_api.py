@@ -11,7 +11,7 @@ from eth_defi.lighter.api import fetch_lighter_account_index, fetch_lighter_api_
 
 LOWEST_ACCOUNT_INDEX = 3
 API_KEY_INDEX = 4
-EXPECTED_RETRY_CALL_COUNT = 2
+EXPECTED_RETRY_CALL_COUNT = 3
 
 
 class FakeResponse:
@@ -67,17 +67,18 @@ def test_fetch_lighter_account_index_selects_lowest_index() -> None:
     assert session.calls[0][1]["l1_address"] == "0x0000000000000000000000000000000000000001"
 
 
-def test_fetch_lighter_account_index_treats_not_found_as_pending() -> None:
-    """A fresh L1 deposit returns code 21100 until Lighter indexes its account."""
-    session = FakeSession([(400, {"code": 21100, "message": "account not found"})])
+def test_fetch_lighter_account_index_treats_missing_account_as_pending() -> None:
+    """An account that Lighter has not indexed yet is pending, not an error.
 
+    1. A fresh L1 deposit returns code 21100 until Lighter indexes its account.
+    2. A null Go slice is treated as an account that is not visible yet.
+    """
+    # 1. Code 21100 before indexing.
+    session = FakeSession([(400, {"code": 21100, "message": "account not found"})])
     assert fetch_lighter_account_index(session, "0x0000000000000000000000000000000000000001") is None  # type: ignore[arg-type]
 
-
-def test_fetch_lighter_account_index_accepts_null_account_list() -> None:
-    """A null Go slice is treated as an account that is not visible yet."""
+    # 2. Null account list.
     session = FakeSession([{"sub_accounts": None}])
-
     assert fetch_lighter_account_index(session, "0x0000000000000000000000000000000000000001") is None  # type: ignore[arg-type]
 
 
@@ -110,8 +111,13 @@ def test_wait_for_lighter_collateral_accepts_display_rounding(monkeypatch: pytes
     assert wait_for_lighter_collateral(session, 12, Decimal("1"), timeout=1) == Decimal("0.999990")  # type: ignore[arg-type]
 
 
-def test_wait_for_lighter_api_key_normalises_hex(monkeypatch: pytest.MonkeyPatch) -> None:
-    """API-key verification accepts equivalent upper-case and prefixed hex."""
+def test_wait_for_lighter_api_key_normalises_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    """API-key verification accepts equivalent hex and either field-name style.
+
+    1. Upper-case and prefixed hex are equivalent.
+    2. Lighter's alternative camel-case field names are accepted.
+    """
+    # 1. Upper-case response hex against a prefixed lower-case expectation.
     session = FakeSession(
         [
             {
@@ -135,9 +141,7 @@ def test_wait_for_lighter_api_key_normalises_hex(monkeypatch: pytest.MonkeyPatch
         )
     ]
 
-
-def test_wait_for_lighter_api_key_accepts_camel_case_response(monkeypatch: pytest.MonkeyPatch) -> None:
-    """API-key polling accepts Lighter's alternative camel-case field names."""
+    # 2. Camel-case field names.
     session = FakeSession(
         [
             {
@@ -150,30 +154,18 @@ def test_wait_for_lighter_api_key_accepts_camel_case_response(monkeypatch: pytes
             }
         ]
     )
-    monkeypatch.setattr(lighter_api.time, "sleep", lambda _: None)
-
     wait_for_lighter_api_key(session, 12, API_KEY_INDEX, "0x" + "aa" * 40, timeout=1)  # type: ignore[arg-type]
 
 
-def test_wait_for_lighter_api_key_retries_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A changePubKey transaction returns code 21109 until Lighter indexes it."""
+def test_wait_for_lighter_api_key_retries_until_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """API-key polling waits through indexing delay and transient server failures.
+
+    A changePubKey transaction returns code 21109 until Lighter indexes it, and a
+    server failure within the overall deadline is retried.
+    """
     session = FakeSession(
         [
             (400, {"code": 21109, "message": "api key not found"}),
-            {"api_keys": [{"api_key_index": 4, "public_key": "aa" * 40}]},
-        ]
-    )
-    monkeypatch.setattr(lighter_api.time, "sleep", lambda _: None)
-
-    wait_for_lighter_api_key(session, 12, 4, "0x" + "aa" * 40, timeout=1)  # type: ignore[arg-type]
-
-    assert len(session.calls) == EXPECTED_RETRY_CALL_COUNT
-
-
-def test_wait_for_lighter_api_key_retries_transient_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """API-key polling survives a server failure within its overall deadline."""
-    session = FakeSession(
-        [
             FakeResponse({}, status_code=500),
             {"api_keys": [{"api_key_index": API_KEY_INDEX, "public_key": "aa" * 40}]},
         ]

@@ -63,6 +63,7 @@ def test_claimed_usdc_counts_only_usdc_claims_across_chunks(chain: SimpleNamespa
     2. Read from a block before them all.
     3. Assert only USDC counts, every request fits the provider's limit and the
        scan stops at the head.
+    4. Cap an explicit upper bound beyond the head, because providers refuse it.
     """
     # 1. Add claims in different chunks, and one for another asset.
     chain.logs = [create_log(9_400, 9_000_000), create_log(9_990, 1_000_000), create_log(9_500, 5_000_000, OTHER_ASSET_INDEX), create_log(100, 7_000_000)]
@@ -75,53 +76,49 @@ def test_claimed_usdc_counts_only_usdc_claims_across_chunks(chain: SimpleNamespa
     assert len(chain.requests) == 5
     assert chain.requests[-1]["toBlock"] == chain.head
 
+    # 4. Cap an explicit upper bound beyond the head.
+    chain.requests.clear()
+    assert fetch_lighter_claimed_usdc(chain.web3, owner=SAFE, usdc=chain.usdc, from_block=9_900, to_block=20_000) == Decimal(1)
+    assert chain.requests[-1]["toBlock"] == chain.head
+
 
 @pytest.mark.timeout(30)
-def test_wait_recognises_a_relayer_payout(chain: SimpleNamespace, mocker: MockerFixture) -> None:
-    """A withdrawal paid before we looked is reported as paid, with nothing pending."""
+def test_wait_distinguishes_paid_claimable_and_unpaid_withdrawals(chain: SimpleNamespace, mocker: MockerFixture) -> None:
+    """A relayer payout is paid, a pending balance waits for our claim, and an older one is not ours.
+
+    1. A withdrawal paid before we looked is reported as paid, with nothing pending.
+    2. A new pending balance with no claims needs our claim.
+    3. A relayer claim of only an older balance leaves ours waiting for a claim.
+    4. An older balance alone is not this withdrawal, so the wait times out.
+    5. A partly claimed withdrawal cannot be claimed in full, so the wait times out too.
+    """
+    # 1. A relayer payout before we looked.
     chain.logs = [create_log(9_900, 10_000_000)]
     mocker.patch.object(lagoon, "fetch_lighter_pending_balance", return_value=Decimal(0))
     assert wait_for_lighter_withdrawal(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(0), from_block=9_800, timeout=0) is True
     assert is_lighter_withdrawal_paid(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(0), from_block=9_800) is True
 
-
-@pytest.mark.timeout(30)
-def test_wait_reports_a_claimable_withdrawal(chain: SimpleNamespace, mocker: MockerFixture) -> None:
-    """A pending balance waits for our claim, and an older one is not mistaken for ours.
-
-    1. A new pending balance with no claims needs our claim.
-    2. A relayer claim of only an older balance leaves ours waiting for a claim.
-    3. An older balance alone is not this withdrawal, so the wait times out.
-    4. A partly claimed withdrawal cannot be claimed in full, so the wait times out too.
-    """
-    # 1. A new pending balance with no claims needs our claim.
+    # 2. A new pending balance with no claims needs our claim.
+    chain.logs = []
     mocker.patch.object(lagoon, "fetch_lighter_pending_balance", return_value=Decimal(10))
     assert wait_for_lighter_withdrawal(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(0), from_block=9_800, timeout=0) is False
 
-    # 2. A relayer claim of only an older balance leaves ours waiting for a claim.
+    # 3. A relayer claim of only an older balance leaves ours waiting for a claim.
     chain.logs = [create_log(9_900, 2_000_000)]
     assert wait_for_lighter_withdrawal(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(2), from_block=9_800, timeout=0) is False
     assert is_lighter_withdrawal_paid(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(2), from_block=9_800) is False
 
-    # 3. An older balance alone is not this withdrawal, so the wait times out.
+    # 4. An older balance alone is not this withdrawal, so the wait times out.
     chain.logs = []
     mocker.patch.object(lagoon, "fetch_lighter_pending_balance", return_value=Decimal(2))
     with pytest.raises(TimeoutError):
         wait_for_lighter_withdrawal(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(2), from_block=9_800, timeout=0)
 
-    # 4. A partly claimed withdrawal cannot be claimed in full, so the wait times out too.
+    # 5. A partly claimed withdrawal cannot be claimed in full, so the wait times out too.
     chain.logs = [create_log(9_900, 4_000_000)]
     mocker.patch.object(lagoon, "fetch_lighter_pending_balance", return_value=Decimal(6))
     with pytest.raises(TimeoutError):
         wait_for_lighter_withdrawal(chain.web3, owner=SAFE, usdc=chain.usdc, amount=Decimal(10), pending_before=Decimal(0), from_block=9_800, timeout=0)
-
-
-@pytest.mark.timeout(30)
-def test_claimed_usdc_never_reads_past_the_head(chain: SimpleNamespace) -> None:
-    """An upper bound beyond the head is capped, because providers refuse it."""
-    chain.logs = [create_log(9_990, 1_000_000)]
-    assert fetch_lighter_claimed_usdc(chain.web3, owner=SAFE, usdc=chain.usdc, from_block=9_900, to_block=20_000) == Decimal(1)
-    assert chain.requests[-1]["toBlock"] == chain.head
 
 
 @pytest.mark.timeout(120)

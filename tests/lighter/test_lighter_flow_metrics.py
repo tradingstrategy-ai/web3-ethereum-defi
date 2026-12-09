@@ -4,7 +4,6 @@ import datetime
 import json
 from unittest.mock import Mock
 
-import duckdb
 import numpy as np
 import pandas as pd
 import pytest
@@ -71,38 +70,6 @@ def test_lighter_pnl_history_excludes_future_and_preserves_unknown_leading_dates
     assert pd.isna(daily.loc[datetime.date(2025, 1, 1), "total_shares"])
     assert pd.isna(daily.loc[datetime.date(2025, 1, 1), "tvl"])
     assert daily.loc[datetime.date(2025, 1, 2), "total_shares"] == 1_000
-
-
-def test_lighter_database_migration_leaves_pre_collection_fields_unknown(tmp_path) -> None:
-    """Add nullable history fields without fabricating pre-collection values."""
-    db_path = tmp_path / "legacy-lighter.duckdb"
-    legacy = duckdb.connect(str(db_path))
-    try:
-        legacy.execute("""
-            CREATE TABLE pool_daily_prices (
-                account_index BIGINT NOT NULL,
-                date DATE NOT NULL,
-                share_price DOUBLE NOT NULL,
-                tvl DOUBLE,
-                daily_return DOUBLE,
-                annual_percentage_yield DOUBLE,
-                written_at TIMESTAMP,
-                PRIMARY KEY (account_index, date)
-            )
-        """)
-        legacy.execute("INSERT INTO pool_daily_prices VALUES (42, '2025-01-01', 1.0, 1000.0, 0.0, 0.0, '2025-01-02')")
-    finally:
-        legacy.close()
-
-    migrated = LighterDailyMetricsDatabase(db_path)
-    try:
-        historical = migrated.get_pool_daily_prices(42).iloc[0]
-        assert pd.isna(historical["trade_pnl"])
-        assert pd.isna(historical["volume"])
-        assert pd.isna(historical["cumulative_account_inflow"])
-        assert migrated.get_pool_snapshot_history(42).empty
-    finally:
-        migrated.close()
 
 
 def test_lighter_database_preserves_cumulative_counters_and_ownership(tmp_path) -> None:

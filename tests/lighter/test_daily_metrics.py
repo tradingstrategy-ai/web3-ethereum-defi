@@ -12,11 +12,7 @@ import pandas as pd
 import pytest
 
 from eth_defi.lighter.constants import LIGHTER_DEPLOYMENTS, LighterAPIConfig
-from eth_defi.lighter.daily_metrics import (
-    LighterDailyMetricsDatabase,
-    fetch_and_store_pool,
-    run_daily_scan,
-)
+from eth_defi.lighter.daily_metrics import run_daily_scan
 from eth_defi.lighter.session import create_lighter_session
 from eth_defi.lighter.vault import LighterPoolSummary, fetch_all_pools
 from eth_defi.lighter.vault_data_export import merge_into_vault_database
@@ -95,48 +91,15 @@ def _assert_exported_perp_fundamentals(perp_dex: Mapping[str, Any], expected: Ma
         assert perp_dex["largest_position_fraction"] is None
 
 
-@pytest.mark.timeout(120)
-def test_fetch_and_store_single_pool(tmp_path):
-    """Fetch LLP pool and store in DuckDB."""
-    duckdb_path = tmp_path / "lighter-metrics.duckdb"
-    session = create_lighter_session()
-
-    pools = fetch_all_pools(session)
-    llp = next(pool for pool in pools if pool.is_llp)
-
-    db = LighterDailyMetricsDatabase(duckdb_path)
-    try:
-        result = fetch_and_store_pool(session, db, llp)
-        assert result
-        db.save()
-
-        assert db.get_pool_count() == 1
-        assert db.get_pool_daily_price_count(llp.account_index) > 0
-
-        daily_df = db.get_pool_daily_prices(llp.account_index)
-        assert not daily_df.empty
-        assert (daily_df["share_price"] > 0).all()
-
-        # Verify written_at is filled for all rows
-        assert "written_at" in daily_df.columns, "written_at column missing from daily prices"
-        assert daily_df["written_at"].notna().all(), "written_at should be filled for all rows"
-
-        # Verify metadata was stored
-        metadata_df = db.get_all_pool_metadata()
-        assert len(metadata_df) == 1
-        assert metadata_df.iloc[0]["is_llp"]
-
-        snapshots = db.get_pool_snapshot_history(llp.account_index)
-        assert len(snapshots) == 1
-        assert snapshots.iloc[0]["operator_shares"] >= 0
-        assert snapshots.iloc[0]["source_account_json"]
-    finally:
-        db.close()
-
-
 @pytest.mark.timeout(180)
 def test_run_daily_scan_small(tmp_path):
-    """Run a small daily scan with TVL filter."""
+    """Run a small daily scan with parallel workers sharing one database.
+
+    Several pools are processed by concurrent threads writing through the same
+    DuckDB connection. Every selected pool must leave its metadata and
+    snapshot, and several pools their daily prices, so a lost or failed
+    concurrent write is detected.
+    """
     duckdb_path = tmp_path / "lighter-scan.duckdb"
     session = create_lighter_session()
 
@@ -148,9 +111,15 @@ def test_run_daily_scan_small(tmp_path):
         max_workers=4,
     )
     try:
-        assert db.get_pool_count() > 0
         metadata_df = db.get_all_pool_metadata()
-        assert len(metadata_df) > 0
+        # At least two pools are needed for the workers to write concurrently.
+        assert 2 <= len(metadata_df) <= 5
+        assert (metadata_df["total_asset_value"] >= 100_000).all()
+        assert set(db.get_latest_pool_snapshots()["account_index"]) == set(metadata_df["account_index"])
+        # A newly listed pool may lack the two days needed for a daily row.
+        daily_pools = set(db.get_all_daily_prices()["account_index"])
+        assert len(daily_pools) >= 2
+        assert daily_pools <= set(metadata_df["account_index"])
     finally:
         db.close()
 

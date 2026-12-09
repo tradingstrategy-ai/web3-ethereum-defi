@@ -173,6 +173,9 @@ class BlockTimestampDatabase:
             raise ValueError("Block numbers must fit uint64")
         df_new["block_number"] = df_new["block_number"].astype("uint64")
         bounds = [int(df_new["block_number"].min()), int(df_new["block_number"].max())]
+        # DuckDB 2 rejects register() while an earlier fetchone() result is
+        # unfinished, for example from get_last_block().
+        self.con.complete()
         self.con.register("df_view", df_new)
         self.con.execute("BEGIN TRANSACTION")
         try:
@@ -406,6 +409,7 @@ class BlockTimestampDatabase:
         if not valid:
             return sorted(outside)
         requested_df = pd.DataFrame({"block_number": valid}, dtype="uint64")
+        self.con.complete()
         self.con.register("requested_block_numbers", requested_df)
         try:
             rows = self.con.execute(

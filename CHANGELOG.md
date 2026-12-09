@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: Drop Python 3.10 support and fix DuckDB 2 connection errors in the block timestamp cache, Infinit history and Lighter daily scan (2026-12-09).
+
 - feat: Add guarded Shift deposit and withdrawal requests and estimate gas for wrapped vault transactions (2026-12-07).
 
 - fix: Mark Pear deposits and withdrawals as unsupported while the deployed transaction ABI remains unverified (2026-12-07).

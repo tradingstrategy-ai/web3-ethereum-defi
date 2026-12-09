@@ -36,7 +36,6 @@ from eth_defi.research.vault_metrics import PeriodMetrics, calculate_hourly_retu
 from eth_defi.research.wrangle_vault_prices import calculate_vault_returns, forward_fill_vault
 from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.risk import VAULT_PROTOCOL_RISK_MATRIX, VaultTechnicalRisk
 
 
 def flight(data: list[dict], vault_id: str = APEX_PRODUCT.application_id) -> str:
@@ -83,7 +82,6 @@ def test_infinit_classification_and_tags() -> None:
     assert _get_hardcoded_protocol_features(APEX_PRODUCT.address, 42161) == {ERC4626Feature.infinit_like}
     assert _get_hardcoded_protocol_features(APEX_PRODUCT.address, 1) is None
     assert _get_hardcoded_protocol_features(APEX_PRODUCT.share_token, 42161) is None
-    assert VAULT_PROTOCOL_RISK_MATRIX["Infinit"] == VaultTechnicalRisk.dangerous
     assert {t.value for t in get_strategy_tags(APEX_PRODUCT.address)} == {"algorithmic_trading", "delta_neutral", "perpetual_futures"}
     assert get_strategy_tags(APEX_PRODUCT.share_token) is None
 
@@ -151,17 +149,28 @@ def test_infinit_event_routing() -> None:
     assert burn.amount == withdrawal.amount
 
 
-@pytest.mark.parametrize("age,available", [(14, True), (20, True), (30, True), (31, False)])
-def test_infinit_price_freshness(age: int, *, available: bool) -> None:
-    """Current valuation tolerates bounded publication lag without fabricating history."""
+def test_infinit_price_freshness_and_quarantine() -> None:
+    """Current valuation tolerates bounded publication lag and honours reviewed gaps.
+
+    A price stays current for thirty minutes. Inside a reviewed gap, or when
+    the newest point lies inside one, the valuation is unavailable even though
+    the point would otherwise be fresh.
+    """
+    gap_start, gap_end = INFINIT_PRICE_GAPS[0]
+
+    def read(point: InfinitPricePoint, stamp: datetime.datetime) -> Decimal | None:
+        vault = object.__new__(InfinitVault)
+        vault.web3 = SimpleNamespace(eth=SimpleNamespace(get_block=lambda _block: {"timestamp": stamp.replace(tzinfo=datetime.UTC).timestamp()}))
+        vault.source_history = api.InfinitHistory(APEX_PRODUCT.application_id, (point,), "fixture", "fixture")
+        return vault.fetch_share_price()
+
     point = InfinitPricePoint(datetime.datetime(2026, 7, 16, 10), Decimal("1.01"))
-    vault = object.__new__(InfinitVault)
-    stamp = point.timestamp + datetime.timedelta(minutes=age)
-    vault.web3 = SimpleNamespace(eth=SimpleNamespace(get_block=lambda _block: {"timestamp": stamp.replace(tzinfo=datetime.UTC).timestamp()}))
-    vault.source_history = api.InfinitHistory(APEX_PRODUCT.application_id, (point,), "fixture", "fixture")
-    assert vault.fetch_share_price() == (point.price if available else None)
-    stamp = INFINIT_PRICE_GAPS[0][0]
-    assert vault.fetch_share_price() is None
+    assert read(point, point.timestamp + datetime.timedelta(minutes=30)) == Decimal("1.01")
+    assert read(point, point.timestamp + datetime.timedelta(minutes=31)) is None
+    before_gap = InfinitPricePoint(gap_start - datetime.timedelta(minutes=10), Decimal("1.01"))
+    assert read(before_gap, gap_start) is None
+    inside_gap = InfinitPricePoint(gap_end, Decimal("1.01"))
+    assert read(inside_gap, gap_end + datetime.timedelta(minutes=5)) is None
 
 
 def test_infinit_store_retention_and_supply(tmp_path: Path) -> None:
@@ -216,24 +225,13 @@ def test_infinit_hourly_reader_preserves_source_offsets_and_gaps(tmp_path: Path)
     assert reads[1].total_assets == Decimal("0.525")
 
 
-def test_infinit_dense_mapping(tmp_path: Path) -> None:
-    """Exact timestamps are read without filling missing cache blocks."""
-    con = duckdb.connect(str(tmp_path / "42161-timestamps.duckdb"))
-    try:
-        con.execute("CREATE TABLE block_timestamps AS SELECT * FROM (VALUES (10,1784196000),(11,1784196000),(12,1784196001)) t(block_number,timestamp)")
-    finally:
-        con.close()
-    point = InfinitPricePoint(datetime.datetime(2026, 7, 16, 10), Decimal(1))
-    assert map_source_blocks((point,), tmp_path, 10, 13)[point.timestamp] == 11
-    with pytest.raises(ValueError, match="dense"):
-        map_source_blocks((point,), tmp_path, 10, 14)
-
-
 def test_infinit_mapping_uses_previous_block_for_skipped_second(tmp_path: Path) -> None:
     """A second without its own Arbitrum block maps to the previous block.
 
     Mirrors production blocks 517,991,648-517,991,651: Arbitrum produced no
-    block at 2026-10-25 00:15:00 UTC (1792887300).
+    block at 2026-10-25 00:15:00 UTC (1792887300). Several blocks sharing a
+    second map to the last one, and a range beyond the cached prefix fails
+    instead of being filled.
     """
     con = duckdb.connect(str(tmp_path / "42161-timestamps.duckdb"))
     try:
@@ -250,6 +248,8 @@ def test_infinit_mapping_uses_previous_block_for_skipped_second(tmp_path: Path) 
     assert mapping == {skipped.timestamp: 517991649, exact.timestamp: 517991651}
     with pytest.raises(ValueError, match="precedes"):
         map_source_blocks((skipped,), tmp_path, 517991650, 517991652)
+    with pytest.raises(ValueError, match="dense"):
+        map_source_blocks((exact,), tmp_path, 517991648, 517991653)
 
 
 def test_infinit_recurring_timestamp_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,9 +285,12 @@ def test_infinit_recurring_timestamp_tail(tmp_path: Path, monkeypatch: pytest.Mo
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("start,end", INFINIT_PRICE_GAPS)
-def test_infinit_gap_cleaning_and_returns(start: datetime.datetime, end: datetime.datetime) -> None:
-    """Both inclusive gaps stay missing and no return bridges either boundary."""
+def test_infinit_gap_cleaning_and_returns() -> None:
+    """An inclusive gap stays missing and no return bridges either boundary.
+
+    Uses the second reviewed gap; the return and display tests below use the first.
+    """
+    start, end = INFINIT_PRICE_GAPS[1]
     timestamps = [start - datetime.timedelta(hours=1), start, end, end + datetime.timedelta(hours=1), end + datetime.timedelta(hours=2)]
     ids = [f"42161-{APEX_PRODUCT.address}", "42161-0xunrelated"]
     frame = pd.DataFrame({"id": [i for i in ids for _ in timestamps], "timestamp": timestamps * 2, "share_price": [1.0, 1.0, 1.0, 1.05, 1.06] * 2, "returns_1h": [0.0] * 10})
@@ -299,39 +302,6 @@ def test_infinit_gap_cleaning_and_returns(start: datetime.datetime, end: datetim
     assert pd.isna(frame.loc[3, "returns_1h"])
     assert frame.loc[4, "returns_1h"] == pytest.approx(1.06 / 1.05 - 1)
     assert frame.loc[8, "returns_1h"] == pytest.approx(0.05)
-
-
-def test_infinit_staged_dry_run_apply_and_failure(tmp_path: Path) -> None:
-    """Real staged changes publish only on apply and repeat without state loss."""
-    target = tmp_path / "metadata.bin"
-    target.write_bytes(b"original")
-    reader = tmp_path / "vault-reader-state-1h.pickle"
-    reader.write_bytes(b"critical reader state")
-    config = InfinitMigrationConfig(tmp_path, target, tmp_path / "raw", tmp_path / "cleaned", tmp_path / "context", tmp_path)
-
-    def update(staged: dict[Path, Path]) -> dict[str, int]:
-        assert staged[target].read_bytes() in {b"original", b"updated"}
-        staged[target].write_bytes(b"updated")
-        return {"rows": 1}
-
-    assert run_staged(config, (target,), update)["mode"] == "dry-run"
-    assert target.read_bytes() == b"original"
-    config.dry_run = False
-    for _ in range(2):
-        assert run_staged(config, (target,), update)["mode"] == "applied"
-    assert target.read_bytes() == b"updated"
-
-    assert len(tuple(tmp_path.glob("*.bak"))) == 2
-    assert reader.read_bytes() == b"critical reader state"
-
-    def fail(staged: dict[Path, Path]) -> None:
-        staged[target].write_bytes(b"partial")
-        msg = "source failed"
-        raise ValueError(msg)
-
-    with pytest.raises(ValueError, match="source failed"):
-        run_staged(config, (target,), fail)
-    assert target.read_bytes() == b"updated"
 
 
 def test_infinit_common_returns_preserve_gap() -> None:

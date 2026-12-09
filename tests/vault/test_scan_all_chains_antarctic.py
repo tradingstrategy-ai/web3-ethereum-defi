@@ -115,8 +115,17 @@ def test_antarctic_all_chain_tick_prices_and_publication(tmp_path: Path, monkeyp
         assert results["Arbitrum"].price_rows > 0
         assert state_path.read_bytes() == state_before
         document = json.loads((tmp_path / "top_vaults_by_chain.json").read_text())
-        assert {row["id"] for row in document["vaults"]} == {f"42161-{d.address}" for d in ANTARCTIC_DEPLOYMENTS}
+        vaults = {row["id"]: row for row in document["vaults"]}
+        assert set(vaults) == {f"42161-{d.address}" for d in ANTARCTIC_DEPLOYMENTS}
+        for deployment in ANTARCTIC_DEPLOYMENTS:
+            # The published price is the newest deposit settlement, in USDT (6
+            # decimals) per LP share (18 decimals); redemptions never price it.
+            latest = max((r for r in records if r.pool_address == deployment.address and r.kind == "AddLiquidity"), key=lambda r: r.block_number)
+            row = vaults[f"42161-{deployment.address}"]
+            assert row["last_share_price"] == pytest.approx(latest.raw_usdt / latest.raw_shares * 10**12)
+            assert row["share_price_source"] == "smart-contract-event"
         raw_before = pd.read_parquet(tmp_path / "vault-prices-1h.parquet")
+        assert raw_before["total_supply"].isna().all()
         # Append an unrelated chain/address sentinel to the raw file, then run a
         # quiet cycle. No targeted repair may remove it or rewrite old history.
         sentinel = raw_before.iloc[[-1]].copy()

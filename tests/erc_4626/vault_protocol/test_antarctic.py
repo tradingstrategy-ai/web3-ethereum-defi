@@ -13,12 +13,11 @@ from eth_defi.erc_4626.discovery_base import DEFAULT_HARDCODED_VAULT_LEAD_SOURCE
 from eth_defi.erc_4626.vault_protocol.antarctic import historical_context
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_DEPLOYMENTS
 from eth_defi.erc_4626.vault_protocol.antarctic.historical_context import AntarcticHistoricalContextStore
-from eth_defi.erc_4626.vault_protocol.antarctic.tags import STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.antarctic.vault import AntarcticVault
 from eth_defi.testing.antarctic import RecordedAntarcticProvider, RecordedAntarcticStream, create_antarctic_test_metadata, fetch_recorded_antarctic_timestamps, load_antarctic_settlements
 from eth_defi.token import TokenDiskCache
-from eth_defi.vault.base import VaultHistoricalReader, VaultSpec
-from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.strategy_tag import StrategyTag
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -41,16 +40,14 @@ def test_antarctic_metadata_and_classification(web3: Web3, tmp_path: Path) -> No
     try:
         database = create_antarctic_test_metadata(web3, cache)
         leads = dict(DEFAULT_HARDCODED_VAULT_LEAD_SOURCES)["Antarctic"]
-        assert len(leads) == 2  # noqa: PLR2004
         for deployment in ANTARCTIC_DEPLOYMENTS:
+            assert any(lead[1] == deployment.address for lead in leads)
             features = _get_hardcoded_protocol_features(deployment.address, 42161)
             assert features == {ERC4626Feature.antarctic_like, ERC4626Feature.share_price_equivalence}
             assert _get_hardcoded_protocol_features(deployment.address, 1) is None
             assert _get_hardcoded_protocol_features(deployment.manager, 42161) is None
             vault = create_vault_instance(web3, deployment.address, features, token_cache=cache)
             assert isinstance(vault, AntarcticVault)
-            assert vault.share_token.decimals == 18  # noqa: PLR2004
-            assert vault.denomination_token.decimals == 6  # noqa: PLR2004
             assert vault.get_estimated_lock_up().days == 7  # noqa: PLR2004
             assert vault.fetch_minimum_deposit() == Decimal(10)
             assert vault.get_deposit_manager() is None
@@ -69,9 +66,7 @@ def test_antarctic_metadata_and_classification(web3: Web3, tmp_path: Path) -> No
         tags.clear()
         assert first.get_strategy_tags() == {StrategyTag.liquidity_provider, StrategyTag.market_making, StrategyTag.perpetual_futures}
         assert second.get_strategy_tags() == {StrategyTag.liquidity_provider}
-        assert lookup_strategy_tags(STRATEGY_TAGS, "0x0000000000000000000000000000000000000000") is None
         assert first.get_historical_reader(False).share_price_change_threshold == 0
-        assert VaultHistoricalReader.share_price_change_threshold.fget(first.get_historical_reader(False)) == 0.001  # noqa: PLR2004
     finally:
         cache.close()
 

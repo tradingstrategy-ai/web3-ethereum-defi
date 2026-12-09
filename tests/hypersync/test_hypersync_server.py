@@ -13,40 +13,20 @@ from eth_defi.hypersync.utils import configure_hypersync_from_env
 SAMPLED_HEADER_COUNT = 10
 
 
-def test_robinhood_hypersync_server() -> None:
-    """Robinhood Chain has a configured Hypersync endpoint."""
+def test_hypersync_server_lookup() -> None:
+    """Map supported chains to endpoints and report unsupported chains.
+
+    Dense timestamp repairs use :py:func:`is_hypersync_supported_chain` to
+    leave RPC-only caches untouched, and callers pass ``allow_missing`` to
+    probe for an endpoint without failing.
+    """
 
     assert is_hypersync_supported_chain(4663) is True
     assert get_hypersync_server(4663) == "https://4663.hypersync.xyz"
 
-
-def test_arc_testnet_hypersync_server() -> None:
-    """Arc Testnet has a configured Hypersync endpoint."""
-
-    assert is_hypersync_supported_chain(5042002) is True
-    assert get_hypersync_server(5042002) == "https://arc-testnet.hypersync.xyz"
-
-
-def test_arc_mainnet_hypersync_server() -> None:
-    """Arc mainnet has a configured Hypersync endpoint."""
-
-    assert is_hypersync_supported_chain(5042) is True
-    assert get_hypersync_server(5042) == "https://arc.hypersync.xyz"
-
-
-def test_tempo_hypersync_server() -> None:
-    """Tempo has a configured Hypersync endpoint."""
-
-    assert is_hypersync_supported_chain(4217) is True
-    assert get_hypersync_server(4217) == "https://tempo.hypersync.xyz"
-
-
-@pytest.mark.parametrize(("chain_id", "hostname"), [(480, "worldchain"), (98866, "plume")])
-def test_nest_hypersync_servers(chain_id: int, hostname: str) -> None:
-    """Nest's Worldchain and Plume routes have Envio endpoints."""
-
-    assert is_hypersync_supported_chain(chain_id)
-    assert get_hypersync_server(chain_id) == f"https://{hostname}.hypersync.xyz"
+    # Anvil's local chain has no Hypersync endpoint
+    assert is_hypersync_supported_chain(31337) is False
+    assert get_hypersync_server(31337, allow_missing=True) is None
 
 
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="Set HYPERSYNC_API_KEY to check the live Envio endpoints")

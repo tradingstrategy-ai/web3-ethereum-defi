@@ -11,7 +11,6 @@ from eth_defi.erc_4626.vault_protocol.antarctic import historical_context
 from eth_defi.erc_4626.vault_protocol.antarctic import migration as module
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_DEPLOYMENTS
 from eth_defi.erc_4626.vault_protocol.antarctic.historical_context import AntarcticHistoricalContextStore
-from eth_defi.erc_4626.vault_protocol.antarctic.migration import parse_antarctic_migration_dry_run
 from eth_defi.testing.antarctic import RecordedAntarcticProvider, RecordedAntarcticStream, create_antarctic_test_metadata, fetch_recorded_antarctic_timestamps, load_antarctic_settlements, write_antarctic_test_prices
 from eth_defi.token import TokenDiskCache
 from eth_defi.vault.base import VaultSpec
@@ -20,25 +19,13 @@ from eth_defi.vault.vaultdb import VaultDatabase
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def test_antarctic_migration_mode() -> None:
-    """Require an explicit recognised false literal before application.
-
-    Configuration mistakes cannot accidentally select a persistent operation.
-
-    :return: None.
-    """
-    assert parse_antarctic_migration_dry_run(None)
-    assert parse_antarctic_migration_dry_run("true")
-    assert not parse_antarctic_migration_dry_run("false")
-    with pytest.raises(ValueError):
-        parse_antarctic_migration_dry_run("typo")
-
-
 def test_antarctic_migration_rehearsal_and_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914
     """Rehearse the real migration on copied files before a scoped application.
 
-    Original prices, metadata, reader state and foreign context survive dry run.
-    Applying replaces only the reviewed two identities and preserves sentinels.
+    An unrecognised ``DRY_RUN`` value fails before any work, and an unset value
+    selects the rehearsal. Original prices, metadata, reader state and foreign
+    context survive the rehearsal. Applying replaces only the reviewed two
+    identities and preserves sentinels.
 
     :param tmp_path: Isolated pipeline and rehearsal volume.
     :param monkeypatch: Recorded network transport and environment configuration.
@@ -92,9 +79,12 @@ def test_antarctic_migration_rehearsal_and_apply(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(module, "DEFAULT_TIMESTAMP_CACHE_FOLDER", tmp_path / "timestamps")
     monkeypatch.setattr(TokenDiskCache, "DEFAULT_TOKEN_DISK_CACHE_PATH", tmp_path / "apply-tokens.sqlite")
     monkeypatch.setenv("MAX_WORKERS", "1")
-    monkeypatch.setenv("DRY_RUN", "true")
     paths = (metadata, prices, context, reader_state)
     before = {p: p.read_bytes() for p in paths}
+    monkeypatch.setenv("DRY_RUN", "typo")
+    with pytest.raises(ValueError, match="DRY_RUN must be true or false"):
+        module.main()
+    monkeypatch.delenv("DRY_RUN")
     module.main()
     assert all(p.read_bytes() == before[p] for p in paths)
     monkeypatch.setenv("DRY_RUN", "false")

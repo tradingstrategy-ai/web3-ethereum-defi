@@ -95,7 +95,8 @@ def test_infinit_single_migration_dry_run_and_repeated_apply(recorded_migration:
     """A fresh catalogue needs one invocation, including automatic cleaned output.
 
     Dry runs leave all datasets unchanged; repeated apply preserves unrelated
-    rows, discovery cursors, source provenance, timestamps and reader state.
+    rows, discovery cursors, source provenance, timestamps and reader state,
+    and retains a separate backup of each replaced dataset per apply.
 
     :param recorded_migration: Real staged files with recorded provider seams.
     :param existing_cleaned: Whether a cleaned dataset already exists.
@@ -134,6 +135,9 @@ def test_infinit_single_migration_dry_run_and_repeated_apply(recorded_migration:
         assert fixture.reader.read_bytes() == before[fixture.reader]
         assert fixture.stamps.read_bytes() == before[fixture.stamps]
     assert config.cleaned.exists() == existing_cleaned
+    # Each apply keeps its own backup of every replaced dataset; none is overwritten.
+    for path in set(paths) - {fixture.reader, fixture.stamps}:
+        assert len(list(path.parent.glob(f"{path.name}.infinit-*.bak"))) == 2, path
 
 
 @pytest.mark.parametrize("failure_phase", ["cleaning", "source_coverage"])

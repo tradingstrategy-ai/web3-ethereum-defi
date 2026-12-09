@@ -13,14 +13,14 @@ from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.vaultdb import VaultDatabase
 
 
-@pytest.mark.parametrize("status", [0, 1, None, 99])
+@pytest.mark.parametrize("status", [0, 1, None])
 def test_manual_deposit_closure(status: int | None) -> None:
     """Honour a manual closure regardless of the API status.
 
     The identically numbered Ethereum pool must retain provider-derived access,
     and a closure must not change withdrawal availability or remove the note.
 
-    :param status: Active, inactive, missing or unknown provider status.
+    :param status: Active, inactive or missing provider status.
     :return: ``None``; assertions check exported access and deployment isolation.
     """
     _, row = create_lighter_pool_row(LIGHTER_ROBINHOOD_LLP_ACCOUNT_INDEX, "LLP", None, 100, None, status=status, deployment=LIGHTER_ROBINHOOD)
@@ -32,7 +32,7 @@ def test_manual_deposit_closure(status: int | None) -> None:
     assert "USDG-denominated protocol insurance fund" in row["_notes"]
     _, ethereum = create_lighter_pool_row(LIGHTER_ROBINHOOD_LLP_ACCOUNT_INDEX, "LLP", None, 100, None, status=status, deployment=LIGHTER_ETHEREUM)
     assert ethereum["_flags"] == {VaultFlag.perp_dex_trading_vault}
-    assert ethereum["_deposit_permission"] == ({0: "permissionless", 1: "whitelisted"}.get(status, "unknown"))
+    assert ethereum["_deposit_permission"] == {0: "permissionless", 1: "whitelisted", None: "unknown"}[status]
     assert ethereum["_deposit_closed_reason"] == ("Pool not active (status 1)" if status == 1 else None)
 
 

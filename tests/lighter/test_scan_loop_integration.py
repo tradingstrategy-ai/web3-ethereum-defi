@@ -64,10 +64,7 @@ def test_scan_loop_lighter_single_cycle(tmp_path: Path, monkeypatch: pytest.Monk
     assert state_file.exists(), "Cycle state file not created"
     state = json.loads(state_file.read_text())
     cycle_items = state.get("items", state)
-    assert "Lighter Ethereum" in cycle_items, f"Lighter Ethereum not in cycle state: {state}"
-    assert "Lighter Robinhood" in cycle_items, f"Lighter Robinhood not in cycle state: {state}"
-
-    assert set(cycle_items) == {"Lighter Ethereum", "Lighter Robinhood"}
+    assert set(cycle_items) == {"Lighter Ethereum", "Lighter Robinhood"}, f"Unexpected cycle state: {state}"
     for deployment in ("Lighter Ethereum", "Lighter Robinhood"):
         completed_at = datetime.datetime.fromisoformat(cycle_items[deployment])
         assert completed_at.tzinfo is None

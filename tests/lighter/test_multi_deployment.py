@@ -142,7 +142,11 @@ def _create_legacy_database(path: Path) -> None:
 
 
 def test_legacy_database_migrates_to_composite_deployment_keys(tmp_path: Path) -> None:
-    """Preserve Ethereum rows while allowing the same Robinhood account index."""
+    """Preserve Ethereum rows while allowing the same Robinhood account index.
+
+    Source fields added after the legacy schema stay unknown for migrated
+    rows, and no ownership snapshots are fabricated for them.
+    """
     path = tmp_path / "lighter-pools.duckdb"
     _create_legacy_database(path)
 
@@ -152,6 +156,11 @@ def test_legacy_database_migrates_to_composite_deployment_keys(tmp_path: Path) -
         migrated_prices = db.get_all_daily_prices()
         assert migrated_metadata["deployment"].tolist() == [LIGHTER_ETHEREUM.slug]
         assert migrated_prices["deployment"].tolist() == [LIGHTER_ETHEREUM.slug]
+        historical = migrated_prices.iloc[0]
+        assert pd.isna(historical["trade_pnl"])
+        assert pd.isna(historical["volume"])
+        assert pd.isna(historical["cumulative_account_inflow"])
+        assert db.get_pool_snapshot_history(ACCOUNT_INDEX).empty
 
         db.upsert_pool_metadata(
             LIGHTER_ROBINHOOD.slug,
@@ -192,32 +201,12 @@ def test_legacy_database_migrates_to_composite_deployment_keys(tmp_path: Path) -
         db.close()
 
 
-def test_robinhood_pool_export_uses_deployment_metadata() -> None:
-    """Export Robinhood pools with USDG, a distinct address, and Robinhood app link."""
-    spec, row = create_lighter_pool_row(
-        account_index=ACCOUNT_INDEX,
-        name="Lighter Liquidity Provider (LLP)",
-        description="Robinhood LLP",
-        tvl=123_000.0,
-        created_at=datetime.datetime(2026, 7, 1),
-        is_llp=True,
-        deployment=LIGHTER_ROBINHOOD,
-    )
-
-    assert spec.chain_id == LIGHTER_ROBINHOOD.chain_id
-    assert spec.vault_address == LIGHTER_ROBINHOOD.format_pool_address(ACCOUNT_INDEX)
-    assert row["Denomination"] == "USDG"
-    assert row["_denomination_token"]["symbol"] == "USDG"
-    assert row["Link"] == LIGHTER_ROBINHOOD.format_pool_link(ACCOUNT_INDEX)
-    assert row["_lockup"] == datetime.timedelta(0)
-    assert "USDG-denominated protocol insurance fund" in row["_notes"]
-    assert "USDC deposited" not in row["_notes"]
-    assert row["_deployment"] == "robinhood"
-    assert row["_deployment_chain_id"] == 4663
-
-
 def test_llp_deployments_have_unique_display_names_and_slugs() -> None:
-    """Distinguish canonical LLP pools in the public vault catalogue."""
+    """Distinguish canonical LLP pools and export Robinhood deployment metadata.
+
+    The Robinhood LLP uses USDG, its own address and app link, and its own
+    insurance-fund note rather than the Ethereum LLP note.
+    """
     ethereum_spec, ethereum_row = create_lighter_pool_row(
         account_index=ACCOUNT_INDEX,
         name="Lighter Liquidity Provider (LLP)",
@@ -243,6 +232,18 @@ def test_llp_deployments_have_unique_display_names_and_slugs() -> None:
     assert robinhood_row["Name"] == "Lighter Robinhood Liquidity Provider (LLP)"
     assert ethereum_row["vault_slug"] == "lighter-ethereum-liquidity-provider-llp"
     assert robinhood_row["vault_slug"] == "lighter-robinhood-liquidity-provider-llp"
+
+    assert robinhood_spec.chain_id == LIGHTER_ROBINHOOD.chain_id
+    assert robinhood_spec.vault_address == LIGHTER_ROBINHOOD.format_pool_address(ACCOUNT_INDEX)
+    assert robinhood_spec.vault_address != ethereum_spec.vault_address
+    assert robinhood_row["Denomination"] == "USDG"
+    assert robinhood_row["_denomination_token"]["symbol"] == "USDG"
+    assert robinhood_row["Link"] == LIGHTER_ROBINHOOD.format_pool_link(ACCOUNT_INDEX)
+    assert robinhood_row["_lockup"] == datetime.timedelta(0)
+    assert "USDG-denominated protocol insurance fund" in robinhood_row["_notes"]
+    assert "USDC deposited" not in robinhood_row["_notes"]
+    assert robinhood_row["_deployment"] == "robinhood"
+    assert robinhood_row["_deployment_chain_id"] == 4663
 
 
 def test_vault_database_merge_removes_legacy_robinhood_chain(tmp_path: Path) -> None:

@@ -31,11 +31,14 @@ def test_routine_settings_have_defaults(tutorial: ModuleType, monkeypatch: pytes
     assert settings.report.suffix == ".jsonl"
 
 
-@pytest.mark.parametrize("chains", ["ethereum,hyperliquid", "base,ethereum", "hyperliquid,ethereum,ethereum", "hyperliquid,ethereum,unknown"])
-def test_reject_invalid_topology(tutorial: ModuleType, monkeypatch: pytest.MonkeyPatch, chains: str) -> None:
+@pytest.mark.parametrize(
+    ("chains", "message"),
+    [("ethereum,hyperliquid", "satellite"), ("base,ethereum", "must include"), ("hyperliquid,ethereum,unknown", "unsupported")],
+)
+def test_reject_invalid_topology(tutorial: ModuleType, monkeypatch: pytest.MonkeyPatch, chains: str, message: str) -> None:
     """Unsupported routes fail before a deployment can start."""
     monkeypatch.setenv("CHAINS", chains)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match=message):
         tutorial.Settings.from_env()
 
 
