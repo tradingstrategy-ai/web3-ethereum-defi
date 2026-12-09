@@ -12,7 +12,7 @@ from web3 import Web3
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import fetch_deposit_permission
-from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
+from eth_defi.erc_4626.vault_protocol.upshift.vault import UPSHIFT_MANAGEMENT_FEE_DENOMINATORS, UpshiftVault
 from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.provider.multi_provider import create_multi_provider_web3
@@ -101,6 +101,74 @@ def refresh_upshift_deposit_permissions(database: VaultDatabase, fetch_web3: Cal
     for _spec, row, permission in updates:
         row["_deposit_permission"] = permission
     return {"inspected_rows": len(candidates), "changed_rows": len(updates), "permission_counts": counts, "permission_changes": changes, "read_blocks": {str(chain): block for chain, block in blocks.items()}}
+
+
+def refresh_upshift_fees(database: VaultDatabase, fetch_web3: Callable[[int], Web3] | None = None) -> dict[str, object]:
+    """Refresh fees of existing TokenizedAccount and LendingPool Upshift rows.
+
+    The previous adapter returned no fee mode, management fee or performance
+    fee for non-multi-asset Upshift vaults. Re-read them through
+    :py:meth:`UpshiftVault.get_fee_data`, which recognises the reviewed
+    implementations in
+    :py:data:`~eth_defi.erc_4626.vault_protocol.upshift.vault.UPSHIFT_MANAGEMENT_FEE_DENOMINATORS`.
+    Only chains with a reviewed implementation are read, so the repair needs
+    no RPC for other chains. Rows behind an unreviewed implementation keep
+    unknown fees.
+
+    Validate identities first and complete all reads before staging changes.
+    A failed read aborts the repair. Only the fee fields that the scanner
+    writes change. Multi-asset rows, prices and reader state are preserved.
+
+    :param database: Migration-owned staged metadata database.
+    :param fetch_web3: Optional supplied per-chain connection factory for tests.
+    :return: Inspected and changed counts, per-row fee changes and read blocks.
+    :raises ValueError: If a row identity conflicts with its detection.
+    """
+    candidates = []
+    for spec, row in database.rows.items():
+        detection = row.get("_detection_data")
+        if spec.chain_id not in UPSHIFT_MANAGEMENT_FEE_DENOMINATORS or not isinstance(detection, ERC4262VaultDetection):
+            continue
+        if ERC4626Feature.upshift_like not in detection.features or ERC4626Feature.upshift_multi_asset_like in detection.features:
+            continue
+        if detection.get_spec() != spec or row.get("Address", spec.vault_address).lower() != spec.vault_address:
+            raise ValueError(f"Conflicting Upshift row identity at {spec.as_string_id()}")
+        candidates.append((spec, row, detection))
+
+    connections = {}
+    blocks = {}
+    updates = []
+    for spec, row, detection in tqdm(candidates, desc="Refreshing Upshift fees"):
+        if spec.chain_id not in connections:
+            web3 = fetch_web3(spec.chain_id) if fetch_web3 else create_multi_provider_web3(read_json_rpc_url(spec.chain_id))
+            if web3.eth.chain_id != spec.chain_id:
+                raise ValueError(f"Wrong RPC chain for Upshift {spec.as_string_id()}")
+            connections[spec.chain_id] = web3
+            blocks[spec.chain_id] = get_almost_latest_block_number(web3)
+        vault = create_vault_instance(connections[spec.chain_id], spec.vault_address, features=detection.features, default_block_identifier=blocks[spec.chain_id])
+        if not isinstance(vault, UpshiftVault):
+            raise ValueError(f"Scanner does not select an Upshift adapter at {spec.as_string_id()}")
+        fees = vault.get_fee_data(blocks[spec.chain_id])
+        desired = {
+            "_fees": fees,
+            "Mgmt fee": fees.management,
+            "Perf fee": fees.performance,
+            "Deposit fee": fees.deposit,
+            "Withdraw fee": fees.withdraw,
+            "Protocol fee": fees.protocol,
+        }
+        changes = {key: value for key, value in desired.items() if key not in row or row[key] != value}
+        if changes:
+            updates.append((spec, row, changes))
+
+    for _spec, row, changes in updates:
+        row.update(changes)
+    return {
+        "inspected_rows": len(candidates),
+        "changed_rows": len(updates),
+        "changed_fields": {spec.as_string_id(): sorted(changes) for spec, _row, changes in updates},
+        "read_blocks": {str(chain): block for chain, block in blocks.items()},
+    }
 
 
 def refresh_upshift_metadata(database: VaultDatabase, fetch_web3: Callable[[int], Web3] | None = None) -> dict:

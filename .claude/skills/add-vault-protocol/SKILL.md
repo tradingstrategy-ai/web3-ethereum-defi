@@ -202,6 +202,10 @@ class {ProtocolName}Vault(ERC4626Vault):
     - Add links to example contracts on block explorers
     - Add links to github
     - If fee information is documented or available as Github source code, link into it
+    - Take fee units from each implementation's verified fee formula: the same
+      getter can use different units across versions (Upshift LendingPoolv2
+      divides managementFeePercent() by 100, TokenizedAccount by 10,000).
+      Prefer onchain fees over app or API display fees, which can drift
     """
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
