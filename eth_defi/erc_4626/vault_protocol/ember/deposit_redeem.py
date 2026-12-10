@@ -279,9 +279,9 @@ class EmberDepositManager(ERC4626DepositManager):
             raise ValueError("Ember deposit amount must be positive")
         # A paused vault can still return a positive ERC-4626 maxDeposit.
         if self._deposits_paused():
-            # Known limitation: a pause is stated as closed, following the legacy
-            # deposit_closed code; the queued manager states paused. To be tackled in the future if necessary.
-            raise self.refuse_deposit(DepositAcceptanceStatus.closed, "Ember deposits are paused", owner, detail="deposit_closed", decoded_error="OperationPaused")
+            # Stated as paused, like the queued manager: an operator can lift the
+            # pause, whereas closed would read as a cap or an ended deposit window.
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, "Ember deposits are paused", owner, detail="deposit_paused", decoded_error="OperationPaused", requested_raw_amount=raw_amount, available_raw_amount=0)
 
         func = deposit_4626(
             self.vault,
@@ -1250,9 +1250,10 @@ class EmberQueuedDepositManager(EmberDepositManager):
             raise self.refuse_deposit(DepositAcceptanceStatus.paused, message, owner, detail="deposit_paused")
         if not queue.functions.isDepositAllowed(owner).call():
             raise self.refuse_deposit(DepositAcceptanceStatus.whitelisting_required, f"Ember vault {self.vault.address} on chain {self.vault.chain_id} requires queue approval for {owner}.", owner)
-        if check_max_deposit and raw_amount > self.vault.vault_contract.functions.maxDeposit(receiver).call():
+        if check_max_deposit and raw_amount > (max_deposit := int(self.vault.vault_contract.functions.maxDeposit(receiver).call())):
             message = "The Ember deposit exceeds the vault's current capacity."
-            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, message, owner, detail="deposit_capacity_limited")
+            # Both amounts let a consumer resize the deposit instead of dropping it.
+            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, message, owner, detail="deposit_capacity_limited", requested_raw_amount=raw_amount, available_raw_amount=max_deposit)
         if check_enough_token and token.fetch_raw_balance_of(owner) < raw_amount:
             message = "Insufficient Ember deposit token balance"
             raise ValueError(message)

@@ -52,6 +52,25 @@ class YearnV3DepositManager(ERC4626DepositManager):
             return None
         return None
 
+    def has_account_deposit_control(self) -> bool:
+        """Tell whether a module or hook can limit deposits per account.
+
+        A plain Yearn V3 vault has only a vault-wide ``deposit_limit``. A
+        ``deposit_limit_module()`` or, on Birch Hill, a ``deposit_hook()``
+        answers ``available_deposit_limit(receiver)`` itself and may return
+        zero for one receiver while admitting another.
+
+        :return:
+            ``True`` when a reviewed allow-list hook or an unreviewed module
+            or hook is configured, ``False`` for a vault-wide limit only.
+        """
+        try:
+            return self.vault.is_whitelisted_deposit()
+        except NotImplementedError:
+            # An unreviewed module or hook: its rule is unknown, so it may be
+            # account-specific.
+            return True
+
     def fetch_depositable_raw_assets(self, owner: HexAddress) -> int:
         """Read Yearn's owner-specific capacity without normalising zero.
 
@@ -129,8 +148,9 @@ class YearnV3DepositManager(ERC4626DepositManager):
         :return:
             Production Yearn ERC-4626 deposit request.
         :raise VaultFlowUnavailable:
-            When Yearn is shut down, its global deposit cap is full, or an
-            already-approved exact deposit call is rejected.
+            When Yearn is shut down, its global deposit cap is full, an
+            already-approved exact deposit call is rejected, or a
+            deposit-limit module or hook reports zero capacity for the owner.
         """
         if check_max_deposit:
             # Preserve admission priority: an account-policy denial must never
@@ -146,6 +166,20 @@ class YearnV3DepositManager(ERC4626DepositManager):
             rejection = self.fetch_deposit_rejection(owner, requested_raw_amount)
             if rejection is not None:
                 raise rejection
+            # Without an allowance the exact call above is skipped, and a
+            # module's zero limit would reach the generic capacity check and
+            # be stated as closed. A module or hook can return zero for this
+            # receiver alone, so that zero is not proof of a global closure
+            # and must not authorise closed-deposit Guard validation.
+            if self.has_account_deposit_control() and self.fetch_depositable_raw_assets(owner) == 0:
+                raise self.refuse_deposit(
+                    DepositAcceptanceStatus.admission_rejected,
+                    f"Yearn deposit-limit module or hook reports no deposit capacity for {owner} in vault {self.vault.address} on chain {self.vault.chain_id}",
+                    owner,
+                    detail="deposit_admission_rejected",
+                    requested_raw_amount=requested_raw_amount,
+                    available_raw_amount=0,
+                )
         return super().create_deposit_request(owner, to, amount, raw_amount, check_max_deposit, check_enough_token)
 
     def create_deposit_request_for_guard_validation(

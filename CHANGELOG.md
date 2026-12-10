@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: State deposit refusals more precisely and document what each `DepositAcceptanceStatus` means: an Ember pause is `paused` rather than `closed`, a missing IPOR AccessManager role raises `WhitelistingRequired`, an IPOR delayed-execution rule and a Yearn deposit-limit module or hook reporting zero for the owner are `admission_rejected`, and Atoma and queued Ember refusals carry the raw amounts they compared (2026-12-10, [#1892](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1892)).
+
 - feat: Check before any transaction whether a vault's deposit preflight and a guarded account's `validateCall()` would accept a deposit, share the deposit call assembly with executors, and have every deposit manager state its refusals as a typed `DepositAcceptance` (2026-12-10, [#1891](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1891)).
 
 - feat: Warn automatically when the Fluid Lite USD vault's fUSDC withdrawal buffer falls below the capacity threshold (2026-12-10).
