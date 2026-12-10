@@ -81,13 +81,32 @@ def test_capacity_source(anvil_fork_pool, chain, block, address, kind):
             assert result.capacity_warning is True
 
 
-@pytest.mark.xdist_group("fork:ethereum:midnight")
-def test_fluid_lite_preserves_tvl_and_idle_usdc(anvil_fork_pool: AnvilForkPool) -> None:
-    """Fluid Lite retains observable assets with an unmeasured withdrawal route."""
+@pytest.mark.xdist_group("withdrawal-capacity-pinned")
+@pytest.mark.parametrize(
+    "block,tvl,capacity,warning",
+    [
+        # Canonical Ethereum midnight block: a 32.54% buffer stays below the warning.
+        (25598869, "36833943.42503", "11986655.600953", False),
+        # Buffer drained while 29.5 million USDC remained in strategy positions.
+        (26595711, "29518414.100212", "0.010901", True),
+    ],
+)
+def test_fluid_lite_measures_fusdc_withdrawal_buffer(anvil_fork_pool: AnvilForkPool, block: int, tvl: str, capacity: str, warning: bool) -> None:
+    """Fluid Lite capacity is its fUSDC buffer, so a drained buffer warns.
+
+    Lite withdrawals revert unless its fUSDC position covers the payout; USDC
+    deployed through the strategy handler is part of TVL but cannot pay
+    holders. A regression would hide the shortfall that left a 29.5 million
+    USDC vault with cents available to withdraw, or warn on a healthy buffer.
+
+    1. Fork Ethereum at the pinned block and open the Lite vault.
+    2. Assess withdrawal capacity at that block.
+    3. Check capacity equals the onchain fUSDC buffer and the warning matches the threshold.
+    """
     rpc = os.environ.get("JSON_RPC_ETHEREUM")
     if not rpc:
         pytest.skip("JSON_RPC_ETHEREUM archive provider needed")
-    block = get_midnight_block(1)
+    # 1. Fork Ethereum at the pinned block and open the Lite vault.
     web3 = anvil_fork_pool.get_web3(rpc, block)
     vault = create_vault_instance(
         web3,
@@ -97,15 +116,17 @@ def test_fluid_lite_preserves_tvl_and_idle_usdc(anvil_fork_pool: AnvilForkPool) 
     )
     assert isinstance(vault, FluidVault)
 
+    # 2. Assess withdrawal capacity at that block.
     result = vault.fetch_withdrawal_capacity_limit(block)
 
-    assert result.observation["status"] == "partial"
-    assert result.observation["denomination_symbol"] == "USDC"
-    assert "Fluid Lite withdrawal route" in result.observation["reason"]
-    assert result.current_tvl == Decimal("36833943.425030")
-    assert Decimal(result.observation["idle_assets"]) == Decimal("0.002383")
-    assert result.current_capacity is None
-    assert result.capacity_warning is None
+    # 3. Check capacity equals the onchain fUSDC buffer and the warning matches the threshold.
+    assert result.observation["status"] == "measured", result.capacity_reason
+    assert result.observation["withdrawals_paused"] is False
+    assert result.current_tvl == Decimal(tvl)
+    assert result.current_capacity == Decimal(capacity)
+    assert Decimal(result.observation["fusdc_idle_assets"]) == result.current_capacity
+    assert result.capacity_warning is warning
+    assert result.observation["capacity_warning_source"] == ("measured" if warning else None)
 
 
 @pytest.mark.xdist_group("fork:ethereum:midnight")

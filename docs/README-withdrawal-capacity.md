@@ -70,10 +70,16 @@ balance separately when the chain's wrapped native token is known and matches
 the vault denomination.
 
 For the [Fluid Lite USD Vault](https://docs.fluid.instadapp.io/lite-usd/index.html),
-the reader records TVL and idle USDC and leaves capacity unknown. It identifies
-the reviewed Lite implementation at the observation block and skips the fToken
-liquidity checks. The next successful scheduled refresh replaces the previous
-failed observation.
+withdrawals pay only from the vault's own fUSDC position. USDC the strategy
+handler has deployed into leveraged positions counts towards TVL but cannot pay
+a holder until the manager returns it. The reader identifies the reviewed Lite
+implementation at the observation block, then measures capacity as the smaller
+of `getIdleBalance()` and the fUSDC `maxWithdraw()` for the Lite vault, or zero
+when withdrawals are paused. The shared threshold warns and clears the warning
+automatically. At Ethereum block 26,595,711 the vault held 29.5 million USDC
+with 0.010901 USDC withdrawable, as
+[reported by The Defiant](https://thedefiant.io/news/defi/fluid-s-usdc-lite-vault-runs-short-of-withdrawal-funds).
+Scheduled refresh populates existing rows without a migration.
 
 A zero-share account's withdrawal maxima provide no evidence of global capacity.
 At the recorded stcUSD fork, available cash after reserved withdrawal claims is 42.590261 USDC against
@@ -143,7 +149,7 @@ must not be applied to those metavaults.
 the adaptive export freshness limit for all vaults. It does not change the daily
 or weekly acquisition schedule. Leave it unset or empty to use each observation's
 recorded cadence plus grace. Numeric coverage remains partial for IPOR routes
-with configured fuses, Fluid fToken routes with nonzero liquidity and Fluid Lite.
+with configured fuses and Fluid fToken routes with nonzero liquidity.
 
 `tiny_tvl` warns when total USD TVL is strictly below **USD 10,000**; exactly
 USD 10,000 does not warn. It is independent of the 15% withdrawal-buffer rule.
