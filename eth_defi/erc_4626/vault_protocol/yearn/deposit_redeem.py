@@ -7,7 +7,7 @@ from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, Contract
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest
-from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowUnavailable, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, UnsupportedVaultSimulation, VaultFlowUnavailable, extract_revert_data
 
 ERROR_SELECTOR_LENGTH = 4
 
@@ -63,6 +63,10 @@ class YearnV3DepositManager(ERC4626DepositManager):
         """
         return int(self.vault.vault_contract.functions.maxDeposit(owner).call())
 
+        # Known limitation: with a leftover allowance and funds not yet bridged, the
+        # simulation below reverts on balance and is stated as an admission
+        # rejection, although the deposit may be funded later. To be tackled in the future if necessary.
+
     def fetch_deposit_rejection(self, owner: HexAddress, raw_amount: int) -> VaultFlowUnavailable | None:
         """Simulate an approved Yearn deposit using the actual sender and amount.
 
@@ -96,21 +100,7 @@ class YearnV3DepositManager(ERC4626DepositManager):
                 raise
             error_selector = revert_data[:ERROR_SELECTOR_LENGTH] if revert_data and len(revert_data) >= ERROR_SELECTOR_LENGTH else None
             reason = "Yearn vault rejected the approved deposit call"
-            return VaultFlowUnavailable(
-                reason,
-                protocol=self.vault.get_protocol_name(),
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                # The exception message is transport-dependent and does not
-                # identify a decoded Solidity custom error.
-                decoded_error=None,
-                preflight_result="deposit_admission_rejected",
-                raw_revert_data=revert_data,
-                requested_raw_amount=raw_amount,
-                error_selector=error_selector,
-            )
+            return self.refuse_deposit(DepositAcceptanceStatus.admission_rejected, reason, owner, detail="deposit_admission_rejected", decoded_error=None, raw_revert_data=revert_data, requested_raw_amount=raw_amount, error_selector=error_selector)
         return None
 
     def create_deposit_request(  # noqa: PLR0917
@@ -152,17 +142,7 @@ class YearnV3DepositManager(ERC4626DepositManager):
                 requested_raw_amount = self.vault.denomination_token.convert_to_raw(amount)
             closed_reason = self.fetch_global_deposit_closure_reason(owner)
             if closed_reason is not None:
-                raise VaultFlowUnavailable(
-                    closed_reason,
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_closed",
-                    requested_raw_amount=requested_raw_amount,
-                    available_raw_amount=0,
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, closed_reason, owner, detail="deposit_closed", requested_raw_amount=requested_raw_amount, available_raw_amount=0)
             rejection = self.fetch_deposit_rejection(owner, requested_raw_amount)
             if rejection is not None:
                 raise rejection

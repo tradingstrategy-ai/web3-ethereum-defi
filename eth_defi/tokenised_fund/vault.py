@@ -17,6 +17,8 @@ from web3.contract.contract import ContractFunction
 
 from eth_defi.vault.base import VaultBase
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptance,
+    DepositAcceptanceStatus,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
     DepositRequest,
@@ -107,6 +109,7 @@ class TokenisedFundDepositManager(VaultDepositManager):
             protocol="tokenised_fund",
             direction=direction,
             phase=phase,
+            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.unsupported),
         )
 
     def force_settle(

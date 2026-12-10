@@ -10,7 +10,6 @@ denomination, and trade-executor does not need that input conversion feature.
 import datetime
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
 
 from eth_abi import decode
 from eth_typing import BlockIdentifier, HexAddress
@@ -27,6 +26,7 @@ from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.vault.deposit_redeem import (
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
+    DepositAcceptanceStatus,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
     DepositTicket,
@@ -146,34 +146,30 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         """
         super().check_deposit_whitelist(owner)
         if not self.vault.multi_asset_like and not self.vault.is_account_whitelisted(owner):
-            raise self._create_unavailable("Upshift account is blacklisted", owner, "deposit", "preflight")
+            raise self.refuse_deposit(DepositAcceptanceStatus.admission_rejected, "Upshift account is blacklisted", owner, protocol="Upshift")
 
-    def _create_unavailable(
+    def _redemption_unavailable(
         self,
         reason: str,
         owner: HexAddress | None,
-        direction: Literal["deposit", "redeem"],
         phase: str,
         *,
-        asset: HexAddress | None = None,
         preflight_result: str | None = None,
         requested_raw_amount: int | None = None,
         available_raw_amount: int | None = None,
     ) -> VaultFlowUnavailable:
-        """Create a consistently contextualised Upshift flow rejection.
+        """Create a consistently contextualised Upshift redemption rejection.
+
+        Deposit refusals use :meth:`refuse_deposit`.
 
         :param reason:
             Human-readable rejection reason.
         :param owner:
             Account attempting the flow.
-        :param direction:
-            Deposit or redemption direction.
         :param phase:
             Lifecycle phase that rejected the flow.
         :param preflight_result:
             Stable code for a known protocol condition.
-        :param asset:
-            Selected deposit asset, when available.
         :param requested_raw_amount:
             Requested token amount in native units.
         :param available_raw_amount:
@@ -186,8 +182,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             protocol="Upshift",
             vault_address=self.vault.address,
             caller=owner,
-            asset_address=asset,
-            direction=direction,
+            direction="redeem",
             phase=phase,
             preflight_result=preflight_result,
             requested_raw_amount=requested_raw_amount,
@@ -223,7 +218,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         asset = next((token for token in self.fetch_accepted_assets() if token.address_lower == accepted_asset.lower()), None)
         if asset is None:
             reason = "Upshift selected deposit asset is not on the vault whitelist"
-            raise self._create_unavailable(reason, owner, "deposit", "preflight", asset=accepted_asset)
+            raise self.refuse_deposit(DepositAcceptanceStatus.unsupported, reason, owner, protocol="Upshift", asset_address=accepted_asset)
         return asset
 
     def _fetch_deposit_preview(
@@ -483,20 +478,28 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raise ValueError(reason)
         raw_preview_shares, raw_reference = self._fetch_deposit_preview(asset, raw_amount, "latest")
         if raw_preview_shares <= 0:
-            raise self._create_unavailable("Upshift deposit rounds to zero shares", owner, "deposit", "preflight", asset=asset.address)
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, "Upshift deposit rounds to zero shares", owner, protocol="Upshift", asset_address=asset.address)
         closed_reason = self.vault.fetch_deposit_closed_reason()
         if closed_reason is not None:
-            raise self._create_unavailable(closed_reason, owner, "deposit", "preflight", asset=asset.address, preflight_result="deposit_paused" if closed_reason == UPSHIFT_DEPOSITS_PAUSED else "deposit_closed")
+            paused = closed_reason == UPSHIFT_DEPOSITS_PAUSED
+            raise self.refuse_deposit(
+                DepositAcceptanceStatus.paused if paused else DepositAcceptanceStatus.closed,
+                closed_reason,
+                owner,
+                detail="deposit_paused" if paused else "deposit_closed",
+                protocol="Upshift",
+                asset_address=asset.address,
+            )
         if check_max_deposit:
             max_deposit = self.fetch_max_deposit_for_asset(asset.address)
             if raw_amount > max_deposit:
                 reason = "Upshift deposit exceeds current protocol limits"
-                raise self._create_unavailable(
+                raise self.refuse_deposit(
+                    DepositAcceptanceStatus.capacity_limited,
                     reason,
                     owner,
-                    "deposit",
-                    "preflight",
-                    asset=asset.address,
+                    protocol="Upshift",
+                    asset_address=asset.address,
                     requested_raw_amount=raw_amount,
                     available_raw_amount=max_deposit,
                 )
@@ -504,12 +507,12 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             balance = asset.fetch_raw_balance_of(owner)
             if balance < raw_amount:
                 reason = "Insufficient selected Upshift deposit asset balance"
-                raise self._create_unavailable(
+                raise self.refuse_deposit(
+                    DepositAcceptanceStatus.insufficient_balance,
                     reason,
                     owner,
-                    "deposit",
-                    "preflight",
-                    asset=asset.address,
+                    protocol="Upshift",
+                    asset_address=asset.address,
                     requested_raw_amount=raw_amount,
                     available_raw_amount=balance,
                 )
@@ -579,21 +582,21 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raise ValueError("Upshift redemption shares must be positive")
         closed_reason = self.vault.fetch_redemption_closed_reason()
         if closed_reason is not None:
-            raise self._create_unavailable(closed_reason, owner, "redeem", "preflight", preflight_result="redemption_paused" if closed_reason == UPSHIFT_WITHDRAWALS_PAUSED else "redemption_closed")
+            raise self._redemption_unavailable(closed_reason, owner, "preflight", preflight_result="redemption_paused" if closed_reason == UPSHIFT_WITHDRAWALS_PAUSED else "redemption_closed")
         if check_enough_token:
             balance = int(self.vault.share_token.fetch_raw_balance_of(owner))
             if balance < raw_shares:
-                raise self._create_unavailable("Insufficient Upshift LP share balance", owner, "redeem", "preflight", requested_raw_amount=raw_shares, available_raw_amount=balance)
+                raise self._redemption_unavailable("Insufficient Upshift LP share balance", owner, "preflight", requested_raw_amount=raw_shares, available_raw_amount=balance)
         self.check_deposit_whitelist(owner)
         self.check_deposit_whitelist(receiver)
         functions = self.vault.upshift_contract.functions
         synchronous = instant or self.has_synchronous_redemption()
         if instant and not self.vault.multi_asset_like:
-            raise self._create_unavailable("Legacy instant selector is unsupported; use the request path", owner, "redeem", "preflight")
+            raise self._redemption_unavailable("Legacy instant selector is unsupported; use the request path", owner, "preflight")
         year, month, day, _ = functions.getWithdrawalEpoch().call()
         existing = int(functions.getBurnableAmountByReceiver(year, month, day, receiver).call())
         if existing:
-            raise self._create_unavailable("Upshift receiver/date already has a withdrawal; aggregate claims are unsupported", owner, "redeem", "preflight")
+            raise self._redemption_unavailable("Upshift receiver/date already has a withdrawal; aggregate claims are unsupported", owner, "preflight")
         if self.vault.multi_asset_like:
             function = functions.instantRedeem(raw_shares, receiver) if synchronous else functions.requestRedeem(raw_shares, receiver)
             raw_assets, _ = functions.previewRedemption(raw_shares, synchronous).call()
@@ -602,7 +605,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raw_assets = functions.convertToAssets(raw_shares).call()
         cap = int(functions.maxWithdrawalAmount().call())
         if raw_assets > cap:
-            raise self._create_unavailable("Upshift withdrawal exceeds configured cap", owner, "redeem", "preflight", requested_raw_amount=int(raw_assets), available_raw_amount=cap)
+            raise self._redemption_unavailable("Upshift withdrawal exceeds configured cap", owner, "preflight", requested_raw_amount=int(raw_assets), available_raw_amount=cap)
         request_class = ERC4626RedemptionRequest if synchronous else UpshiftQueuedRedemptionRequest
         funcs = [function]
         if self.vault.multi_asset_like and not synchronous:
@@ -696,7 +699,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         """
         raw_shares = int(self.vault.upshift_contract.functions.getBurnableAmountByReceiver(ticket.year, ticket.month, ticket.day, ticket.to).call(block_identifier=block_identifier))
         if raw_shares == 0:
-            raise self._create_unavailable("Consumed Upshift claim awaits payout receipt recovery", ticket.owner, "redeem", "valuation")
+            raise self._redemption_unavailable("Consumed Upshift claim awaits payout receipt recovery", ticket.owner, "valuation")
         assert raw_shares == ticket.raw_shares, "Upshift aggregate claim; halt before valuation"
         assert self.vault.multi_asset_like or ticket.raw_assets is not None, "Legacy ticket lacks fixed entitlement; recover its request event"
         if ticket.raw_assets is not None:
@@ -921,12 +924,12 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
 
         client = configure_hypersync_from_env(self.web3).hypersync_client
         if client is None:
-            raise self._create_unavailable("Hypersync is required for Upshift recovery", ticket.owner, "redeem", "recovery")
+            raise self._redemption_unavailable("Hypersync is required for Upshift recovery", ticket.owner, "recovery")
         start = self.web3.eth.get_transaction_receipt(ticket.tx_hash)["blockNumber"]
         head = self.web3.eth.block_number
         end = min(head, int(run_vault_flow_log_fetch(client.get_height())) - 1)
         if end < start:
-            raise self._create_unavailable("Upshift payout indexer is behind chain", ticket.owner, "redeem", "recovery")
+            raise self._redemption_unavailable("Upshift payout indexer is behind chain", ticket.owner, "recovery")
         logs = fetch_vault_flow_logs_hypersync(hypersync_client=client, vault_address=self.vault.address, topic0_list=[get_topic_signature_from_event(self.vault.upshift_contract.events.WithdrawalProcessed)], start_block=start, end_block=end)
         matches = []
         if self.vault.multi_asset_like:
@@ -945,7 +948,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             matches.append(tx_hash)
         assert len(matches) <= 1, "Multiple payouts for one Upshift ticket; halt recovery"
         if not matches and end < head:
-            raise self._create_unavailable("Upshift payout indexer is behind chain", ticket.owner, "redeem", "recovery")
+            raise self._redemption_unavailable("Upshift payout indexer is behind chain", ticket.owner, "recovery")
         return matches[0] if matches else None
 
 

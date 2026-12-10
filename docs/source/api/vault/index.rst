@@ -100,6 +100,7 @@ add deposit rules.
    eth_defi.vault.withdrawal_capacity_readers
    eth_defi.vault.withdrawal_capacity_refresh
    eth_defi.vault.deposit_redeem
+   eth_defi.vault.deposit_admission
    eth_defi.vault.vaultdb
    eth_defi.vault.valuation
    eth_defi.vault.historical

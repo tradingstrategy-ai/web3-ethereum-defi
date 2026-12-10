@@ -7,7 +7,7 @@ from eth_typing import HexAddress
 from web3.contract.contract import ContractFunction
 
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import create_deposit_refusal, DepositAcceptanceStatus, VaultFlowUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -102,16 +102,7 @@ def deposit_4626(
     if check_enough_token:
         actual_balance_raw = vault.denomination_token.fetch_raw_balance_of(from_)
         if actual_balance_raw < raw_amount:
-            raise VaultFlowUnavailable(
-                f"Not enough token in {from_} to deposit to vault {vault.address} on chain {vault.chain_id}: has {actual_balance_raw}, tries to deposit {raw_amount}",
-                protocol=vault.get_protocol_name(),
-                vault_address=vault.address,
-                caller=from_,
-                direction="deposit",
-                phase="preflight",
-                requested_raw_amount=raw_amount,
-                available_raw_amount=actual_balance_raw,
-            )
+            raise create_deposit_refusal(vault, DepositAcceptanceStatus.insufficient_balance, f"Not enough token in {from_} to deposit to vault {vault.address} on chain {vault.chain_id}: has {actual_balance_raw}, tries to deposit {raw_amount}", from_, requested_raw_amount=raw_amount, available_raw_amount=actual_balance_raw)
 
     if check_max_deposit:
         max_deposit = contract.functions.maxDeposit(receiver).call()
@@ -121,16 +112,7 @@ def deposit_4626(
         # with the maxRedeem==0 handling below, which callers can opt into
         # treating as a closed/request-based redemption).
         if max_deposit != 0 and raw_amount > max_deposit:
-            raise VaultFlowUnavailable(
-                f"Deposit capacity exceeded for vault {vault.address} on chain {vault.chain_id}: requested {raw_amount}, maxDeposit {max_deposit}",
-                protocol=vault.get_protocol_name(),
-                vault_address=vault.address,
-                caller=receiver,
-                direction="deposit",
-                phase="preflight",
-                requested_raw_amount=raw_amount,
-                available_raw_amount=max_deposit,
-            )
+            raise create_deposit_refusal(vault, DepositAcceptanceStatus.capacity_limited, f"Deposit capacity exceeded for vault {vault.address} on chain {vault.chain_id}: requested {raw_amount}, maxDeposit {max_deposit}", receiver, requested_raw_amount=raw_amount, available_raw_amount=max_deposit)
 
     call = contract.functions.deposit(raw_amount, receiver)
     return call

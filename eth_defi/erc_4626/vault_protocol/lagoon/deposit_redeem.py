@@ -25,6 +25,8 @@ from eth_defi.provider.anvil import fund_erc20_on_anvil, is_anvil, make_anvil_cu
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    classify_deposit_refusal,
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
@@ -33,7 +35,6 @@ from eth_defi.vault.deposit_redeem import (
     UnsupportedVaultSimulation,
     VaultFlowUnavailable,
     VaultForcedSettlementResult,
-    WhitelistingRequired,
     extract_revert_data,
 )
 
@@ -202,7 +203,7 @@ class LagoonDepositManager(GenericERC7540DepositManager):
         if check_max_deposit:
             limit = self.fetch_depositable_raw_assets(owner)
             if limit is not None and raw > limit:
-                raise VaultFlowUnavailable("Lagoon deposit exceeds remaining maxCap", protocol="Lagoon", vault_address=self.vault.address, caller=owner, direction="deposit", phase="preflight", preflight_result="deposit_closed" if limit == 0 else "deposit_capacity_limited", requested_raw_amount=raw, available_raw_amount=limit)
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed if limit == 0 else DepositAcceptanceStatus.capacity_limited, "Lagoon deposit exceeds remaining maxCap", owner, detail="deposit_closed" if limit == 0 else "deposit_capacity_limited", protocol="Lagoon", requested_raw_amount=raw, available_raw_amount=limit)
         if self.has_synchronous_deposit():
             request_class = ERC4626DepositRequest
             func = self.vault.vault_contract.functions.syncDeposit(raw, receiver, ZERO_ADDRESS_STR)
@@ -244,7 +245,7 @@ class LagoonDepositManager(GenericERC7540DepositManager):
         except (ContractLogicError, ExtraValueError) as error:
             data = extract_revert_data(error)
             if data and bytes(data[:4]) == bytes.fromhex("1cdde67b"):
-                raise VaultFlowUnavailable("Lagoon vault is closed", protocol="Lagoon", vault_address=self.vault.address, caller=owner, direction="deposit", phase="preflight", preflight_result="deposit_closed", error_selector=HexBytes("0x1cdde67b")) from error
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, "Lagoon vault is closed", owner, detail="deposit_closed", protocol="Lagoon", error_selector=HexBytes("0x1cdde67b")) from error
 
     def create_deposit_request_for_guard_validation(self, owner: HexAddress, raw_amount: int) -> GenericERC7540DepositRequest:
         """Build calldata only after the contract proves terminal closure.
@@ -259,7 +260,7 @@ class LagoonDepositManager(GenericERC7540DepositManager):
         try:
             self._assert_vault_open(owner)
         except VaultFlowUnavailable as error:
-            if error.preflight_result != "deposit_closed":
+            if classify_deposit_refusal(error).status is not DepositAcceptanceStatus.closed:
                 raise
         else:
             if self.vault.fetch_deposit_capacity() == 0:
@@ -585,41 +586,23 @@ class LagoonDepositManager(GenericERC7540DepositManager):
         """
         if self._is_vault_paused():
             message = "Lagoon deposit requests are paused"
-            raise VaultFlowUnavailable(
-                message,
-                protocol="Lagoon",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                preflight_result="deposit_paused",
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, message, owner, detail="deposit_paused", protocol="Lagoon")
 
         try:
             self.vault.is_whitelisted_deposit()
         except NotImplementedError as e:
             message = "Lagoon deposit access policy cannot be determined"
-            raise VaultFlowUnavailable(
-                message,
-                protocol="Lagoon",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            ) from e
+            # Known limitation: an unreadable policy on an unsupported version is
+            # stated as unknown rather than unsupported. To be tackled in the future if necessary.
+            raise self.refuse_deposit(DepositAcceptanceStatus.unknown, message, owner, protocol="Lagoon") from e
 
         try:
             account_allowed = self.vault.is_account_whitelisted(owner)
         except NotImplementedError as e:
             message = "Lagoon deposit account admission cannot be determined"
-            raise VaultFlowUnavailable(
-                message,
-                protocol="Lagoon",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            ) from e
+            # Known limitation: an unreadable policy on an unsupported version is
+            # stated as unknown rather than unsupported. To be tackled in the future if necessary.
+            raise self.refuse_deposit(DepositAcceptanceStatus.unknown, message, owner, protocol="Lagoon") from e
 
         if account_allowed:
             self._assert_vault_open(owner)
@@ -628,17 +611,7 @@ class LagoonDepositManager(GenericERC7540DepositManager):
         is_modern = self.vault.version in LAGOON_MODERN_VERSIONS
         # Self-describing message for diagnostics: chain id, vault and depositor
         # embedded in the text (see WhitelistingRequired docstring).
-        raise WhitelistingRequired(
-            f"Lagoon deposit account {owner} is not allowed for vault {self.vault.address} on chain {self.vault.chain_id}",
-            protocol="Lagoon",
-            vault_address=self.vault.address,
-            caller=owner,
-            direction="deposit",
-            phase="preflight",
-            decoded_error="AddressNotAllowed" if is_modern else "NotWhitelisted",
-            function_selector=REQUEST_DEPOSIT_SELECTOR,
-            error_selector=ADDRESS_NOT_ALLOWED_SELECTOR if is_modern else NOT_WHITELISTED_SELECTOR,
-        )
+        raise self.refuse_deposit(DepositAcceptanceStatus.whitelisting_required, f"Lagoon deposit account {owner} is not allowed for vault {self.vault.address} on chain {self.vault.chain_id}", owner, protocol="Lagoon", decoded_error="AddressNotAllowed" if is_modern else "NotWhitelisted", function_selector=REQUEST_DEPOSIT_SELECTOR, error_selector=ADDRESS_NOT_ALLOWED_SELECTOR if is_modern else NOT_WHITELISTED_SELECTOR)
 
     def get_deposit_event_signatures(self) -> set[HexStr]:
         """Return Lagoon claim-deposit event topics.

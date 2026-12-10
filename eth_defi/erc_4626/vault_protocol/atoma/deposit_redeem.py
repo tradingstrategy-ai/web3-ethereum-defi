@@ -30,6 +30,7 @@ from eth_defi.revert_reason import extract_revert_data
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositRedeemEventAnalysis,
@@ -249,12 +250,12 @@ class AtomaDepositManager(ERC4626DepositManager):
         contract = self.vault.vault_contract
         minimum = contract.functions.MIN_DEPOSIT().call(block_identifier=block)
         if raw < minimum:
-            raise self._unavailable("below_minimum", owner)
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, "below_minimum", owner, detail="below_minimum", protocol="Atoma")
         # A caller cannot bypass protocol admission with generic check flags.
         if raw > contract.functions.maxDeposit(owner).call(block_identifier=block):
-            raise self._unavailable("deposit_capacity", owner)
+            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, "deposit_capacity", owner, detail="deposit_capacity", protocol="Atoma")
         if check_enough_token and raw > self.vault.denomination_token.fetch_raw_balance_of(owner, block_identifier=block):
-            raise self._unavailable("insufficient_assets", owner)
+            raise self.refuse_deposit(DepositAcceptanceStatus.insufficient_balance, "insufficient_assets", owner, detail="insufficient_assets", protocol="Atoma")
         return ERC4626DepositRequest(vault=self.vault, owner=owner, to=owner, amount=self.vault.denomination_token.convert_to_decimals(raw), raw_amount=raw, funcs=[contract.functions.deposit(raw, owner)])
 
     def create_deposit_request_for_guard_validation(self, owner: HexAddress, raw_amount: int) -> ERC4626DepositRequest:
