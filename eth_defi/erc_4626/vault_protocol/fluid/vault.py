@@ -35,7 +35,7 @@ from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, VaultHistoricalRead, VaultHistoricalReader, WithdrawalPeriod
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
-from eth_defi.vault.withdrawal_capacity_readers import erc4626_observation, fluid_observation
+from eth_defi.vault.withdrawal_capacity_readers import fluid_lite_observation, fluid_observation
 
 logger = logging.getLogger(__name__)
 
@@ -237,16 +237,16 @@ class FluidVault(ERC4626Vault):
     def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
         """Read withdrawal capacity at a fixed block.
 
-        Fluid Lite uses a separate withdrawal route. Its observation records TVL
-        and idle USDC while capacity remains unknown.
+        Fluid Lite pays withdrawals only from its fUSDC buffer, measured by
+        :py:func:`eth_defi.vault.withdrawal_capacity_readers.fluid_lite_observation`.
+        The shared capacity threshold then warns when that buffer is small
+        relative to TVL.
 
         :param block_identifier: Numeric source block.
         :return: Withdrawal-capacity observation with amounts in denomination token units.
         """
         if self._fetch_is_lite(block_identifier):
-            data = erc4626_observation(self, block_identifier)
-            data["reason"] = "Liquidity available through the Fluid Lite withdrawal route is unknown"
-            return data
+            return fluid_lite_observation(self, block_identifier)
         return fluid_observation(self, block_identifier)
 
     def _fetch_is_lite(self, block_identifier: BlockIdentifier) -> bool:

@@ -331,6 +331,59 @@ def fluid_observation(vault: VaultBase, block: int) -> dict[str, Any]:
     return data
 
 
+def fluid_lite_observation(vault: VaultBase, block: int) -> dict[str, Any]:
+    """Measure the Fluid Lite USD vault's withdrawable fUSDC buffer.
+
+    The `verified Lite implementation
+    <https://etherscan.io/address/0xe16ccc91a8134d428e7b6240177f9e2b227b9743#code>`__
+    pays ``withdraw()`` and ``redeem()`` only by withdrawing USDC from the
+    vault's own fUSDC position. Its ``getIdleBalance()`` values that position and
+    the call reverts with ``LiteVault__InsufficientIdleFunds`` when the net
+    payout exceeds it. Assets the strategy handler has pulled into leveraged
+    positions count towards TVL but cannot pay a withdrawal until the manager
+    pushes them back. Fluid Liquidity can additionally limit the fUSDC
+    withdrawal itself. The fUSDC ``maxWithdraw()`` for the Lite vault is the
+    route owner's own limit, not a zero-share probe, so it bounds the buffer.
+
+    The amount is the net USDC a holder can receive; the gross share value
+    exceeds it by the withdrawal fee, a few basis points. The adapter checks
+    the reviewed Lite implementation before calling this reader.
+
+    Example: at Ethereum block 26,595,711 the vault reported 29.5 million USDC
+    of assets with 0.010901 USDC withdrawable, as reported by
+    `The Defiant <https://thedefiant.io/news/defi/fluid-s-usdc-lite-vault-runs-short-of-withdrawal-funds>`__.
+
+    :param vault: Fluid Lite vault whose implementation has been verified.
+    :param block: Numeric block for all reads.
+    :return: Measured capacity observation in USDC, or a partial observation
+        when the fUSDC route does not match the vault denomination.
+    """
+    data = erc4626_observation(vault, block)
+    web3 = vault.web3
+    token = vault.denomination_token
+    lite = get_deployed_contract(web3, "fluid/FluidLiteVault.json", vault.address)
+    withdrawals_paused = _read(web3, lite.functions.isWithdrawalsPaused(), block)
+    data.update(
+        deposits_paused=_read(web3, lite.functions.isDepositsPaused(), block),
+        withdrawals_paused=withdrawals_paused,
+    )
+    fusdc = get_deployed_contract(web3, "fluid/iToken.json", _read(web3, lite.functions.getFUSDC(), block))
+    if _read(web3, fusdc.functions.asset(), block).lower() != token.address.lower():
+        data["reason"] = "Fluid Lite fUSDC route does not pay the vault denomination; withdrawal capacity is unknown"
+        return data
+    idle = _read(web3, lite.functions.getIdleBalance(), block)
+    route_limit = _read(web3, fusdc.functions.maxWithdraw(vault.address), block)
+    total = token.convert_to_raw(Decimal(data["current_tvl"]))
+    capacity = 0 if withdrawals_paused else min(total, idle, route_limit)
+    data.update(
+        status="measured",
+        current_capacity=str(token.convert_to_decimals(capacity)),
+        fusdc_idle_assets=str(token.convert_to_decimals(idle)),
+        reason="Fluid Lite pays withdrawals only from its fUSDC buffer; strategy positions are excluded until the manager returns them",
+    )
+    return data
+
+
 def morpho_v2_observation(vault: VaultBase, block: int) -> dict[str, Any]:  # ruff: ignore[too-many-locals] - Two verified route shapes share the same observation.
     """Measure only liquidity reachable through the configured ordinary exit route."""
 
