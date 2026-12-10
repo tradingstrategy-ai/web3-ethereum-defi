@@ -1,13 +1,12 @@
 """Derive.xyz protocol integration.
 
-Derive.xyz (formerly Lyra) is a decentralised perpetuals and options exchange
-built on Derive Chain (OP Stack L2).
+Derive.xyz (formerly Lyra) is a decentralised perpetuals and options exchange.
+Its v3 mainnet settles on Ethereum.
 
 This module provides:
 
 - Session key registration for existing accounts
 - Session key authentication with EIP-191 personal-sign
-- LightAccount wallet address resolution
 - Balance and collateral reading
 - HTTP session with thread-safe rate limiting
 
@@ -18,13 +17,13 @@ This module provides:
 
 Key components:
 
-- :py:mod:`eth_defi.derive.onboarding` - Session key registration and wallet resolution
+- :py:mod:`eth_defi.derive.onboarding` - Key creation and session key verification
 - :py:mod:`eth_defi.derive.authentication` - API client with session key auth
 - :py:mod:`eth_defi.derive.account` - Balance and collateral functions
 - :py:mod:`eth_defi.derive.api` - Public API functions (funding rates, instrument discovery)
-- :py:mod:`eth_defi.derive.historical` - DuckDB-backed historical data storage
+- :py:mod:`eth_defi.derive.historical` - DuckDB-backed funding rate history
 - :py:mod:`eth_defi.derive.session` - HTTP session management
-- :py:mod:`eth_defi.derive.constants` - API URLs, contract addresses, and enums
+- :py:mod:`eth_defi.derive.constants` - API URLs, rate limits and enums
 
 Example workflow::
 

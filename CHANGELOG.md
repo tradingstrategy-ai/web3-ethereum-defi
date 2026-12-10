@@ -1,5 +1,7 @@
 # 1.2
 
+- chore: Remove the legacy Derive Chain open interest collector, its `scan-open-interest.py` script and tutorial notebook, v2 LightAccount wallet resolution, the unused Derive Chain constants and the unused v2 `api.lyra.finance` endpoint constants, after Derive retired the chain's public RPC with its v3 migration. `DeriveFundingRateDatabase` keeps funding rates only; existing `open_interest` tables are left untouched (2026-12-10).
+
 - fix: Retry a transient eRPC "block not available" refusal on the next configured RPC provider instead of failing the chain's vault price scan, and apply the chain tip delay to routine numbered vault price scans, with a 20-block default on HyperEVM and Arbitrum One (2026-12-09, [#1885](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1885)).
 
 - fix: Drop Python 3.10 support and fix DuckDB 2 connection errors in the block timestamp cache, Infinit history and Lighter daily scan (2026-12-09).
