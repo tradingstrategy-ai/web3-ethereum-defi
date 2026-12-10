@@ -25,6 +25,7 @@ from eth_defi.provider.anvil import is_anvil, mine
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositRedeemEventAnalysis,
@@ -146,7 +147,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         """
         super().check_deposit_whitelist(owner)
         if not self.vault.multi_asset_like and not self.vault.is_account_whitelisted(owner):
-            raise self._create_unavailable("Upshift account is blacklisted", owner, "deposit", "preflight")
+            raise self.refuse_deposit(DepositAcceptanceStatus.admission_rejected, "Upshift account is blacklisted", owner, protocol="Upshift")
 
     def _create_unavailable(
         self,
@@ -223,7 +224,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         asset = next((token for token in self.fetch_accepted_assets() if token.address_lower == accepted_asset.lower()), None)
         if asset is None:
             reason = "Upshift selected deposit asset is not on the vault whitelist"
-            raise self._create_unavailable(reason, owner, "deposit", "preflight", asset=accepted_asset)
+            raise self.refuse_deposit(DepositAcceptanceStatus.unsupported, reason, owner, protocol="Upshift", asset_address=accepted_asset)
         return asset
 
     def _fetch_deposit_preview(
@@ -483,20 +484,28 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             raise ValueError(reason)
         raw_preview_shares, raw_reference = self._fetch_deposit_preview(asset, raw_amount, "latest")
         if raw_preview_shares <= 0:
-            raise self._create_unavailable("Upshift deposit rounds to zero shares", owner, "deposit", "preflight", asset=asset.address)
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, "Upshift deposit rounds to zero shares", owner, protocol="Upshift", asset_address=asset.address)
         closed_reason = self.vault.fetch_deposit_closed_reason()
         if closed_reason is not None:
-            raise self._create_unavailable(closed_reason, owner, "deposit", "preflight", asset=asset.address, preflight_result="deposit_paused" if closed_reason == UPSHIFT_DEPOSITS_PAUSED else "deposit_closed")
+            paused = closed_reason == UPSHIFT_DEPOSITS_PAUSED
+            raise self.refuse_deposit(
+                DepositAcceptanceStatus.paused if paused else DepositAcceptanceStatus.closed,
+                closed_reason,
+                owner,
+                detail="deposit_paused" if paused else "deposit_closed",
+                protocol="Upshift",
+                asset_address=asset.address,
+            )
         if check_max_deposit:
             max_deposit = self.fetch_max_deposit_for_asset(asset.address)
             if raw_amount > max_deposit:
                 reason = "Upshift deposit exceeds current protocol limits"
-                raise self._create_unavailable(
+                raise self.refuse_deposit(
+                    DepositAcceptanceStatus.capacity_limited,
                     reason,
                     owner,
-                    "deposit",
-                    "preflight",
-                    asset=asset.address,
+                    protocol="Upshift",
+                    asset_address=asset.address,
                     requested_raw_amount=raw_amount,
                     available_raw_amount=max_deposit,
                 )
@@ -504,12 +513,12 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             balance = asset.fetch_raw_balance_of(owner)
             if balance < raw_amount:
                 reason = "Insufficient selected Upshift deposit asset balance"
-                raise self._create_unavailable(
+                raise self.refuse_deposit(
+                    DepositAcceptanceStatus.insufficient_balance,
                     reason,
                     owner,
-                    "deposit",
-                    "preflight",
-                    asset=asset.address,
+                    protocol="Upshift",
+                    asset_address=asset.address,
                     requested_raw_amount=raw_amount,
                     available_raw_amount=balance,
                 )

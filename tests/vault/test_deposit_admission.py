@@ -1,105 +1,126 @@
-"""Classify deposit preflight refusals and guard reverts without a chain.
+"""State and read typed deposit acceptance, and classify guard reverts, without a chain.
 
 The fork test in ``tests/guard/test_guard_deposit_admission.py`` covers the
-real ``validateCall()`` path. These tests pin the two tables a consumer relies
-on to turn adapter exceptions and guard reverts into decisions, and check that
-those tables still match the code they summarise.
+real ``validateCall()`` path. These tests pin how a deposit manager states a
+refusal, how a consumer reads it back as a value, and that the guard reason
+table still matches the contract sources.
 """
 
-import re
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from eth_abi import encode as abi_encode
 from web3.exceptions import ContractLogicError
 
-from eth_defi.erc_4626.vault_protocol.t3tris.deposit_redeem import T3TRIS_OPEN_MODE_UNSUPPORTED, T3TRIS_REQUEST_IN_PROGRESS
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.deposit_admission import (
-    DEPOSIT_PREFLIGHT_REFUSALS,
     GUARD_DEPOSIT_DENIAL_REASONS,
     SOLIDITY_ERROR_SELECTOR,
-    DepositRefusalKind,
-    classify_deposit_preflight_failure,
     extract_guard_revert_reason,
 )
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, VaultRequestInvariantViolation, WhitelistingRequired
+from eth_defi.vault.deposit_redeem import (
+    DepositAcceptance,
+    DepositAcceptanceStatus,
+    VaultDepositManager,
+    VaultFlowUnavailable,
+    WhitelistingRequired,
+    classify_deposit_refusal,
+    create_deposit_refusal,
+)
 from eth_defi.vault.exception import UnsupportedVaultProtocol, UnsupportedVaultVersion
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "eth_defi"
 GUARD_SOURCES = [
     Path(__file__).resolve().parents[2] / "contracts" / "guard" / "src" / "GuardV0Base.sol",
     Path(__file__).resolve().parents[2] / "contracts" / "guard" / "src" / "lib" / "ERC4626Lib.sol",
 ]
 
-#: Codes raised only for redemptions, claims or reconciliation. They are not
-#: deposit refusals and are deliberately absent from the deposit mapping.
-NON_DEPOSIT_PREFLIGHT_CODES = {
-    "zero_payout",
-    "whitelisting-needed",
-}
+VAULT = SimpleNamespace(address="0x0000000000000000000000000000000000000001", chain_id=1, get_protocol_name=lambda: "Example")
+OWNER = "0x0000000000000000000000000000000000000002"
 
 
-def _deposit_failure(preflight_result: str | None) -> VaultFlowUnavailable:
-    """Build the structured refusal an adapter raises during a deposit preflight."""
-    return VaultFlowUnavailable(
-        "refused",
-        protocol="Example",
-        vault_address="0x0000000000000000000000000000000000000001",
-        caller="0x0000000000000000000000000000000000000002",
-        direction="deposit",
-        phase="preflight",
-        preflight_result=preflight_result,
-    )
+def test_deposit_refusal_states_its_acceptance_and_keeps_the_legacy_code() -> None:
+    """One helper builds every refusal: typed status, shared context, legacy string."""
+    error = create_deposit_refusal(VAULT, DepositAcceptanceStatus.paused, "Deposits are paused", OWNER, detail="deposit_paused", available_raw_amount=0)
+
+    assert type(error) is VaultFlowUnavailable
+    assert error.deposit_acceptance == DepositAcceptance(DepositAcceptanceStatus.paused, "deposit_paused")
+    assert (error.protocol, error.vault_address, error.caller, error.direction, error.phase) == ("Example", VAULT.address, OWNER, "deposit", "preflight")
+    # Consumers that still read the legacy string see the same value as before.
+    assert error.preflight_result == "deposit_paused"
+    assert error.available_raw_amount == 0
+
+    # An allow-list refusal keeps its dedicated exception type.
+    denied = create_deposit_refusal(VAULT, DepositAcceptanceStatus.whitelisting_required, "Not whitelisted", OWNER, protocol="Lagoon")
+    assert isinstance(denied, WhitelistingRequired)
+    assert denied.protocol == "Lagoon"
+    assert denied.deposit_acceptance.status is DepositAcceptanceStatus.whitelisting_required
 
 
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        (WhitelistingRequired("Depositor 0x2 is not whitelisted for vault 0x1 on chain 1"), (DepositRefusalKind.whitelisting_required, False)),
-        (_deposit_failure("deposit_paused"), (DepositRefusalKind.paused, False)),
-        (_deposit_failure("deposit_closed"), (DepositRefusalKind.closed, False)),
-        (_deposit_failure("deposit_capacity_limited"), (DepositRefusalKind.capacity_limited, True)),
-        (_deposit_failure("below_minimum"), (DepositRefusalKind.below_minimum, True)),
-        (_deposit_failure("deposit_admission_rejected"), (DepositRefusalKind.admission_rejected, False)),
-        (VaultRequestInvariantViolation("request_reconciliation_required", preflight_result="request_reconciliation_required"), (DepositRefusalKind.request_pending, False)),
-        (_deposit_failure("unsupported_implementation"), (DepositRefusalKind.unsupported, False)),
-        (UnsupportedVaultProtocol("data-only protocol"), (DepositRefusalKind.unsupported, False)),
-        (UnsupportedVaultVersion("unreviewed implementation"), (DepositRefusalKind.unsupported, False)),
-        (_deposit_failure("deposit_unavailable"), (DepositRefusalKind.unavailable, False)),
-        # An adapter refusal without a stable code must still refuse at execution.
-        (_deposit_failure(None), (DepositRefusalKind.unavailable, False)),
-        (ContractLogicError("execution reverted", data="0x"), (DepositRefusalKind.unknown, False)),
-        (TimeoutError("read timed out"), (DepositRefusalKind.unknown, False)),
+        (create_deposit_refusal(VAULT, DepositAcceptanceStatus.capacity_limited, "Too much", OWNER, detail="deposit_capacity_limited"), DepositAcceptance(DepositAcceptanceStatus.capacity_limited, "deposit_capacity_limited")),
+        # Built directly, without the helper.
+        (WhitelistingRequired("Depositor is not whitelisted", direction="deposit"), DepositAcceptance(DepositAcceptanceStatus.whitelisting_required)),
+        (UnsupportedVaultProtocol("data-only protocol"), DepositAcceptance(DepositAcceptanceStatus.unsupported)),
+        (UnsupportedVaultVersion("unreviewed implementation"), DepositAcceptance(DepositAcceptanceStatus.unsupported)),
+        # A refusal that states no acceptance still refuses; its string is kept as detail only.
+        (VaultFlowUnavailable("refused", direction="deposit", preflight_result="some_new_code"), DepositAcceptance(DepositAcceptanceStatus.unavailable, "some_new_code")),
+        (ContractLogicError("execution reverted", data="0x"), DepositAcceptance(DepositAcceptanceStatus.unknown)),
+        (TimeoutError("read timed out"), DepositAcceptance(DepositAcceptanceStatus.unknown)),
     ],
-    ids=lambda value: value[0].value if isinstance(value, tuple) else type(value).__name__,
+    ids=["stated", "whitelist_direct", "unsupported_protocol", "unsupported_version", "unstated", "revert", "timeout"],
 )
-def test_classify_deposit_preflight_failure(error: BaseException, expected: tuple[DepositRefusalKind, bool]) -> None:
-    """Map each adapter refusal shape to its kind and amount dependence."""
-    assert classify_deposit_preflight_failure(error) == expected
+def test_classify_deposit_refusal(error: BaseException, expected: DepositAcceptance) -> None:
+    """Read the stated acceptance; fall back by exception type only."""
+    assert classify_deposit_refusal(error) == expected
 
 
-def test_every_deposit_preflight_code_is_mapped() -> None:
-    """A new adapter code must not fall through to the generic refusal unnoticed.
+def test_a_redemption_whitelist_denial_states_no_deposit_acceptance() -> None:
+    """``WhitelistingRequired`` is also raised for exits; those are not deposit answers."""
+    assert WhitelistingRequired("Owner cannot redeem", direction="redeem").deposit_acceptance is None
 
-    Scans adapter sources for literal ``preflight_result`` codes. The T3tris
-    helper takes its code as the fourth positional argument, so its deposit
-    calls are scanned separately. Redemption codes are excluded by prefix;
-    anything else must appear in :py:data:`DEPOSIT_PREFLIGHT_REFUSALS`.
-    """
-    literal = re.compile(r'preflight_result="([a-z_\-]+)"')
-    conditional = re.compile(r'preflight_result="[a-z_]+" if [^\n]+ else "([a-z_]+)"')
-    codes = set()
-    for path in PACKAGE_ROOT.rglob("*.py"):
-        source = path.read_text()
-        for pattern in (literal, conditional):
-            codes.update(pattern.findall(source))
-    t3tris_source = (PACKAGE_ROOT / "erc_4626" / "vault_protocol" / "t3tris" / "deposit_redeem.py").read_text()
-    codes.update(re.findall(r'_unavailable\([^\n]*"deposit",\s*"([a-z_]+)"\)', t3tris_source))
-    codes.update({T3TRIS_OPEN_MODE_UNSUPPORTED, T3TRIS_REQUEST_IN_PROGRESS})
-    deposit_codes = {code for code in codes if not code.startswith("redemption_") and code not in NON_DEPOSIT_PREFLIGHT_CODES}
-    assert "deposit_closed" in deposit_codes
-    assert deposit_codes - set(DEPOSIT_PREFLIGHT_REFUSALS) == set()
+
+def test_amount_dependent_statuses() -> None:
+    """Only capacity, minimum and balance answers can change with the amount."""
+    dependent = {status for status in DepositAcceptanceStatus if status.amount_dependent}
+    assert dependent == {DepositAcceptanceStatus.capacity_limited, DepositAcceptanceStatus.below_minimum, DepositAcceptanceStatus.insufficient_balance}
+
+
+class _StubManager(VaultDepositManager):
+    """Deposit manager whose preflight outcome the test controls."""
+
+    def __init__(self, outcome: BaseException | None) -> None:
+        self.vault = VAULT
+        self.outcome = outcome
+        self.calls: list[dict] = []
+
+    def create_deposit_request(self, **kwargs: object) -> None:
+        self.calls.append(kwargs)
+        if self.outcome is not None:
+            raise self.outcome
+
+
+_StubManager.__abstractmethods__ = frozenset()
+
+
+def test_fetch_deposit_acceptance_returns_a_value() -> None:
+    """The manager answers as a value, running the preflight execution runs."""
+    accepted = _StubManager(None)
+    assert accepted.fetch_deposit_acceptance(OWNER, Decimal(10)) == DepositAcceptance(DepositAcceptanceStatus.accepted)
+    # Capacity and closure checks keep their defaults; only the owner's balance is not required.
+    assert accepted.calls == [{"owner": OWNER, "amount": Decimal(10), "check_enough_token": False}]
+
+    paused = _StubManager(None)
+    paused.outcome = paused.refuse_deposit(DepositAcceptanceStatus.paused, "Deposits are paused", OWNER, detail="deposit_paused")
+    answer = paused.fetch_deposit_acceptance(OWNER, Decimal(10))
+    assert (answer.accepted, answer.status, answer.detail) == (False, DepositAcceptanceStatus.paused, "deposit_paused")
+
+    # A failed read is not an answer and still raises.
+    with pytest.raises(TimeoutError):
+        _StubManager(TimeoutError("read timed out")).fetch_deposit_acceptance(OWNER, Decimal(10))
 
 
 def test_guard_denial_reasons_exist_in_guard_sources() -> None:

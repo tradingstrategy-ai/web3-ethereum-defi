@@ -34,6 +34,7 @@ from eth_defi.provider.anvil import is_anvil, make_anvil_custom_rpc_request, min
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import TransactionAssertionError, assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
@@ -179,14 +180,14 @@ class T3trisDepositManager(ERC7540DepositManager):
         """
         f = self.vault.vault_contract.functions
         if self._is_vault_paused():
-            raise self._unavailable("T3tris deposit requests are paused", owner, "deposit", "deposit_paused")
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, f"T3tris deposit requests are paused for vault {self.vault.address} on chain {self.vault.chain_id}", owner, detail="deposit_paused")
         if f.isVaultOpen().call():
-            raise self._unavailable("T3tris open-mode synchronous deposits are not supported", owner, "deposit", T3TRIS_OPEN_MODE_UNSUPPORTED)
+            raise self.refuse_deposit(DepositAcceptanceStatus.unsupported, f"T3tris open-mode synchronous deposits are not supported for vault {self.vault.address} on chain {self.vault.chain_id}", owner, detail=T3TRIS_OPEN_MODE_UNSUPPORTED)
         if not f.isDepositEnabled().call() or f.isEndOfFund().call():
-            raise self._unavailable("T3tris deposits are closed", owner, "deposit", "deposit_closed")
+            raise self.refuse_deposit(DepositAcceptanceStatus.closed, f"T3tris deposits are closed for vault {self.vault.address} on chain {self.vault.chain_id}", owner, detail="deposit_closed")
         self.check_deposit_whitelist(owner)
         if self.is_deposit_in_progress(owner):
-            raise self._unavailable(f"Owner {owner} already has an open T3tris deposit request", owner, "deposit", T3TRIS_REQUEST_IN_PROGRESS)
+            raise self.refuse_deposit(DepositAcceptanceStatus.request_pending, f"Owner {owner} already has an open T3tris deposit request for vault {self.vault.address} on chain {self.vault.chain_id}", owner, detail=T3TRIS_REQUEST_IN_PROGRESS)
 
     def _assert_redemption_request_available(self, owner: HexAddress) -> None:
         """Reject a redemption request that the vault would refuse.
@@ -281,7 +282,7 @@ class T3trisDepositManager(ERC7540DepositManager):
         if not raw_amount:
             raw_amount = token.convert_to_raw(amount)
         if check_enough_token and token.fetch_raw_balance_of(owner) < raw_amount:
-            raise self._unavailable(f"Owner {owner} holds less than {raw_amount} raw {token.symbol}", owner, "deposit", "insufficient_assets")
+            raise self.refuse_deposit(DepositAcceptanceStatus.insufficient_balance, f"Owner {owner} holds less than {raw_amount} raw {token.symbol} for vault {self.vault.address} on chain {self.vault.chain_id}", owner, detail="insufficient_assets")
         return self.create_deposit_request_for_analysis(owner, raw_amount)
 
     def create_deposit_request_for_analysis(self, owner: HexAddress, raw_amount: int) -> ERC7540DepositRequest:

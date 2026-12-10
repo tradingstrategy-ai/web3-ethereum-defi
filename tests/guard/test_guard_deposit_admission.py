@@ -122,7 +122,7 @@ def test_unregistered_vault_is_denied_at_its_approval(web3: Web3, guarded: Guard
 
     admission = fetch_deposit_admission(vault, guarded.custody.address, Decimal(10), guarded.guard, guarded.asset_manager)
 
-    assert admission.venue.refusal is None
+    assert admission.venue.acceptance.accepted
     assert admission.guard.outcome is GuardAdmissionOutcome.denied
     assert admission.guard.scope is GuardEvidenceScope.complete
     assert admission.guard.reason == "Approve address not allowed"

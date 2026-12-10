@@ -18,8 +18,9 @@ is built. Two kinds of refusal can still stop that deposit later:
 This module answers both questions without signing or sending anything:
 
 - :py:func:`fetch_venue_deposit_preflight` runs the same manager preflight that
-  execution runs and classifies the outcome by exception type and the
-  adapter's stable ``preflight_result`` code, never by protocol name.
+  execution runs and returns the deposit manager's typed
+  :py:class:`~eth_defi.vault.deposit_redeem.DepositAcceptance`, with the built
+  request and the adapter's reported amounts.
 - :py:func:`fetch_guard_deposit_admission` static-calls the guard's
   ``validateCall()`` view for every call execution would send, in order.
   ``validateCall()`` runs the same pre-call policy the module runs before it
@@ -55,11 +56,13 @@ from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.vault.base import VaultBase
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptance,
+    DepositAcceptanceStatus,
     DepositRequest,
     GuardV0ValidationCall,
     VaultDepositManager,
     VaultFlowUnavailable,
-    WhitelistingRequired,
+    classify_deposit_refusal,
     extract_revert_data,
 )
 from eth_defi.vault.exception import UnsupportedVaultProtocol
@@ -78,71 +81,6 @@ SOLIDITY_ERROR_SELECTOR = HexBytes("0x08c379a0")
 #: :py:class:`eth_defi.middleware.ProbablyNodeHasNoBlock` is the fallback
 #: provider's give-up after repeated empty responses.
 READ_FAILURE_EXCEPTIONS = (Web3Exception, ValueError, RequestException, TimeoutError, ProbablyNodeHasNoBlock)
-
-
-class DepositRefusalKind(str, enum.Enum):
-    """Why a vault's deposit manager would refuse a deposit request.
-
-    Values are persisted by consumers in decision evidence, so they are stable
-    snake_case strings.
-    """
-
-    #: The vault applies a depositor allow-list that provably excludes the owner.
-    whitelisting_required = "whitelisting_required"
-
-    #: The protocol has paused deposits.
-    paused = "paused"
-
-    #: Deposits are closed, for a window or permanently.
-    closed = "closed"
-
-    #: The requested amount exceeds the vault's current deposit capacity.
-    capacity_limited = "capacity_limited"
-
-    #: The requested amount is below the vault's minimum.
-    below_minimum = "below_minimum"
-
-    #: The protocol rejected this owner for a reason other than an allow-list.
-    admission_rejected = "admission_rejected"
-
-    #: The owner already has a request that must settle or be reconciled first.
-    request_pending = "request_pending"
-
-    #: The adapter does not support this deployment or flow.
-    unsupported = "unsupported"
-
-    #: The adapter refused without a narrower stable reason.
-    unavailable = "unavailable"
-
-    #: The vault state could not be read.
-    unknown = "unknown"
-
-
-#: Map each adapter ``preflight_result`` code raised for deposits to its refusal kind.
-#:
-#: The tuple's second item says whether the verdict depends on the submitted
-#: amount. A caller probing with a placeholder amount must not treat an
-#: amount-dependent refusal as final. Codes missing here are classified as
-#: :py:attr:`DepositRefusalKind.unavailable`; ``tests/vault/test_deposit_admission.py``
-#: checks that every deposit-direction code raised under ``eth_defi`` is listed.
-DEPOSIT_PREFLIGHT_REFUSALS: dict[str, tuple[DepositRefusalKind, bool]] = {
-    "deposit_paused": (DepositRefusalKind.paused, False),
-    "deposit_closed": (DepositRefusalKind.closed, False),
-    "deposit_capacity_limited": (DepositRefusalKind.capacity_limited, True),
-    # Atoma's code for an amount above ``maxDeposit(owner)``.
-    "deposit_capacity": (DepositRefusalKind.capacity_limited, True),
-    "below_minimum": (DepositRefusalKind.below_minimum, True),
-    "deposit_admission_rejected": (DepositRefusalKind.admission_rejected, False),
-    "request_reconciliation_required": (DepositRefusalKind.request_pending, False),
-    # T3tris refuses a second deposit request while one is open.
-    "request_in_progress": (DepositRefusalKind.request_pending, False),
-    "unsupported_implementation": (DepositRefusalKind.unsupported, False),
-    # T3tris open-mode vaults use a synchronous flow the adapter does not support.
-    "synchronous_mode_unsupported": (DepositRefusalKind.unsupported, False),
-    "deposit_unavailable": (DepositRefusalKind.unavailable, False),
-    # Raised only when the caller asks for a balance check.
-    "insufficient_assets": (DepositRefusalKind.unavailable, True),
-}
 
 
 #: Guard revert reasons that mean the module's policy refuses a deposit call.
@@ -240,20 +178,15 @@ def assemble_deposit_calls(
 class VenueDepositPreflight:
     """Outcome of running the vault's own deposit preflight.
 
-    ``refusal`` is ``None`` when the manager built a request. Amounts are raw
-    denomination-token units as reported by the adapter.
+    Adds the evidence a consumer needs beside the typed answer: the built
+    request for guard validation and the amounts the adapter reported, in raw
+    denomination-token units.
     """
 
-    #: Why the manager refused, or ``None`` when it built a request.
-    refusal: DepositRefusalKind | None
+    #: The deposit manager's typed answer.
+    acceptance: DepositAcceptance
 
-    #: Whether the refusal depends on the submitted amount.
-    amount_dependent: bool
-
-    #: The adapter's stable code, e.g. ``deposit_paused``, kept verbatim.
-    preflight_result: str | None
-
-    #: Adapter or reader message explaining the outcome.
+    #: Adapter or reader message explaining a refusal.
     message: str | None
 
     #: Amount the preflight was run with, in raw denomination-token units.
@@ -272,27 +205,6 @@ class VenueDepositPreflight:
     request: DepositRequest | None
 
 
-def classify_deposit_preflight_failure(error: BaseException) -> tuple[DepositRefusalKind, bool]:
-    """Classify a deposit preflight exception without inspecting protocol names.
-
-    Called by :py:func:`fetch_venue_deposit_preflight`. Kept separate so the
-    classification can be tested against the exception types adapters raise.
-
-    :param error:
-        Exception raised by ``create_deposit_request()``.
-    :return:
-        Refusal kind and whether it depends on the submitted amount.
-    """
-    if isinstance(error, WhitelistingRequired):
-        return DepositRefusalKind.whitelisting_required, False
-    if isinstance(error, (UnsupportedVaultProtocol, NotImplementedError)):
-        return DepositRefusalKind.unsupported, False
-    if isinstance(error, VaultFlowUnavailable):
-        mapped = DEPOSIT_PREFLIGHT_REFUSALS.get(error.preflight_result or "")
-        return mapped if mapped is not None else (DepositRefusalKind.unavailable, False)
-    return DepositRefusalKind.unknown, False
-
-
 def fetch_venue_deposit_preflight(
     vault: VaultBase,
     owner: HexAddress,
@@ -305,6 +217,11 @@ def fetch_venue_deposit_preflight(
     token balance is skipped: the deposit may be funded later in the same
     cycle. Nothing is signed or sent.
 
+    This is :py:meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.fetch_deposit_acceptance`
+    plus the built request and the adapter's reported amounts, and it reports
+    a failed read as :py:attr:`~eth_defi.vault.deposit_redeem.DepositAcceptanceStatus.unknown`
+    instead of raising.
+
     :param vault:
         Vault receiving the deposit.
     :param owner:
@@ -312,21 +229,17 @@ def fetch_venue_deposit_preflight(
     :param amount:
         Deposit in human-readable denomination-token units.
     :return:
-        The built request, or the classified refusal. A read failure returns
-        :py:attr:`DepositRefusalKind.unknown` rather than raising.
+        The built request, or the deposit manager's typed refusal.
     """
-    manager = vault.get_deposit_manager()
     raw_amount = vault.denomination_token.convert_to_raw(amount)
     try:
-        request = manager.create_deposit_request(owner=owner, amount=amount, check_enough_token=False)
+        request = vault.get_deposit_manager().create_deposit_request(owner=owner, amount=amount, check_enough_token=False)
     except (VaultFlowUnavailable, UnsupportedVaultProtocol, NotImplementedError, *READ_FAILURE_EXCEPTIONS) as error:
-        kind, amount_dependent = classify_deposit_preflight_failure(error)
-        if kind is DepositRefusalKind.unknown:
+        acceptance = classify_deposit_refusal(error)
+        if acceptance.status is DepositAcceptanceStatus.unknown:
             logger.warning("Deposit preflight read failed for vault %s on chain %s: %s", vault.address, vault.chain_id, error)
         return VenueDepositPreflight(
-            refusal=kind,
-            amount_dependent=amount_dependent,
-            preflight_result=getattr(error, "preflight_result", None),
+            acceptance=acceptance,
             message=str(error),
             requested_raw_amount=getattr(error, "requested_raw_amount", None) or raw_amount,
             available_raw_amount=getattr(error, "available_raw_amount", None),
@@ -335,9 +248,7 @@ def fetch_venue_deposit_preflight(
             request=None,
         )
     return VenueDepositPreflight(
-        refusal=None,
-        amount_dependent=False,
-        preflight_result=None,
+        acceptance=DepositAcceptance(DepositAcceptanceStatus.accepted),
         message=None,
         requested_raw_amount=request.raw_amount,
         available_raw_amount=None,

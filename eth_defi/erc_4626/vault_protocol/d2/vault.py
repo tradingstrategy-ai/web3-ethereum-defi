@@ -43,7 +43,7 @@ from eth_defi.vault.base import (
     WithdrawalPeriod,
     normalise_vault_description,
 )
-from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability, VaultFlowUnavailable, WhitelistingRequired
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultDepositManagerCapability, VaultFlowUnavailable, WhitelistingRequired
 
 logger = logging.getLogger(__name__)
 
@@ -149,16 +149,7 @@ class D2DepositManager(ERC4626DepositManager):
         """
         closed_reason = self.vault.fetch_deposit_closed_reason()
         if closed_reason is not None:
-            raise VaultFlowUnavailable(
-                closed_reason,
-                protocol=D2_PROTOCOL_NAME,
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                preflight_result="deposit_closed",
-                next_open=self.vault.fetch_deposit_next_open(),
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.closed, closed_reason, owner, detail="deposit_closed", protocol=D2_PROTOCOL_NAME, next_open=self.vault.fetch_deposit_next_open())
         estimate = super().estimate_deposit(owner, amount, block_identifier)
         if estimate <= 0:
             reason = f"D2 deposit estimate is zero for {amount} {self.vault.denomination_token.symbol}; pricing is unavailable"
@@ -174,7 +165,8 @@ class D2DepositManager(ERC4626DepositManager):
             reason = self.vault.fetch_redemption_closed_reason()
             next_open = self.vault.fetch_redemption_next_open()
         if reason is not None:
-            preflight_result = "deposit_closed" if direction == "deposit" else "redemption_window_closed"
+            if direction == "deposit":
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", protocol=D2_PROTOCOL_NAME, next_open=next_open)
             raise VaultFlowUnavailable(
                 reason,
                 protocol=D2_PROTOCOL_NAME,
@@ -182,7 +174,7 @@ class D2DepositManager(ERC4626DepositManager):
                 caller=owner,
                 direction=direction,
                 phase="preflight",
-                preflight_result=preflight_result,
+                preflight_result="redemption_window_closed",
                 next_open=next_open,
             )
 
@@ -240,6 +232,8 @@ class D2DepositManager(ERC4626DepositManager):
             phase="preflight",
             decoded_error="InsufficientEligibilityBalance",
             preflight_result="below_minimum",
+            # An eligibility-token balance rule, reported with the legacy minimum code.
+            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.admission_rejected, "below_minimum") if direction == "deposit" else None,
             available_raw_amount=available_balance,
             minimum_raw_amount=minimum_balance,
         )

@@ -113,7 +113,7 @@ def test_closed_d2_deposit_calldata_passes_guard_validation_without_broadcast(we
         caller=deployer,
         direction="deposit",
         phase="preflight",
-        preflight_result="deposit_closed",
+        deposit_acceptance=closure.deposit_acceptance,
     )
     with pytest.raises(ValueError, match="must match the preflight vault and owner"):
         validate_closed_deposit_request_with_guard(validation_request, mismatched_closure, guard, asset_manager)
@@ -125,7 +125,7 @@ def test_closed_d2_deposit_calldata_passes_guard_validation_without_broadcast(we
         caller=simple_vault.address,
         direction="redeem",
         phase="preflight",
-        preflight_result="deposit_closed",
+        deposit_acceptance=closure.deposit_acceptance,
     )
     with pytest.raises(ValueError, match="requires a typed deposit_closed or deposit_paused"):
         validate_closed_deposit_request_with_guard(validation_request, non_deposit_closure, guard, asset_manager)

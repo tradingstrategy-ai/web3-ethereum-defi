@@ -40,6 +40,7 @@ from eth_defi.provider.anvil import is_anvil, make_anvil_custom_rpc_request
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositTicket,
@@ -48,7 +49,6 @@ from eth_defi.vault.deposit_redeem import (
     UnsupportedVaultSimulation,
     VaultFlowUnavailable,
     VaultForcedSettlementResult,
-    WhitelistingRequired,
     create_synchronous_settlement_result,
 )
 from eth_defi.vault.flow_events import (
@@ -323,14 +323,7 @@ class AccountableDepositManager(ERC4626DepositManager):
             accounts.append(to)
         for account in accounts:
             if not self.vault.is_account_whitelisted(account, permission_level):
-                raise WhitelistingRequired(
-                    f"Depositor {account} is not admitted for Accountable vault {self.vault.address} on chain {self.vault.chain_id}",
-                    protocol="Accountable",
-                    vault_address=self.vault.address,
-                    caller=account,
-                    direction="deposit",
-                    phase="preflight",
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.whitelisting_required, f"Depositor {account} is not admitted for Accountable vault {self.vault.address} on chain {self.vault.chain_id}", account, protocol="Accountable")
         if raw_amount is None:
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
@@ -341,34 +334,12 @@ class AccountableDepositManager(ERC4626DepositManager):
         vault_minimum, strategy_minimum = self.vault._fetch_deposit_thresholds("latest", raise_on_error=False)
         minimum_raw = max(vault_minimum or 0, strategy_minimum or 0)
         if raw_amount < minimum_raw:
-            raise VaultFlowUnavailable(
-                f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}",
-                protocol="Accountable",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                decoded_error="InsufficientAmount",
-                preflight_result="below_minimum",
-                requested_raw_amount=raw_amount,
-                minimum_raw_amount=minimum_raw,
-                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR,
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}", owner, detail="below_minimum", protocol="Accountable", decoded_error="InsufficientAmount", requested_raw_amount=raw_amount, minimum_raw_amount=minimum_raw, error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR)
         if check_max_deposit:
             max_deposit = int(self.vault.vault_contract.functions.maxDeposit(to).call())
             if raw_amount > max_deposit:
                 reason = "Accountable deposit exceeds current admission capacity"
-                raise VaultFlowUnavailable(
-                    reason,
-                    protocol="Accountable",
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_closed",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=max_deposit,
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", protocol="Accountable", requested_raw_amount=raw_amount, available_raw_amount=max_deposit)
         func = deposit_4626(
             self.vault,
             owner,

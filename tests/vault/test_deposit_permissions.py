@@ -1,5 +1,6 @@
 """Unit tests for vault deposit-permission reporting."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -55,7 +56,10 @@ def _make_whitelist_manager(*, whitelisted_deposit, account_whitelisted) -> Simp
         is_whitelisted_deposit=is_whitelisted_deposit,
         is_account_whitelisted=is_account_whitelisted,
     )
-    return SimpleNamespace(vault=vault)
+    manager = SimpleNamespace(vault=vault)
+    # The method under test states its refusal through the base-class helper.
+    manager.refuse_deposit = partial(VaultDepositManager.refuse_deposit, manager)
+    return manager
 
 
 def test_check_deposit_whitelist_permissionless_allows() -> None:

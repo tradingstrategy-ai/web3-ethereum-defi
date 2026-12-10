@@ -31,7 +31,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pprint import pformat
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 if TYPE_CHECKING:
     from eth_defi.vault.base import VaultBase
@@ -48,6 +48,7 @@ from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.types import Percent
+from eth_defi.vault.exception import UnsupportedVaultProtocol
 from eth_defi.vault.flow_events import PendingVaultFlow
 
 logger = logging.getLogger(__name__)
@@ -275,6 +276,90 @@ class AsyncVaultRequestStatus(enum.Enum):
     reclaimable = "reclaimable"
 
 
+class DepositAcceptanceStatus(str, enum.Enum):
+    """Whether a vault accepts a deposit request, and why not when it refuses.
+
+    This is the typed answer consumers branch on. Values are persisted in
+    decision evidence, so they are stable snake_case strings.
+    """
+
+    #: The deposit manager built a request.
+    accepted = "accepted"
+
+    #: The vault applies a depositor allow-list that provably excludes the owner.
+    whitelisting_required = "whitelisting_required"
+
+    #: The protocol has paused deposits.
+    paused = "paused"
+
+    #: Deposits are closed, for a window or permanently.
+    closed = "closed"
+
+    #: The requested amount exceeds the vault's current deposit capacity.
+    capacity_limited = "capacity_limited"
+
+    #: The requested amount is below the vault's minimum.
+    below_minimum = "below_minimum"
+
+    #: The owner does not hold enough denomination token.
+    insufficient_balance = "insufficient_balance"
+
+    #: The protocol rejected this owner for a reason other than an allow-list.
+    admission_rejected = "admission_rejected"
+
+    #: The owner already has a request that must settle or be reconciled first.
+    request_pending = "request_pending"
+
+    #: The adapter does not support this deployment or flow.
+    unsupported = "unsupported"
+
+    #: The adapter refused without a narrower reason.
+    unavailable = "unavailable"
+
+    #: The vault state could not be read.
+    unknown = "unknown"
+
+    @property
+    def amount_dependent(self) -> bool:
+        """Whether the same vault might accept a different amount.
+
+        A caller probing with a placeholder amount must not treat an
+        amount-dependent refusal as final.
+        """
+        return self in {
+            DepositAcceptanceStatus.capacity_limited,
+            DepositAcceptanceStatus.below_minimum,
+            DepositAcceptanceStatus.insufficient_balance,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DepositAcceptance:
+    """A deposit manager's answer to "would you accept this deposit?".
+
+    Returned by :py:meth:`VaultDepositManager.fetch_deposit_acceptance`.
+    Deposit managers state it at every refusal through
+    :py:meth:`VaultDepositManager.refuse_deposit`, so consumers never need to
+    interpret adapter-specific strings.
+    """
+
+    #: The typed answer. Branch on this.
+    status: DepositAcceptanceStatus
+
+    #: Free-form adapter detail for logs and diagnostics.
+    #:
+    #: Today this holds the adapter's legacy ``preflight_result`` code, such as
+    #: ``deposit_closed``, where one existed, so persisted records keep their
+    #: values. It is not a stable vocabulary: adapters may replace it with
+    #: more useful text, so do not compare against it.
+    detail: str | None = None
+
+    @property
+    def accepted(self) -> bool:
+        """Whether the deposit manager built a request."""
+        return self.status is DepositAcceptanceStatus.accepted
+
+
 class VaultFlowError(Exception):
     """Structured failure while preparing or executing a vault flow.
 
@@ -320,6 +405,9 @@ class VaultFlowError(Exception):
         only after delayed execution.
     :param next_open:
         Naive UTC time at which a predictable closed protocol window next opens.
+    :param deposit_acceptance:
+        Typed deposit refusal, set by :func:`create_deposit_refusal`. Its
+        ``detail`` fills ``preflight_result`` when that is not given.
     """
 
     def __init__(
@@ -342,9 +430,14 @@ class VaultFlowError(Exception):
         error_selector: HexBytes | None = None,
         access_delay: int | None = None,
         next_open: datetime.datetime | None = None,
+        deposit_acceptance: DepositAcceptance | None = None,
     ) -> None:
         """Store structured context for a vault-flow failure."""
         super().__init__(reason)
+        self.deposit_acceptance = deposit_acceptance
+        if deposit_acceptance is not None and preflight_result is None:
+            # Existing consumers and persisted records read the legacy code.
+            preflight_result = deposit_acceptance.detail
         self.reason = reason
         self.protocol = protocol
         self.vault_address = vault_address
@@ -483,6 +576,88 @@ class WhitelistingRequired(VaultFlowUnavailable):  # noqa: N818
     onchain revert, or a protocol adapter may fail closed with a plain
     :class:`VaultFlowUnavailable` if unknown admission is unsafe.
     """
+
+    def __init__(self, reason: str, **context: Any) -> None:
+        """State the typed acceptance for a deposit refusal built without the helper."""
+        if context.get("direction") != "redeem":
+            context.setdefault("deposit_acceptance", DepositAcceptance(DepositAcceptanceStatus.whitelisting_required))
+        super().__init__(reason, **context)
+
+
+def create_deposit_refusal(
+    vault: "VaultBase",
+    status: DepositAcceptanceStatus,
+    reason: str,
+    owner: HexAddress | None = None,
+    *,
+    detail: str | None = None,
+    **context: Any,
+) -> VaultFlowUnavailable:
+    """Build the exception a deposit preflight raises, with its typed acceptance.
+
+    Every deposit refusal goes through here, so all adapters attach the same
+    context and the same :class:`DepositAcceptance`. Deposit managers call
+    :meth:`VaultDepositManager.refuse_deposit`; vault classes and module
+    functions without a manager call this directly.
+
+    :param vault:
+        Vault refusing the deposit.
+    :param status:
+        Typed refusal. :attr:`DepositAcceptanceStatus.whitelisting_required`
+        produces a :class:`WhitelistingRequired`.
+    :param reason:
+        Human-readable reason, shown in logs and exception text.
+    :param owner:
+        Account the deposit was prepared for, when known.
+    :param detail:
+        Free-form adapter detail; the legacy ``preflight_result`` code where
+        one existed.
+    :param context:
+        Further :class:`VaultFlowError` fields, such as
+        ``requested_raw_amount``, ``available_raw_amount`` or ``next_open``.
+        ``protocol`` and ``phase`` default to the vault's protocol name and
+        ``preflight``.
+    :return:
+        Exception for the caller to raise.
+    """
+    if "protocol" not in context:
+        context["protocol"] = vault.get_protocol_name()
+    context.setdefault("phase", "preflight")
+    error_class = WhitelistingRequired if status is DepositAcceptanceStatus.whitelisting_required else VaultFlowUnavailable
+    return error_class(
+        reason,
+        vault_address=vault.address,
+        caller=owner,
+        direction="deposit",
+        deposit_acceptance=DepositAcceptance(status, detail),
+        **context,
+    )
+
+
+def classify_deposit_refusal(error: BaseException) -> DepositAcceptance:
+    """Read the typed acceptance from a failed deposit preflight.
+
+    Used by :meth:`VaultDepositManager.fetch_deposit_acceptance` and
+    :func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`, the
+    two places that turn a preflight exception into a return value.
+
+    :param error:
+        Exception raised while building a deposit request.
+    :return:
+        The acceptance the adapter stated. A refusal without one is
+        ``unavailable``; an unsupported protocol or flow is ``unsupported``;
+        anything else, such as a failed read, is ``unknown``.
+    """
+    acceptance = getattr(error, "deposit_acceptance", None)
+    if acceptance is not None:
+        return acceptance
+    if isinstance(error, WhitelistingRequired):
+        return DepositAcceptance(DepositAcceptanceStatus.whitelisting_required)
+    if isinstance(error, (UnsupportedVaultProtocol, NotImplementedError)):
+        return DepositAcceptance(DepositAcceptanceStatus.unsupported)
+    if isinstance(error, VaultFlowUnavailable):
+        return DepositAcceptance(DepositAcceptanceStatus.unavailable, error.preflight_result)
+    return DepositAcceptance(DepositAcceptanceStatus.unknown)
 
 
 class UnsupportedVaultSimulation(RuntimeError):
@@ -1217,7 +1392,8 @@ def validate_closed_deposit_request_with_guard(
     :raise ValueError:
         If ``closure`` is not a matching typed closed or paused deposit result.
     """
-    if closure.direction != "deposit" or closure.preflight_result not in {"deposit_closed", "deposit_paused"}:
+    closed_statuses = {DepositAcceptanceStatus.closed, DepositAcceptanceStatus.paused}
+    if closure.direction != "deposit" or classify_deposit_refusal(closure).status not in closed_statuses:
         message = "Closed-deposit Guard validation requires a typed deposit_closed or deposit_paused preflight"
         raise ValueError(message)
     if closure.vault_address != request.vault.address or closure.caller != request.owner:
@@ -1420,14 +1596,56 @@ class VaultDepositManager(ABC):
         # The message must be self-describing for diagnostics: embed the chain
         # id, vault address and depositor address directly in the text, not
         # only in the structured fields (see WhitelistingRequired docstring).
-        raise WhitelistingRequired(
+        raise self.refuse_deposit(
+            DepositAcceptanceStatus.whitelisting_required,
             f"Depositor {owner} is not whitelisted for vault {self.vault.address} on chain {self.vault.chain_id}",
-            protocol=self.vault.get_protocol_name(),
-            vault_address=self.vault.address,
-            caller=owner,
-            direction="deposit",
-            phase="preflight",
+            owner,
         )
+
+    def refuse_deposit(
+        self,
+        status: DepositAcceptanceStatus,
+        reason: str,
+        owner: HexAddress | None = None,
+        *,
+        detail: str | None = None,
+        **context: Any,
+    ) -> VaultFlowUnavailable:
+        """Build the exception this manager raises when it refuses a deposit.
+
+        Every deposit manager states its refusals the same way::
+
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, "Deposits are paused", owner, detail="deposit_paused")
+
+        See :func:`create_deposit_refusal` for the parameters.
+
+        :return:
+            Exception for the caller to raise.
+        """
+        return create_deposit_refusal(self.vault, status, reason, owner, detail=detail, **context)
+
+    def fetch_deposit_acceptance(self, owner: HexAddress, amount: Decimal) -> DepositAcceptance:
+        """Ask whether this vault would accept a deposit, without sending anything.
+
+        Runs the same preflight as :meth:`create_deposit_request`, with the
+        owner's current token balance not required because a deposit may be
+        funded later, and returns the answer as a value. Consumers that only
+        need the decision use this instead of catching preflight exceptions.
+
+        :param owner:
+            Account that would own the shares.
+        :param amount:
+            Deposit in human-readable denomination-token units. Capacity,
+            minimum and balance answers depend on it; see
+            :attr:`DepositAcceptanceStatus.amount_dependent`.
+        :return:
+            Accepted, or the typed refusal. A read failure raises as usual.
+        """
+        try:
+            self.create_deposit_request(owner=owner, amount=amount, check_enough_token=False)
+        except (VaultFlowUnavailable, UnsupportedVaultProtocol, NotImplementedError) as error:
+            return classify_deposit_refusal(error)
+        return DepositAcceptance(DepositAcceptanceStatus.accepted)
 
     def force_redemption_liquidity(
         self,

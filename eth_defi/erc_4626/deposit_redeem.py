@@ -32,7 +32,7 @@ from eth_defi.erc_4626.flow import deposit_4626, redeem_4626
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trade import TradeFail, TradeSuccess
 from eth_defi.vault.base import DEPOSIT_CLOSED_PAUSED
-from eth_defi.vault.deposit_redeem import DepositRedeemEventAnalysis, DepositRedeemEventFailure, DepositRequest, DepositTicket, RedemptionRequest, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowUnavailable, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, DepositRedeemEventAnalysis, DepositRedeemEventFailure, DepositRequest, DepositTicket, RedemptionRequest, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault import ERC4626Vault
@@ -161,14 +161,7 @@ class ERC4626DepositManager(VaultDepositManager):
         try:
             max_deposit = self.vault.vault_contract.functions.maxDeposit(owner).call()
         except (ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError, ValueError) as e:
-            raise VaultFlowUnavailable(
-                f"Vault {self.vault.address} on chain {self.vault.chain_id} does not expose a readable ERC-4626 maxDeposit(); a protocol-specific deposit manager is required",
-                protocol=self.vault.get_protocol_name(),
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            ) from e
+            raise self.refuse_deposit(DepositAcceptanceStatus.unavailable, f"Vault {self.vault.address} on chain {self.vault.chain_id} does not expose a readable ERC-4626 maxDeposit(); a protocol-specific deposit manager is required", owner) from e
 
         return None if max_deposit == 0 else max_deposit
 
@@ -203,17 +196,7 @@ class ERC4626DepositManager(VaultDepositManager):
         if check_max_deposit:
             closed_reason = self.vault.fetch_deposit_closed_reason()
             if closed_reason is not None:
-                raise VaultFlowUnavailable(
-                    closed_reason,
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_paused" if closed_reason == DEPOSIT_CLOSED_PAUSED else "deposit_closed",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=0,
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.paused if closed_reason == DEPOSIT_CLOSED_PAUSED else DepositAcceptanceStatus.closed, closed_reason, owner, detail="deposit_paused" if closed_reason == DEPOSIT_CLOSED_PAUSED else "deposit_closed", requested_raw_amount=raw_amount, available_raw_amount=0)
 
             # Preflight deposit capacity through the overridable hook so
             # non-standard vaults can answer without ERC-4626 maxDeposit.
@@ -224,17 +207,7 @@ class ERC4626DepositManager(VaultDepositManager):
                 # "deposit limit" (not "maxDeposit") because an overridden hook
                 # may source the limit from a protocol reader rather than the
                 # ERC-4626 maxDeposit method.
-                raise VaultFlowUnavailable(
-                    f"Deposit capacity exceeded for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_amount}, deposit limit {limit}",
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=limit,
-                    preflight_result="deposit_closed" if limit == 0 else "deposit_capacity_limited",
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed if limit == 0 else DepositAcceptanceStatus.capacity_limited, f"Deposit capacity exceeded for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_amount}, deposit limit {limit}", owner, detail="deposit_closed" if limit == 0 else "deposit_capacity_limited", requested_raw_amount=raw_amount, available_raw_amount=limit)
 
         func = deposit_4626(
             self.vault,

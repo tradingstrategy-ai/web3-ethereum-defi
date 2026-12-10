@@ -27,6 +27,7 @@ from web3.types import BlockData, EventData, TxReceipt
 from eth_defi.abi import ZERO_ADDRESS
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     DepositRedeemEventAnalysis,
     DepositRedeemEventFailure,
@@ -147,6 +148,8 @@ class ShiftDepositManager(VaultDepositManager):
         self.contract = vault.shift_contract
 
     def _unavailable(self, reason: str, owner: HexAddress | None, direction: Literal["deposit", "redeem"]) -> VaultFlowUnavailable:
+        if direction == "deposit":
+            return self.refuse_deposit(DepositAcceptanceStatus.unavailable, reason, owner, protocol="Shift")
         return VaultFlowUnavailable(reason, protocol="Shift", vault_address=self.vault.address, caller=owner, direction=direction)
 
     def _invariant(self, owner: HexAddress, direction: Literal["deposit", "redeem"]) -> VaultRequestInvariantViolation:

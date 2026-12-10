@@ -43,6 +43,7 @@ from eth_defi.provider.anvil import fund_erc20_on_anvil, is_anvil, make_anvil_cu
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositRedeemEventAnalysis,
@@ -55,7 +56,6 @@ from eth_defi.vault.deposit_redeem import (
     VaultDirectPayoutEvidence,
     VaultFlowUnavailable,
     VaultForcedSettlementResult,
-    WhitelistingRequired,
     create_synchronous_settlement_result,
     extract_revert_data,
 )
@@ -279,16 +279,7 @@ class EmberDepositManager(ERC4626DepositManager):
             raise ValueError("Ember deposit amount must be positive")
         # A paused vault can still return a positive ERC-4626 maxDeposit.
         if self._deposits_paused():
-            raise VaultFlowUnavailable(
-                "Ember deposits are paused",
-                protocol=self.vault.get_protocol_name(),
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                preflight_result="deposit_closed",
-                decoded_error="OperationPaused",
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.closed, "Ember deposits are paused", owner, detail="deposit_closed", decoded_error="OperationPaused")
 
         func = deposit_4626(
             self.vault,
@@ -1254,18 +1245,12 @@ class EmberQueuedDepositManager(EmberDepositManager):
         queue = self.parking_lot
         if self._deposits_paused() or queue.functions.depositsPaused().call():
             message = "The Ember deposit queue is paused."
-            raise VaultFlowUnavailable(message, preflight_result="deposit_paused")
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, message, owner, detail="deposit_paused")
         if not queue.functions.isDepositAllowed(owner).call():
-            raise WhitelistingRequired(
-                f"Ember vault {self.vault.address} on chain {self.vault.chain_id} requires queue approval for {owner}.",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.whitelisting_required, f"Ember vault {self.vault.address} on chain {self.vault.chain_id} requires queue approval for {owner}.", owner)
         if check_max_deposit and raw_amount > self.vault.vault_contract.functions.maxDeposit(receiver).call():
             message = "The Ember deposit exceeds the vault's current capacity."
-            raise VaultFlowUnavailable(message, preflight_result="deposit_capacity_limited")
+            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, message, owner, detail="deposit_capacity_limited")
         if check_enough_token and token.fetch_raw_balance_of(owner) < raw_amount:
             message = "Insufficient Ember deposit token balance"
             raise ValueError(message)

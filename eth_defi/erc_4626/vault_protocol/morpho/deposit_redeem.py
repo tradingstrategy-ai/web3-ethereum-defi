@@ -21,7 +21,7 @@ from eth_defi.erc_4626.vault_protocol.morpho.recovery import MorphoRecoveryAnaly
 from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
 from eth_defi.provider.anvil import fund_erc20_on_anvil, is_anvil
-from eth_defi.vault.deposit_redeem import DepositRedeemEventAnalysis, DepositRedeemEventFailure, UnsupportedVaultSimulation, VaultFlowUnavailable, WhitelistingRequired, VaultRedemptionSimulationIntervention, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, DepositRedeemEventAnalysis, DepositRedeemEventFailure, UnsupportedVaultSimulation, VaultFlowUnavailable, WhitelistingRequired, VaultRedemptionSimulationIntervention, extract_revert_data
 
 #: ``TransferReverted()`` from Morpho Vault V2's ``SafeERC20Lib.safeTransfer``.
 #: The library is used for the final redemption asset payout:
@@ -125,18 +125,7 @@ class MorphoV2DepositManager(ERC4626DepositManager):
                 ids = ()
             for allocation_id in ids:
                 if contract.functions.absoluteCap(allocation_id).call() == 0:
-                    raise VaultFlowUnavailable(
-                        f"Morpho allocation adapter {adapter} has zero absolute cap for ID {Web3.to_hex(allocation_id)}; a curator must configure an admissible route",
-                        protocol="Morpho",
-                        vault_address=self.vault.address,
-                        caller=owner,
-                        direction="deposit",
-                        phase="preflight",
-                        decoded_error="ZeroAbsoluteCap",
-                        requested_raw_amount=raw_amount if raw_amount is not None else self.vault.denomination_token.convert_to_raw(amount),
-                        available_raw_amount=0,
-                        preflight_result="deposit_unavailable",
-                    )
+                    raise self.refuse_deposit(DepositAcceptanceStatus.unavailable, f"Morpho allocation adapter {adapter} has zero absolute cap for ID {Web3.to_hex(allocation_id)}; a curator must configure an admissible route", owner, detail="deposit_unavailable", protocol="Morpho", decoded_error="ZeroAbsoluteCap", requested_raw_amount=raw_amount if raw_amount is not None else self.vault.denomination_token.convert_to_raw(amount), available_raw_amount=0)
         return super().create_deposit_request(owner, to, amount, raw_amount, check_max_deposit, check_enough_token)
 
     def fetch_redemption_liquidity(self) -> tuple[HexAddress, int, int]:

@@ -13,7 +13,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
@@ -178,6 +178,7 @@ class IPORDepositManager(ERC4626DepositManager):
 
         reason = "IPOR access requires delayed execution" if delay else "IPOR AccessManager does not allow immediate vault flow"
         preflight_result = None
+        deposit_status = DepositAcceptanceStatus.unavailable
         if not delay and (access_manager := self.vault.access_manager) is not None:
             functions = access_manager.functions
             target = Web3.to_checksum_address(self.vault.address)
@@ -188,16 +189,20 @@ class IPORDepositManager(ERC4626DepositManager):
                 if functions.isTargetClosed(target).call():
                     reason = "The IPOR AccessManager has closed this vault."
                     preflight_result = "deposit_closed" if direction == "deposit" else "redemption_closed"
+                    deposit_status = DepositAcceptanceStatus.closed
                 else:
                     role = functions.getTargetFunctionRole(target, selector).call()
                     if role != functions.PUBLIC_ROLE().call() and not functions.hasRole(role, Web3.to_checksum_address(owner)).call()[0]:
                         reason = "The IPOR AccessManager requires a role the simulated account does not hold."
                         preflight_result = "vault_permissioned"
+                        deposit_status = DepositAcceptanceStatus.admission_rejected
             except (BadFunctionCallOutput, ContractLogicError) as error:
                 # Some AccessManager implementations omit the diagnostic views.
                 # Keep the denial reported by canCall for those implementations.
                 logger.debug("IPOR AccessManager could not explain the denial for %s (%s)", target, type(error).__name__)
 
+        if direction == "deposit":
+            raise self.refuse_deposit(deposit_status, reason, owner, detail=preflight_result, protocol="IPOR Fusion", function_selector=selector, access_delay=delay)
         raise VaultFlowUnavailable(
             reason,
             protocol="IPOR Fusion",
@@ -334,7 +339,7 @@ class IPORDepositManager(ERC4626DepositManager):
                 raise
             reason = _external_state_stale_reason(revert_data)
             if reason is not None:
-                raise VaultFlowUnavailable(reason, protocol="IPOR Fusion", vault_address=self.vault.address, caller=owner, direction="deposit", phase="preflight", preflight_result="deposit_unavailable", decoded_error="ExternalStatePreHookStale", error_selector=IPOR_EXTERNAL_STATE_PRE_HOOK_STALE_SELECTOR, raw_revert_data=revert_data, requested_raw_amount=request.raw_amount) from error
+                raise self.refuse_deposit(DepositAcceptanceStatus.unavailable, reason, owner, detail="deposit_unavailable", protocol="IPOR Fusion", decoded_error="ExternalStatePreHookStale", error_selector=IPOR_EXTERNAL_STATE_PRE_HOOK_STALE_SELECTOR, raw_revert_data=revert_data, requested_raw_amount=request.raw_amount) from error
             # Request construction can precede the approval transaction. Only
             # recognise the known observation-age failure here; normal funding and
             # allowance checks still apply when the request is executed.

@@ -6,13 +6,14 @@ fork: the hook must translate a missing/broken ``maxDeposit`` into a typed
 Global closure is evaluated separately before this hook is used.
 """
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultFlowUnavailable
 
 OWNER = "0x0000000000000000000000000000000000000002"
 VAULT = "0x0000000000000000000000000000000000000001"
@@ -40,7 +41,10 @@ def _manager_with_max_deposit(result) -> SimpleNamespace:
         get_protocol_name=lambda: "test-protocol",
         vault_contract=SimpleNamespace(functions=functions),
     )
-    return SimpleNamespace(vault=vault)
+    manager = SimpleNamespace(vault=vault)
+    # The method under test states its refusal through the base-class helper.
+    manager.refuse_deposit = partial(VaultDepositManager.refuse_deposit, manager)
+    return manager
 
 
 def test_fetch_depositable_raw_assets_returns_limit() -> None:

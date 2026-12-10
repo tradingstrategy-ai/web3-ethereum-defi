@@ -57,7 +57,7 @@ from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaDepositManager
 from eth_defi.erc_4626.vault_protocol.atoma.tags import STRATEGY_TAGS
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
-from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability, VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultDepositManagerCapability, VaultFlowUnavailable
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
 
 logger = logging.getLogger(__name__)
@@ -225,7 +225,14 @@ class AtomaVault(ERC4626Vault):
         reviewed_deployment = self.chain_id == 42161 and self.web3.eth.chain_id == self.chain_id and self.address.lower() in ATOMA_VAULT_ADDRESSES
         implementation = self.fetch_implementation(block_identifier) if reviewed_deployment else None
         if implementation is None or not self.is_execution_implementation(implementation):
-            raise VaultFlowUnavailable("Unreviewed Atoma deployment or implementation", protocol="Atoma", vault_address=self.address, phase="preflight", preflight_result="unsupported_implementation")
+            raise VaultFlowUnavailable(
+                "Unreviewed Atoma deployment or implementation",
+                protocol="Atoma",
+                vault_address=self.address,
+                phase="preflight",
+                # Raised for either direction; a deposit preflight reads this.
+                deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.unsupported, "unsupported_implementation"),
+            )
         return implementation
 
     def fetch_receipt_contract(self, block_number: int) -> tuple[Contract, HexAddress]:
