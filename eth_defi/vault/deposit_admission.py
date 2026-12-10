@@ -373,7 +373,7 @@ class GuardEvidenceScope(str, enum.Enum):
 
 @dataclass(frozen=True, slots=True)
 class GuardDepositAdmission:
-    """Guard policy verdict for a deposit's calls at one block."""
+    """Guard policy verdict for a deposit's calls, read at the chain head."""
 
     #: Overall verdict.
     outcome: GuardAdmissionOutcome
@@ -402,7 +402,8 @@ class GuardDepositAdmission:
     #: Revert reason or read failure, e.g. ``Approve address not allowed``.
     reason: str | None
 
-    #: Block every guard read used.
+    #: Chain head observed before the guard reads. The reads themselves use
+    #: ``latest`` and may span later blocks; see :py:func:`fetch_guard_deposit_admission`.
     block_number: BlockNumber
 
 
