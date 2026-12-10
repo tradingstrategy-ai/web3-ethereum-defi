@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Check before any transaction whether a vault's deposit preflight and a guarded account's `validateCall()` would accept a deposit, and share the deposit call assembly with executors (2026-12-10).
+- feat: Check before any transaction whether a vault's deposit preflight and a guarded account's `validateCall()` would accept a deposit, and share the deposit call assembly with executors (2026-12-10, [#1891](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1891)).
 
 - feat: Warn automatically when the Fluid Lite USD vault's fUSDC withdrawal buffer falls below the capacity threshold (2026-12-10).
 
