@@ -177,6 +177,7 @@ tabulate = "^0.10.0"
 flaky = "^3.7.0"
 ipdb = "^0.13.9"
 pytest = "^8.2"
+pytest-timeout = "^2.4" # The GitHub test workflows pass pytest timeout flags.
 pytest-mock = "^3.7.0"
 ruff = "^0.11.13"
 # See discussion https://github.com/python-poetry/poetry/issues/3348#issuecomment-726534462
