@@ -29,7 +29,7 @@ from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
 from eth_defi.token import USDC_WHALE, TokenDetails, fetch_erc20_details
 from eth_defi.trace import assert_transaction_success_with_explanation
-from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, UnsupportedVaultSimulation, VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, DepositAcceptance, DepositAcceptanceStatus, UnsupportedVaultSimulation, VaultFlowUnavailable
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 EMBER_VAULT = HexAddress(HexStr("0xf3190A3ECC109F88e7947b849b281918c798A0C4"))
@@ -177,8 +177,11 @@ def test_ember_deposit_preflight_refuses_a_paused_vault(web3: Web3, vault: Ember
 
     with pytest.raises(VaultFlowUnavailable) as failure:
         manager.create_deposit_request(owner, amount=Decimal("100"))
-    assert failure.value.preflight_result == "deposit_closed"
+    assert failure.value.deposit_acceptance == DepositAcceptance(DepositAcceptanceStatus.paused, "deposit_paused")
+    assert failure.value.preflight_result == "deposit_paused"
     assert failure.value.decoded_error == "OperationPaused"
+    assert failure.value.requested_raw_amount == vault.denomination_token.convert_to_raw(Decimal("100"))
+    assert failure.value.available_raw_amount == 0
 
 
 def test_ember_redemption_minimum_is_checked_before_call_binding(web3: Web3, vault: EmberVault, ember_snapshot: None) -> None:

@@ -248,14 +248,20 @@ class AtomaDepositManager(ERC4626DepositManager):
         self.vault.check_execution_version(block)
         self.check_deposit_whitelist(owner)
         contract = self.vault.vault_contract
-        minimum = contract.functions.MIN_DEPOSIT().call(block_identifier=block)
+        # Each refusal carries the raw USDC amounts it compared, all read at the
+        # same block, so a consumer can resize the deposit without another read.
+        minimum = int(contract.functions.MIN_DEPOSIT().call(block_identifier=block))
         if raw < minimum:
-            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, "below_minimum", owner, detail="below_minimum", protocol="Atoma")
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, "below_minimum", owner, detail="below_minimum", protocol="Atoma", requested_raw_amount=raw, minimum_raw_amount=minimum)
         # A caller cannot bypass protocol admission with generic check flags.
-        if raw > contract.functions.maxDeposit(owner).call(block_identifier=block):
-            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, "deposit_capacity", owner, detail="deposit_capacity", protocol="Atoma")
-        if check_enough_token and raw > self.vault.denomination_token.fetch_raw_balance_of(owner, block_identifier=block):
-            raise self.refuse_deposit(DepositAcceptanceStatus.insufficient_balance, "insufficient_assets", owner, detail="insufficient_assets", protocol="Atoma")
+        # maxDeposit() is the only capacity signal read here: zero can mean a
+        # pause or a full cap, so the refusal stays capacity_limited and the
+        # available amount tells the two apart from a merely oversized request.
+        max_deposit = int(contract.functions.maxDeposit(owner).call(block_identifier=block))
+        if raw > max_deposit:
+            raise self.refuse_deposit(DepositAcceptanceStatus.capacity_limited, "deposit_capacity", owner, detail="deposit_capacity", protocol="Atoma", requested_raw_amount=raw, available_raw_amount=max_deposit)
+        if check_enough_token and raw > (balance := self.vault.denomination_token.fetch_raw_balance_of(owner, block_identifier=block)):
+            raise self.refuse_deposit(DepositAcceptanceStatus.insufficient_balance, "insufficient_assets", owner, detail="insufficient_assets", protocol="Atoma", requested_raw_amount=raw, available_raw_amount=balance)
         return ERC4626DepositRequest(vault=self.vault, owner=owner, to=owner, amount=self.vault.denomination_token.convert_to_decimals(raw), raw_amount=raw, funcs=[contract.functions.deposit(raw, owner)])
 
     def create_deposit_request_for_guard_validation(self, owner: HexAddress, raw_amount: int) -> ERC4626DepositRequest:

@@ -26,7 +26,7 @@ from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import INSUFFICIENT_I
 from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_VAULT_ADDRESS, AtomaVault
 from eth_defi.token import TokenDetails
 from eth_defi.vault.base import VaultSpec, WithdrawalDelayType
-from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, DepositRedeemEventFailure, VaultFlowUnavailable, VaultRequestInvariantViolation
+from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus, DepositAcceptance, DepositAcceptanceStatus, DepositRedeemEventFailure, VaultFlowUnavailable, VaultRequestInvariantViolation
 from eth_defi.vault.flow_events import IndexedVaultFlowLog
 
 OWNER = Web3.to_checksum_address("0x" + "11" * 20)
@@ -329,17 +329,31 @@ def test_reconciliation_coverage(manager: AtomaDepositManager, ticket: AtomaRede
         manager.acknowledge_redemption_reconciliation(aggregate, {p.identity for p in aggregate.parts})
 
 
-@pytest.mark.parametrize("minimum,capacity,balance,raw,reason", [(100_000_000, 10**9, 10**9, 99_999_999, "below_minimum"), (100_000_000, 0, 10**9, 100_000_000, "deposit_capacity"), (100_000_000, 10**9, 0, 100_000_000, "insufficient_assets")])
-def test_deposit_preflight(manager: AtomaDepositManager, minimum: int, capacity: int, balance: int, raw: int, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Minimum, paused/capped capacity and balance checks precede calldata."""
+@pytest.mark.parametrize(
+    "minimum,capacity,balance,raw,reason,status,expected_minimum,expected_available",
+    [
+        (100_000_000, 10**9, 10**9, 99_999_999, "below_minimum", DepositAcceptanceStatus.below_minimum, 100_000_000, None),
+        # A zero maxDeposit cannot tell a pause from a full cap, so it stays capacity_limited with zero available.
+        (100_000_000, 0, 10**9, 100_000_000, "deposit_capacity", DepositAcceptanceStatus.capacity_limited, None, 0),
+        (100_000_000, 250_000_000, 10**9, 250_000_001, "deposit_capacity", DepositAcceptanceStatus.capacity_limited, None, 250_000_000),
+        (100_000_000, 10**9, 40_000_000, 100_000_000, "insufficient_assets", DepositAcceptanceStatus.insufficient_balance, None, 40_000_000),
+    ],
+)
+def test_deposit_preflight(manager: AtomaDepositManager, minimum: int, capacity: int, balance: int, raw: int, reason: str, status: DepositAcceptanceStatus, expected_minimum: int | None, expected_available: int | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Minimum, paused/capped capacity and balance checks precede calldata and report the amounts compared."""
     contract = Mock()
     contract.functions.MIN_DEPOSIT.return_value.call.return_value = minimum
     contract.functions.maxDeposit.return_value.call.return_value = capacity
     manager.vault.__dict__["vault_contract"] = contract
     monkeypatch.setattr(manager.vault.denomination_token, "fetch_raw_balance_of", lambda *a, **kw: balance)
-    with pytest.raises(VaultFlowUnavailable, match=reason):
+    with pytest.raises(VaultFlowUnavailable, match=reason) as failure:
         manager.create_deposit_request(OWNER, raw_amount=raw, check_max_deposit=False)
     contract.functions.deposit.assert_not_called()
+    # The legacy code is preserved as the detail; the amounts let a consumer resize the deposit.
+    assert failure.value.deposit_acceptance == DepositAcceptance(status, reason)
+    assert failure.value.requested_raw_amount == raw
+    assert failure.value.minimum_raw_amount == expected_minimum
+    assert failure.value.available_raw_amount == expected_available
 
 
 @pytest.mark.parametrize("mutation", ["owner", "epoch", "shares", "transfer", "failed", "upgrade"])

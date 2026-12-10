@@ -281,42 +281,154 @@ class DepositAcceptanceStatus(str, enum.Enum):
 
     This is the typed answer consumers branch on. Values are persisted in
     decision evidence, so they are stable snake_case strings.
+
+    Each refusal answers three questions for a consumer: would another amount
+    work (see :attr:`amount_dependent`), would another account work, and who
+    has to act before a retry can succeed.
+
+    .. list-table::
+        :header-rows: 1
+
+        * - Status
+          - Scope
+          - Who must act before a retry
+        * - ``whitelisting_required``
+          - This account
+          - The curator admits the account
+        * - ``admission_rejected``
+          - This account
+          - Depends on the protocol rule; see the member
+        * - ``request_pending``
+          - This account
+          - The earlier request settles, or the owner claims or reconciles it
+        * - ``paused``
+          - Every depositor
+          - The protocol or curator lifts the pause
+        * - ``closed``
+          - Every depositor
+          - Nobody, a schedule, or the curator raising a cap
+        * - ``capacity_limited``
+          - This amount
+          - The caller sends less, or waits for capacity
+        * - ``below_minimum``
+          - This amount
+          - The caller sends more
+        * - ``insufficient_balance``
+          - This amount and account
+          - The caller funds the account
+        * - ``unsupported``
+          - This deployment or flow
+          - A code change in the adapter
+        * - ``unavailable``
+          - Not established
+          - Read the refusal's reason and detail
+        * - ``unknown``
+          - Not established
+          - Retry the read
+
+    Guidance for adapter authors:
+
+    - State the narrowest status the onchain evidence proves. ``paused`` and
+      ``closed`` claim that no depositor and no amount would be accepted, and
+      a consumer may drop the vault from a decision cycle on that claim. A
+      zero returned by an owner-specific read such as ``maxDeposit(owner)``
+      does not prove it when a module or hook can answer per account; state
+      ``admission_rejected`` there.
+    - Attach ``requested_raw_amount`` together with ``available_raw_amount``
+      or ``minimum_raw_amount`` to every amount-dependent refusal, in the raw
+      units of the token being deposited, so a consumer can resize the
+      deposit without another read.
+    - Use ``unavailable`` only when a refusal is certain but none of the
+      narrower members describes it, and ``unknown`` only when the adapter
+      could not establish whether the vault would refuse.
     """
 
     #: The deposit manager built a request.
+    #:
+    #: Preflight is advisory: the contract still applies its own checks when
+    #: the transaction executes.
     accepted = "accepted"
 
     #: The vault applies a depositor allow-list that provably excludes the owner.
+    #:
+    #: Covers KYC lists, per-account access-manager roles and queue approvals.
+    #: No amount is accepted until the curator admits the account. Raised as
+    #: :class:`WhitelistingRequired`.
     whitelisting_required = "whitelisting_required"
 
     #: The protocol has paused deposits.
+    #:
+    #: An operator switch that blocks every depositor and every amount. It
+    #: carries no schedule; deposits resume when the protocol lifts it.
     paused = "paused"
 
     #: Deposits are closed, for a window or permanently.
+    #:
+    #: Every depositor and every amount is refused for a reason other than a
+    #: pause: a filled cap with nothing remaining, a deposit window that is
+    #: not open, a shut-down or wound-down vault, or an access manager that
+    #: has closed the target. ``next_open`` on the refusal gives the reopening
+    #: time where the protocol publishes one.
     closed = "closed"
 
     #: The requested amount exceeds the vault's current deposit capacity.
+    #:
+    #: A smaller amount may be accepted. ``available_raw_amount`` holds the
+    #: capacity the adapter read; zero there means the adapter could not tell
+    #: a full cap from a closure.
     capacity_limited = "capacity_limited"
 
     #: The requested amount is below the vault's minimum.
+    #:
+    #: Also used when the amount is so small that it would mint zero shares.
+    #: ``minimum_raw_amount`` holds the floor when the protocol exposes one.
     below_minimum = "below_minimum"
 
     #: The owner does not hold enough denomination token.
+    #:
+    #: Only stated when the caller asked for the balance check. A decision-time
+    #: probe disables it, because funds may arrive before execution.
     insufficient_balance = "insufficient_balance"
 
     #: The protocol rejected this owner for a reason other than an allow-list.
+    #:
+    #: Another account might be accepted, and no amount helps this one. Covers
+    #: a deny list (the owner is blacklisted), an access rule that admits the
+    #: owner only through a scheduled, time-delayed operation (``access_delay``
+    #: holds the wait in seconds), a deposit-limit module or hook that reports
+    #: no capacity for this receiver, and an exact-call simulation that the
+    #: vault reverted for this owner.
     admission_rejected = "admission_rejected"
 
     #: The owner already has a request that must settle or be reconciled first.
+    #:
+    #: The protocol allows one open request per account, or the adapter cannot
+    #: attribute a second one safely. Retry after the earlier request settles
+    #: and is claimed.
     request_pending = "request_pending"
 
     #: The adapter does not support this deployment or flow.
+    #:
+    #: The vault may accept the deposit, but this library cannot build it: an
+    #: unreviewed implementation, a data-only integration, a deposit mode the
+    #: manager does not implement, or an input asset the vault does not list.
+    #: Retrying does not help until the adapter changes.
     unsupported = "unsupported"
 
     #: The adapter refused without a narrower reason.
+    #:
+    #: The refusal itself is certain. Examples are a protocol whose external
+    #: price observation has expired until its operator refreshes it, an
+    #: allocation route its curator has configured with a zero cap, and a
+    #: denial the protocol's diagnostic views cannot explain. Whether another
+    #: amount, account or time would work is not established; read the reason.
     unavailable = "unavailable"
 
     #: The vault state could not be read.
+    #:
+    #: Nothing is established about the deposit: a read failed, or a policy
+    #: this adapter version cannot interpret. Treat as "not checked", never as
+    #: a refusal reason to persist against the vault.
     unknown = "unknown"
 
     @property

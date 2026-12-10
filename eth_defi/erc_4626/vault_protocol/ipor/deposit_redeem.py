@@ -13,7 +13,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
-from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultFlowUnavailable, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultFlowUnavailable, WhitelistingRequired, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
@@ -124,6 +124,10 @@ class IPORDepositManager(ERC4626DepositManager):
     checks for a closed target or a missing account role before assigning a
     closure or ``vault_permissioned`` status. These :class:`VaultFlowUnavailable`
     refusals carry the guarded ``function_selector`` and ``access_delay``.
+    For a deposit, a missing account role is raised as
+    :class:`~eth_defi.vault.deposit_redeem.WhitelistingRequired`, and a caller
+    that must schedule a delayed operation is stated as
+    :attr:`~eth_defi.vault.deposit_redeem.DepositAcceptanceStatus.admission_rejected`.
     A deployment without a readable AccessManager uses the generic manager.
     :meth:`IPORVault.is_whitelisted_deposit` reports whether the deposit selector
     is restricted away from ``PUBLIC_ROLE``.
@@ -169,6 +173,9 @@ class IPORDepositManager(ERC4626DepositManager):
 
         :raise VaultFlowUnavailable:
             If the selector is denied or requires scheduled execution.
+        :raise WhitelistingRequired:
+            If a deposit is denied because the account lacks the role that
+            guards the selector.
         :raise NotImplementedError:
             If the deployment has no readable AccessManager.
         """
@@ -178,7 +185,12 @@ class IPORDepositManager(ERC4626DepositManager):
 
         reason = "IPOR access requires delayed execution" if delay else "IPOR AccessManager does not allow immediate vault flow"
         preflight_result = None
-        deposit_status = DepositAcceptanceStatus.unavailable
+        # A non-zero delay means the AccessManager admits this caller only
+        # through a scheduled operation, which this manager never builds. That
+        # is a rule about the account, not about the amount or the vault being
+        # shut, so it is an admission rejection; access_delay carries the wait.
+        deposit_status = DepositAcceptanceStatus.admission_rejected if delay else DepositAcceptanceStatus.unavailable
+        error_class = VaultFlowUnavailable
         if not delay and (access_manager := self.vault.access_manager) is not None:
             functions = access_manager.functions
             target = Web3.to_checksum_address(self.vault.address)
@@ -193,17 +205,22 @@ class IPORDepositManager(ERC4626DepositManager):
                 else:
                     role = functions.getTargetFunctionRole(target, selector).call()
                     if role != functions.PUBLIC_ROLE().call() and not functions.hasRole(role, Web3.to_checksum_address(owner)).call()[0]:
-                        reason = "The IPOR AccessManager requires a role the simulated account does not hold."
+                        # Self-describing text: chain id, vault and account are
+                        # embedded as the WhitelistingRequired docstring requires.
+                        reason = f"The IPOR AccessManager requires a role the simulated account {owner} does not hold for vault {self.vault.address} on chain {self.vault.chain_id}."
                         preflight_result = "vault_permissioned"
-                        # Known limitation: a missing AccessManager role is stated as
-                        # admission_rejected rather than whitelisting_required. To be tackled in the future if necessary.
-                        deposit_status = DepositAcceptanceStatus.admission_rejected
+                        if direction == "deposit":
+                            # A role granted per account is IPOR's depositor
+                            # allow-list: the curator must grant it before
+                            # any amount is accepted.
+                            deposit_status = DepositAcceptanceStatus.whitelisting_required
+                            error_class = WhitelistingRequired
             except (BadFunctionCallOutput, ContractLogicError) as error:
                 # Some AccessManager implementations omit the diagnostic views.
                 # Keep the denial reported by canCall for those implementations.
                 logger.debug("IPOR AccessManager could not explain the denial for %s (%s)", target, type(error).__name__)
 
-        raise VaultFlowUnavailable(
+        raise error_class(
             reason,
             protocol="IPOR Fusion",
             vault_address=self.vault.address,

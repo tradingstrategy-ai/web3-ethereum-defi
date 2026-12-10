@@ -16,6 +16,8 @@ from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import GENERIC_ERC4626_PROTOCOL_NAME, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader
+from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberQueuedDepositManager
+from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.erc_4626.vault_protocol.ipor.deposit_redeem import IPOR_EXTERNAL_STATE_PRE_HOOK_STALE_SELECTOR, IPORDepositManager
 from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
 from eth_defi.erc_4626.vault_protocol.lagoon.testing import force_lagoon_settle
@@ -28,7 +30,7 @@ from eth_defi.event_reader.multicall_batcher import EncodedCallResult
 from eth_defi.vault.base import VaultHistoricalRead
 from eth_defi.vault.cost_simulation import classify_vault_cost_error
 from eth_defi.vault.cost_status import VaultCostStatus
-from eth_defi.vault.deposit_redeem import UnsupportedVaultSimulation, VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, UnsupportedVaultSimulation, VaultFlowUnavailable
 from eth_defi.vault.exception import UnsupportedVaultProtocol
 from eth_defi.vault.risk import get_vault_risk
 from eth_defi.vault.strategy_tag import StrategyTag
@@ -60,6 +62,38 @@ def test_upshift_legacy_pause_wins_over_positive_maximum() -> None:
     assert vault.fetch_deposit_closed_reason() is None
     contract.functions.maxDeposit.return_value.call.return_value = 0
     assert vault.fetch_deposit_closed_reason() is not None
+
+
+def test_ember_queued_capacity_refusal_reports_both_amounts() -> None:
+    """A queued Ember deposit above capacity must say how much would fit.
+
+    1. Model an open, admitting deposit queue without making RPC calls.
+    2. Request one raw unit more than the vault's maxDeposit.
+    3. Check the typed refusal carries the requested and available amounts, and that the boundary amount builds.
+    """
+    # 1. Mock only contract transport so the real queued builder runs.
+    vault = Mock(spec=EmberVault)
+    vault.address = OWNER
+    vault.denomination_token = Mock()
+    vault.vault_contract = Mock()
+    vault.vault_contract.functions.pauseStatus.return_value.call.return_value = (False, False, False)
+    vault.vault_contract.functions.maxDeposit.return_value.call.return_value = 500
+    queue = Mock()
+    queue.functions.depositsPaused.return_value.call.return_value = False
+    queue.functions.isDepositAllowed.return_value.call.return_value = True
+    manager = object.__new__(EmberQueuedDepositManager)
+    manager.vault = vault
+    manager.__dict__["parking_lot"] = queue
+    # 2. The request is refused before any queue calldata is encoded.
+    with pytest.raises(VaultFlowUnavailable) as exc:
+        manager.create_deposit_request(OWNER, raw_amount=501, check_enough_token=False)
+    # 3. Both amounts let a consumer resize the deposit; exactly the capacity is accepted.
+    assert exc.value.deposit_acceptance == DepositAcceptance(DepositAcceptanceStatus.capacity_limited, "deposit_capacity_limited")
+    assert exc.value.requested_raw_amount == 501
+    assert exc.value.available_raw_amount == 500
+    queue.functions.deposit.assert_not_called()
+    manager.create_deposit_request(OWNER, raw_amount=500, check_enough_token=False)
+    queue.functions.deposit.assert_called_once_with(500, OWNER)
 
 
 def test_lagoon_capacity_includes_pending_assets() -> None:
