@@ -339,6 +339,9 @@ class AccountableDepositManager(ERC4626DepositManager):
             max_deposit = int(self.vault.vault_contract.functions.maxDeposit(to).call())
             if raw_amount > max_deposit:
                 reason = "Accountable deposit exceeds current admission capacity"
+                # Known limitation: an amount above a positive capacity is stated as closed,
+                # not capacity_limited; the vault-trade CLI's closure probe keys on closed.
+                # To be tackled in the future if necessary.
                 raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", protocol="Accountable", requested_raw_amount=raw_amount, available_raw_amount=max_deposit)
         func = deposit_4626(
             self.vault,

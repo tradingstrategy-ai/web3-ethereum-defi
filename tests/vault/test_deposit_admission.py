@@ -6,7 +6,6 @@ refusal, how a consumer reads it back as a value, and that the guard reason
 table still matches the contract sources.
 """
 
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +22,6 @@ from eth_defi.vault.deposit_admission import (
 from eth_defi.vault.deposit_redeem import (
     DepositAcceptance,
     DepositAcceptanceStatus,
-    VaultDepositManager,
     VaultFlowUnavailable,
     WhitelistingRequired,
     classify_deposit_refusal,
@@ -78,40 +76,6 @@ def test_deposit_refusal_states_its_acceptance_and_keeps_the_legacy_code() -> No
 def test_classify_deposit_refusal(error: BaseException, expected: DepositAcceptance) -> None:
     """Read the stated acceptance; fall back by exception type only."""
     assert classify_deposit_refusal(error) == expected
-
-
-class _StubManager(VaultDepositManager):
-    """Deposit manager whose preflight outcome the test controls."""
-
-    def __init__(self, outcome: BaseException | None) -> None:
-        self.vault = VAULT
-        self.outcome = outcome
-        self.calls: list[dict] = []
-
-    def create_deposit_request(self, **kwargs: object) -> None:
-        self.calls.append(kwargs)
-        if self.outcome is not None:
-            raise self.outcome
-
-
-_StubManager.__abstractmethods__ = frozenset()
-
-
-def test_fetch_deposit_acceptance_returns_a_value() -> None:
-    """The manager answers as a value, running the preflight execution runs."""
-    accepted = _StubManager(None)
-    assert accepted.fetch_deposit_acceptance(OWNER, Decimal(10)) == DepositAcceptance(DepositAcceptanceStatus.accepted)
-    # Capacity and closure checks keep their defaults; only the owner's balance is not required.
-    assert accepted.calls == [{"owner": OWNER, "amount": Decimal(10), "check_enough_token": False}]
-
-    paused = _StubManager(None)
-    paused.outcome = paused.refuse_deposit(DepositAcceptanceStatus.paused, "Deposits are paused", OWNER, detail="deposit_paused")
-    answer = paused.fetch_deposit_acceptance(OWNER, Decimal(10))
-    assert (answer.accepted, answer.status, answer.detail) == (False, DepositAcceptanceStatus.paused, "deposit_paused")
-
-    # A failed read is not an answer and still raises.
-    with pytest.raises(TimeoutError):
-        _StubManager(TimeoutError("read timed out")).fetch_deposit_acceptance(OWNER, Decimal(10))
 
 
 def test_guard_denial_reasons_exist_in_guard_sources() -> None:

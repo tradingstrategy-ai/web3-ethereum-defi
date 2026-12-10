@@ -195,6 +195,8 @@ class IPORDepositManager(ERC4626DepositManager):
                     if role != functions.PUBLIC_ROLE().call() and not functions.hasRole(role, Web3.to_checksum_address(owner)).call()[0]:
                         reason = "The IPOR AccessManager requires a role the simulated account does not hold."
                         preflight_result = "vault_permissioned"
+                        # Known limitation: a missing AccessManager role is stated as
+                        # admission_rejected rather than whitelisting_required. To be tackled in the future if necessary.
                         deposit_status = DepositAcceptanceStatus.admission_rejected
             except (BadFunctionCallOutput, ContractLogicError) as error:
                 # Some AccessManager implementations omit the diagnostic views.

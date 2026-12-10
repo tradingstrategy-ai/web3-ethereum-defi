@@ -353,6 +353,8 @@ class ShiftDeFiVault(VaultBase):  # noqa: PLR0904 - VaultBase interface.
 
     def get_deposit_manager(self) -> VaultDepositManager:
         message = "Shift DeFi batch settlement automation is unavailable"
+        # Known limitation: stated without a DepositAcceptance, so a deposit check
+        # reads it as unavailable rather than unsupported. To be tackled in the future if necessary.
         raise VaultFlowUnavailable(
             message,
             protocol="Shift DeFi",

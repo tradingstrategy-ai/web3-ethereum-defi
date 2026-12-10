@@ -63,6 +63,10 @@ class YearnV3DepositManager(ERC4626DepositManager):
         """
         return int(self.vault.vault_contract.functions.maxDeposit(owner).call())
 
+        # Known limitation: with a leftover allowance and funds not yet bridged, the
+        # simulation below reverts on balance and is stated as an admission
+        # rejection, although the deposit may be funded later. To be tackled in the future if necessary.
+
     def fetch_deposit_rejection(self, owner: HexAddress, raw_amount: int) -> VaultFlowUnavailable | None:
         """Simulate an approved Yearn deposit using the actual sender and amount.
 

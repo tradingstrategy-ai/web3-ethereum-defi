@@ -88,6 +88,12 @@ READ_FAILURE_EXCEPTIONS = (Web3Exception, ValueError, RequestException, TimeoutE
 #: ``lib/ERC4626Lib.sol``; a test checks that each string still exists there.
 #: A revert whose reason is not listed is reported as unknown rather than
 #: denied, because it may come from the target contract or the node.
+#:
+#: Known limitation: guards built before the revert strings were renamed in
+#: #719 (February 2026) use other texts, e.g. ``validateCall: target not
+#: allowed``, and ``Invalid Shift payload`` is not listed. Such a denial is
+#: reported as unknown: still refused, but not as a confirmed denial.
+#: To be tackled in the future if necessary.
 GUARD_DEPOSIT_DENIAL_REASONS: frozenset[str] = frozenset(
     {
         "Sender not allowed",
@@ -176,9 +182,9 @@ def fetch_venue_deposit_preflight(
     token balance is skipped: the deposit may be funded later in the same
     cycle. Nothing is signed or sent.
 
-    This is :py:meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.fetch_deposit_acceptance`
-    plus the built request and the adapter's reported amounts, and it reports
-    a failed read as :py:attr:`~eth_defi.vault.deposit_redeem.DepositAcceptanceStatus.unknown`
+    The deposit manager's answer comes back as a value, with the built request
+    and the adapter's reported capacity. A failed read is reported as
+    :py:attr:`~eth_defi.vault.deposit_redeem.DepositAcceptanceStatus.unknown`
     instead of raising.
 
     :param vault:
@@ -198,6 +204,9 @@ def fetch_venue_deposit_preflight(
             logger.warning("Deposit preflight read failed for vault %s on chain %s: %s", vault.address, vault.chain_id, error)
         return VenueDepositPreflight(
             acceptance=acceptance,
+            # Known limitation: a read failure's text can include the provider URL.
+            # Consumers persist this message; pass it through redact_rpc_urls().
+            # To be tackled in the future if necessary.
             message=str(error),
             available_raw_amount=getattr(error, "available_raw_amount", None),
             request=None,
@@ -334,6 +343,9 @@ def fetch_guard_deposit_admission(
         Guard verdict. Read failures and unrecognised reverts return
         :py:attr:`GuardAdmissionOutcome.unknown` rather than raising.
     """
+    # Known limitation: a vault whose get_deposit_manager() raises (an
+    # unsupported deployment) raises here too, although the venue preflight
+    # already reported it. To be tackled in the future if necessary.
     manager = vault.get_deposit_manager()
     if request is not None:
         approval = create_deposit_input_approval(vault, manager, request, amount)
@@ -348,6 +360,10 @@ def fetch_guard_deposit_admission(
     def result(outcome: GuardAdmissionOutcome, denied: GuardV0ValidationCall | None = None, reason: str | None = None) -> GuardDepositAdmission:
         return GuardDepositAdmission(outcome=outcome, scope=scope, guard_address=guard.address, validated_calls=tuple(validated), denied_call=denied, reason=reason)
 
+    # Known limitation: the code check reads through the vault's provider and
+    # validateCall() through the guard's own; both are assumed to be the same
+    # chain. The failure reasons below also carry raw provider text.
+    # To be tackled in the future if necessary.
     try:
         code = vault.web3.eth.get_code(guard.address)
     except READ_FAILURE_EXCEPTIONS as error:

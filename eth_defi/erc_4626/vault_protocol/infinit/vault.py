@@ -225,10 +225,14 @@ class InfinitVault(VaultBase):
 
     def get_flow_manager(self) -> VaultFlowManager:
         msg = "Infinit flow management is not implemented"
+        # Known limitation: stated without a DepositAcceptance, so a deposit check
+        # reads it as unavailable rather than unsupported. To be tackled in the future if necessary.
         raise VaultFlowUnavailable(msg, protocol="infinit", vault_address=self.address)
 
     def get_deposit_manager(self) -> None:
         msg = "Infinit transaction support is unavailable in this data-only integration"
+        # Known limitation: stated without a DepositAcceptance, so a deposit check
+        # reads it as unavailable rather than unsupported. To be tackled in the future if necessary.
         raise VaultFlowUnavailable(msg, protocol="infinit", vault_address=self.address)
 
     def get_deposit_manager_capability(self) -> None:

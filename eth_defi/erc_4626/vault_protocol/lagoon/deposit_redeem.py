@@ -592,12 +592,16 @@ class LagoonDepositManager(GenericERC7540DepositManager):
             self.vault.is_whitelisted_deposit()
         except NotImplementedError as e:
             message = "Lagoon deposit access policy cannot be determined"
+            # Known limitation: an unreadable policy on an unsupported version is
+            # stated as unknown rather than unsupported. To be tackled in the future if necessary.
             raise self.refuse_deposit(DepositAcceptanceStatus.unknown, message, owner, protocol="Lagoon") from e
 
         try:
             account_allowed = self.vault.is_account_whitelisted(owner)
         except NotImplementedError as e:
             message = "Lagoon deposit account admission cannot be determined"
+            # Known limitation: an unreadable policy on an unsupported version is
+            # stated as unknown rather than unsupported. To be tackled in the future if necessary.
             raise self.refuse_deposit(DepositAcceptanceStatus.unknown, message, owner, protocol="Lagoon") from e
 
         if account_allowed:

@@ -279,6 +279,8 @@ class EmberDepositManager(ERC4626DepositManager):
             raise ValueError("Ember deposit amount must be positive")
         # A paused vault can still return a positive ERC-4626 maxDeposit.
         if self._deposits_paused():
+            # Known limitation: a pause is stated as closed, following the legacy
+            # deposit_closed code; the queued manager states paused. To be tackled in the future if necessary.
             raise self.refuse_deposit(DepositAcceptanceStatus.closed, "Ember deposits are paused", owner, detail="deposit_closed", decoded_error="OperationPaused")
 
         func = deposit_4626(

@@ -337,7 +337,8 @@ class DepositAcceptanceStatus(str, enum.Enum):
 class DepositAcceptance:
     """A deposit manager's answer to "would you accept this deposit?".
 
-    Returned by :py:meth:`VaultDepositManager.fetch_deposit_acceptance`.
+    Returned to consumers by
+    :py:func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`.
     Deposit managers state it at every refusal through
     :py:meth:`VaultDepositManager.refuse_deposit`, so consumers never need to
     interpret adapter-specific strings.
@@ -591,10 +592,11 @@ def create_deposit_refusal(
 ) -> VaultFlowUnavailable:
     """Build the exception a deposit preflight raises, with its typed acceptance.
 
-    Every deposit refusal goes through here, so all adapters attach the same
-    context and the same :class:`DepositAcceptance`. Deposit managers call
+    Deposit refusals go through here, so adapters attach the same context and
+    the same :class:`DepositAcceptance`. Deposit managers call
     :meth:`VaultDepositManager.refuse_deposit`; vault classes and module
-    functions without a manager call this directly.
+    functions without a manager call this directly. Helpers that serve both
+    directions attach a :class:`DepositAcceptance` to their own exception.
 
     :param vault:
         Vault refusing the deposit.
@@ -633,9 +635,8 @@ def create_deposit_refusal(
 def classify_deposit_refusal(error: BaseException) -> DepositAcceptance:
     """Read the typed acceptance from a failed deposit preflight.
 
-    Used by :meth:`VaultDepositManager.fetch_deposit_acceptance` and
-    :func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`, the
-    two places that turn a preflight exception into a return value.
+    Used by :func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`
+    to turn a preflight exception into a return value.
 
     :param error:
         Exception raised while building a deposit request.
@@ -1622,29 +1623,6 @@ class VaultDepositManager(ABC):
             Exception for the caller to raise.
         """
         return create_deposit_refusal(self.vault, status, reason, owner, detail=detail, **context)
-
-    def fetch_deposit_acceptance(self, owner: HexAddress, amount: Decimal) -> DepositAcceptance:
-        """Ask whether this vault would accept a deposit, without sending anything.
-
-        Runs the same preflight as :meth:`create_deposit_request`, with the
-        owner's current token balance not required because a deposit may be
-        funded later, and returns the answer as a value. Consumers that only
-        need the decision use this instead of catching preflight exceptions.
-
-        :param owner:
-            Account that would own the shares.
-        :param amount:
-            Deposit in human-readable denomination-token units. Capacity,
-            minimum and balance answers depend on it; see
-            :attr:`DepositAcceptanceStatus.amount_dependent`.
-        :return:
-            Accepted, or the typed refusal. A read failure raises as usual.
-        """
-        try:
-            self.create_deposit_request(owner=owner, amount=amount, check_enough_token=False)
-        except (VaultFlowUnavailable, UnsupportedVaultProtocol, NotImplementedError) as error:
-            return classify_deposit_refusal(error)
-        return DepositAcceptance(DepositAcceptanceStatus.accepted)
 
     def force_redemption_liquidity(
         self,
