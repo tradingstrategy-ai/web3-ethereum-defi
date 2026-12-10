@@ -22,7 +22,7 @@ cachetools==5.5.2
 certifi==2025.8.3
 cffi==1.17.1
 charset-normalizer==3.4.3
-choreographer==1.0.9
+choreographer==1.4.0
 ckzg==2.1.2
 click==8.2.1
 comm==0.2.3
@@ -52,6 +52,7 @@ evm-trace==0.2.6
 execnet==2.1.1
 executing==2.2.1
 fastjsonschema==2.21.1
+fastsimdjson==2.2.0
 ffn==1.1.2
 flaky==3.8.1
 fonttools==4.59.0
@@ -104,14 +105,15 @@ jupyterlab==4.4.5
 jupyterlab_pygments==0.3.0
 jupyterlab_server==2.27.3
 jupyterlab_widgets==3.0.15
-kaleido==1.0.0
+kaleido==1.5.2
 kiwisolver==1.4.8
 lark==1.2.2
-logistro==1.1.0
+logistro==2.0.1
 lru-dict==1.3.0
 markdown-it-py==4.0.0
 MarkupSafe==3.0.2
 matplotlib==3.10.5
+meteorjson==3.13.0
 matplotlib-inline==0.1.7
 mdurl==0.1.2
 mistune==3.1.3
@@ -130,7 +132,6 @@ notebook==7.4.4
 notebook_shim==0.2.4
 numerize==0.12
 numpy==1.26.4
-orjson==3.11.1
 overrides==7.7.0
 packaging==25.0
 pandas==2.3.2

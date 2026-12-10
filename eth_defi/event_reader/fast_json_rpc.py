@@ -1,6 +1,6 @@
 """JSON-RPC decoding optimised for web3.py.
 
-Monkey-patches JSON decoder to use orjson.
+Monkey-patches the JSON decoder to use meteorjson.
 """
 
 import logging
@@ -8,7 +8,7 @@ import threading
 from json import JSONDecodeError
 from typing import Any, cast
 
-import orjson
+import meteorjson
 from web3 import Web3
 from web3._utils.caching.caching_utils import generate_cache_key
 from web3.providers import JSONBaseProvider
@@ -30,9 +30,13 @@ class PartialHttpResponseException(JSONDecodeError):
 
 
 def _fast_decode_rpc_response(raw_response: bytes) -> RPCResponse:
-    """Uses orjson for speeding up JSON decoding instead of web3.py default JSON."""
+    """Decode an RPC response and preserve web3.py's partial-read signal.
+
+    Use a strict decoder because RPC replies containing non-finite numbers
+    must keep the same error behaviour as other invalid JSON.
+    """
     try:
-        decoded = orjson.loads(raw_response)
+        decoded = meteorjson.loads(raw_response)
     except ValueError as e:
         # We received partial JSON-RPC response over IPC.
         # Signal the underlying stack to keep reading

@@ -61,7 +61,8 @@ urllib3 = ">=2.6.3"
 cachetools = ">=4" 
 eth-bloom = "^2.0.0" 
 futureproof = "^0.3.1" 
-orjson = ">=3.10.0" # Fast JSON-RPC decoding and vault publication encoding
+fastsimdjson = "^2.2" # Compact RPC responses and indented vault publication bytes
+meteorjson = "^3.13" # Preserve strict JSON-RPC decoding while upstream orjson is unpatched
 # Brotli compression for R2 JSON uploads (transparent browser decompression)
 brotli = {version = "^1.1.0", optional = true}
 psutil = "^5.9.0" 
@@ -88,7 +89,7 @@ ffn = {version = "^1.1.2", optional = true}
 fpng = "^0.1.0"
 gql = {extras = ["requests"], version = "^3.3.0", optional = true}
 jupyter = {version = "^1.0.0", optional = true}
-kaleido = {version = "^1.0.0", optional = true}
+kaleido = {version = "^1.5.2", optional = true} # Uses a chart rendering stack without orjson
 matplotlib = {version = ">=3.5", optional = true}
 # eth_defi.research.sparkline also imports Pillow at module load time for PNG rendering.
 pillow = "^12.1.0"
@@ -154,7 +155,7 @@ zstandard = "^0.25.0"
 # Needed only for GMX CCXT API.
 # Very large dependency.
 boto3 = {version = "^1.41.0", optional = true}
-ccxt = {version = "^4.5.16", optional = true}
+ccxt = {version = ">=4.5.16,<4.5.65", optional = true} # CCXT 4.5.65 adds orjson on common CPython platforms
 
 # DuckDB 2.0.1 fixes ApeX history aggregation after row-group pruning (issue #1880).
 duckdb = {version = "2.0.1", optional = true}

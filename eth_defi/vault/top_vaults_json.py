@@ -38,7 +38,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-import orjson
+import fastsimdjson
 import pandas as pd
 import psutil
 import pyarrow.parquet as pq
@@ -1117,11 +1117,10 @@ def validate_strict_json_serialisable(obj: dict) -> None:
 
 
 def write_strict_json(path: Path, payload: dict, *, validated: bool = False) -> None:
-    """Atomically write validated JSON, preferring the existing ``orjson`` dependency.
+    """Atomically write validated JSON, preferring the fast byte encoder.
 
-    Standard JSON handles a few values that ``orjson`` does not, notably
-    integers wider than 64 bits. Fall back only when the faster encoder
-    rejects an otherwise valid payload; preserve the old output contract.
+    Use the standard library for valid payloads that the fast encoder cannot
+    write, such as objects containing integers wider than 64 bits.
 
     :param path: Destination JSON path.
     :param payload: JSON object to write.
@@ -1132,8 +1131,8 @@ def write_strict_json(path: Path, payload: dict, *, validated: bool = False) -> 
         validate_strict_json_serialisable(payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        encoded = orjson.dumps(payload, option=orjson.OPT_INDENT_2)
-    except orjson.JSONEncodeError as error:
+        encoded = fastsimdjson.dumpb(payload, option=fastsimdjson.OPT_INDENT_2)
+    except TypeError as error:
         logger.warning("Using standard JSON encoder for %s: %s", path, error)
         with atomic_write(str(path), mode="w", overwrite=True, encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2, ensure_ascii=False, allow_nan=False)
