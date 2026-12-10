@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Check before any transaction whether a vault's deposit preflight and a guarded account's `validateCall()` would accept a deposit, and share the deposit call assembly with executors (2026-12-10).
+
 - feat: Warn automatically when the Fluid Lite USD vault's fUSDC withdrawal buffer falls below the capacity threshold (2026-12-10).
 
 - chore: Remove the legacy Derive Chain open interest collector, its `scan-open-interest.py` script and tutorial notebook, v2 LightAccount wallet resolution, the unused Derive Chain constants and the unused v2 `api.lyra.finance` endpoint constants, after Derive retired the chain's public RPC with its v3 migration. `DeriveFundingRateDatabase` keeps funding rates only; existing `open_interest` tables are left untouched (2026-12-10).
