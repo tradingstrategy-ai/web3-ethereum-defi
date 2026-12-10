@@ -3,8 +3,9 @@ Derive API
 
 Derive.xyz exchange integration. Funding history, instrument discovery and the
 :doc:`v3 vault collector <v3-vaults>` use the public v3 API without session keys.
-The existing account and trading modules below remain v2 integrations;
-onchain open-interest snapshots read legacy Derive Chain history.
+The existing account and trading modules below remain v2 integrations.
+The legacy Derive Chain open-interest collector was removed after Derive
+retired the chain's public RPC.
 
 The `v3 migration guide <https://docs.derive.xyz/migrating/breaking-changes>`__
 describes the new Ethereum-settled mainnet. Previously stored v2 funding rows
