@@ -407,7 +407,9 @@ class VaultFlowError(Exception):
         Naive UTC time at which a predictable closed protocol window next opens.
     :param deposit_acceptance:
         Typed deposit refusal, set by :func:`create_deposit_refusal`. Its
-        ``detail`` fills ``preflight_result`` when that is not given.
+        ``detail`` fills ``preflight_result`` when that is not given. A helper
+        that serves both directions may attach it unconditionally;
+        :func:`classify_deposit_refusal` ignores it for a redemption.
     """
 
     def __init__(
@@ -577,12 +579,6 @@ class WhitelistingRequired(VaultFlowUnavailable):  # noqa: N818
     :class:`VaultFlowUnavailable` if unknown admission is unsafe.
     """
 
-    def __init__(self, reason: str, **context: Any) -> None:
-        """State the typed acceptance for a deposit refusal built without the helper."""
-        if context.get("direction") != "redeem":
-            context.setdefault("deposit_acceptance", DepositAcceptance(DepositAcceptanceStatus.whitelisting_required))
-        super().__init__(reason, **context)
-
 
 def create_deposit_refusal(
     vault: "VaultBase",
@@ -648,6 +644,9 @@ def classify_deposit_refusal(error: BaseException) -> DepositAcceptance:
         ``unavailable``; an unsupported protocol or flow is ``unsupported``;
         anything else, such as a failed read, is ``unknown``.
     """
+    if getattr(error, "direction", None) == "redeem":
+        # A refusal built by a helper that serves both directions.
+        return DepositAcceptance(DepositAcceptanceStatus.unknown)
     acceptance = getattr(error, "deposit_acceptance", None)
     if acceptance is not None:
         return acceptance

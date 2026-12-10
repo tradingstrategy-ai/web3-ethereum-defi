@@ -27,8 +27,8 @@ This module answers both questions without signing or sending anything:
   executes through the Safe, including the specialised Atoma, Upshift and
   T3tris payload rules, so the answer comes from the deployed Solidity rather
   than from a re-implementation of its whitelist.
-- :py:func:`assemble_deposit_calls` is the single rule for which calls a
-  deposit sends. The executor's vault router uses it to build transactions, so
+- :py:func:`create_deposit_input_approval` is the single rule for the approval a
+  deposit sends first. The executor's vault router uses it to build transactions, so
   the calls validated here are the calls it signs.
 
 Limits: a passing check does not prove that the module is enabled on the Safe,
@@ -37,7 +37,6 @@ that the module's post-call checks pass. All reads use the provider's latest
 state, so the venue and guard answers may come from adjacent blocks.
 """
 
-import datetime
 import enum
 import logging
 import re
@@ -45,7 +44,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from eth_abi import decode as abi_decode
-from eth_typing import BlockNumber, HexAddress
+from eth_typing import HexAddress
 from hexbytes import HexBytes
 from requests.exceptions import RequestException
 from web3.contract import Contract
@@ -106,44 +105,25 @@ GUARD_DEPOSIT_DENIAL_REASONS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class DepositCall:
-    """One call a deposit sends, in execution order.
-
-    :py:meth:`tradeexecutor.ethereum.vault.vault_routing.VaultRouting.prepare_vault_flow`
-    wraps these in its planned-call records; :py:func:`fetch_guard_deposit_admission`
-    validates the same list.
-    """
-
-    #: Bound call the custody account makes.
-    function: ContractFunction
-
-    #: ``True`` for the denomination-token approval this module inserted.
-    is_input_approval: bool
-
-    #: Index into the manager request's ``funcs``; ``None`` for the inserted approval.
-    request_ordinal: int | None
-
-
-def assemble_deposit_calls(
+def create_deposit_input_approval(
     vault: VaultBase,
     manager: VaultDepositManager,
     request: DepositRequest,
     amount: Decimal,
-) -> list[DepositCall]:
-    """Build the ordered calls a deposit sends.
+) -> ContractFunction | None:
+    """Build the denomination-token approval a deposit needs before its request calls.
 
     Most deposit managers expect the custody account to have approved the
-    denomination token beforehand, so execution inserts that approval. A few
+    denomination token beforehand, so execution prepends that approval. A few
     managers include their own approval in ``request.funcs``; adding another
-    would change the call sequence and its persisted ordinals. This function
-    holds that rule once so execution and guard validation cannot drift.
+    would change the call sequence. This function holds that rule once so
+    execution and guard validation cannot drift.
 
     Callers:
 
     - :py:meth:`tradeexecutor.ethereum.vault.vault_routing.VaultRouting.prepare_vault_flow`
-      signs exactly these calls.
-    - :py:func:`fetch_guard_deposit_admission` validates exactly these calls.
+      signs the returned approval, when there is one, before ``request.funcs``.
+    - :py:func:`fetch_guard_deposit_admission` validates the same sequence.
 
     :param vault:
         Vault receiving the deposit.
@@ -152,26 +132,15 @@ def assemble_deposit_calls(
     :param request:
         Request the manager built for this deposit.
     :param amount:
-        Deposit in human-readable denomination-token units, used for the
-        inserted approval.
+        Deposit in human-readable denomination-token units.
     :return:
-        The approval, when needed, followed by every manager call in its
-        original order.
+        The approval to send first, or ``None`` when the request already
+        approves at least the deposit amount for the same token and spender.
     """
     approval_target = manager.get_deposit_approval_target()
     deposit_token = vault.denomination_token
     has_input_approval = any(function.fn_name == "approve" and function.address.lower() == deposit_token.address_lower and function.args[0].lower() == approval_target.lower() and int(function.args[1]) >= request.raw_amount for function in request.funcs)
-    calls = []
-    if not has_input_approval:
-        calls.append(
-            DepositCall(
-                function=deposit_token.approve(approval_target, amount),
-                is_input_approval=True,
-                request_ordinal=None,
-            )
-        )
-    calls.extend(DepositCall(function=function, is_input_approval=False, request_ordinal=ordinal) for ordinal, function in enumerate(request.funcs))
-    return calls
+    return None if has_input_approval else deposit_token.approve(approval_target, amount)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,8 +148,7 @@ class VenueDepositPreflight:
     """Outcome of running the vault's own deposit preflight.
 
     Adds the evidence a consumer needs beside the typed answer: the built
-    request for guard validation and the amounts the adapter reported, in raw
-    denomination-token units.
+    request for guard validation and the capacity the adapter reported.
     """
 
     #: The deposit manager's typed answer.
@@ -189,17 +157,8 @@ class VenueDepositPreflight:
     #: Adapter or reader message explaining a refusal.
     message: str | None
 
-    #: Amount the preflight was run with, in raw denomination-token units.
-    requested_raw_amount: int | None
-
     #: Capacity reported by the adapter, in raw denomination-token units.
     available_raw_amount: int | None
-
-    #: Minimum reported by the adapter, in raw denomination-token units.
-    minimum_raw_amount: int | None
-
-    #: Naive UTC time a closed window next opens, when the adapter knows it.
-    next_open: datetime.datetime | None
 
     #: The built request; ``None`` after a refusal.
     request: DepositRequest | None
@@ -231,7 +190,6 @@ def fetch_venue_deposit_preflight(
     :return:
         The built request, or the deposit manager's typed refusal.
     """
-    raw_amount = vault.denomination_token.convert_to_raw(amount)
     try:
         request = vault.get_deposit_manager().create_deposit_request(owner=owner, amount=amount, check_enough_token=False)
     except (VaultFlowUnavailable, UnsupportedVaultProtocol, NotImplementedError, *READ_FAILURE_EXCEPTIONS) as error:
@@ -241,19 +199,13 @@ def fetch_venue_deposit_preflight(
         return VenueDepositPreflight(
             acceptance=acceptance,
             message=str(error),
-            requested_raw_amount=getattr(error, "requested_raw_amount", None) or raw_amount,
             available_raw_amount=getattr(error, "available_raw_amount", None),
-            minimum_raw_amount=getattr(error, "minimum_raw_amount", None),
-            next_open=getattr(error, "next_open", None),
             request=None,
         )
     return VenueDepositPreflight(
         acceptance=DepositAcceptance(DepositAcceptanceStatus.accepted),
         message=None,
-        requested_raw_amount=request.raw_amount,
         available_raw_amount=None,
-        minimum_raw_amount=None,
-        next_open=None,
         request=request,
     )
 
@@ -284,7 +236,7 @@ class GuardEvidenceScope(str, enum.Enum):
 
 @dataclass(frozen=True, slots=True)
 class GuardDepositAdmission:
-    """Guard policy verdict for a deposit's calls, read at the chain head."""
+    """Guard policy verdict for a deposit's calls, read at the latest block."""
 
     #: Overall verdict.
     outcome: GuardAdmissionOutcome
@@ -295,15 +247,6 @@ class GuardDepositAdmission:
     #: Guard contract asked, e.g. the ``TradingStrategyModuleV0`` address.
     guard_address: HexAddress
 
-    #: Account the guard validates as the caller, e.g. the asset-manager hot wallet.
-    sender: HexAddress
-
-    #: Custody account that would own the shares.
-    owner: HexAddress
-
-    #: Vault receiving the deposit.
-    vault_address: HexAddress
-
     #: Calls the guard accepted, in execution order.
     validated_calls: tuple[GuardV0ValidationCall, ...]
 
@@ -312,10 +255,6 @@ class GuardDepositAdmission:
 
     #: Revert reason or read failure, e.g. ``Approve address not allowed``.
     reason: str | None
-
-    #: Chain head observed before the guard reads. The reads themselves use
-    #: ``latest`` and may span later blocks; see :py:func:`fetch_guard_deposit_admission`.
-    block_number: BlockNumber
 
 
 def extract_guard_revert_reason(error: BaseException) -> str | None:
@@ -359,7 +298,6 @@ def fetch_guard_deposit_admission(
     guard: Contract,
     *,
     sender: HexAddress,
-    owner: HexAddress,
     amount: Decimal,
     request: DepositRequest | None,
 ) -> GuardDepositAdmission:
@@ -367,17 +305,17 @@ def fetch_guard_deposit_admission(
 
     The guard's ``validateCall()`` returns nothing on success, and a call to
     an address without code also returns nothing, so the guard's code is
-    checked first. The calls use the provider's latest block rather than the
-    recorded one: the fallback provider treats an empty ``eth_call`` result at
-    an explicit block as a node missing state and fails over, which would turn
-    every successful validation into a retry loop. ``block_number`` is the
-    head read before the calls.
+    checked first. The calls use the provider's latest block: the fallback
+    provider treats an empty ``eth_call`` result at an explicit block as a
+    node missing state and fails over, which would turn every successful
+    validation into a retry loop.
 
-    With a built request, every call from :py:func:`assemble_deposit_calls` is
-    validated in order and the result is :py:attr:`GuardEvidenceScope.complete`.
-    Without one, only the denomination-token approval is validated and the
-    result is :py:attr:`GuardEvidenceScope.partial`. That still identifies a
-    vault the guard has never registered.
+    With a built request, the approval from :py:func:`create_deposit_input_approval`
+    and every request call are validated in order and the result is
+    :py:attr:`GuardEvidenceScope.complete`. Without one, only the
+    denomination-token approval is validated and the result is
+    :py:attr:`GuardEvidenceScope.partial`. That still identifies a vault the
+    guard has never registered.
 
     Called by :py:func:`fetch_deposit_admission`.
 
@@ -388,8 +326,6 @@ def fetch_guard_deposit_admission(
         ``TradingStrategyModuleV0``.
     :param sender:
         Account the guard validates as caller: the module's asset manager.
-    :param owner:
-        Custody account that would own the shares.
     :param amount:
         Deposit in human-readable denomination-token units.
     :param request:
@@ -398,40 +334,29 @@ def fetch_guard_deposit_admission(
         Guard verdict. Read failures and unrecognised reverts return
         :py:attr:`GuardAdmissionOutcome.unknown` rather than raising.
     """
-    web3 = vault.web3
     manager = vault.get_deposit_manager()
     if request is not None:
-        functions = [call.function for call in assemble_deposit_calls(vault, manager, request, amount)]
+        approval = create_deposit_input_approval(vault, manager, request, amount)
+        functions = ([approval] if approval is not None else []) + list(request.funcs)
         scope = GuardEvidenceScope.complete
     else:
         functions = [vault.denomination_token.approve(manager.get_deposit_approval_target(), amount)]
         scope = GuardEvidenceScope.partial
 
-    def result(outcome: GuardAdmissionOutcome, validated: list[GuardV0ValidationCall], denied: GuardV0ValidationCall | None, reason: str | None, block_number: BlockNumber) -> GuardDepositAdmission:
-        return GuardDepositAdmission(
-            outcome=outcome,
-            scope=scope,
-            guard_address=guard.address,
-            sender=sender,
-            owner=owner,
-            vault_address=vault.address,
-            validated_calls=tuple(validated),
-            denied_call=denied,
-            reason=reason,
-            block_number=block_number,
-        )
+    validated: list[GuardV0ValidationCall] = []
+
+    def result(outcome: GuardAdmissionOutcome, denied: GuardV0ValidationCall | None = None, reason: str | None = None) -> GuardDepositAdmission:
+        return GuardDepositAdmission(outcome=outcome, scope=scope, guard_address=guard.address, validated_calls=tuple(validated), denied_call=denied, reason=reason)
 
     try:
-        block_number = web3.eth.block_number
-        code = web3.eth.get_code(guard.address)
+        code = vault.web3.eth.get_code(guard.address)
     except READ_FAILURE_EXCEPTIONS as error:
         logger.warning("Could not read guard %s on chain %s: %s", guard.address, vault.chain_id, error)
-        return result(GuardAdmissionOutcome.unknown, [], None, f"Guard read failed: {error}", BlockNumber(0))
+        return result(GuardAdmissionOutcome.unknown, reason=f"Guard read failed: {error}")
 
     if not code:
-        return result(GuardAdmissionOutcome.unknown, [], None, f"Guard {guard.address} has no code on chain {vault.chain_id}", block_number)
+        return result(GuardAdmissionOutcome.unknown, reason=f"Guard {guard.address} has no code on chain {vault.chain_id}")
 
-    validated: list[GuardV0ValidationCall] = []
     for function in functions:
         call = _encode_validation_call(function)
         try:
@@ -439,12 +364,12 @@ def fetch_guard_deposit_admission(
         except READ_FAILURE_EXCEPTIONS as error:
             reason = extract_guard_revert_reason(error)
             if reason is not None:
-                return result(GuardAdmissionOutcome.denied, validated, call, reason, block_number)
+                return result(GuardAdmissionOutcome.denied, call, reason)
             logger.warning("Guard %s validateCall() failed without a recognised reason for vault %s: %s", guard.address, vault.address, error)
-            return result(GuardAdmissionOutcome.unknown, validated, call, f"Unrecognised guard failure: {error}", block_number)
+            return result(GuardAdmissionOutcome.unknown, call, f"Unrecognised guard failure: {error}")
         validated.append(call)
 
-    return result(GuardAdmissionOutcome.allowed, validated, None, None, block_number)
+    return result(GuardAdmissionOutcome.allowed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,7 +398,7 @@ def fetch_deposit_admission(
     that the guard has never registered is identified before cash is parked
     for it.
 
-    The executor's ``VaultPricing.fetch_deposit_admission()`` calls this for a
+    The executor's ``VaultPricing.check_deposit_admission()`` calls this for a
     strategy's decision-time deposit check.
 
     :param vault:
@@ -495,5 +420,5 @@ def fetch_deposit_admission(
     venue = fetch_venue_deposit_preflight(vault, owner, amount)
     guard_admission = None
     if guard is not None:
-        guard_admission = fetch_guard_deposit_admission(vault, guard, sender=sender, owner=owner, amount=amount, request=venue.request)
+        guard_admission = fetch_guard_deposit_admission(vault, guard, sender=sender, amount=amount, request=venue.request)
     return DepositAdmission(venue=venue, guard=guard_admission)

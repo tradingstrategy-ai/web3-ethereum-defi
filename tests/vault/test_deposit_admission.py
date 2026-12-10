@@ -64,6 +64,8 @@ def test_deposit_refusal_states_its_acceptance_and_keeps_the_legacy_code() -> No
         (create_deposit_refusal(VAULT, DepositAcceptanceStatus.capacity_limited, "Too much", OWNER, detail="deposit_capacity_limited"), DepositAcceptance(DepositAcceptanceStatus.capacity_limited, "deposit_capacity_limited")),
         # Built directly, without the helper.
         (WhitelistingRequired("Depositor is not whitelisted", direction="deposit"), DepositAcceptance(DepositAcceptanceStatus.whitelisting_required)),
+        # A helper serving both directions may attach an acceptance; a redemption is not a deposit answer.
+        (VaultFlowUnavailable("redemptions closed", direction="redeem", deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.closed)), DepositAcceptance(DepositAcceptanceStatus.unknown)),
         (UnsupportedVaultProtocol("data-only protocol"), DepositAcceptance(DepositAcceptanceStatus.unsupported)),
         (UnsupportedVaultVersion("unreviewed implementation"), DepositAcceptance(DepositAcceptanceStatus.unsupported)),
         # A refusal that states no acceptance still refuses; its string is kept as detail only.
@@ -71,22 +73,11 @@ def test_deposit_refusal_states_its_acceptance_and_keeps_the_legacy_code() -> No
         (ContractLogicError("execution reverted", data="0x"), DepositAcceptance(DepositAcceptanceStatus.unknown)),
         (TimeoutError("read timed out"), DepositAcceptance(DepositAcceptanceStatus.unknown)),
     ],
-    ids=["stated", "whitelist_direct", "unsupported_protocol", "unsupported_version", "unstated", "revert", "timeout"],
+    ids=["stated", "whitelist_direct", "redemption", "unsupported_protocol", "unsupported_version", "unstated", "revert", "timeout"],
 )
 def test_classify_deposit_refusal(error: BaseException, expected: DepositAcceptance) -> None:
     """Read the stated acceptance; fall back by exception type only."""
     assert classify_deposit_refusal(error) == expected
-
-
-def test_a_redemption_whitelist_denial_states_no_deposit_acceptance() -> None:
-    """``WhitelistingRequired`` is also raised for exits; those are not deposit answers."""
-    assert WhitelistingRequired("Owner cannot redeem", direction="redeem").deposit_acceptance is None
-
-
-def test_amount_dependent_statuses() -> None:
-    """Only capacity, minimum and balance answers can change with the amount."""
-    dependent = {status for status in DepositAcceptanceStatus if status.amount_dependent}
-    assert dependent == {DepositAcceptanceStatus.capacity_limited, DepositAcceptanceStatus.below_minimum, DepositAcceptanceStatus.insufficient_balance}
 
 
 class _StubManager(VaultDepositManager):

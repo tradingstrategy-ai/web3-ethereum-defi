@@ -165,8 +165,6 @@ class D2DepositManager(ERC4626DepositManager):
             reason = self.vault.fetch_redemption_closed_reason()
             next_open = self.vault.fetch_redemption_next_open()
         if reason is not None:
-            if direction == "deposit":
-                raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", protocol=D2_PROTOCOL_NAME, next_open=next_open)
             raise VaultFlowUnavailable(
                 reason,
                 protocol=D2_PROTOCOL_NAME,
@@ -174,8 +172,9 @@ class D2DepositManager(ERC4626DepositManager):
                 caller=owner,
                 direction=direction,
                 phase="preflight",
-                preflight_result="redemption_window_closed",
+                preflight_result="deposit_closed" if direction == "deposit" else "redemption_window_closed",
                 next_open=next_open,
+                deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.closed, "deposit_closed"),
             )
 
     def _assert_account_eligible(self, owner: HexAddress, direction: Literal["deposit", "redeem"]) -> None:
@@ -233,7 +232,7 @@ class D2DepositManager(ERC4626DepositManager):
             decoded_error="InsufficientEligibilityBalance",
             preflight_result="below_minimum",
             # An eligibility-token balance rule, reported with the legacy minimum code.
-            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.admission_rejected, "below_minimum") if direction == "deposit" else None,
+            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.admission_rejected, "below_minimum"),
             available_raw_amount=available_balance,
             minimum_raw_amount=minimum_balance,
         )

@@ -27,6 +27,7 @@ from web3.types import BlockData, EventData, TxReceipt
 from eth_defi.abi import ZERO_ADDRESS
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptance,
     DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     DepositRedeemEventAnalysis,
@@ -147,10 +148,14 @@ class ShiftDepositManager(VaultDepositManager):
         self.vault = vault
         self.contract = vault.shift_contract
 
-    def _unavailable(self, reason: str, owner: HexAddress | None, direction: Literal["deposit", "redeem"]) -> VaultFlowUnavailable:
-        if direction == "deposit":
-            return self.refuse_deposit(DepositAcceptanceStatus.unavailable, reason, owner, protocol="Shift")
-        return VaultFlowUnavailable(reason, protocol="Shift", vault_address=self.vault.address, caller=owner, direction=direction)
+    def _unavailable(
+        self,
+        reason: str,
+        owner: HexAddress | None,
+        direction: Literal["deposit", "redeem"],
+        deposit_status: DepositAcceptanceStatus = DepositAcceptanceStatus.unavailable,
+    ) -> VaultFlowUnavailable:
+        return VaultFlowUnavailable(reason, protocol="Shift", vault_address=self.vault.address, caller=owner, direction=direction, deposit_acceptance=DepositAcceptance(deposit_status))
 
     def _invariant(self, owner: HexAddress, direction: Literal["deposit", "redeem"]) -> VaultRequestInvariantViolation:
         return VaultRequestInvariantViolation("Shift ticket cannot be attributed to the observed request", protocol="Shift", vault_address=self.vault.address, caller=owner, direction=direction)
@@ -225,7 +230,7 @@ class ShiftDepositManager(VaultDepositManager):
             raise WhitelistingRequired(reason, protocol="Shift", vault_address=self.vault.address, caller=owner, direction=direction, phase="preflight")
         if self.contract.functions.paused().call():
             msg = "Shift vault is paused"
-            raise self._unavailable(msg, owner, direction)
+            raise self._unavailable(msg, owner, direction, DepositAcceptanceStatus.paused)
 
     def has_synchronous_deposit(self) -> bool:
         return False
@@ -286,14 +291,14 @@ class ShiftDepositManager(VaultDepositManager):
         self._check_start(owner, "deposit")
         if self.is_deposit_in_progress(owner):
             msg = "Shift already has an active deposit request"
-            raise self._unavailable(msg, owner, "deposit")
+            raise self._unavailable(msg, owner, "deposit", DepositAcceptanceStatus.request_pending)
         minimum = self.get_min_deposit()
         if raw_amount <= 0 or (minimum is not None and raw_amount < token.convert_to_raw(minimum)):
             msg = "Shift deposit is below the minimum"
-            raise self._unavailable(msg, owner, "deposit")
+            raise self._unavailable(msg, owner, "deposit", DepositAcceptanceStatus.below_minimum)
         if check_enough_token and token.fetch_raw_balance_of(owner) < raw_amount:
             msg = "Insufficient denomination token balance"
-            raise self._unavailable(msg, owner, "deposit")
+            raise self._unavailable(msg, owner, "deposit", DepositAcceptanceStatus.insufficient_balance)
         if check_max_deposit:
             self.estimate_deposit(owner, token.convert_to_decimals(raw_amount))
 

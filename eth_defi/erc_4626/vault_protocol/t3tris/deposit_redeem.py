@@ -114,12 +114,13 @@ class T3trisDepositManager(ERC7540DepositManager):
         assert isinstance(vault, T3trisVault), f"Got {type(vault)}"
         VaultDepositManager.__init__(self, vault)
 
-    def _unavailable(self, reason: str, owner: HexAddress, direction: str, preflight_result: str) -> VaultFlowUnavailable:
-        """Build a typed preflight refusal.
+    def _redemption_unavailable(self, reason: str, owner: HexAddress, preflight_result: str) -> VaultFlowUnavailable:
+        """Build a redemption preflight refusal.
+
+        Deposit refusals use :meth:`refuse_deposit`.
 
         :param reason: Human-readable refusal reason.
         :param owner: Request owner.
-        :param direction: ``deposit`` or ``redeem``.
         :param preflight_result: Stable consumer-facing result.
         :return: Exception to raise.
         """
@@ -128,7 +129,7 @@ class T3trisDepositManager(ERC7540DepositManager):
             protocol=self.vault.get_protocol_name(),
             vault_address=self.vault.address,
             caller=owner,
-            direction=direction,
+            direction="redeem",
             phase="preflight",
             preflight_result=preflight_result,
         )
@@ -201,11 +202,11 @@ class T3trisDepositManager(ERC7540DepositManager):
         """
         f = self.vault.vault_contract.functions
         if self._is_vault_paused():
-            raise self._unavailable("T3tris redemption requests are paused", owner, "redeem", "redemption_paused")
+            raise self._redemption_unavailable("T3tris redemption requests are paused", owner, "redemption_paused")
         if f.isVaultOpen().call():
-            raise self._unavailable("T3tris open-mode synchronous redemptions are not supported", owner, "redeem", T3TRIS_OPEN_MODE_UNSUPPORTED)
+            raise self._redemption_unavailable("T3tris open-mode synchronous redemptions are not supported", owner, T3TRIS_OPEN_MODE_UNSUPPORTED)
         if f.isEndOfFund().call():
-            raise self._unavailable("T3tris end-of-fund redemptions are not supported", owner, "redeem", "redemption_unavailable")
+            raise self._redemption_unavailable("T3tris end-of-fund redemptions are not supported", owner, "redemption_unavailable")
         if f.isWithdrawWhitelistEnabled().call() and not f.isWithdrawWhitelisted(owner).call():
             raise WhitelistingRequired(
                 f"Redeemer {owner} is not whitelisted for vault {self.vault.address} on chain {self.vault.chain_id}",
@@ -216,7 +217,7 @@ class T3trisDepositManager(ERC7540DepositManager):
                 phase="preflight",
             )
         if self.is_redemption_in_progress(owner):
-            raise self._unavailable(f"Owner {owner} already has an open T3tris redemption request", owner, "redeem", T3TRIS_REQUEST_IN_PROGRESS)
+            raise self._redemption_unavailable(f"Owner {owner} already has an open T3tris redemption request", owner, T3TRIS_REQUEST_IN_PROGRESS)
 
     @staticmethod
     def _passes(preflight: Callable[[HexAddress], None], owner: HexAddress) -> bool:
@@ -356,7 +357,7 @@ class T3trisDepositManager(ERC7540DepositManager):
         if not raw_shares:
             raw_shares = self.vault.share_token.convert_to_raw(shares)
         if check_enough_token and self.vault.share_token.fetch_raw_balance_of(owner) < raw_shares:
-            raise self._unavailable(f"Owner {owner} holds less than {raw_shares} raw shares", owner, "redeem", "insufficient_shares")
+            raise self._redemption_unavailable(f"Owner {owner} holds less than {raw_shares} raw shares", owner, "insufficient_shares")
         return self._build_redemption_request(owner, raw_shares)
 
     def create_redemption_request_for_analysis(self, owner: HexAddress, raw_shares: int) -> ERC7540RedemptionRequest:

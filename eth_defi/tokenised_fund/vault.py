@@ -109,7 +109,7 @@ class TokenisedFundDepositManager(VaultDepositManager):
             protocol="tokenised_fund",
             direction=direction,
             phase=phase,
-            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.unsupported) if direction == "deposit" else None,
+            deposit_acceptance=DepositAcceptance(DepositAcceptanceStatus.unsupported),
         )
 
     def force_settle(

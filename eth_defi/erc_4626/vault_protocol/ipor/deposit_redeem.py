@@ -13,7 +13,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
-from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, VaultFlowUnavailable, extract_revert_data
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
@@ -201,8 +201,6 @@ class IPORDepositManager(ERC4626DepositManager):
                 # Keep the denial reported by canCall for those implementations.
                 logger.debug("IPOR AccessManager could not explain the denial for %s (%s)", target, type(error).__name__)
 
-        if direction == "deposit":
-            raise self.refuse_deposit(deposit_status, reason, owner, detail=preflight_result, protocol="IPOR Fusion", function_selector=selector, access_delay=delay)
         raise VaultFlowUnavailable(
             reason,
             protocol="IPOR Fusion",
@@ -213,6 +211,7 @@ class IPORDepositManager(ERC4626DepositManager):
             preflight_result=preflight_result,
             function_selector=selector,
             access_delay=delay,
+            deposit_acceptance=DepositAcceptance(deposit_status, preflight_result),
         )
 
     def fetch_redeem_simulation(self, owner: HexAddress, raw_shares: int) -> tuple[bool, HexBytes | None]:

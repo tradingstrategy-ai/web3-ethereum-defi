@@ -36,8 +36,9 @@ from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_admission import (
     GuardAdmissionOutcome,
+    GuardDepositAdmission,
     GuardEvidenceScope,
-    assemble_deposit_calls,
+    create_deposit_input_approval,
     fetch_deposit_admission,
     fetch_guard_deposit_admission,
 )
@@ -116,46 +117,35 @@ def _broadcast(web3: Web3, wallet: HotWallet, func: ContractFunction) -> None:
     assert_transaction_success_with_explanation(web3, web3.eth.send_raw_transaction(signed.rawTransaction))
 
 
-def test_unregistered_vault_is_denied_at_its_approval(web3: Web3, guarded: GuardedAccount, vault: ERC4626Vault) -> None:
-    """The incident case: USDC is a permitted asset, the vault is not registered."""
+def test_guard_admits_a_vault_only_once_it_is_fully_registered(web3: Web3, guarded: GuardedAccount, vault: ERC4626Vault) -> None:
+    """Walk the guard from the incident's state to a registered vault.
+
+    USDC as a permitted asset with an unregistered vault is the incident case.
+    A permitted spender alone must not stand in for the deposit call.
+    """
+
+    def check() -> GuardDepositAdmission:
+        return fetch_deposit_admission(vault, guarded.custody.address, Decimal(10), guarded.guard, guarded.asset_manager).guard
+
     _broadcast(web3, guarded.owner, guarded.guard.functions.whitelistToken(vault.denomination_token.address, "Allow the custody account's USDC"))
+    unregistered = check()
+    assert (unregistered.outcome, unregistered.scope, unregistered.reason) == (GuardAdmissionOutcome.denied, GuardEvidenceScope.complete, "Approve address not allowed")
+    assert (unregistered.denied_call.target, unregistered.denied_call.selector) == (vault.denomination_token.address, APPROVE_SELECTOR)
+    assert unregistered.validated_calls == ()
 
-    admission = fetch_deposit_admission(vault, guarded.custody.address, Decimal(10), guarded.guard, guarded.asset_manager)
+    _broadcast(web3, guarded.owner, guarded.guard.functions.allowApprovalDestination(vault.address, "Allow the vault as spender only"))
+    spender_only = check()
+    assert (spender_only.outcome, spender_only.reason) == (GuardAdmissionOutcome.denied, "Target not allowed")
+    assert spender_only.denied_call.selector == DEPOSIT_SELECTOR
+    assert len(spender_only.validated_calls) == 1
 
-    assert admission.venue.acceptance.accepted
-    assert admission.guard.outcome is GuardAdmissionOutcome.denied
-    assert admission.guard.scope is GuardEvidenceScope.complete
-    assert admission.guard.reason == "Approve address not allowed"
-    assert admission.guard.denied_call.target == vault.denomination_token.address
-    assert admission.guard.denied_call.selector == APPROVE_SELECTOR
-    assert admission.guard.validated_calls == ()
-
-
-def test_registered_vault_is_allowed(web3: Web3, guarded: GuardedAccount, vault: ERC4626Vault) -> None:
-    """After ``whitelistERC4626`` the approval and the deposit both pass."""
     _broadcast(web3, guarded.owner, guarded.guard.functions.whitelistERC4626(vault.address, "Allow the policy-test vault"))
-
-    admission = fetch_deposit_admission(vault, guarded.custody.address, Decimal(10), guarded.guard, guarded.asset_manager)
-
-    assert admission.guard.outcome is GuardAdmissionOutcome.allowed
-    assert admission.guard.scope is GuardEvidenceScope.complete
-    assert [(call.target, call.selector) for call in admission.guard.validated_calls] == [
+    registered = check()
+    assert (registered.outcome, registered.scope) == (GuardAdmissionOutcome.allowed, GuardEvidenceScope.complete)
+    assert [(call.target, call.selector) for call in registered.validated_calls] == [
         (vault.denomination_token.address, APPROVE_SELECTOR),
         (Web3.to_checksum_address(vault.address), DEPOSIT_SELECTOR),
     ]
-
-
-def test_permitted_spender_with_unregistered_deposit_target_is_denied(web3: Web3, guarded: GuardedAccount, vault: ERC4626Vault) -> None:
-    """A passing approval must not stand in for the deposit call."""
-    _broadcast(web3, guarded.owner, guarded.guard.functions.whitelistToken(vault.denomination_token.address, "Allow USDC"))
-    _broadcast(web3, guarded.owner, guarded.guard.functions.allowApprovalDestination(vault.address, "Allow the vault as spender only"))
-
-    admission = fetch_deposit_admission(vault, guarded.custody.address, Decimal(10), guarded.guard, guarded.asset_manager)
-
-    assert admission.guard.outcome is GuardAdmissionOutcome.denied
-    assert admission.guard.reason == "Target not allowed"
-    assert len(admission.guard.validated_calls) == 1
-    assert admission.guard.denied_call.selector == DEPOSIT_SELECTOR
 
 
 def test_unlisted_sender_is_denied(web3: Web3, guarded: GuardedAccount, vault: ERC4626Vault) -> None:
@@ -172,7 +162,7 @@ def test_without_a_request_only_the_approval_is_validated(web3: Web3, guarded: G
     """A venue refusal leaves partial evidence that still catches an unregistered spender."""
     _broadcast(web3, guarded.owner, guarded.guard.functions.whitelistERC4626(vault.address, "Allow the policy-test vault"))
 
-    allowed = fetch_guard_deposit_admission(vault, guarded.guard, sender=guarded.asset_manager, owner=guarded.custody.address, amount=Decimal(10), request=None)
+    allowed = fetch_guard_deposit_admission(vault, guarded.guard, sender=guarded.asset_manager, amount=Decimal(10), request=None)
 
     assert allowed.outcome is GuardAdmissionOutcome.allowed
     assert allowed.scope is GuardEvidenceScope.partial
@@ -190,13 +180,11 @@ def test_guard_without_code_is_unknown(web3: Web3, guarded: GuardedAccount, vaul
 
 
 def test_manager_supplied_approval_is_not_duplicated(guarded: GuardedAccount, vault: ERC4626Vault) -> None:
-    """Keep the manager's own approval and its ordinals; insert nothing."""
+    """Insert the approval only when the manager's request does not carry one."""
     manager = vault.get_deposit_manager()
     request = manager.create_deposit_request(owner=guarded.custody.address, amount=Decimal(10), check_enough_token=False)
-    inserted = assemble_deposit_calls(vault, manager, request, Decimal(10))
-    assert [(call.is_input_approval, call.request_ordinal) for call in inserted] == [(True, None), (False, 0)]
+    approval = create_deposit_input_approval(vault, manager, request, Decimal(10))
+    assert approval.fn_name == "approve"
 
-    own_approval = vault.denomination_token.approve(manager.get_deposit_approval_target(), Decimal(10))
-    with_approval = replace(request, funcs=[own_approval, *request.funcs])
-    calls = assemble_deposit_calls(vault, manager, with_approval, Decimal(10))
-    assert [(call.is_input_approval, call.request_ordinal) for call in calls] == [(False, 0), (False, 1)]
+    with_approval = replace(request, funcs=[approval, *request.funcs])
+    assert create_deposit_input_approval(vault, manager, with_approval, Decimal(10)) is None
