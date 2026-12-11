@@ -18,6 +18,7 @@ from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_BASIS_FUNDI
 from eth_defi.erc_4626.vault_protocol.pallas.vault import PallasVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.vault.fee import HighWaterMark, VaultFeeMode
+from eth_defi.vault.risk import VaultTechnicalRisk
 
 JSON_RPC_ARBITRUM = os.environ.get("JSON_RPC_ARBITRUM")
 
@@ -72,4 +73,5 @@ def test_pallas_basis_funding_fees(web3: Web3) -> None:
     assert fees.deposit == 0
     assert fees.withdraw == 0
     assert vault.get_high_water_mark() is HighWaterMark.vault_shared
+    assert vault.get_risk() is VaultTechnicalRisk.dangerous
     assert vault.get_link() == "https://app.pallas.fund/vault/basis-funding"

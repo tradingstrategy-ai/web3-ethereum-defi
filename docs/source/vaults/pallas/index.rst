@@ -19,6 +19,17 @@ ABI uses custom one-argument request and claim methods rather than the standard
 ERC-7540 signatures. The integration therefore supports read-only vault data
 and does not advertise a deposit manager.
 
+Technical risk
+~~~~~~~~~~~~~~
+
+Trading Strategy rates Pallas's protocol technical risk as **Dangerous**.
+Pallas names no operating company or team, and its
+`documentation <https://pallas.fund/docs/>`__ lists internal security audits
+only. We found no public source repository or development history. Each vault
+passes its capital to a Safe multisig whose signers and approval threshold are
+undisclosed. Authorised accounts set the share price used for deposits and
+redemptions and can upgrade the vault proxies.
+
 Fees
 ~~~~
 
