@@ -13,8 +13,8 @@ Scope: Two exact Arbitrum deployments, Basis & Funding and Alpha Factor, are
     deployments, Basis Trading HIP-3 and Directional Volatility, get only
     ``_high_water_mark``, without RPC reads.
 Branch: find-pallas-curator-protocol-pr
-PR title: fix: classify Pallas Arbitrum vaults
-PR: Not opened yet; update before merge.
+PR title: fix: classify Pallas Arbitrum vaults and read their fees
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1894
 Preserves: Leads, first-seen data, deposit and redemption counts, saved
     strategy tags, other HyperEVM Pallas fields, unrelated rows, price history,
     reader state and caches. Existing prices stay valid because the Pallas
