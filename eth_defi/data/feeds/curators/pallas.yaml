@@ -5,28 +5,43 @@
 #   attribution follows the Pallas protocol classification.
 # - The organisation's Twitter/X account is already tracked by the canonical
 #   protocol feeder, avoiding duplicate post collection.
-# - Official app: https://app.pallas.fund/
+# - Official site: https://pallas.fund/
 #
-# Description sources:
-# - https://app.pallas.fund/
+# Description sources, read in December 2026:
+# - https://pallas.fund/
+# - https://pallas.fund/docs/ (documentation version 20 October 2026)
+# - https://app.pallas.fund/thesis/basis-funding
+# - https://app.pallas.fund/vault/basis-funding
+# - https://app.pallas.fund/vault/alpha-factor
 # - https://app.pallas.fund/vault/basis-trading-hip-3
 # - https://app.pallas.fund/vault/directional-volatility
+#
+# Research notes:
+# - No page names a legal entity, jurisdiction, founder, team member or investor.
+#   The only entity-like name is the copyright line "Pallas Fund".
 feeder-id: pallas
 name: Pallas
 role: curator
 canonical-feeder-id: pallas
-short_description: Pallas operates asynchronous USDT0 trading vaults on HyperEVM for Hyperliquid HIP-3 strategies.
+short_description: Pallas is the team behind the Pallas vaults, where its own algorithms trade perpetual futures with depositors' money.
 long_description: |
-  Pallas operates strategy vaults that accept USDT0 and issue PALLAS shares through its
-  application. Its reviewed products include a market-neutral HIP-3 basis-trading strategy
-  and a directional long/short strategy. Pallas controls the vault operation and asynchronous
-  subscription and redemption process, so it acts as the curator for its protocol vaults.
+  [Pallas](https://pallas.fund/) operates the vaults on its own protocol. Its team [develops the trading algorithms and executes the trades](https://pallas.fund/docs/), and no separate independent curator is disclosed.
+
+  Its main strategy, run in the [Basis & Funding vault](https://tradingstrategy.ai/vaults/pallas-basis-funding), pairs offsetting positions in the same asset on [Hyperliquid](https://hyperliquid.xyz/) and [Lighter](https://lighter.xyz/). It [trades the price gap between the two positions](https://app.pallas.fund/thesis/basis-funding) and the difference in funding, periodic payments between long and short traders of perpetual futures. A second strategy buys assets that Pallas's algorithm assesses as undervalued and bets against assets it assesses as overvalued.
+
+  Pallas's website names no operating company, founders or team members. The vaults have had [internal security audits only](https://pallas.fund/docs/#contract-registry), with third-party audits planned and none published.
 
 # Evidence and background references.
 other-links:
-  - title: Pallas application - strategy vault list and asynchronous subscription and redemption interface
+  - title: Pallas documentation - team role, venues, redemption period, fees, multisig control and audit status
+    url: https://pallas.fund/docs/
+  - title: Pallas Basis & Funding thesis - strategy explanation and simulated results
+    url: https://app.pallas.fund/thesis/basis-funding
+  - title: Pallas application - vault list and notice that the HyperEVM vaults are closed to deposits
     url: https://app.pallas.fund/
-  - title: Pallas Basis Trading HIP-3 vault - Pallas-operated market-neutral strategy page
+  - title: Pallas Alpha Factor strategy page - long/short token strategy with monthly rebalancing
+    url: https://app.pallas.fund/vault/alpha-factor
+  - title: Pallas Basis Trading HIP-3 strategy page - earlier HyperEVM strategy
     url: https://app.pallas.fund/vault/basis-trading-hip-3
-  - title: Pallas Directional Volatility vault - Pallas-operated strategy page
+  - title: Pallas Directional Volatility strategy page - earlier HyperEVM strategy
     url: https://app.pallas.fund/vault/directional-volatility

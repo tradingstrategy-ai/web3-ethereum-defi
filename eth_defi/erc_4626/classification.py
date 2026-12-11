@@ -185,7 +185,7 @@ WSTGBP_HARDCODED_PROTOCOLS = {
 KILOEX_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.kiloex_like} for address in KILOEX_VAULT_ADDRESSES}
 
 #: Pallas has no public deployment registry, so the reviewed custom
-#: asynchronous HyperEVM vaults are classified by address.
+#: asynchronous HyperEVM and Arbitrum vaults are classified by address.
 PALLAS_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.pallas_like} for address in PALLAS_VAULT_ADDRESSES}
 
 #: Aave V3 ATokenVault deployments, identified by the Aave-specific
@@ -2034,7 +2034,10 @@ def _is_hypurrfi_name(name: str) -> bool:
 
 
 #: Bump when external classification dependencies or deployment data change.
-VAULT_CLASSIFIER_VERSION = 1
+#:
+#: Version 2 adds the Pallas Arbitrum deployments from
+#: :py:mod:`eth_defi.erc_4626.vault_protocol.pallas.constants`.
+VAULT_CLASSIFIER_VERSION = 2
 
 
 def create_vault_classifier_signature() -> str:

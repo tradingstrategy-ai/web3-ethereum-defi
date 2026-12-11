@@ -1,8 +1,8 @@
 Pallas API
 ----------
 
-`Pallas <https://app.pallas.fund/>`__ read-only integration for its reviewed
-HyperEVM vault deployments. The adapter reads ERC-4626 metadata, assets and
+`Pallas <https://pallas.fund/>`__ read-only integration for its reviewed
+HyperEVM and Arbitrum vault deployments. The adapter reads ERC-4626 metadata, assets and
 vault-specific management and performance fees. Pallas uses custom asynchronous
 request and claim signatures, so no generic deposit manager is exposed.
 

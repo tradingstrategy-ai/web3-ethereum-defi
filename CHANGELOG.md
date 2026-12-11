@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: Classify the Pallas Basis & Funding and Alpha Factor vaults on Arbitrum, which showed as an unknown protocol without fees, report the shared Pallas performance-fee high-water mark, and add migration 133 to repair the stored rows (2026-12-11).
+
 - fix: Replace upstream `orjson` with `fastsimdjson` for JSON-RPC reads and JSON output, and update the optional chart and exchange dependencies (2026-12-10).
 
 - fix: State deposit refusals more precisely and document what each `DepositAcceptanceStatus` means: an Ember pause is `paused` rather than `closed`, a missing IPOR AccessManager role raises `WhitelistingRequired`, an IPOR delayed-execution rule and a Yearn deposit-limit module or hook reporting zero for the owner are `admission_rejected`, and Atoma and queued Ember refusals carry the raw amounts they compared (2026-12-10, [#1892](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1892)).
