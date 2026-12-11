@@ -61,8 +61,7 @@ urllib3 = ">=2.6.3"
 cachetools = ">=4" 
 eth-bloom = "^2.0.0" 
 futureproof = "^0.3.1" 
-fastsimdjson = "^2.2" # Compact RPC responses and indented vault publication bytes
-meteorjson = "^3.13" # Preserve strict JSON-RPC decoding while upstream orjson is unpatched
+fastsimdjson = "^2.2" # JSON-RPC decoding and byte output for RPC replies and vault exports
 # Brotli compression for R2 JSON uploads (transparent browser decompression)
 brotli = {version = "^1.1.0", optional = true}
 psutil = "^5.9.0" 

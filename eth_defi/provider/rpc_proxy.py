@@ -44,7 +44,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, TypeAlias
 
 import fastsimdjson
-import meteorjson
 import requests
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, Timeout
@@ -490,15 +489,15 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length)
 
-        # Strict decoding keeps invalid request bodies out of local method routing.
+        # Inspect UTF-8 JSON without enabling the parser's automatic decompression.
         method = "unknown"
         request_id = None
         try:
-            parsed = meteorjson.loads(body)
+            parsed = fastsimdjson.loads(body.decode("utf-8"))
             if isinstance(parsed, dict):
                 method = parsed.get("method", "unknown")
                 request_id = parsed.get("id")
-        except meteorjson.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
 
         if method in self.server.config.unsupported_methods:
@@ -575,8 +574,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
             # Parse response JSON for failure detection
             parsed_response = None
             try:
-                parsed_response = meteorjson.loads(response_body)
-            except meteorjson.JSONDecodeError:
+                parsed_response = fastsimdjson.loads(response_body.decode("utf-8"))
+            except (ValueError, RecursionError):
                 pass
 
             duration = time.time() - t0
@@ -669,8 +668,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
                 stats.record_failure(method, redact_rpc_urls(f"{e.__class__.__name__}: {e}"), http_status=None, max_error_replies=config.max_error_replies)
                 return None
             try:
-                parsed_response = meteorjson.loads(resp.content)
-            except meteorjson.JSONDecodeError:
+                parsed_response = fastsimdjson.loads(resp.content.decode("utf-8"))
+            except (ValueError, RecursionError):
                 parsed_response = None
             if config.failure_handler(resp.status_code, parsed_response):
                 stats.record_failure(method, _summarise_error(resp.status_code, parsed_response), http_status=resp.status_code, max_error_replies=config.max_error_replies)

@@ -1,6 +1,6 @@
 # 1.2
 
-- fix: Replace upstream `orjson` with `fastsimdjson` for JSON output and `meteorjson` for strict RPC decoding, and update the optional chart and exchange dependencies (2026-12-10).
+- fix: Replace upstream `orjson` with `fastsimdjson` for JSON-RPC reads and JSON output, and update the optional chart and exchange dependencies (2026-12-10).
 
 - fix: State deposit refusals more precisely and document what each `DepositAcceptanceStatus` means: an Ember pause is `paused` rather than `closed`, a missing IPOR AccessManager role raises `WhitelistingRequired`, an IPOR delayed-execution rule and a Yearn deposit-limit module or hook reporting zero for the owner are `admission_rejected`, and Atoma and queued Ember refusals carry the raw amounts they compared (2026-12-10, [#1892](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1892)).
 

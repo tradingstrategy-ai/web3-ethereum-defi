@@ -159,7 +159,7 @@ def main():
     json_rpc_url = os.environ["JSON_RPC_POLYGON"]
     web3 = Web3(create_http_provider(json_rpc_url, session=session))
 
-    # Enable faster JSON decoding with meteorjson
+    # Enable faster JSON decoding with fastsimdjson
     patch_web3(web3)
 
     web3.middleware_onion.clear()
