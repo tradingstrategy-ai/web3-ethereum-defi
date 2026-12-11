@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable, TypeAlias
 
-import orjson
+import fastsimdjson
 import requests
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, Timeout
@@ -489,28 +489,28 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length)
 
-        # Parse JSON to extract method name for logging/stats
+        # Inspect UTF-8 JSON without enabling the parser's automatic decompression.
         method = "unknown"
         request_id = None
         try:
-            parsed = orjson.loads(body)
+            parsed = fastsimdjson.loads(body.decode("utf-8"))
             if isinstance(parsed, dict):
                 method = parsed.get("method", "unknown")
                 request_id = parsed.get("id")
-        except (orjson.JSONDecodeError, ValueError):
+        except (ValueError, RecursionError):
             pass
 
         if method in self.server.config.unsupported_methods:
             # Answer locally so Anvil falls back to legacy methods; see the
             # RPCProxyConfig.unsupported_methods docstring.
-            response_body = orjson.dumps({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": f"the method {method} does not exist/is not available"}})
+            response_body = fastsimdjson.dumpb({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": f"the method {method} does not exist/is not available"}})
             self._send_json_response(200, response_body)
             return
 
         if method in self.server.config.local_null_methods:
             # The hash can only be one of the fork's own, not yet mined,
             # transactions; see the RPCProxyConfig.local_null_methods docstring.
-            response_body = orjson.dumps({"jsonrpc": "2.0", "id": request_id, "result": None})
+            response_body = fastsimdjson.dumpb({"jsonrpc": "2.0", "id": request_id, "result": None})
             self._send_json_response(200, response_body)
             return
 
@@ -574,8 +574,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
             # Parse response JSON for failure detection
             parsed_response = None
             try:
-                parsed_response = orjson.loads(response_body)
-            except (orjson.JSONDecodeError, ValueError):
+                parsed_response = fastsimdjson.loads(response_body.decode("utf-8"))
+            except (ValueError, RecursionError):
                 pass
 
             duration = time.time() - t0
@@ -623,7 +623,7 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
             # Connection-level failures — synthesise a JSON-RPC error.
             # Use provider_keys (API-key-stripped domains) not raw URLs.
             providers_str = ", ".join(self.server.provider_keys)
-            error_body = orjson.dumps(
+            error_body = fastsimdjson.dumpb(
                 {
                     "jsonrpc": "2.0",
                     "error": {
@@ -668,8 +668,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
                 stats.record_failure(method, redact_rpc_urls(f"{e.__class__.__name__}: {e}"), http_status=None, max_error_replies=config.max_error_replies)
                 return None
             try:
-                parsed_response = orjson.loads(resp.content)
-            except (orjson.JSONDecodeError, ValueError):
+                parsed_response = fastsimdjson.loads(resp.content.decode("utf-8"))
+            except (ValueError, RecursionError):
                 parsed_response = None
             if config.failure_handler(resp.status_code, parsed_response):
                 stats.record_failure(method, _summarise_error(resp.status_code, parsed_response), http_status=resp.status_code, max_error_replies=config.max_error_replies)

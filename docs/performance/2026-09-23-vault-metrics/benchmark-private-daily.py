@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import orjson
+import fastsimdjson
 import pandas as pd
 
 from eth_defi.research import vault_metrics
@@ -96,7 +96,7 @@ def main() -> None:
         fixed_now=fixed_now.isoformat(),
     )
     destination = Path(__file__).with_name("private-daily-publication-parity.json")
-    destination.write_bytes(orjson.dumps(result, option=orjson.OPT_INDENT_2))
+    destination.write_bytes(fastsimdjson.dumpb(result, option=fastsimdjson.OPT_INDENT_2))
     print(f"Saved {destination}: metadata byte equal={result['metadata_json_byte_equal']}", flush=True)
     assert result["metadata_json_byte_equal"] and result["sticky_state_byte_equal"] and result["metrics_state_byte_equal"]
 

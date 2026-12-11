@@ -1223,19 +1223,20 @@ files = [
 
 [[package]]
 name = "choreographer"
-version = "1.2.1"
+version = "1.4.0"
 description = "Devtools Protocol implementation for chrome."
 optional = true
-python-versions = ">=3.8"
+python-versions = ">=3.9"
 groups = ["main"]
 markers = "extra == \"data\""
 files = [
-    {file = "choreographer-1.2.1-py3-none-any.whl", hash = "sha256:9af5385effa3c204dbc337abf7ac74fd8908ced326a15645dc31dde75718c77e"},
-    {file = "choreographer-1.2.1.tar.gz", hash = "sha256:022afd72b1e9b0bcb950420b134e70055a294c791b6f36cfb47d89745b701b5f"},
+    {file = "choreographer-1.4.0-py3-none-any.whl", hash = "sha256:8acba7ce8e912e1193628eea5bbfd76ac3d63328e3195b2527c04675f16780f7"},
+    {file = "choreographer-1.4.0.tar.gz", hash = "sha256:97ed6d2b44b71271b6cd9fc87816d23bef4fd5eca9855dc24dfa0033ebf08c77"},
 ]
 
 [package.dependencies]
 logistro = ">=2.0.1"
+platformdirs = ">=4.3.6"
 simplejson = ">=3.19.3"
 
 [[package]]
@@ -2298,6 +2299,88 @@ files = [
 
 [package.extras]
 devel = ["colorama", "json-spec", "jsonschema", "pylint", "pytest", "pytest-benchmark", "pytest-cache", "validictory"]
+
+[[package]]
+name = "fastsimdjson"
+version = "2.2.0"
+description = "Fast JSON parsing for Python, built on simdjson"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "fastsimdjson-2.2.0-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:4a4057383b171c73b049acfa731e30b0950b9be3d774f0bcb2def6a656130c33"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:cd50278b8641d160512f8ea74a103275a8ab806f7fe901d6efeb063e41169f42"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:be9271ea397e4a072a4e9fa0405ca0be3afcfa1edfede3764b091d168d9b5e4f"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7c3e3b4d680ca0ca8a5236f4b059242080209028bc92648716140ffd3802092e"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7557dcae8c7e71c24d4be66e24a71c5397570ccbfe0dc1fecb4bd996629d1172"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:891571c43c64f1270ea23339a835963f54a4efd83c9d8437cdfd1144051ad218"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:e290d45798ca93b865935b55f8253e6092ea731590b7ba970129149dd91a6f8a"},
+    {file = "fastsimdjson-2.2.0-cp310-cp310-win_amd64.whl", hash = "sha256:ba02c2f5235f91e030d48733d03bb6c287ae592ec19dbc55a1aa87efb8d06980"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:fe306cbda452d9ec0f7784723479765fa4c509ebec6e1af3a706bcbfca1133f9"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:bd362ddb1f4aa003f68fdbfd956fedbd7b9eb3caa408aa0dae83fbef26890260"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:ddaf8009bb2b471210e9b02becb490a09e2d1b8d3cede3f110313671206f01ac"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:102a54a5c42d816ada5acb6ec0a08b118f2f755b2bef5ae693d4abf61a94258c"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:54d8d010856393de9a55518b796d36169a06010c4d9ab03739b4f988cdb05383"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:6179de7bf96a9d16bea12d4985e29fd66943e1d19c1150da7b93d08b7b256ab4"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:0fdcb957bef4a43bbf0d35bf840d3af8682d796441c5309da9e840748d346823"},
+    {file = "fastsimdjson-2.2.0-cp311-cp311-win_amd64.whl", hash = "sha256:e80142bfcf9cfae61aaf962dccec52c5a5e2c8c15ef281061963ad047fb2aa7e"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:6b8f44e85f02f2324a8b57da8652e7e9968ec49cbde22311a562dd69d05555a6"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:a37eb0e9cddda2ea1a228610ad59c31380c1337a33091f76299ba5fc20c7c361"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:3c3e82769ecbd3554853b748a3ed7e5e8cf7733b093eaf840b9f720138b359df"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:54c6020021fd47cea87e2e41d17b57cd02012ffe139172e414c4e3145b986a88"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:fa94082f6f4465202d448d8048f21455a6454541bfee4f6cd22e525c5ab6b136"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:cda6a42c14b5285e0225b0dc23bd83789a8977598d12db04a46c50b1dfe86ea7"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:2e611f34d842f6215ee00fa5ffe32bd5d12851c74838a05544887ae85999518b"},
+    {file = "fastsimdjson-2.2.0-cp312-cp312-win_amd64.whl", hash = "sha256:8b1e41ce9f44fb0980b1d87a1f604078ef15b6adb5e4cc44424bf721cbed7633"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:d658c8b6228779c019cdff724e5946c3640cfed2c6a7f1ae49c5b4aace5544cb"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:a4b91497ce4f8c5e9b43e60ffe53992e1b956e223d325d54a0d262cecb9e9113"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:7e3810f70c92900594c9911be591f20817c974e74d7d1cb41401389f497e0f96"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:79d1f2ffd0f5f695a20d50e08137e20575c944355b6a44d038aa491118db97bc"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:29dbf6c595754e37435719e594c634076af345218609104cc3cf73435970d111"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:fd78e58b9465d4481107df42eb70fb9df873d23963e50fad008d2687a72bf720"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:bfa7dbd9d4f747d7af37405906a0454c1cbaabcd12f18c84d340b7ec16151802"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-pyemscripten_2025_0_wasm32.whl", hash = "sha256:ef154aaa739a615f4a2a704541918a2ec27ae5b6519c05350e207c99d5bf9382"},
+    {file = "fastsimdjson-2.2.0-cp313-cp313-win_amd64.whl", hash = "sha256:ef0ba13b6a409e069d93ba2901c9f01e9f552732663b15d01356532d3a316cf6"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:5cf1250ff736f7fa6115ca6038f1989498f878b95998db4a49057e4f41082bad"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:5b99d3eb4558e63d6de56d455030facdba5cd096442127387bf347a849f73004"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:27562f178559c51a0d3c5a5109a55d0cd2842161f51dbcaab5c137ccc8def275"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bdc178e9354ad63a0ed54e802917c46433ba1cdaac325f525bf25880c494ba1b"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8b41adebf761810031e2d6c3077242c3d414c1c44ff01a4694688f3c1c7be982"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:7286dbf8e023282b9edf70c310e657cee6ebe9fc9e06553863f95aa47cc4623f"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:7b574aeef1b96a15a91f1f978cf49618de644323463b4eda55fd96d9e5fd43db"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:9b8e4f838c28104db752a1916e05bbfbe71b424e02b22695abe3c07477640edc"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314-win_amd64.whl", hash = "sha256:842c60f0a4c9b4eeccbf67151367e1c49f9868e16eb232436d213458dd6843ee"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:6766f5e9eec7ad151829c76e72f21240411166b89b4a9d15c9d8eddc604704ed"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:64a893d5561cb09c21a5896fe02d456219ef3ef356e1fa0cf9e87974556755d9"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:c7398de1802d4f0c1798ed16c9ccabea23f33fbca69f44311a5f3381e7f4b8bd"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:dbe0c189422ff75bc2942770dd87d373779503ca8eb1f0bd52ea9d6d077ffbc4"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7f29358edc1122bfb8bf1ecb9fad55963cd682f21412abd75a6fa67c4d9ce457"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:c2962113568bdb9decc6864ac07dc0be06f017bd7cf4fb40f5ebca0200af1f9a"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:7019eb30a5866ba1ff27c3c68f7ee679477e377724803d10b2bfc142c3b86488"},
+    {file = "fastsimdjson-2.2.0-cp314-cp314t-win_amd64.whl", hash = "sha256:1ab28bf4c5a989964207a7e2f79a7c5aafc86ef65ada32ce260e46b6faf5f3b9"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:18442c89e3e406cb93b713ba6c10fad434229123b39a946b4c3ea7f5f26c54d2"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:c4c03255f95d88f150e2ff295b978e83a4fc7721bb16d787ef0c138c09ccbedf"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:42caf219623ad628aa76d133bec9577405c356d58193b35042e595f193736e62"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ade14b68520719e0bd44ee856e16a8c44c4d2d523fd64df82d9bb8df21683683"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9af71578e645dc2c992d82d78381e05e6e5edac115ca28544144c76a053c44c9"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:b9018250f3085f51d37cfc325f78bb3e9b75dec97ee95029b4c6ea75b882a729"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:8e66b7db53b09a52965487e8b6471e274ee6128530f95dfea0a9aed11dffafa3"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-pyemscripten_2026_5_wasm32.whl", hash = "sha256:918183fbc0a9dbd1ed31d62f58999bedd2f4b663803f757c17523293608a1b18"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315-win_amd64.whl", hash = "sha256:906aa5475599c84c40edc73c808953f92f4b248935abed76a6cb8a8f80a12aee"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:3a1fd8e3448e868616437bd529679061b572f20c46e0d4f89c86640b8d2fd8d3"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:c3a3debce8b9ac157560808b01503f8b57f161c053138fb272248ea2f5f450ad"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:42287b973ef106bc00b59ce869a0b1aee52ab0a98c56e5564de5b299e36ec63f"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:983a930e8a3e824e30c562e52526cbeea0898488710a8117b7efedc9a7d32b0f"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a03b300f56652a62f8a494734ac6061a8a06af16022c8c7774ec900ca39ba20f"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:dfbb114bd96aa8439a9e4a6f9b853f8bb3a67dfbd8076106f71aa6b6a464430f"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:3cee8fdfe579f2cc5045504fe445db32cc58e62309844c8940d4cf219c32ab90"},
+    {file = "fastsimdjson-2.2.0-cp315-cp315t-win_amd64.whl", hash = "sha256:b3d50fd0f059e5095e0c3a3ca8eb0693a8a912181b96c78134b3197bdb173047"},
+    {file = "fastsimdjson-2.2.0.tar.gz", hash = "sha256:fedb492235f815e9dd066d42f948af62fee90c121ba8b6b0143f789554ae7038"},
+]
+
+[package.extras]
+bench = ["cattrs", "cysimdjson", "duckdb", "jiter", "jsonyx", "msgpack", "msgspec", "orjson", "ormsgpack", "polars", "pyarrow", "pydantic", "pysimdjson", "python-rapidjson"]
+test = ["msgpack", "mypy", "pytest", "typing_extensions"]
 
 [[package]]
 name = "feedparser"
@@ -3509,7 +3592,7 @@ files = [
     {file = "iniconfig-2.3.0-py3-none-any.whl", hash = "sha256:f631c04d2c48c52b84d0d0549c99ff3859c98df65b3101406327ecc7d53fbf12"},
     {file = "iniconfig-2.3.0.tar.gz", hash = "sha256:c76315c77db068650d49c5b56314774a7804df16fee4402c1f19d6d15d8c4730"},
 ]
-markers = {main = "extra == \"data\" or extra == \"test\""}
+markers = {main = "extra == \"test\""}
 
 [[package]]
 name = "ipdb"
@@ -4109,23 +4192,21 @@ files = [
 
 [[package]]
 name = "kaleido"
-version = "1.2.0"
+version = "1.5.2"
 description = "Plotly graph export library"
 optional = true
-python-versions = ">=3.8"
+python-versions = ">=3.9"
 groups = ["main"]
 markers = "extra == \"data\""
 files = [
-    {file = "kaleido-1.2.0-py3-none-any.whl", hash = "sha256:c27ed82b51df6b923d0e656feac221343a0dbcd2fb9bc7e6b1db97f61e9a1513"},
-    {file = "kaleido-1.2.0.tar.gz", hash = "sha256:fa621a14423e8effa2895a2526be00af0cf21655be1b74b7e382c171d12e71ef"},
+    {file = "kaleido-1.5.2-py3-none-any.whl", hash = "sha256:758ae0712881f3ecfa7bac10fdd4eff9597f6561d34b4802d6225191cca1bb17"},
+    {file = "kaleido-1.5.2.tar.gz", hash = "sha256:a1231ec1219783d7db2a58aeaccc4bee0783500fed0a5f1fe598fb54fbb67670"},
 ]
 
 [package.dependencies]
-choreographer = ">=1.1.1"
+choreographer = ">=1.4.0"
 logistro = ">=1.0.8"
-orjson = ">=3.10.15"
 packaging = "*"
-pytest-timeout = ">=2.4.0"
 
 [[package]]
 name = "kiwisolver"
@@ -5512,90 +5593,6 @@ protobuf = "*"
 sympy = "*"
 
 [[package]]
-name = "orjson"
-version = "3.11.7"
-description = "Fast, correct Python JSON library supporting dataclasses, datetimes, and numpy"
-optional = false
-python-versions = ">=3.10"
-groups = ["main"]
-files = [
-    {file = "orjson-3.11.7-cp310-cp310-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:a02c833f38f36546ba65a452127633afce4cf0dd7296b753d3bb54e55e5c0174"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b63c6e6738d7c3470ad01601e23376aa511e50e1f3931395b9f9c722406d1a67"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:043d3006b7d32c7e233b8cfb1f01c651013ea079e08dcef7189a29abd8befe11"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:57036b27ac8a25d81112eb0cc9835cd4833c5b16e1467816adc0015f59e870dc"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:733ae23ada68b804b222c44affed76b39e30806d38660bf1eb200520d259cc16"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:5fdfad2093bdd08245f2e204d977facd5f871c88c4a71230d5bcbd0e43bf6222"},
-    {file = "orjson-3.11.7-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:cededd6738e1c153530793998e31c05086582b08315db48ab66649768f326baa"},
-    {file = "orjson-3.11.7-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:14f440c7268c8f8633d1b3d443a434bd70cb15686117ea6beff8fdc8f5917a1e"},
-    {file = "orjson-3.11.7-cp310-cp310-musllinux_1_2_armv7l.whl", hash = "sha256:3a2479753bbb95b0ebcf7969f562cdb9668e6d12416a35b0dda79febf89cdea2"},
-    {file = "orjson-3.11.7-cp310-cp310-musllinux_1_2_i686.whl", hash = "sha256:71924496986275a737f38e3f22b4e0878882b3f7a310d2ff4dc96e812789120c"},
-    {file = "orjson-3.11.7-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:b4a9eefdc70bf8bf9857f0290f973dec534ac84c35cd6a7f4083be43e7170a8f"},
-    {file = "orjson-3.11.7-cp310-cp310-win32.whl", hash = "sha256:ae9e0b37a834cef7ce8f99de6498f8fad4a2c0bf6bfc3d02abd8ed56aa15b2de"},
-    {file = "orjson-3.11.7-cp310-cp310-win_amd64.whl", hash = "sha256:d772afdb22555f0c58cfc741bdae44180122b3616faa1ecadb595cd526e4c993"},
-    {file = "orjson-3.11.7-cp311-cp311-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:9487abc2c2086e7c8eb9a211d2ce8855bae0e92586279d0d27b341d5ad76c85c"},
-    {file = "orjson-3.11.7-cp311-cp311-macosx_15_0_arm64.whl", hash = "sha256:79cacb0b52f6004caf92405a7e1f11e6e2de8bdf9019e4f76b44ba045125cd6b"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c2e85fe4698b6a56d5e2ebf7ae87544d668eb6bde1ad1226c13f44663f20ec9e"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:b8d14b71c0b12963fe8a62aac87119f1afdf4cb88a400f61ca5ae581449efcb5"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:91c81ef070c8f3220054115e1ef468b1c9ce8497b4e526cb9f68ab4dc0a7ac62"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:411ebaf34d735e25e358a6d9e7978954a9c9d58cfb47bc6683cdc3964cd2f910"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:a16bcd08ab0bcdfc7e8801d9c4a9cc17e58418e4d48ddc6ded4e9e4b1a94062b"},
-    {file = "orjson-3.11.7-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:9c0b51672e466fd7e56230ffbae7f1639e18d0ce023351fb75da21b71bc2c960"},
-    {file = "orjson-3.11.7-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:136dcd6a2e796dfd9ffca9fc027d778567b0b7c9968d092842d3c323cef88aa8"},
-    {file = "orjson-3.11.7-cp311-cp311-musllinux_1_2_armv7l.whl", hash = "sha256:7ba61079379b0ae29e117db13bda5f28d939766e410d321ec1624afc6a0b0504"},
-    {file = "orjson-3.11.7-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:0527a4510c300e3b406591b0ba69b5dc50031895b0a93743526a3fc45f59d26e"},
-    {file = "orjson-3.11.7-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:a709e881723c9b18acddcfb8ba357322491ad553e277cf467e1e7e20e2d90561"},
-    {file = "orjson-3.11.7-cp311-cp311-win32.whl", hash = "sha256:c43b8b5bab288b6b90dac410cca7e986a4fa747a2e8f94615aea407da706980d"},
-    {file = "orjson-3.11.7-cp311-cp311-win_amd64.whl", hash = "sha256:6543001328aa857187f905308a028935864aefe9968af3848401b6fe80dbb471"},
-    {file = "orjson-3.11.7-cp311-cp311-win_arm64.whl", hash = "sha256:1ee5cc7160a821dfe14f130bc8e63e7611051f964b463d9e2a3a573204446a4d"},
-    {file = "orjson-3.11.7-cp312-cp312-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:bd03ea7606833655048dab1a00734a2875e3e86c276e1d772b2a02556f0d895f"},
-    {file = "orjson-3.11.7-cp312-cp312-macosx_15_0_arm64.whl", hash = "sha256:89e440ebc74ce8ab5c7bc4ce6757b4a6b1041becb127df818f6997b5c71aa60b"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:5ede977b5fe5ac91b1dffc0a517ca4542d2ec8a6a4ff7b2652d94f640796342a"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:b7b1dae39230a393df353827c855a5f176271c23434cfd2db74e0e424e693e10"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:ed46f17096e28fb28d2975834836a639af7278aa87c84f68ab08fbe5b8bd75fa"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:3726be79e36e526e3d9c1aceaadbfb4a04ee80a72ab47b3f3c17fefb9812e7b8"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:0724e265bc548af1dedebd9cb3d24b4e1c1e685a343be43e87ba922a5c5fff2f"},
-    {file = "orjson-3.11.7-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e7745312efa9e11c17fbd3cb3097262d079da26930ae9ae7ba28fb738367cbad"},
-    {file = "orjson-3.11.7-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:f904c24bdeabd4298f7a977ef14ca2a022ca921ed670b92ecd16ab6f3d01f867"},
-    {file = "orjson-3.11.7-cp312-cp312-musllinux_1_2_armv7l.whl", hash = "sha256:b9fc4d0f81f394689e0814617aadc4f2ea0e8025f38c226cbf22d3b5ddbf025d"},
-    {file = "orjson-3.11.7-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:849e38203e5be40b776ed2718e587faf204d184fc9a008ae441f9442320c0cab"},
-    {file = "orjson-3.11.7-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:4682d1db3bcebd2b64757e0ddf9e87ae5f00d29d16c5cdf3a62f561d08cc3dd2"},
-    {file = "orjson-3.11.7-cp312-cp312-win32.whl", hash = "sha256:f4f7c956b5215d949a1f65334cf9d7612dde38f20a95f2315deef167def91a6f"},
-    {file = "orjson-3.11.7-cp312-cp312-win_amd64.whl", hash = "sha256:bf742e149121dc5648ba0a08ea0871e87b660467ef168a3a5e53bc1fbd64bb74"},
-    {file = "orjson-3.11.7-cp312-cp312-win_arm64.whl", hash = "sha256:26c3b9132f783b7d7903bf1efb095fed8d4a3a85ec0d334ee8beff3d7a4749d5"},
-    {file = "orjson-3.11.7-cp313-cp313-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:1d98b30cc1313d52d4af17d9c3d307b08389752ec5f2e5febdfada70b0f8c733"},
-    {file = "orjson-3.11.7-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:d897e81f8d0cbd2abb82226d1860ad2e1ab3ff16d7b08c96ca00df9d45409ef4"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:814be4b49b228cfc0b3c565acf642dd7d13538f966e3ccde61f4f55be3e20785"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:d06e5c5fed5caedd2e540d62e5b1c25e8c82431b9e577c33537e5fa4aa909539"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:31c80ce534ac4ea3739c5ee751270646cbc46e45aea7576a38ffec040b4029a1"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:f50979824bde13d32b4320eedd513431c921102796d86be3eee0b58e58a3ecd1"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:9e54f3808e2b6b945078c41aa8d9b5834b28c50843846e97807e5adb75fa9705"},
-    {file = "orjson-3.11.7-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a12b80df61aab7b98b490fe9e4879925ba666fccdfcd175252ce4d9035865ace"},
-    {file = "orjson-3.11.7-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:996b65230271f1a97026fd0e6a753f51fbc0c335d2ad0c6201f711b0da32693b"},
-    {file = "orjson-3.11.7-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:ab49d4b2a6a1d415ddb9f37a21e02e0d5dbfe10b7870b21bf779fc21e9156157"},
-    {file = "orjson-3.11.7-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:390a1dce0c055ddf8adb6aa94a73b45a4a7d7177b5c584b8d1c1947f2ba60fb3"},
-    {file = "orjson-3.11.7-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:1eb80451a9c351a71dfaf5b7ccc13ad065405217726b59fdbeadbcc544f9d223"},
-    {file = "orjson-3.11.7-cp313-cp313-win32.whl", hash = "sha256:7477aa6a6ec6139c5cb1cc7b214643592169a5494d200397c7fc95d740d5fcf3"},
-    {file = "orjson-3.11.7-cp313-cp313-win_amd64.whl", hash = "sha256:b9f95dcdea9d4f805daa9ddf02617a89e484c6985fa03055459f90e87d7a0757"},
-    {file = "orjson-3.11.7-cp313-cp313-win_arm64.whl", hash = "sha256:800988273a014a0541483dc81021247d7eacb0c845a9d1a34a422bc718f41539"},
-    {file = "orjson-3.11.7-cp314-cp314-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:de0a37f21d0d364954ad5de1970491d7fbd0fb1ef7417d4d56a36dc01ba0c0a0"},
-    {file = "orjson-3.11.7-cp314-cp314-macosx_15_0_arm64.whl", hash = "sha256:c2428d358d85e8da9d37cba18b8c4047c55222007a84f97156a5b22028dfbfc0"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:3c4bc6c6ac52cdaa267552544c73e486fecbd710b7ac09bc024d5a78555a22f6"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:bd0d68edd7dfca1b2eca9361a44ac9f24b078de3481003159929a0573f21a6bf"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:623ad1b9548ef63886319c16fa317848e465a21513b31a6ad7b57443c3e0dcf5"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:6e776b998ac37c0396093d10290e60283f59cfe0fc3fccbd0ccc4bd04dd19892"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:652c6c3af76716f4a9c290371ba2e390ede06f6603edb277b481daf37f6f464e"},
-    {file = "orjson-3.11.7-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a56df3239294ea5964adf074c54bcc4f0ccd21636049a2cf3ca9cf03b5d03cf1"},
-    {file = "orjson-3.11.7-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:bda117c4148e81f746655d5a3239ae9bd00cb7bc3ca178b5fc5a5997e9744183"},
-    {file = "orjson-3.11.7-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:23d6c20517a97a9daf1d48b580fcdc6f0516c6f4b5038823426033690b4d2650"},
-    {file = "orjson-3.11.7-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:8ff206156006da5b847c9304b6308a01e8cdbc8cce824e2779a5ba71c3def141"},
-    {file = "orjson-3.11.7-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:962d046ee1765f74a1da723f4b33e3b228fe3a48bd307acce5021dfefe0e29b2"},
-    {file = "orjson-3.11.7-cp314-cp314-win32.whl", hash = "sha256:89e13dd3f89f1c38a9c9eba5fbf7cdc2d1feca82f5f290864b4b7a6aac704576"},
-    {file = "orjson-3.11.7-cp314-cp314-win_amd64.whl", hash = "sha256:845c3e0d8ded9c9271cd79596b9b552448b885b97110f628fb687aee2eed11c1"},
-    {file = "orjson-3.11.7-cp314-cp314-win_arm64.whl", hash = "sha256:4a2e9c5be347b937a2e0203866f12bba36082e89b402ddb9e927d5822e43088d"},
-    {file = "orjson-3.11.7.tar.gz", hash = "sha256:9b1a67243945819ce55d24a30b59d6a168e86220452d2c96f4d1f093e71c0c49"},
-]
-
-[[package]]
 name = "overrides"
 version = "7.7.0"
 description = "A decorator to automatically detect mismatch when overriding a method."
@@ -5953,7 +5950,7 @@ files = [
     {file = "pluggy-1.6.0-py3-none-any.whl", hash = "sha256:e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746"},
     {file = "pluggy-1.6.0.tar.gz", hash = "sha256:7dcc130b76258d33b90f61b658791dede3486c3e6bfb003ee5c9bfb396dd22f3"},
 ]
-markers = {main = "extra == \"data\" or extra == \"test\""}
+markers = {main = "extra == \"test\""}
 
 [package.extras]
 dev = ["pre-commit", "tox"]
@@ -6815,7 +6812,7 @@ files = [
     {file = "pytest-8.4.2-py3-none-any.whl", hash = "sha256:872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79"},
     {file = "pytest-8.4.2.tar.gz", hash = "sha256:86c0d0b93306b961d58d62a4db4879f27fe25513d4b969df351abdddb3c30e01"},
 ]
-markers = {main = "extra == \"data\" or extra == \"test\""}
+markers = {main = "extra == \"test\""}
 
 [package.dependencies]
 colorama = {version = ">=0.4", markers = "sys_platform == \"win32\""}
@@ -6869,10 +6866,9 @@ dev = ["pre-commit", "pytest-asyncio", "tox"]
 name = "pytest-timeout"
 version = "2.4.0"
 description = "pytest plugin to abort hanging tests"
-optional = true
+optional = false
 python-versions = ">=3.7"
-groups = ["main"]
-markers = "extra == \"data\""
+groups = ["dev"]
 files = [
     {file = "pytest_timeout-2.4.0-py3-none-any.whl", hash = "sha256:c42667e5cdadb151aeb5b26d114aff6bdf5a907f176a007a30b940d3d865b5c2"},
     {file = "pytest_timeout-2.4.0.tar.gz", hash = "sha256:7e68e90b01f9eff71332b25001f85c75495fc4e3a836701876183c4bcfd0540a"},
@@ -9521,4 +9517,4 @@ test = ["pytest-xdist"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "cf661940f26e242ccab6294b985410801e7b7603d04db8e3e5d589da9d0be064"
+content-hash = "c6b087ccd416c596cab5bd743420a636d9d63543bbc147de611c1fff314b91cb"

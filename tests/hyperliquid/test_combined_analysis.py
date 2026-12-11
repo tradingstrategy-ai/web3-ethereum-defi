@@ -22,11 +22,11 @@ from eth_defi.hyperliquid.position_analysis import create_account_dataframe
 
 
 @pytest.fixture(scope="module")
-def position_df(session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> pd.DataFrame:
+def position_df(archived_vault_fill_session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> pd.DataFrame:
     """Create position analysis DataFrame."""
     fills = list(
         fetch_vault_fills(
-            session,
+            archived_vault_fill_session,
             hyperliquid_sample_vault,
             start_time=hyperliquid_test_period_start,
             end_time=hyperliquid_test_period_end,

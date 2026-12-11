@@ -8,7 +8,7 @@ import resource
 import time
 from pathlib import Path
 
-import orjson
+import fastsimdjson
 from atomicwrites import atomic_write
 
 from eth_defi.vault.top_vaults_json import validate_strict_json_serialisable
@@ -18,12 +18,12 @@ def main() -> None:
     """Time validation and one selected atomic JSON write.
 
     ``BENCHMARK_VARIANT`` selects the current standard-library writer or
-    ``orjson``. The saved snapshot is parsed before timing either writer.
+    ``fastsimdjson``. The saved snapshot is parsed before timing either writer.
 
     :return: ``None`` after writing the result artefact.
     """
     variant = os.environ["BENCHMARK_VARIANT"]
-    assert variant in {"reference", "orjson"}
+    assert variant in {"reference", "fastsimdjson"}
     source = Path(os.environ["BENCHMARK_SOURCE_PATH"])
     output = Path(os.environ["BENCHMARK_OUTPUT_PATH"])
     with source.open("r", encoding="utf-8") as handle:
@@ -37,7 +37,7 @@ def main() -> None:
         with atomic_write(str(output), mode="w", overwrite=True, encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, ensure_ascii=False, allow_nan=False)
     else:
-        payload = orjson.dumps(data, option=orjson.OPT_INDENT_2)
+        payload = fastsimdjson.dumpb(data, option=fastsimdjson.OPT_INDENT_2)
         with atomic_write(str(output), mode="wb", overwrite=True) as handle:
             handle.write(payload)
     write_seconds = time.perf_counter() - started_at

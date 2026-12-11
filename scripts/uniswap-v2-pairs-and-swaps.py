@@ -225,7 +225,7 @@ def main():
     json_rpc_url = os.environ["JSON_RPC_URL"]
     web3 = Web3(create_http_provider(json_rpc_url, session=session))
 
-    # Enable faster orjson reads
+    # Enable faster fastsimdjson reads
     patch_web3(web3)
 
     web3.middleware_onion.clear()
