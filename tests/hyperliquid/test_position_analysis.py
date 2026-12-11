@@ -15,11 +15,11 @@ from eth_defi.hyperliquid.position_analysis import create_account_dataframe
 
 
 @pytest.fixture(scope="module")
-def vault_fills(session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> list[Fill]:
+def vault_fills(archived_vault_fill_session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> list[Fill]:
     """Fetch fills for the test vault."""
     fills = list(
         fetch_vault_fills(
-            session,
+            archived_vault_fill_session,
             hyperliquid_sample_vault,
             start_time=hyperliquid_test_period_start,
             end_time=hyperliquid_test_period_end,
