@@ -1,41 +1,64 @@
 name: Pallas
 slug: pallas
-short_description: |
-  Pallas operates USDT0 trading vaults on HyperEVM with asynchronous subscriptions and redemptions.
+short_description: Pallas offers vaults that follow its team's trading algorithms, mainly trading price and funding-rate gaps for the same asset between Hyperliquid and Lighter.
 long_description: |
-  [Pallas](https://app.pallas.fund/) operates strategy vault contracts on
-  HyperEVM. The reviewed products accept USDT0, issue PALLAS shares and trade
-  Hyperliquid HIP-3 perpetual markets. They include a market-neutral
-  basis-trading strategy and a directional long/short strategy.
+  [Pallas](https://pallas.fund/) pools deposits in vaults that follow trading algorithms [developed and run by its own team](https://pallas.fund/docs/). The algorithms mainly trade perpetual futures, and depositors share in the gains or losses. Pallas's website does **not name an operating company, founders or team members**.
 
-  Deposits and redemptions use a request-and-claim process rather than an
-  immediate swap between USDT0 and shares. A request can therefore remain
-  pending until the operator fulfils it. The application is marked as a private
-  beta with whitelisted access, so users should confirm their eligibility and
-  the current vault state before submitting a request.
+  #### Strategies
 
-  Security notes:
+  The [Basis & Funding](https://tradingstrategy.ai/vaults/pallas-basis-funding) vault follows a [market-neutral strategy](https://tradingstrategy.ai/glossary/market-neutral-strategy), one designed to earn whether prices rise or fall. It pairs two offsetting positions in the same asset on different venues: either a directly held asset against a perpetual future, or one perpetual future against another.
 
-  - The reviewed vaults are verified upgradeable proxy contracts. Authorised
-    roles can upgrade the implementation, pause the vault, change fees, set the
-    share price and fulfil pending requests.
+  The vault gains or loses as the price gap between the two positions changes. It also receives and pays [funding](https://tradingstrategy.ai/glossary/funding-rate), periodic payments between long and short traders, and **the net amount can be a cost**.
+
+  The vault's [live venues](https://pallas.fund/docs/#venues) are [Hyperliquid](https://hyperliquid.xyz/), including the HIP-3 markets that third parties run there, and [Lighter](https://lighter.xyz/). The same page lists the venues Pallas plans to add.
+
+  Pallas has published a [simulation of the strategy](https://app.pallas.fund/thesis/basis-funding), not live results. In it, the algorithm picks the best pair of venues for each asset once a day and holds about 11 positions. It applies three times [leverage](https://tradingstrategy.ai/glossary/leverage), trading with borrowed funds, to each side of a position. Pallas does not state the live vault's leverage or how often it trades.
+
+  The Alpha Factor vault buys assets that its algorithm assesses as undervalued and bets against assets it assesses as overvalued, giving smaller positions to more volatile assets. Unlike Basis & Funding, its results depend on the direction of markets.
+
+  Pallas describes the scope of Alpha Factor in two ways. Its [vault page](https://app.pallas.fund/vault/alpha-factor) describes buying major tokens against structurally weak infrastructure tokens with monthly rebalancing, while its homepage says the strategy can also cover equities, indices and commodities. Pallas names no trading venues for this strategy.
+
+  #### Older HyperEVM vaults
+
+  Pallas first offered its strategies on HyperEVM. The [Basis Trading HIP-3](https://tradingstrategy.ai/vaults/pallas-vault-share) vault there trades price and funding-rate gaps between [Hyperliquid's main and HIP-3 markets](https://app.pallas.fund/vault/basis-trading-hip-3). The Directional Volatility vault follows the [same approach as Alpha Factor](https://app.pallas.fund/vault/directional-volatility).
+
+  Pallas has [closed these vaults to new deposits](https://app.pallas.fund/) while it moves to Arbitrum. Withdrawals stay open.
+
+  #### Deposits and withdrawals
+
+  A deposit or withdrawal is a request that Pallas processes later, not an instant exchange. The [stated redemption period](https://pallas.fund/docs/#redemption) is one hour to five days, depending on how quickly money can be released from trading. This period is not guaranteed during exceptional incidents.
+
+  #### Who controls the money
+
+  Each vault passes its capital to a separate account that trades on the exchanges. This account is a [Safe multisig](https://pallas.fund/docs/#safe-and-governance), a wallet that needs approval from several signers. Pallas does **not disclose who the signers are** or how many must approve.
+
+  The [vault code](https://arbiscan.io/address/0x53d11d0bfe5eb274619f01b111bdbc93c2a2b88b#code) lets accounts authorised by Pallas set the share price used for deposits and withdrawals, pause the vault, change fees and replace the code itself. Governance changes wait for a [48-hour delay](https://pallas.fund/docs/#timelock-governance), which does not cover every operational action.
+
+  The vaults have had [internal security audits only](https://pallas.fund/docs/#contract-registry). Third-party audits are planned, and none has been published.
 fee_description: |
-  Each Pallas vault has its own annual management fee and profit-based
-  performance fee. These fees reduce holder returns through share dilution.
-  The application advertises lower effective fees for Premium Pass holders
-  through rebates. Rates can change, so users should review the current
-  strategy page before requesting a deposit.
+  Each vault charges an annual [management fee](https://tradingstrategy.ai/glossary/management-fee) on its assets and a [performance fee](https://tradingstrategy.ai/glossary/performance-fee) on profits. Pallas [charges no entry or exit fees](https://pallas.fund/docs/#vault-fees).
+
+  - The performance fee applies only to gains above the vault's [high-water mark](https://pallas.fund/docs/#high-water-mark), the share price up to which gains have already been charged. After a fall, the share price must recover to that level before the fee applies again.
+  - Pallas collects both fees by [creating new vault shares for itself](https://arbiscan.io/address/0x53d11d0bfe5eb274619f01b111bdbc93c2a2b88b#code). This lowers the share price for all depositors instead of deducting money from withdrawals.
+  - Pallas can change the rates. The vault code caps the management fee at **10% a year** and the performance fee at **50% of profits**.
+# December 2026: the Trading Strategy vault listing has pages for Basis & Funding
+# (pallas-basis-funding) and Basis Trading HIP-3 (pallas-vault-share) only.
+# Alpha Factor and Directional Volatility are plain text pending publication.
+# The Premium Pass rebates in earlier copy are no longer on Pallas's site.
+# GRVT appears in the simulation but Pallas's docs list it as not yet integrated.
 links:
-  homepage: https://app.pallas.fund/
+  homepage: https://pallas.fund/
   app: https://app.pallas.fund/
   twitter: https://x.com/pallas_vault
   github:
-  documentation:
+  documentation: https://pallas.fund/docs/
   defillama:
   audits:
-  fees: https://app.pallas.fund/
+  fees: https://pallas.fund/docs/#vault-fees
   trading_strategy: https://tradingstrategy.ai/vaults/protocols/pallas
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/pallas/index.html
 example_smart_contracts:
   - https://hyperevmscan.io/address/0x9b3aa83BD833123437d4efa656E7121B7F317899
   - https://hyperevmscan.io/address/0xa642188e1345AEe1809f6db5431464b079978c68
+  - https://arbiscan.io/address/0xc1D4534BF9520C4A8383B6103CB35113cfdFA3c1
+  - https://arbiscan.io/address/0x800d3d4094932D8A9357B311A364769668Ecf35C

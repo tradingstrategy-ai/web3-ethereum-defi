@@ -1,7 +1,9 @@
 """Pallas asynchronous trading-vault support.
 
-`Pallas <https://app.pallas.fund/>`__ runs USDT0-denominated vault contracts on
-HyperEVM. The reviewed strategies trade Hyperliquid HIP-3 perpetual markets.
+`Pallas <https://app.pallas.fund/>`__ runs trading vault contracts on HyperEVM
+and Arbitrum. The original HyperEVM vaults are denominated in USDT0 and trade
+Hyperliquid HIP-3 perpetual markets. The later Arbitrum vaults are
+denominated in USDC.
 
 The proxies point to verified implementations named
 ``ERC7540NonCustodialTradingVaultUpgradeable``. Despite that name, the public
@@ -9,9 +11,16 @@ ABI uses Pallas-specific one-argument request and claim functions instead of
 the standard ERC-7540 signatures. The generic synchronous ERC-4626 transaction
 manager is therefore not exposed for these vaults.
 
+The Arbitrum implementation is a newer build with different bytecode. It keeps
+the ``managementFeeBps()``, ``performanceFeeBps()`` and ``share()`` getters
+that this adapter relies on, so both chains share one adapter.
+
 - `Basis Trading HIP-3 vault <https://hyperevmscan.io/address/0x9b3aa83BD833123437d4efa656E7121B7F317899>`__
 - `Directional Volatility vault <https://hyperevmscan.io/address/0xa642188e1345AEe1809f6db5431464b079978c68>`__
 - `Current Basis implementation <https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17>`__
+- `Basis & Funding vault on Arbitrum <https://arbiscan.io/address/0xc1D4534BF9520C4A8383B6103CB35113cfdFA3c1>`__
+- `Alpha Factor vault on Arbitrum <https://arbiscan.io/address/0x800d3d4094932D8A9357B311A364769668Ecf35C>`__
+- `Basis & Funding implementation on Arbitrum <https://arbiscan.io/address/0x53d11d0bfe5eb274619f01b111bdbc93c2a2b88b#code>`__
 """
 
 from decimal import Decimal
@@ -24,6 +33,7 @@ from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT, PALLAS_VAULT_LINKS
 from eth_defi.types import Percent
+from eth_defi.vault.fee import HighWaterMark
 
 #: Pallas stores management and performance fees in basis points.
 PALLAS_FEE_BPS_DENOMINATOR = 10_000
@@ -59,7 +69,7 @@ def fetch_pallas_fee(
     - `Verified Basis implementation <https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17#code>`__
 
     :param web3:
-        HyperEVM connection.
+        Connection to the vault's chain.
     :param vault_address:
         Pallas proxy address.
     :param selector:
@@ -93,8 +103,21 @@ class PallasVault(ERC4626Vault):
 
     Management and performance fees are configured independently for each
     vault. The contract accrues them by minting shares to the fee recipient;
-    application-level premium rebates are separate from these configured rates.
+    rebates that Pallas pays out of those fee shares are separate from these
+    configured rates.
+
+    ``_accrueFees()`` runs when the operator updates the share price or fulfils
+    deposit and redemption requests. The management fee is an annual rate
+    charged pro rata by the second over a 365-day year. The performance fee
+    applies to the gain of the post-management-fee share price above the
+    vault's single ``highWaterMark()``, which then moves up to that price.
+    Neither fee is deducted from deposits or redemption payouts.
+
+    - `Verified Basis & Funding implementation on Arbitrum <https://arbiscan.io/address/0x53d11d0bfe5eb274619f01b111bdbc93c2a2b88b#code>`__
     """
+
+    #: All holders share one high-water mark per share, and fees are minted as shares.
+    high_water_mark = HighWaterMark.vault_shared
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Read the configurable request floor for reviewed Pallas proxies.
