@@ -497,9 +497,15 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     #: https://x.com/stratos_cash/status/2127433155464556973
     #: https://app.derive.xyz/vaults/123984
     (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123984"): "stratos",
-    #: The Flippening.bet team publishes its strategy and links this subaccount.
-    #: https://www.flippening.bet/
+    #: Derive identifies the retired test vault as a test for Flippening.money.
+    #: https://app.derive.xyz/vaults/124028
     (DERIVE_V3_CHAIN_ID, "derive-v3-vault-124028"): "flippening-bet",
+    #: Derive names OrderX and reports the same curator wallet as for 122172.
+    #: https://app.derive.xyz/vaults/125620
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-125620"): "orderx",
+    #: The Flippening.money website links this live vault and names its curator.
+    #: https://www.flippening.money/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-125699"): "flippening-bet",
     #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
     #: product book links this exact chain/address, including earlier DeTrade branding.
     #: https://murmurr.xyz/

@@ -251,13 +251,31 @@ def test_v3_history_pagination_uses_seconds_bound(timestamp_multiplier: int, mon
         client.close()
 
 
-@pytest.mark.parametrize("subaccount_id", [12345, ORDERX_SUBACCOUNT_ID])
-def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_record: dict, subaccount_id: int) -> None:  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+@pytest.mark.parametrize(
+    ("subaccount_id", "curator_slug", "strategy_tags"),
+    [
+        (12345, None, None),
+        (ORDERX_SUBACCOUNT_ID, "orderx", {"options", "market_making", "algorithmic_trading"}),
+        (123905, None, {"options", "negative_convexity"}),
+        (124028, "flippening-bet", {"options", "negative_convexity"}),
+        (125620, "orderx", {"options", "market_making", "algorithmic_trading"}),
+        (125699, "flippening-bet", {"options", "negative_convexity"}),
+    ],
+)
+def test_v3_mainnet_export_preserves_shorter_history(  # noqa: PLR0914 - end-to-end export test carries its temporary paths
+    tmp_path: Path,
+    vault_record: dict,
+    subaccount_id: int,
+    curator_slug: str | None,
+    strategy_tags: set[str] | None,
+) -> None:
     """Keep old mainnet prices and publish reviewed metadata when available.
 
     :param tmp_path: Isolated DuckDB, pickle and Parquet paths.
     :param vault_record: API-shaped vault source record.
-    :param subaccount_id: Unreviewed fixture or reviewed OrderX subaccount.
+    :param subaccount_id: Derive vault identity used by the catalogue.
+    :param curator_slug: Expected curator profile, if the operator is verified.
+    :param strategy_tags: Expected classifications, if the strategy is reviewed.
     :return: ``None``.
     """
     vault_record["protocol"]["subaccount_id"] = subaccount_id
@@ -330,19 +348,24 @@ def test_v3_mainnet_export_preserves_shorter_history(tmp_path: Path, vault_recor
     exported = next(item for item in output["vaults"] if item["address"] == spec.vault_address)
     assert exported["other_data"]["derive"]["deposit_asset"]["symbol"] == "USDC"
     assert exported["other_data"]["derive"]["curator"] == vault.curator
+    assert exported["curator_slug"] == curator_slug
+    if strategy_tags is None:
+        assert exported["strategy_tags"] is None
+    else:
+        assert set(exported["strategy_tags"]) == strategy_tags
+    if curator_slug is None:
+        assert output["curators"] == {}
+    else:
+        assert output["curators"][curator_slug]["slug"] == curator_slug
+    if curator_slug == "flippening-bet":
+        assert exported["curator_name"] == "Flippening.money"
     if subaccount_id == ORDERX_SUBACCOUNT_ID:
-        assert set(exported["strategy_tags"]) == {"options", "market_making", "algorithmic_trading"}
         assert exported["short_description"] == "The vault quotes prices for altcoin options and automatically hedges its exposure as token prices move."
         assert exported["description"].startswith("#### Vault's trading strategy\n\n")
         assert "https://app.derive.xyz/vaults/122172" in exported["description"]
-        assert exported["curator_slug"] == "orderx"
-        assert output["curators"]["orderx"]["slug"] == exported["curator_slug"]
-    else:
-        assert exported["strategy_tags"] is None
+    elif strategy_tags is None:
         assert exported["short_description"] is None
         assert exported["description"] == "Example strategy"
-        assert exported["curator_slug"] is None
-        assert output["curators"] == {}
     assert exported["other_data"].get("perp_dex") is None
 
 
