@@ -2,11 +2,14 @@ feeder-id: flippening-bet
 name: Flippening.money
 role: curator
 website: https://www.flippening.money/
-short_description: Flippening.money sells weekly bitcoin call options and uses the payments from buyers to buy more ether.
+short_description: Flippening.money sells weekly bitcoin call options and uses the proceeds left after covering losses to buy more ether.
 long_description: |
-  [Flippening.money](https://www.flippening.money/) is an ether vault curated by Lancelot Chardonnet on [Derive](https://www.derive.xyz/).
-  It holds ether and sells weekly bitcoin call [options](https://tradingstrategy.ai/glossary/options). Buyers pay upfront and receive a payout if bitcoin ends the week above the price set in the contract.
-  The vault uses those payments to buy more ether. If bitcoin rallies while ether stays flat, the vault can owe buyers more than it collected.
+  [Lancelot Chardonnet](https://www.flippening.money/) manages the [Flippening.money vault](https://tradingstrategy.ai/vaults/flippening-money) on [Derive](https://www.derive.xyz/).
+  The vault holds ether and automatically sells bitcoin call [options](https://tradingstrategy.ai/glossary/options) each week.
+  Buyers pay upfront and receive a payout if bitcoin ends the week **more than 4% above** its price when the vault sold the calls.
+
+  If bitcoin rises sharply while ether stays flat, the vault can owe buyers more than it collected.
+  It uses new payments to repay any USDC debt from earlier losses before buying more ether.
 other-links:
   - title: Flippening.money live vault on Trading Strategy
     url: https://tradingstrategy.ai/vaults/flippening-money
