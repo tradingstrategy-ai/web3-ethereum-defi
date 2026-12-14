@@ -57,7 +57,7 @@ customisation API has no `curatorName` for a vault.
 The cache stores parsed JSON files:
 
 - `ipor_vault_customisations.json`
-- `ipor_frontend_atomists.json`
+- `ipor_frontend_atomists_v2.json`
 
 Values are IPOR atomist names as shown by the IPOR app or API. Keep the value as
 IPOR publishes it, even when the spelling differs from the curator's official
@@ -117,7 +117,7 @@ cp ~/.tradingstrategy/vaults/vault-metadata-db.pickle \
 
 ```shell
 rm -f ~/.tradingstrategy/cache/ipor/ipor_vault_customisations.json
-rm -f ~/.tradingstrategy/cache/ipor/ipor_frontend_atomists.json
+rm -f ~/.tradingstrategy/cache/ipor/ipor_frontend_atomists_v2.json
 ```
 
 3. Run a dry run to see which rows would be updated. Set `VAULT_DB` if the

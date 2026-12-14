@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Add IPOR Fusion curator profiles and vault mappings, correct manager attribution and classify eight vault strategies (2026-12-14, [#1898](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898)).
+
 - fix: Attribute the Derive RWA Options MM vault to OrderX and the live Flippening.money vault to its existing curator profile, and classify both strategies (2026-12-14).
 
 - fix: Classify the Pallas Basis & Funding and Alpha Factor vaults on Arbitrum, which showed as an unknown protocol without fees, report the shared Pallas performance-fee high-water mark, rate Pallas's technical risk as Dangerous, and add migration 133 to repair the stored rows (2026-12-11, [#1894](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1894)).

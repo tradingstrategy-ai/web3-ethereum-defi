@@ -423,6 +423,13 @@ PROTOCOL_BOUND_CURATOR_SLUGS: set[str] = {
 #: the name. These records still participate in exact manager-name matching;
 #: separately reviewed supplementary aliases remain supported.
 METADATA_ONLY_CURATOR_SLUGS: set[str] = {
+    # Require a verified strategy manager (atomist) or contract address.
+    # Other IPOR vaults use similar names, including a separate AlphaYields KAT vault.
+    "ensuro",
+    "alphayields",
+    "rhas",
+    # Marco is a common first name. Only match the reviewed Base deployment.
+    "marco",
     # Pear publishes operator assignments for specific deployments.
     "pear",
     "emporium-ventures",
@@ -481,6 +488,87 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
 #: matching.  Keys are ``(chain_id, lowercase_vault_address)``.
 CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     **{(PEAR_CHAIN_ID, address): curator for address, curator in PEAR_CURATORS.items()},
+    #: IPOR Fusion identifies TAU Labs as the atomist for Tokenized Stocks Yield.
+    #: Use the exact Base deployment for exports of rows without a cached atomist.
+    #: https://app.ipor.io/fusion/base/0xb05aab0b437a2776f84fae6ead990420be6fe98d
+    #: https://x.com/628Labs/status/2132464844926230656
+    (8453, "0xb05aab0b437a2776f84fae6ead990420be6fe98d"): "tau",
+    #: TAU also manages the restricted vault that lends USDC borrowed against the shares.
+    #: https://app.ipor.io/fusion/base/0x45a21fe911b2aea2696c74fdb437205dfa7c0dcb
+    (8453, "0x45a21fe911b2aea2696c74fdb437205dfa7c0dcb"): "tau",
+    #: IPOR's app specifies the atomist before the address for these two
+    #: deployments. Older scans missed both managers and matched the word
+    #: "IPOR" in the Ensuro vault name to the protocol itself.
+    #: https://app.ipor.io/fusion/ethereum/0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408
+    (1, "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408"): "ensuro",
+    #: https://app.ipor.io/fusion/ethereum/0x5f304564bd957a28c4a4472ded30c91ffeb05fb4
+    (1, "0x5f304564bd957a28c4a4472ded30c91ffeb05fb4"): "btcd-labs",
+    #: The scanner reads AlphaYields avKAT through the generic ERC-4626
+    #: adapter on Katana, so it does not fetch the IPOR manager name.
+    #: https://app.ipor.io/fusion/katana/0x94ff40197900a6ea5d9d63c691d89e70ac1343d6
+    (747474, "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6"): "alphayields",
+    #: RHAS identifies itself in the IPOR atomist profile for RWA hub Vault 1.
+    #: https://rhasocv01.vercel.app/
+    (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf"): "rhas",
+    #: Marco published the wallet that holds the atomist role for Marco's Private Vault.
+    #: https://x.com/Marco_112358/status/1869846707963605362
+    #: https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef
+    (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242"): "marco",
+    #: moUSD and moETH deposit into fixed Harvest Autopilot vaults on Base.
+    #: Each wrapper's immutable PLASMA_VAULT identifies the strategy, while
+    #: the wrapper owner sets the additional fees.
+    #: https://base.blockscout.com/address/0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9?tab=contract
+    #: https://harvest.finance/usdc-autopilot-base
+    (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9"): "harvest",
+    #: https://base.blockscout.com/address/0xcba0fe5a871b197191a0201358d39a2a842ec74e?tab=contract
+    #: https://harvest.finance/weth-autopilot-base
+    (8453, "0xcba0fe5a871b197191a0201358d39a2a842ec74e"): "harvest",
+    #: Both HYPE Basis USDC deployments grant the owner and atomist roles
+    #: to Sentinel's Safe 0x114B8Ad1A518B0F7CA982f4Fd4eA219E7DB140eD.
+    #: https://x.com/Sentinel_codes/status/2130335267399872745
+    #: https://etherscan.io/tx/0x646ebc15cf7508d159505d1f3bc49deb18058e15f7fe04583391c06e0da2363b
+    #: https://etherscan.io/tx/0xb72f9c2062cfccb7b7721d6f2b1392c61ef84def592bbafc4b7f0c5983612adb
+    (1, "0xb7e559c5215cd093e284e6788bd7d145e11264ff"): "sentinel",
+    #: Tesseract's IPOR Fusion dedicated client vaults, reviewed 2026-12-14.
+    #: The TESS series uses 0x20fE2cCFb4995b8af95515fEa4083e6192818BA9 and
+    #: 0x580CB2bd64bbceCb40eAFf341F45A7f641Ff3119 as its atomist wallets.
+    #: Three unfunded deployments grant the second wallet the vault owner role.
+    #: Exact addresses also cover unbranded debt vaults and names that mention
+    #: the underlying venue or asset issuer, such as Ethena.
+    #: https://tesseract.fi/vaults/
+    #: https://www.ipor.io/institutional-vaults/
+    **dict.fromkeys(
+        (
+            (1, "0x29a897202d8391754821a7f04c480898ccb2df87"),  # TESS USDC PRIME Loop Vault
+            (1, "0x2cd8ddfc61f4e1d97e60e8be55dcb6071913b984"),  # TESS USDC Lending Optimiser
+            (1, "0x32f07401eb177f2c0fc4f95f3928050d88dae7ed"),  # TESS sUSDe PYUSD (USDC) Loop Vault
+            (1, "0x378d18ecd80430895df2c034327edac16b3f1372"),  # TESS wstETH Debt Vault LO
+            (1, "0x460efc3b2f08f7aac064a0bd5f59610f4765fcd3"),  # TESS wBTC Debt Vault USDe sUSDe Loop
+            (1, "0x4c5a611694c426cae9335d53e95b885090cf8c31"),  # TESS USDC wsrUSD Loop
+            (1, "0x5baae685ce47976005da02caa39b32adaeb415d1"),  # Tess USDe USDT Loop Strat
+            (1, "0x5c51fa43608a140e4510f676d36188ba1cd1fcae"),  # TESS WBTC Lending Vault
+            (1, "0x603cce86027aea55e53b3faf1b3efe61a6871d4f"),  # TESS WBTC Debt PT Vault
+            (1, "0x61b1eb620613890daa2763a4f59df38e46832ef4"),  # wBTC Debt Vault Loop sUSDe PYUSD
+            (1, "0x77f9ac74112d44ba69b20e3bb9dfd1a4972df8e1"),  # TESS PYUSD PRIME Loop Vault
+            (1, "0x78a8a5bb845f74003ffabbf5c8475d862fc8d925"),  # TESS WBTC PRIME Loop
+            (1, "0x7b28187556ca7220345b1b772d9c140239c62f06"),  # TESS wstETH Debt Vault Ethena USDT Loop
+            (1, "0x888e1d3c509c80e24cab8a4872e164b7e5a6eb10"),  # TESS USDC Ethena Loop Vault
+            (1, "0x9fec8a63a6c6ef9eadddfbd79daba5918965794e"),  # TESS USDT sUSDs Loop Vault
+            (1, "0xa5a5a6c279cc3206762b016b5515b5b02f3ef9da"),  # TESS USDC NAVI (SUI) Lending Vault
+            (1, "0xa9555b1036a090b69bad3006ac44c45147c8ec56"),  # TESS WBTC WSR Loop
+            (1, "0xafb798990ec0137ca4b79c0d1f3c4f7e09658a43"),  # TESS syrupUSDG USDG (USDC) Loop
+            (1, "0xbbee68d775ba77822f0d7a7e51b0ae829e4266ad"),  # TESS USDC Pendle PT Vault
+            (1, "0xc19892e2f9403c2b89c9084ecba0a63eea1b6771"),  # TESS WETH Lending Vault
+            (1, "0xc825779c89120eeef746c51130b362478e181d39"),  # TESS USDC Lending Optimiser
+            (1, "0xe309690039d139ff75ae1154eaa858537137931d"),  # wBTC Debt Vault AaveEthena USDT Loop
+            (1, "0xea1776733cc969df4ff004a9e1a2d87f5b60add4"),  # TESS USDe sUSDe Loop Vault
+            (1, "0xeef16982403a89bcbf16dff050a5ba5b86a02c8a"),  # TESS USDC SyrupUSDT USDT Loop
+            (8453, "0x3e212f136244465d8e524fb658e6daa1fb0593bf"),  # TESS cbETH (Base) Loop Vault
+            (8453, "0x459f4a28852c63e521ec7b911f1917e0b62a414c"),  # TESS cbETH (Base) Loop Vault
+            (8453, "0xe3432699550f08aef04beab363b740e6f8d946b2"),  # TESS cbBTC Debt Vault cbETH Loop
+        ),
+        "tesseract",
+    ),
     #: Yuzu Money identifies this subaccount in its XRP vault launch.
     #: https://x.com/YuzuMoneyX/status/2127747619296366745
     #: https://insights.derive.xyz/options-vaults-are-back/

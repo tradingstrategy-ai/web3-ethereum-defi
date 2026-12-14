@@ -10,7 +10,9 @@ import pytest
 import eth_defi.erc_4626.scan as scan_module
 import eth_defi.erc_4626.vault_protocol.ipor.offchain_metadata as ipor_metadata
 import eth_defi.erc_4626.vault_protocol.ipor.vault as ipor_vault_module
+from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
+from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.ipor.offchain_metadata import (
     fetch_ipor_atomist_names,
     fetch_ipor_vault_atomist,
@@ -19,6 +21,9 @@ from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.flag import VaultFlag
+from eth_defi.vault.strategy_tag import StrategyTag
+from eth_defi.vault.vaultdb import VaultDatabase
+from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 
 CI = os.environ.get("CI") == "true"
 
@@ -68,6 +73,70 @@ def test_extract_ipor_frontend_atomists() -> None:
     assert "0x0000000000000000000000000000000000000000" not in atomists
 
 
+def test_ipor_atomist_stays_with_its_vault(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Ignore the old cache and match the manager to its vault when the manager precedes the address."""
+    previous = "0xa1572ec30fae1badd504ae44f2e85a09e5bd57a5"
+    current = "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408"
+    (tmp_path / "ipor_frontend_atomists.json").write_text(f'{{"{previous}":"Ensuro"}}')
+    bundle = f'test={{address:"{previous}"}},vault={{atomist:"Ensuro",description:"Ignore }} in this text",chartColors:{{palette:{{}},atomist:"Nested"}},address:"{current}"}}'
+
+    def fake_get(url: str, **_kwargs: object) -> _FakeResponse:
+        """Serve the frontend entrypoint and one minified configuration."""
+        return _FakeResponse(text=bundle if url.endswith(".js") else '<script src="/assets/main.js"></script>')
+
+    monkeypatch.setattr(ipor_metadata.requests, "get", fake_get)
+    assert ipor_metadata.fetch_ipor_frontend_atomists(cache_path=tmp_path) == {current: "Ensuro"}
+
+
+def test_ipor_strategy_tags_across_adapters() -> None:
+    """The generic ERC-4626 and IPOR adapters return the same strategy tags for avKAT on Katana."""
+    spec = VaultSpec(747474, "0x94Ff40197900a6Ea5D9D63C691d89e70aC1343d6")
+    expected = {StrategyTag.lending, StrategyTag.lending_looping, StrategyTag.carry_trade}
+    assert ERC4626Vault(web3=None, spec=spec).get_strategy_tags() == expected
+    assert IPORVault(web3=None, spec=spec).get_strategy_tags() == expected
+    assert ERC4626Vault(web3=None, spec=VaultSpec(1, spec.vault_address)).get_strategy_tags() is None
+    assert IPORVault(web3=None, spec=VaultSpec(1, "0xb7e559c5215cd093e284e6788bd7d145e11264ff")).get_strategy_tags() is None
+
+
+def test_ipor_curator_migration(tmp_path: Path) -> None:
+    """Preview and persist the manager correction without changing unrelated vaults."""
+    target = VaultSpec(1, "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408")
+    previous = VaultSpec(8453, "0xa1572ec30fae1badd504ae44f2e85a09e5bd57a5")
+    unrelated = VaultSpec(8453, target.vault_address)
+    rows = {unrelated: {"_manager_name": "Other"}}
+    now = native_datetime_utc_now()
+    for spec, manager in ((target, None), (previous, "Ensuro")):
+        rows[spec] = {
+            "Protocol": "IPOR Fusion",
+            "_manager_name": manager,
+            "_detection_data": ERC4262VaultDetection(
+                chain=spec.chain_id,
+                address=spec.vault_address,
+                first_seen_at_block=1,
+                first_seen_at=now,
+                features={ERC4626Feature.ipor_like},
+                updated_at=now,
+                deposit_count=1,
+                redeem_count=0,
+            ),
+        }
+    path = tmp_path / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+    migration = next(item for item in discover_migrations() if item.name == "134-ipor-curator-metadata.py")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / migration.name).write_bytes(migration.source)
+    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=True) == [migration.name]
+    assert path.read_bytes() == original
+    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=False) == [migration.name]
+    assert VaultDatabase.read(path).rows == {
+        target: rows[target] | {"_manager_name": "Ensuro", "_strategy_tags": {StrategyTag.lending, StrategyTag.lending_optimisation}},
+        previous: rows[previous] | {"_manager_name": None},
+        unrelated: rows[unrelated],
+    }
+
+
 def test_fetch_ipor_vault_atomist_fetches_dynamic_manager_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """IPOR atomist lookups come from fetched frontend metadata and local cache."""
 
@@ -96,7 +165,7 @@ def test_fetch_ipor_vault_atomist_fetches_dynamic_manager_cache(monkeypatch: pyt
         )
         == "TAU Labs"
     )
-    assert (tmp_path / "ipor_frontend_atomists.json").exists()
+    assert (tmp_path / "ipor_frontend_atomists_v2.json").exists()
 
     def fail_get(url: str, **_kwargs) -> _FakeResponse:
         """Fail if the in-process frontend cache is not used."""

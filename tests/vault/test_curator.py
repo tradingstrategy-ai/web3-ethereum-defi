@@ -1,5 +1,7 @@
 """Test vault curator detection."""
 
+import pytest
+
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_CHAIN_ID, ANTARCTIC_DEPLOYMENTS
 from eth_defi.erc_4626.vault_protocol.infinit.constants import APEX_PRODUCT, INFINIT_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.infinit.tags import get_strategy_tags as get_infinit_strategy_tags
@@ -321,6 +323,44 @@ def test_identify_ipor_curator_by_atomist_metadata() -> None:
     )
 
     assert slug == "tau"
+
+
+@pytest.mark.parametrize(("chain_id", "expected"), [(8453, "tau"), (1, None)])
+def test_identify_tokenized_stocks_yield_without_cached_atomist(chain_id: int, expected: str | None) -> None:
+    """Attribute the reviewed Base deployment when older scan rows lack an atomist."""
+    assert (
+        identify_curator(
+            chain_id=chain_id,
+            vault_token_symbol="TAUTSYV",
+            vault_name="Tokenized Stocks Yield",
+            vault_address="0xB05aAB0b437a2776F84faE6EAD990420BE6FE98D",
+            protocol_slug="ipor-fusion",
+            manager_name=None,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("chain_id", "vault_address", "vault_name", "expected"),
+    [
+        (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf", "RWA hub Vault 1", "rhas"),
+        (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's_Private_Vault", "marco"),
+        (1, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's Private Vault", None),
+        (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9", "moUSD", "harvest"),
+        (747474, "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6", "AlphaYields avKAT", "alphayields"),
+        (747474, "0x59bf82ec4cf11a6f09657da38a32126a712ba419", "AlphaYields KAT", None),
+        (1, "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408", "Ensuro IPOR Vault", "ensuro"),
+        (1, "0xb7e559c5215cd093e284e6788bd7d145e11264ff", "HYPE Basis USDC", "sentinel"),
+        (1, "0x888e1d3c509c80e24cab8a4872e164b7e5a6eb10", "TESS USDC Ethena Loop Vault", "tesseract"),
+        (1, "0x61b1eb620613890daa2763a4f59df38e46832ef4", "wBTC Debt Vault Loop sUSDe PYUSD", "tesseract"),
+        (8453, "0x3e212f136244465d8e524fb658e6daa1fb0593bf", "TESS cbETH (Base) Loop Vault", "tesseract"),
+        (1, "0x3e212f136244465d8e524fb658e6daa1fb0593bf", "TESS cbETH (Base) Loop Vault", None),
+    ],
+)
+def test_identify_reviewed_ipor_vaults(chain_id: int, vault_address: str, vault_name: str, expected: str | None) -> None:
+    """Use reviewed deployments when a name lacks the manager or includes another brand."""
+    assert identify_curator(chain_id, "", vault_name, vault_address, "ipor-fusion") == expected
 
 
 def test_protocol_manager_metadata_precedes_ordinary_vault_name_match() -> None:
