@@ -4,7 +4,7 @@ Purpose: Fix the manager names that the IPOR parser missed or assigned to the wr
 Scope: Three _manager_name corrections and six _strategy_tags classifications on Ethereum, Base and Katana.
 Branch: add-628labs-vault-curator-mapping
 PR title: feat: add IPOR Fusion vault curators and strategy classifications
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898
 Preserves: All other metadata, prices, leads, reader state and timestamp caches.
 Expected: At most seven changed rows and nine fields. Missing vaults are reported.
 
