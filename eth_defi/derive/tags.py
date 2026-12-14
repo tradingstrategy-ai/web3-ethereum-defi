@@ -53,6 +53,22 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: - https://app.derive.xyz/vaults/124028
     #: - https://www.flippening.bet/
     "derive-v3-vault-124028": {StrategyTag.options, StrategyTag.negative_convexity},
+    #: Vault: OrderX RWA Options MM.
+    #: Added: 2026-12-14.
+    #: Decision material: Quotes options on real-world assets using volatility
+    #: estimates from traditional exchanges and automatically hedges price exposure.
+    #: Sources:
+    #: - https://app.derive.xyz/vaults/125620
+    #: - https://tradingstrategy.ai/vaults/orderx-rwa-options-mm
+    "derive-v3-vault-125620": {StrategyTag.options, StrategyTag.market_making, StrategyTag.algorithmic_trading},
+    #: Vault: Flippening.money.
+    #: Added: 2026-12-14.
+    #: Decision material: Holds ether and sells weekly bitcoin calls. A sharp
+    #: rise in bitcoin can make the payouts larger than the premiums.
+    #: Sources:
+    #: - https://www.flippening.money/
+    #: - https://app.derive.xyz/vaults/125699
+    "derive-v3-vault-125699": {StrategyTag.options, StrategyTag.negative_convexity},
 }
 
 
