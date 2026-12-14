@@ -5,10 +5,10 @@ using the monthly report's R2 configuration. Rejects either input when its
 embedded timestamp is over three days old.
 
 The charts use 105 completed weeks, giving observations 104 weeks apart.
-Each funded vault has positive weekly average USD TVL. The monthly report's
-TVL reader fills internal gaps and keeps missing values outside observed
-history. The latest export supplies vault identities and tags for every
-week, so the charts describe the history of the currently indexed cohort.
+The TVL series uses the website's weekly aggregation and latest known
+balances, including tokenised funds and untagged vaults in the overview.
+The latest export supplies vault identities and tags for every week, so
+the charts describe the history of the currently indexed cohort.
 
 Run from the repository root with the production R2 credentials configured::
 
@@ -23,9 +23,9 @@ PNGs and a JSON summary for the PR comments.
 import datetime
 import json
 import logging
+import math
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import duckdb
 import pandas as pd
@@ -34,15 +34,18 @@ from plotly.subplots import make_subplots
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.utils import setup_console_logging
-from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
+from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault_report.branding import CHART_SCALE, PANEL_WIDTH, compose_chart_panel
 from eth_defi.vault_report.charts import chart_renderer, render_figure_png
-from eth_defi.vault_report.data import VaultReportData, fetch_vault_report_data_from_r2, read_vault_tvl_history
-from eth_defi.vault_report.sections import BLACKLISTED_RISK, RWA_STRATEGY_TAGS
+from eth_defi.vault_report.data import TVL_OUTLIER_THRESHOLD, VaultReportData, fetch_vault_report_data_from_r2
+from eth_defi.vault_report.sections import RWA_STRATEGY_TAGS, TOKENISED_FUND_FLAG
 from eth_defi.vault_report.theme import DARK_THEME, apply_theme
 
 logger = logging.getLogger(__name__)
 
+# Match the website's denomination fallback when the feed has no USD quote.
+NON_USD_CURRENCIES = ("eur", "gbp", "jpy", "cad", "chf", "aud", "try", "sgd", "brl", "mxn", "zar")
+BLACKLISTED_RISK_SCORE = 999
 MAX_AGE = datetime.timedelta(days=3)
 WEEK_COUNT = 105
 USD_PER_BILLION = 1e9
@@ -51,17 +54,17 @@ STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick
 CHARTS = {
     "vault-strategy-types-growth": (
         "The growth of vault strategy types over time",
-        "Distinct strategy types and the funded vaults using them",
-        "tradingstrategy.ai/vaults",
+        "Strategy tags in use, total TVL and vault count across the full stablecoin export",
+        "tradingstrategy.ai/vaults/historical-tvl-asset-type",
     ),
     "rwa-growth": (
         "The growth of RWA",
-        "Funded vaults tagged for real-world asset strategies",
+        "Vaults with real-world asset strategy tags, including inventory financing",
         "tradingstrategy.ai/vaults/strategies/rwa",
     ),
     "trading-growth": (
         "The growth of trading",
-        "Funded vaults flagged as perpetual futures DEX trading vaults",
+        "Vaults flagged for trading on perpetual futures exchanges",
         "tradingstrategy.ai/vaults/strategies/perpetual-futures",
     ),
 }
@@ -89,6 +92,63 @@ def validate_freshness(data: VaultReportData) -> tuple[pd.Timestamp, pd.Timestam
     return metadata_time, price_time
 
 
+def denomination_usd_rate(vault: pd.Series) -> float:
+    """Resolve the USD value of a denomination unit using the website's rate rules.
+
+    See the frontend's `getVaultDenominationUsdRate
+    <https://github.com/tradingstrategy-ai/frontend/blob/35d58a25c/src/lib/top-vaults/helpers.ts>`_.
+
+    :param vault: Export record with denomination fields and an optional rate object.
+    :return: USD per unit, or NaN for an unpriced non-USD currency.
+    """
+    if vault["protocol_slug"] == "kinexys" or vault["denomination"].strip().lower() == "usd":
+        return 1.0
+    quote = vault["denomination_token_rate"] or {}
+    rate = quote.get("usd_rate")
+    if rate is not None and math.isfinite(rate) and rate > 0:
+        return rate
+    currency = quote.get("native_rate_currency") or quote.get("source_currency")
+    if currency:
+        return 1.0 if currency.lower() == "usd" else math.nan
+    names = [(vault[field] or "").strip().lower() for field in ("denomination_slug", "denomination", "normalised_denomination")]
+    if any("usd" in name for name in names):
+        return 1.0
+    for code in NON_USD_CURRENCIES:
+        if any(name.startswith(code) or name.endswith(code) or f"-{code}" in name or f"{code}-" in name for name in names):
+            return math.nan
+    return 1.0
+
+
+def read_weekly_balances(prices_path: Path, rates: pd.Series, weeks: pd.DatetimeIndex) -> pd.DataFrame:
+    """Aggregate all completed weekly balances as on the website's TVL by asset type page.
+
+    Read the full history to seed the first displayed week. The website applies
+    the current denomination rate to historical balances and carries the last
+    valid weekly value forward even after the final observation.
+    See `historical-tvl.ts <https://github.com/tradingstrategy-ai/frontend/blob/35d58a25c/src/lib/echarts/historical-tvl.ts>`_.
+
+    :param prices_path: Production cleaned hourly Parquet.
+    :param rates: USD per unit for each non-blacklisted vault id.
+    :param weeks: Consecutive Monday dates in the chart window.
+    :return: Weekly USD balances before carry-forward, including earlier weeks for seeding.
+    """
+    query = """
+        WITH daily AS (
+            SELECT id, CAST("timestamp" AS DATE) AS day, arg_max(total_assets, "timestamp") AS balance
+            FROM read_parquet(?)
+            WHERE total_assets >= 0 AND "timestamp" < ? AND id IN (SELECT unnest(?))
+            GROUP BY id, day
+        )
+        SELECT id, date_trunc('week', day) AS week, avg(balance) AS balance
+        FROM daily GROUP BY id, week
+    """
+    with duckdb.connect() as connection:
+        weekly = connection.execute(query, [str(prices_path), weeks[-1] + pd.Timedelta(weeks=1), rates.index.tolist()]).df()
+    balances = weekly.pivot(index="week", columns="id", values="balance").sort_index()
+    usd = balances.mul(rates.loc[balances.columns], axis="columns")
+    return usd.where(usd <= TVL_OUTLIER_THRESHOLD)
+
+
 def summarise_cohort(tvl: pd.DataFrame) -> pd.DataFrame:
     """Summarise the weekly USD TVL and count of funds with positive weekly TVL.
 
@@ -99,7 +159,7 @@ def summarise_cohort(tvl: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
-    """Measure the tagged, RWA and perpetual futures DEX cohorts.
+    """Measure the full export, RWA and perpetual futures DEX cohorts.
 
     Strategy memberships can overlap. Count each vault once in a cohort,
     and count a strategy type when at least one member vault is funded.
@@ -108,12 +168,13 @@ def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[s
     :param tvl: Weekly USD TVL with one column per indexed vault with history.
     :return: Chart series and a weekly Boolean matrix of present strategy tags.
     """
-    tags = vaults["strategy_tags"].explode().dropna()
+    # The export publishes both names for the same strategy.
+    tags = vaults["strategy_tags"].explode().dropna().replace({BASIS_TRADE_ALIAS: StrategyTag.carry_trade.value})
     memberships = tags[tags.isin(STRATEGY_TYPES)]
     tagged_tvl = tvl.loc[:, tvl.columns.intersection(memberships.index)]
     observed = memberships[memberships.index.isin(tagged_tvl.columns)]
     present = tagged_tvl.loc[:, observed.index].gt(0).T.groupby(observed.to_numpy(), sort=True).any().T
-    all_strategies = summarise_cohort(tagged_tvl)
+    all_strategies = summarise_cohort(tvl)
     all_strategies.insert(0, "Distinct strategy types", present.sum(axis=1))
 
     rwa_ids = tags[tags.isin(RWA_STRATEGY_TAGS)].index
@@ -125,17 +186,17 @@ def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[s
     }, present
 
 
-def render_growth_chart(series: pd.DataFrame, name: str, raw_path: Path, output_path: Path) -> None:
+def render_growth_chart(series: pd.DataFrame, name: str, output_path: Path) -> None:
     """Render a branded PNG with a separate axis for each growth metric.
 
     :param series: Weekly observations with one metric per column.
     :param name: Key selecting the chart title, subtitle and footer link.
-    :param raw_path: Temporary PNG path for the unbranded Plotly render.
     :param output_path: Destination for the complete chart PNG.
     """
     theme = DARK_THEME
     rows = len(series.columns)
-    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.12, subplot_titles=list(series.columns))
+    titles = ["Vaults with positive last-known TVL" if label == "Funded vaults" else label for label in series.columns]
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.12, subplot_titles=titles)
     apply_theme(fig, theme, PANEL_WIDTH, 280 * rows)
     fig.update_layout(showlegend=False, margin={"l": 100, "r": 53, "t": 42, "b": 50})
     fig.update_annotations(xanchor="left", x=0, font={"color": theme.text, "size": 24})
@@ -158,8 +219,52 @@ def render_growth_chart(series: pd.DataFrame, name: str, raw_path: Path, output_
     fig.update_xaxes(range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)])
     fig.update_xaxes(row=rows, col=1, tickformat="%b %Y", dtick="M4", tick0=first.replace(day=1))
     title, subtitle, link = CHARTS[name]
-    render_figure_png(fig, raw_path, scale=CHART_SCALE)
-    compose_chart_panel(raw_path, theme, title, subtitle, f"Week ending {series.index[-1]:%Y-%m-%d}", link, output_path)
+    render_figure_png(fig, output_path, scale=CHART_SCALE)
+    compose_chart_panel(output_path, theme, title, subtitle, f"Week ending {series.index[-1]:%Y-%m-%d}", link, output_path)
+
+
+def summarise_coverage(vaults: pd.DataFrame, rates: pd.Series, tvl: pd.DataFrame) -> dict:
+    """Reconcile the website's current snapshot with the chart populations.
+
+    :param vaults: Non-blacklisted vaults in the latest export.
+    :param rates: USD conversion rates indexed by vault id.
+    :param tvl: Weekly USD balances including carried values.
+    :return: Current NAV totals, fund NAV and historical tagged subsets.
+    """
+    # The website's headline is a snapshot, separate from the last completed week.
+    current = vaults["current_nav"] * rates
+    current = current[current.between(0, TVL_OUTLIER_THRESHOLD)]
+    funds = vaults["flags"].apply(lambda flags: TOKENISED_FUND_FLAG in (flags or []))
+    tagged = vaults["strategy_tags"].explode().isin(STRATEGY_TYPES | {BASIS_TRADE_ALIAS}).groupby(level=0).any()
+    tagged_history = summarise_cohort(tvl.loc[:, tagged.reindex(tvl.columns)])
+    return {
+        "non_blacklisted_count": len(vaults),
+        "current_count": len(current),
+        "current_tvl_usd": current.sum(),
+        "current_fund_nav_usd": current[funds.reindex(current.index)].sum(),
+        "latest_week_fund_nav_usd": tvl.loc[:, funds.reindex(tvl.columns)].iloc[-1].sum(),
+        "tagged_vaults": {"first": tagged_history.iloc[0].to_dict(), "last": tagged_history.iloc[-1].to_dict()},
+    }
+
+
+def summarise_charts(charts: dict[str, pd.DataFrame], vaults: pd.DataFrame, observed_tvl: pd.DataFrame) -> dict:
+    """Compare chart endpoints with balances observed in those weeks.
+
+    :param charts: Plotted weekly series with carried balances.
+    :param vaults: Non-blacklisted export records indexed by vault id.
+    :param observed_tvl: Weekly USD balances before filling missing weeks.
+    :return: First and last metrics with and without carried balances per chart.
+    """
+    observed, _ = build_growth_series(vaults, observed_tvl.iloc[[0, -1]])
+    return {
+        name: {
+            "first": series.iloc[0].to_dict(),
+            "last": series.iloc[-1].to_dict(),
+            "first_without_carry": observed[name].iloc[0].to_dict(),
+            "last_without_carry": observed[name].iloc[-1].to_dict(),
+        }
+        for name, series in charts.items()
+    }
 
 
 def main() -> None:
@@ -170,30 +275,33 @@ def main() -> None:
     data = fetch_vault_report_data_from_r2(cache_dir / "downloads", max_age=datetime.timedelta())
     metadata_time, price_time = validate_freshness(data)
     end_at = min(metadata_time, price_time, pd.Timestamp(data.data_end_at))
-    last_week = end_at.to_period("W").start_time - pd.Timedelta(weeks=1)
-    weeks = pd.date_range(end=last_week, periods=WEEK_COUNT, freq="W-MON")
+    weeks = pd.date_range(end=end_at.to_period("W").start_time, periods=WEEK_COUNT + 1, freq="W-MON")[:-1]
     # Use the export's risk classification from the same snapshot as its tags.
-    vaults = data.vaults_df.loc[data.vaults_df["risk"] != BLACKLISTED_RISK]
-    if not vaults.index.is_unique:
+    vaults = data.vaults_df.loc[data.vaults_df["risk_numeric"] != BLACKLISTED_RISK_SCORE]
+    if not data.vaults_df.index.is_unique:
         message = "Production vault ids must be unique"
         raise ValueError(message)
-    tvl = read_vault_tvl_history(data.prices_path, list(vaults.index), weeks[0], end_at).reindex(weeks)
-    if tvl.isna().all(axis=1).any():
+    rates = vaults.apply(denomination_usd_rate, axis=1)
+    weekly = read_weekly_balances(data.prices_path, rates, weeks)
+    if weekly.reindex(weeks).isna().all(axis=1).any():
         message = "Production price history has a week without any TVL observations"
         raise ValueError(message)
+    tvl = weekly.ffill().loc[weeks]
     tvl.index += pd.Timedelta(days=6)
     charts, present = build_growth_series(vaults, tvl)
     output_dir.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory() as temporary, chart_renderer():
+    with chart_renderer():
         for name, series in charts.items():
-            render_growth_chart(series, name, Path(temporary) / f"{name}.png", output_dir / f"{name}.png")
+            render_growth_chart(series, name, output_dir / f"{name}.png")
 
     summary = {
+        "export_count": len(data.vaults_df),
+        **summarise_coverage(vaults, rates, tvl),
         "vault_json_generated_at_utc": metadata_time.isoformat(),
         "latest_price_at_utc": price_time.isoformat(),
         "first_week_ending": tvl.index[0].date().isoformat(),
         "last_week_ending": tvl.index[-1].date().isoformat(),
-        "charts": {name: {"first": series.iloc[0].to_dict(), "last": series.iloc[-1].to_dict()} for name, series in charts.items()},
+        "charts": summarise_charts(charts, vaults, weekly.loc[weeks]),
         "newly_represented_strategy_types": [STRATEGY_TAG_METADATA[StrategyTag(tag)]["label"] for tag in present.columns[present.iloc[-1] & ~present.iloc[0]]],
     }
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
