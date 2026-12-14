@@ -345,6 +345,8 @@ def test_identify_tokenized_stocks_yield_without_cached_atomist(chain_id: int, e
     ("chain_id", "vault_address", "vault_name", "expected"),
     [
         (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf", "RWA hub Vault 1", "rhas"),
+        (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's_Private_Vault", "marco"),
+        (1, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's Private Vault", None),
         (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9", "moUSD", "harvest"),
         (747474, "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6", "AlphaYields avKAT", "alphayields"),
         (747474, "0x59bf82ec4cf11a6f09657da38a32126a712ba419", "AlphaYields KAT", None),

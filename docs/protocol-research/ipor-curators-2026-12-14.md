@@ -1,8 +1,8 @@
 # IPOR Fusion curator review, 14 December 2026
 
 The stablecoin and crypto exports contained 97 distinct IPOR vaults. Of these,
-69 had a curator and 28 had none. The new mappings identify managers for 22 of
-those 28 vaults, bringing coverage to 91 of 97. They also correct two existing
+69 had a curator and 28 had none. The new mappings identify managers for 23 of
+those 28 vaults, bringing coverage to 92 of 97. They also correct two existing
 assignments. Ensuro manages the [Ensuro IPOR Vault](https://tradingstrategy.ai/vaults/ensuro-ipor-vault),
 and Tesseract manages the [TESS USDC Ethena Loop Vault](https://tradingstrategy.ai/vaults/tess-usdc-ethena-loop-vault).
 
@@ -59,7 +59,20 @@ on interest rates, gas costs and available liquidity. The curator mapping
 identifies who manages the investments. It does not imply that Harvest owns
 either wrapper.
 
-## Six exported vaults with unresolved managers
+## Marco’s Private Vault
+
+[Marco](https://x.com/Marco_112358) [published a wallet address](https://x.com/Marco_112358/status/1869846707963605362)
+in December 2024. [Marco’s Private Vault](https://tradingstrategy.ai/vaults/marco-s-private-vault)
+later granted that wallet both the [owner](https://basescan.org/tx/0xfe163dad5c0d41643cee0a0aac1e9c841f7060d4ad95b94611c88991ab65797e)
+and [atomist](https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef)
+roles. The attribution rests on the matching wallet and vault name. The post
+predates the vault and makes no claim to manage it.
+
+The export assigns Marco only to this Base contract. The mapping requires no
+migration. IPOR lists USDC as the deposit asset but gives no investment
+strategy, so the strategy tags remain unset.
+
+## Five exported vaults with unresolved managers
 
 The review covered 81,110 records in the post database, including 255 from
 IPOR, as well as 63 articles from [IPOR’s website](https://ipor.io/sitemap.xml).
@@ -89,10 +102,6 @@ that received management roles.
   [owner](https://etherscan.io/tx/0x1e3a1ee2d6b426f0113a4f5d4d15644d0f8b6ec94567b77a231d0fd6c330349c)
   and [atomist](https://etherscan.io/tx/0xb3000302df7408ba07bf5214469bfed9eac4b6d7d4e17dfd1e2db2e209216cde)
   roles to one wallet. The review found no public attribution for it.
-- [Marco’s Private Vault](https://tradingstrategy.ai/vaults/marco-s-private-vault)
-  granted the [atomist role](https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef)
-  to a wallet that [@Marco_112358 posted on X](https://x.com/Marco_112358/status/1869846707963605362)
-  in December 2024. The post predates the vault and makes no claim to manage it.
 
 ## Other catalogue entries
 
@@ -113,6 +122,10 @@ prioritise Ensuro, Tokenized Stocks Yield and the two TESS vaults with the longe
 Ethereum gaps, USDC SyrupUSDT USDT Loop and USDC Pendle PT. For each, use the
 first-seen block up to, but excluding, the first raw price below. Check for early
 test deposits and recheck the first stored block before freezing the scope.
+For Marco’s Private Vault, check whether deposits during the eight days
+between detection and the first price warrant a Base backfill from block
+52,685,268 up to, but excluding, block 53,046,865.
+
 The scanner detected four vaults without recording prices. Five more had no detection record.
 Migration 134 only updates metadata.
 
@@ -123,6 +136,7 @@ Migration 134 only updates metadata.
 | ensuro | 1 | Ensuro IPOR Vault | `0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408` | 25691052 | 25973565 | lending, lending_optimisation |
 | harvest | 8453 | moETH | `0xcba0fe5a871b197191a0201358d39a2a842ec74e` | 36198380 | 36199810 | algorithmic_trading, lending, lending_optimisation |
 | harvest | 8453 | moUSD | `0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9` | 32673102 | 32673610 | algorithmic_trading, lending, lending_optimisation |
+| marco | 8453 | Marco's_Private_Vault | `0x0e0a94f5649340dcfb970c72e0eb11d029903242` | 52685268 | 53046865 | — |
 | rhas | 8453 | RWA hub Vault 1 | `0x50ccb7301c14e484019a0f2de0732ed5c9557cbf` | 51789824 | 51790408 | discretionary_trading, lending, multistrategy, rwa |
 | sentinel | 1 | HYPE Basis USDC | `0xb7e559c5215cd093e284e6788bd7d145e11264ff` | 26261332 | 26276625 | — |
 | tau | 8453 | Tokenized Stocks Yield | `0xb05aab0b437a2776f84fae6ead990420be6fe98d` | 63418627 | 68138192 | algorithmic_trading, carry_trade, delta_neutral, lending, perpetual_futures, rwa |

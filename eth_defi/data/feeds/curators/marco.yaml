@@ -1,0 +1,16 @@
+feeder-id: marco
+name: Marco
+role: curator
+website: https://marco112358.medium.com/
+short_description: Marco manages a private USDC vault on Base and writes about interest rates and vault fees.
+long_description: |
+  [Marco](https://x.com/Marco_112358) manages [Marco’s Private Vault](https://tradingstrategy.ai/vaults/marco-s-private-vault) on IPOR Fusion.
+  Only approved accounts can deposit USDC.
+  The wallet [Marco shared on X](https://x.com/Marco_112358/status/1869846707963605362) holds both the [owner](https://basescan.org/tx/0xfe163dad5c0d41643cee0a0aac1e9c841f7060d4ad95b94611c88991ab65797e) and [strategy manager](https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef) roles.
+twitter: Marco_112358
+rss: https://marco112358.medium.com/feed
+other-links:
+  - title: Marco’s article on how IPOR measures interest rates
+    url: https://marco112358.medium.com/ipor-defi-interest-rates-growing-up-83072e4096fb
+  - title: Marco’s worked example of how vault fees affect returns
+    url: https://marco112358.medium.com/calculating-fees-within-defi-vaults-f5e1c10000de

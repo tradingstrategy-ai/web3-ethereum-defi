@@ -428,6 +428,8 @@ METADATA_ONLY_CURATOR_SLUGS: set[str] = {
     "ensuro",
     "alphayields",
     "rhas",
+    # Marco is a common first name. Only match the reviewed Base deployment.
+    "marco",
     # Pear publishes operator assignments for specific deployments.
     "pear",
     "emporium-ventures",
@@ -508,6 +510,10 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     #: RHAS identifies itself in the IPOR atomist profile for RWA hub Vault 1.
     #: https://rhasocv01.vercel.app/
     (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf"): "rhas",
+    #: Marco published the wallet that holds the atomist role for Marco's Private Vault.
+    #: https://x.com/Marco_112358/status/1869846707963605362
+    #: https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef
+    (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242"): "marco",
     #: moUSD and moETH deposit into fixed Harvest Autopilot vaults on Base.
     #: Each wrapper's immutable PLASMA_VAULT identifies the strategy, while
     #: the wrapper owner sets the additional fees.
