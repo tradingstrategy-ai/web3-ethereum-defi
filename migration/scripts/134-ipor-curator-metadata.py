@@ -1,12 +1,12 @@
 """Repair IPOR manager names and refresh reviewed strategy tags.
 
 Purpose: Fix the manager names that the IPOR parser missed or assigned to the wrong vault and save the reviewed strategy tags.
-Scope: Three _manager_name corrections and six _strategy_tags classifications on Ethereum, Base and Katana.
+Scope: Three _manager_name corrections and eight _strategy_tags classifications on Ethereum, Base and Katana.
 Branch: add-628labs-vault-curator-mapping
 PR title: feat: add IPOR Fusion vault curators and strategy classifications
 PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898
 Preserves: All other metadata, prices, leads, reader state and timestamp caches.
-Expected: At most seven changed rows and nine fields. Missing vaults are reported.
+Expected: At most nine changed rows and eleven fields. Missing vaults are reported.
 
 LLM-generated operational migration. Changes require human review.
 Run after merge through vault-migrate with the scanner stopped.
@@ -38,6 +38,8 @@ TAG_TARGETS = {
     VaultSpec(8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf"),
     VaultSpec(8453, "0xb05aab0b437a2776f84fae6ead990420be6fe98d"),
     VaultSpec(8453, "0x45a21fe911b2aea2696c74fdb437205dfa7c0dcb"),
+    VaultSpec(8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9"),
+    VaultSpec(8453, "0xcba0fe5a871b197191a0201358d39a2a842ec74e"),
     AVKAT,
 }
 

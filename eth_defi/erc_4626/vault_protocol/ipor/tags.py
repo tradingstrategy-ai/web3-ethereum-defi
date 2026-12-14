@@ -71,6 +71,19 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: - https://app.ipor.io/fusion/katana/0x94ff40197900a6ea5d9d63c691d89e70ac1343d6
     #: - https://api.ipor.io/fusion/vaults-customization-list
     "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6": {StrategyTag.lending, StrategyTag.lending_looping, StrategyTag.carry_trade},
+    #: Vaults: moUSD and moETH (Base).
+    #: Added: 2026-12-14.
+    #: Decision material: Each wrapper deposits into a single Harvest Autopilot
+    #: vault. IPOR's algorithm reallocates deposits across lending and yield
+    #: markets based on sustained rates, gas costs and available liquidity.
+    #: Sources:
+    #: - https://tradingstrategy.ai/vaults/mousd
+    #: - https://base.blockscout.com/address/0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9?tab=contract
+    #: - https://harvest.finance/usdc-autopilot-base
+    "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9": {StrategyTag.lending, StrategyTag.lending_optimisation, StrategyTag.algorithmic_trading},
+    #: - https://base.blockscout.com/address/0xcba0fe5a871b197191a0201358d39a2a842ec74e?tab=contract
+    #: - https://harvest.finance/weth-autopilot-base
+    "0xcba0fe5a871b197191a0201358d39a2a842ec74e": {StrategyTag.lending, StrategyTag.lending_optimisation, StrategyTag.algorithmic_trading},
     #: Vault: RHAS OCV-01 (Base, onchain name RWA hub Vault 1).
     #: Added: 2026-12-14.
     #: Decision material: RHAS manually allocates USDC to Compound and Aave

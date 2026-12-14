@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Add IPOR Fusion curator profiles and vault mappings, correct manager attribution and classify six vault strategies (2026-12-14, [#1898](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898)).
+- feat: Add IPOR Fusion curator profiles and vault mappings, correct manager attribution and classify eight vault strategies (2026-12-14, [#1898](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898)).
 
 - fix: Attribute the Derive RWA Options MM vault to OrderX and the live Flippening.money vault to its existing curator profile, and classify both strategies (2026-12-14).
 

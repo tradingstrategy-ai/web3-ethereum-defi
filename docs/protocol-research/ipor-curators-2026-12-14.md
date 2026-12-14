@@ -1,8 +1,8 @@
 # IPOR Fusion curator review, 14 December 2026
 
 The stablecoin and crypto exports contained 97 distinct IPOR vaults. Of these,
-69 had a curator and 28 had none. The new mappings identify managers for 20 of
-those 28 vaults, bringing coverage to 89 of 97. They also correct two existing
+69 had a curator and 28 had none. The new mappings identify managers for 22 of
+those 28 vaults, bringing coverage to 91 of 97. They also correct two existing
 assignments. Ensuro manages the [Ensuro IPOR Vault](https://tradingstrategy.ai/vaults/ensuro-ipor-vault),
 and Tesseract manages the [TESS USDC Ethena Loop Vault](https://tradingstrategy.ai/vaults/tess-usdc-ethena-loop-vault).
 
@@ -43,25 +43,56 @@ of the [reviewed bundle](https://app.ipor.io/assets/index-Cid1m1Ak.js).
   deployments, the link to Tesseract rests on the owner role alone. IPOR provides
   no individual strategy descriptions for these 27 contracts.
 
-## Eight exported vaults with unresolved managers
+## Harvest strategies behind two Base wrappers
+
+The verified [moUSD contract](https://base.blockscout.com/address/0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9?tab=contract)
+deposits into [Harvest USDC Autopilot](https://harvest.finance/usdc-autopilot-base).
+The [moETH contract](https://base.blockscout.com/address/0xcba0fe5a871b197191a0201358d39a2a842ec74e?tab=contract)
+deposits into [Harvest WETH Autopilot](https://harvest.finance/weth-autopilot-base).
+At Base block 70,397,149, each wrapper’s `PLASMA_VAULT()` returned the address
+published by Harvest. The owner can change the wrapper fees. The underlying
+vault address is permanent.
+
+IPOR identifies Harvest as the atomist for both underlying vaults. Harvest
+uses IPOR’s software to move deposits between lending and yield markets based
+on interest rates, gas costs and available liquidity. The curator mapping
+identifies who manages the investments. It does not imply that Harvest owns
+either wrapper.
+
+## Six exported vaults with unresolved managers
+
+The review covered 81,110 records in the post database, including 255 from
+IPOR, as well as 63 articles from [IPOR’s website](https://ipor.io/sitemap.xml).
+Searches on X included vault names, symbols, contract addresses and the accounts
+that received management roles.
 
 - [Leveraged syrupUSDC](https://tradingstrategy.ai/vaults/leveraged-syrupusdc) has a
   [vault owner](https://etherscan.io/tx/0xb9ba71cdf8b21332b3d53680459ad4f62ff8501af870178037cd556923f5f384)
   linked to [MEV Capital](https://forum.morpho.org/t/mev-capital-weth-vault-updates/723).
-  A different account holds the atomist role. The [syrupUSDT vault](https://tradingstrategy.ai/vaults/leveraged-syrupusdt) has a separate manager.
-- [moUSD](https://tradingstrategy.ai/vaults/mousd) and moETH list the same fee recipient.
-  That account [previously received fees](https://skylens.certik.com/tx/base/0x1278f2f1fb6bfe25ba0ed39aa4740cbff3217cc28c774d056846f9341816d915)
-  from a [Mo Earn](https://www.mo.xyz/earn) vault. Fee payments alone do not identify
-  the strategy manager. The moETH link in the crypto export returned HTTP 404.
+  That account [manages](https://etherscan.io/tx/0xf54b98fbce765b46bbb6ac2e6dc2e78cc3a629310bbcd00524001b8c00927027)
+  [MEV Capital’s Strata-Money vault](https://x.com/ipor_io/status/1966122046091362443).
+  For syrupUSDC it [granted the atomist role to a different account](https://etherscan.io/tx/0x87560a3ba8aa335a03a2324fe76e90a2c531673b4fa6f7b9621a1c9752a7f75f).
+  [K3 Capital’s announcement](https://x.com/k3_capital/status/2028820599678685544)
+  covers the separate syrupUSDT vault.
 - [Bellaman USDC Core](https://tradingstrategy.ai/vaults/bellaman-usdc-core),
   [BL USDC WSR Loop](https://tradingstrategy.ai/vaults/bl-usdc-wsr-loop) and
-  [Proventus sUSDe USDe Loop Vault](https://tradingstrategy.ai/vaults/proventus-susde-usde-loop-vault) share
-  [one management account](https://etherscan.io/tx/0xb8a793d63b7539080133ee0724f57d1637450553c90384889924d20d52d31484).
-  The [Proventus grant](https://etherscan.io/tx/0x25fa48c09921e2f1a087912c204dd48b60a9072ff1df043d1d816085ddf1634d)
-  supports the connection. Public records for [Bellaman Labs](https://find-and-update.company-information.service.gov.uk/company/15857273)
-  do not identify that account.
-- [AlphaPK](https://tradingstrategy.ai/vaults/alphapk) and [Marco's Private Vault](https://tradingstrategy.ai/vaults/marco-s-private-vault)
-  have no verified public manager.
+  [Proventus sUSDe USDe Loop Vault](https://tradingstrategy.ai/vaults/proventus-susde-usde-loop-vault)
+  share one atomist. The role grants for
+  [Bellaman](https://etherscan.io/tx/0xb8a793d63b7539080133ee0724f57d1637450553c90384889924d20d52d31484),
+  [BL](https://etherscan.io/tx/0xc98f2e26ade363bd353f921458a1394d1a876489dab781ce22abc0b45b0465f4)
+  and [Proventus](https://etherscan.io/tx/0x25fa48c09921e2f1a087912c204dd48b60a9072ff1df043d1d816085ddf1634d)
+  identify the same wallet. [Bellaman Labs](https://find-and-update.company-information.service.gov.uk/company/15857273/officers)
+  lists Adam Haeems as a director. [IPOR](https://x.com/ipor_io/status/2109906278210236782)
+  identifies him as Tesseract’s head of asset management. Neither source
+  connects the wallet to either organisation.
+- [AlphaPK](https://tradingstrategy.ai/vaults/alphapk) gave the
+  [owner](https://etherscan.io/tx/0x1e3a1ee2d6b426f0113a4f5d4d15644d0f8b6ec94567b77a231d0fd6c330349c)
+  and [atomist](https://etherscan.io/tx/0xb3000302df7408ba07bf5214469bfed9eac4b6d7d4e17dfd1e2db2e209216cde)
+  roles to one wallet. The review found no public attribution for it.
+- [Marco’s Private Vault](https://tradingstrategy.ai/vaults/marco-s-private-vault)
+  granted the [atomist role](https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef)
+  to a wallet that [@Marco_112358 posted on X](https://x.com/Marco_112358/status/1869846707963605362)
+  in December 2024. The post predates the vault and makes no claim to manage it.
 
 ## Other catalogue entries
 
@@ -90,6 +121,8 @@ Migration 134 only updates metadata.
 | alphayields | 747474 | AlphaYields avKAT | `0x94ff40197900a6ea5d9d63c691d89e70ac1343d6` | 41793017 | 42150448 | carry_trade, lending, lending_looping |
 | btcd-labs | 1 | POL Prime | `0x5f304564bd957a28c4a4472ded30c91ffeb05fb4` | 25640928 | 25665164 | carry_trade |
 | ensuro | 1 | Ensuro IPOR Vault | `0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408` | 25691052 | 25973565 | lending, lending_optimisation |
+| harvest | 8453 | moETH | `0xcba0fe5a871b197191a0201358d39a2a842ec74e` | 36198380 | 36199810 | algorithmic_trading, lending, lending_optimisation |
+| harvest | 8453 | moUSD | `0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9` | 32673102 | 32673610 | algorithmic_trading, lending, lending_optimisation |
 | rhas | 8453 | RWA hub Vault 1 | `0x50ccb7301c14e484019a0f2de0732ed5c9557cbf` | 51789824 | 51790408 | discretionary_trading, lending, multistrategy, rwa |
 | sentinel | 1 | HYPE Basis USDC | `0xb7e559c5215cd093e284e6788bd7d145e11264ff` | 26261332 | 26276625 | — |
 | tau | 8453 | Tokenized Stocks Yield | `0xb05aab0b437a2776f84fae6ead990420be6fe98d` | 63418627 | 68138192 | algorithmic_trading, carry_trade, delta_neutral, lending, perpetual_futures, rwa |

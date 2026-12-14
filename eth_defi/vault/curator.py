@@ -508,6 +508,15 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     #: RHAS identifies itself in the IPOR atomist profile for RWA hub Vault 1.
     #: https://rhasocv01.vercel.app/
     (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf"): "rhas",
+    #: moUSD and moETH deposit into fixed Harvest Autopilot vaults on Base.
+    #: Each wrapper's immutable PLASMA_VAULT identifies the strategy, while
+    #: the wrapper owner sets the additional fees.
+    #: https://base.blockscout.com/address/0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9?tab=contract
+    #: https://harvest.finance/usdc-autopilot-base
+    (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9"): "harvest",
+    #: https://base.blockscout.com/address/0xcba0fe5a871b197191a0201358d39a2a842ec74e?tab=contract
+    #: https://harvest.finance/weth-autopilot-base
+    (8453, "0xcba0fe5a871b197191a0201358d39a2a842ec74e"): "harvest",
     #: Both HYPE Basis USDC deployments grant the owner and atomist roles
     #: to Sentinel's Safe 0x114B8Ad1A518B0F7CA982f4Fd4eA219E7DB140eD.
     #: https://x.com/Sentinel_codes/status/2130335267399872745
