@@ -11,7 +11,7 @@ Scope: One exact Arbitrum deployment,
     discovery, which now classifies it correctly.
 Branch: add-vault-protocol-alphaprimer-defi-autopilot
 PR title: feat: add AlphaPrimer vault protocol
-PR: not opened yet; add the link when it is
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1900
 Preserves: The lead, first-seen data, deposit and redemption counts, unrelated
     rows, prices, reader state and caches. Existing prices stay valid because
     the adapter uses the generic share price reader. No price backfill: the
