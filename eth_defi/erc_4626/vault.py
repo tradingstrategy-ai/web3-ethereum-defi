@@ -121,6 +121,7 @@ _ARBITRUM_AAVE_USDC_ATOKEN_IMPLEMENTATION = HexAddress("0xadcb7e98a462aa2375d031
 #: separately certified instead of inheriting public transaction support.
 CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
     {
+        "eth_defi.erc_4626.vault_protocol.alphaprimer.vault.AlphaPrimerVault",
         "eth_defi.erc_4626.vault_protocol.autopool.vault.AutoPoolVault",
         "eth_defi.erc_4626.vault_protocol.dolomite.vault.DolomiteVault",
         "eth_defi.erc_4626.vault_protocol.euler.vault.EulerVault",

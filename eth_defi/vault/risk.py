@@ -193,6 +193,9 @@ VAULT_PROTOCOL_RISK_MATRIX = {
     "USDai": VaultTechnicalRisk.low,
     "AUTO Finance": VaultTechnicalRisk.low,
     "NashPoint": VaultTechnicalRisk.low,
+    # AlphaPrimer - upgradeable through a 24-hour timelock and 4-of-5 Safe.
+    # The published security review does not name its reviewer.
+    "AlphaPrimer": None,
     # Barker H1 uses an upgradeable implementation which is not verified on
     # HyperEVM Scan. No public audit or source repository was located.
     "Barker": None,

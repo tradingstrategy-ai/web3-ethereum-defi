@@ -653,6 +653,38 @@ VERANTA_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetad
 }
 
 
+#: AlphaPrimer USDC Vault on Arbitrum, reviewed on 2026-12-15.
+#:
+#: Sources: the verified version 3.5.2 contract, the published bot source and
+#: the vault's onchain events. ``Rebalanced`` last fired on 2026-10-13, which
+#: supports the statement that the money has stayed on Fluid. The timelock delay
+#: and the Safe's 4-of-5 threshold were read from the contracts.
+ALPHAPRIMER_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (42161, HexAddress("0x87ef5c25203886b1026ad907e7f84fbaabdf1fa9")): HandwrittenVaultMetadata(
+        name="AlphaPrimer USDC Vault",
+        short_description="The vault lends deposits on Aave, Compound or Fluid and uses a bot to move the money to whichever pays the best interest rate.",
+        description=(
+            "#### Vault's trading strategy\n\n"
+            "The vault earns interest by lending deposits to borrowers on one of three lending markets: "
+            "[Aave V3](https://aave.com/), [Compound V3](https://compound.finance/) or [Fluid](https://fluid.io/). "
+            "**All the money is in one market at a time**, and the vault does not borrow to increase its returns.\n\n"
+            "An automated program makes the allocation decisions. It [compares the three rates every 30 minutes]"
+            "(https://github.com/alphaprimer-research/defi-autopilot/blob/main/bot/run.py) and moves the money when another market pays at least "
+            "**two percentage points more**, during hours when transaction costs are usually low. "
+            "The money stayed on Fluid from mid-October to mid-December 2026.\n\n"
+            "#### Withdrawals and control\n\n"
+            "Withdrawals are paid from the lending market in use. "
+            "They can be delayed if borrowers have taken most of that market's available cash.\n\n"
+            "The program can only choose between the three markets and cannot withdraw deposits. "
+            "The operator can replace the vault's [code](https://github.com/alphaprimer-research/defi-autopilot) "
+            "after **four of five keyholders approve and 24 hours pass**. "
+            "The [published security review](https://github.com/alphaprimer-research/defi-autopilot/blob/main/security/SECURITY_REVIEW.md) does not name its reviewer."
+        ),
+        link="https://tradingstrategy.ai/vaults/alphaprimer-usdc-vault",
+    ),
+}
+
+
 #: Both publicly documented Birch Hill deployments on Base, reviewed 2026-11-06.
 #: Exact identities: each vault book's technical appendix / onchain references.
 #: The platform also shows unnamed coming-soon products without deployment addresses.
@@ -1291,6 +1323,7 @@ _HANDWRITTEN_CATALOGUES = (
     TRAVESSIA_TAURI_VAULT_METADATA,
     ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA,
     VERANTA_VAULT_METADATA,
+    ALPHAPRIMER_VAULT_METADATA,
     ROCKAWAYX_LIMINAL_VAULT_METADATA,
     PEAR_VAULT_METADATA,
 )

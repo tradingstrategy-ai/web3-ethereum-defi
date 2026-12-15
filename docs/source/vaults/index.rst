@@ -165,6 +165,7 @@ Supported protocols
    aarna/index
    aera/index
    accountable/index
+   alphaprimer/index
    altura/index
    atoma/index
    avant/index

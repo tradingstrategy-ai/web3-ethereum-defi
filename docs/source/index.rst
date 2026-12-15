@@ -59,7 +59,7 @@ Vault listing links go to the matching page in the
 Vault protocols
 ---------------
 
-Read data from 141 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the `Trading Strategy vaults section <https://tradingstrategy.ai/vaults/protocols>`__.
+Read data from 142 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the `Trading Strategy vaults section <https://tradingstrategy.ai/vaults/protocols>`__.
 
 .. list-table::
    :header-rows: 1
@@ -86,6 +86,9 @@ Read data from 141 vault protocols, and deposit to and redeem from many of them.
    * - |icon-vaults-aera| Aera
      - `Vaults <https://tradingstrategy.ai/vaults/protocols/aera>`__
      - `Docs <vaults/aera/index.html>`__
+   * - |icon-vaults-alphaprimer| AlphaPrimer
+     - `Vaults <https://tradingstrategy.ai/vaults/protocols/alphaprimer>`__
+     - `Docs <vaults/alphaprimer/index.html>`__
    * - |icon-vaults-altura| Altura
      - `Vaults <https://tradingstrategy.ai/vaults/protocols/altura>`__
      - `Docs <vaults/altura/index.html>`__
@@ -854,6 +857,11 @@ Vault listing links go to each chain's page in the `Trading Strategy vaults sect
    :width: 20px
    :height: 20px
    :alt: Aera
+
+.. |icon-vaults-alphaprimer| image:: _static/logos/vaults/alphaprimer.png
+   :width: 20px
+   :height: 20px
+   :alt: AlphaPrimer
 
 .. |icon-vaults-altura| image:: _static/logos/vaults/altura.png
    :width: 20px

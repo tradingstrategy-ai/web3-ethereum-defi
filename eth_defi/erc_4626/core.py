@@ -514,6 +514,12 @@ class ERC4626Feature(enum.Enum):
     #: https://nashpoint.gitbook.io/nashpoint
     nashpoint_like = "nashpoint_like"
 
+    #: AlphaPrimer
+    #:
+    #: USDC lending optimiser on Arbitrum. The single vault is recognised by address.
+    #: https://alphaprimer.com/
+    alphaprimer_like = "alphaprimer_like"
+
     #: Barker
     #:
     #: Stablecoin-yield routing platform. The reviewed H1 vault on HyperEVM is
@@ -1426,6 +1432,9 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "AUTO Finance"
     elif ERC4626Feature.nashpoint_like in features:
         return "NashPoint"
+
+    elif ERC4626Feature.alphaprimer_like in features:
+        return "AlphaPrimer"
 
     elif ERC4626Feature.barker_like in features:
         return "Barker"
