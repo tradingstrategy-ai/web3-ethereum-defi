@@ -39,6 +39,7 @@ from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.alphaprimer.vault import AlphaPrimerVault
 from eth_defi.erc_4626.vault_protocol.autopool.vault import AutoPoolVault
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2Vault
 from eth_defi.erc_4626.vault_protocol.euler.vault import EulerEarnVault, EulerVault
@@ -53,7 +54,7 @@ from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil, mine, set_
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
-from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK, ATOMA_LIFECYCLE_FORK_BLOCK
 from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 
@@ -85,12 +86,15 @@ class StandardERC4626Profile:
 #: policy: the probe called the guard as governance. This test uses them only
 #: as deterministic liquidity candidates and independently exercises GuardV0.
 #:
-#: Select by manager behaviour, not protocol count: AutoPool's redemption
-#: estimate, D2's admission rules, Euler's generic manager, Euler Earn's share
+#: Select by manager behaviour, not protocol count: AlphaPrimer's fee
+#: settlement inside each flow, AutoPool's redemption estimate, D2's admission rules, Euler's generic manager, Euler Earn's share
 #: rounding, IPOR's redemption lock, Plutus' deposit estimate and Yearn's
 #: custom preflight and exact full exit. Other adapters retain their separate
 #: protocol tests but do not repeat this guarded synchronous lifecycle.
 PROFILES = (
+    # Deployed after the canonical block. Every deposit and redemption first
+    # settles the pending fees, which moves the share price in the same call.
+    StandardERC4626Profile("alphaprimer", "0x87ef5c25203886b1026ad907e7f84fbaabdf1fa9", ATOMA_LIFECYCLE_FORK_BLOCK, AlphaPrimerVault),
     StandardERC4626Profile("autopool", "0xf63b7f49b4f5dc5d0e7e583cfd79dc64e646320c", 483_533_711, AutoPoolVault),
     # D2 Finance accepts the lifecycle only during its funding phase, before
     # funds are custodied. Its admission rule is strictly greater than one

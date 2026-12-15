@@ -52,7 +52,7 @@ The [Polygon swap script](https://github.com/tradingstrategy-ai/web3-ethereum-de
 
 ### Vault protocols
 
-Read data from 141 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/protocols).
+Read data from 142 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/protocols).
 
 | Protocol | Vault listing | Documentation |
 | --- | --- | --- |
@@ -62,6 +62,7 @@ Read data from 141 vault protocols, and deposit to and redeem from many of them.
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/aave.png" width="20" height="20" alt=""> Aave | [Vaults](https://tradingstrategy.ai/vaults/protocols/aave) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aave/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/accountable.png" width="20" height="20" alt=""> Accountable | [Vaults](https://tradingstrategy.ai/vaults/protocols/accountable) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/accountable/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/aera.png" width="20" height="20" alt=""> Aera | [Vaults](https://tradingstrategy.ai/vaults/protocols/aera) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aera/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/alphaprimer.png" width="20" height="20" alt=""> AlphaPrimer | [Vaults](https://tradingstrategy.ai/vaults/protocols/alphaprimer) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/alphaprimer/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/altura.png" width="20" height="20" alt=""> Altura | [Vaults](https://tradingstrategy.ai/vaults/protocols/altura) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/altura/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/antarctic.png" width="20" height="20" alt=""> Antarctic | [Vaults](https://tradingstrategy.ai/vaults/protocols/antarctic) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/antarctic/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/apex.png" width="20" height="20" alt=""> ApeX | [Vaults](https://tradingstrategy.ai/vaults/protocols/apex) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/apex/index.html) |

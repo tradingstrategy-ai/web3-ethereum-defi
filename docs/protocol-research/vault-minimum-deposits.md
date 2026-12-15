@@ -44,6 +44,7 @@ the investor app.
 | Aave | Share floor for five reviewed Ethereum V4 Spokes and their Hubs. Eleven V3 wrappers use the amount that clears both wrapper and reserve share rounding. | [Aave vault reader](../../eth_defi/erc_4626/vault_protocol/aave/vault.py) |
 | Accountable | The greater of the vault and strategy thresholds. Confirmed across 27 reviewed vaults on Ethereum, Monad, Arbitrum, Avalanche and Robinhood. | [Accountable vault reader](../../eth_defi/erc_4626/vault_protocol/accountable/vault.py) |
 | Aera | One-share floor for the reviewed Ethereum WBTC strategy with the verified Yearn receiver and Aera hooks. | [Aera vault reader](../../eth_defi/erc_4626/vault_protocol/aera/vault.py) |
+| AlphaPrimer | Fixed `MIN_DEPOSIT()` of 1 USDC for the reviewed Arbitrum implementation. | [AlphaPrimer vault reader](../../eth_defi/erc_4626/vault_protocol/alphaprimer/vault.py) |
 | Altura | Zero for the directly deployed HyperEVM NavVault. | [Altura vault reader](../../eth_defi/erc_4626/vault_protocol/altura/vault.py) |
 | Antarctic | Configurable USDT floor from the AMLP and AHLP managers. | [Antarctic vault reader](../../eth_defi/erc_4626/vault_protocol/antarctic/vault.py) |
 | Arcadia | Synced one-share floor for the reviewed direct and wrapped senior tranches on Base, Optimism, Unichain and Robinhood. | [Arcadia vault reader](../../eth_defi/erc_4626/vault_protocol/arcadia/vault.py) |

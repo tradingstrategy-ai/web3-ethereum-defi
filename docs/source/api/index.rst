@@ -61,6 +61,7 @@ See :ref:`tutorials <tutorials>` for guides and examples on how to use the libra
    infinit/index
    rysk/index
    wildcat/index
+   alphaprimer/index
    barker/index
    bulla/index
    ondo/index

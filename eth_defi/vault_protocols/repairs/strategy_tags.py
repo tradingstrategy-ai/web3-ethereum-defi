@@ -26,6 +26,7 @@ from eth_defi.erc_4626.tags import lookup_erc4626_strategy_tags
 from eth_defi.erc_4626.vault_protocol.aave.tags import get_strategy_tags as get_aave_strategy_tags
 from eth_defi.erc_4626.vault_protocol.accountable.tags import get_strategy_tags as get_accountable_strategy_tags
 from eth_defi.erc_4626.vault_protocol.arcus.tags import get_strategy_tags as get_arcus_strategy_tags
+from eth_defi.erc_4626.vault_protocol.alphaprimer.tags import STRATEGY_TAGS as ALPHAPRIMER_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.atoma.tags import STRATEGY_TAGS as ATOMA_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.autopool.tags import STRATEGY_TAGS as AUTOPOOL_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.axis.tags import STRATEGY_TAGS as AXIS_STRATEGY_TAGS
@@ -165,6 +166,7 @@ EVM_ADAPTER_FEATURE_PRIORITY: tuple[ERC4626Feature, ...] = (
     ERC4626Feature.usdai_like,
     ERC4626Feature.autopool_like,
     ERC4626Feature.nashpoint_like,
+    ERC4626Feature.alphaprimer_like,
     ERC4626Feature.barker_like,
     ERC4626Feature.llamma_like,
     ERC4626Feature.summer_like,
@@ -228,6 +230,7 @@ EVM_ADAPTER_FEATURE_PRIORITY: tuple[ERC4626Feature, ...] = (
 )
 
 EVM_STRATEGY_TAG_RESOLVERS: dict[ERC4626Feature, StrategyTagResolver] = {
+    ERC4626Feature.alphaprimer_like: partial(lookup_strategy_tags, ALPHAPRIMER_STRATEGY_TAGS),
     ERC4626Feature.veranta_like: partial(lookup_strategy_tags, VERANTA_STRATEGY_TAGS),
     ERC4626Feature.tori_like: partial(lookup_strategy_tags, TORI_STRATEGY_TAGS),
     ERC4626Feature.autopool_like: partial(lookup_strategy_tags, AUTOPOOL_STRATEGY_TAGS),

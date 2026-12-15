@@ -2,6 +2,7 @@
 
 import pytest
 
+from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_CHAIN_ID, ANTARCTIC_DEPLOYMENTS
 from eth_defi.erc_4626.vault_protocol.infinit.constants import APEX_PRODUCT, INFINIT_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.infinit.tags import get_strategy_tags as get_infinit_strategy_tags
@@ -83,6 +84,13 @@ def test_identify_infinit_apex_curator() -> None:
     assert not is_protocol_curator("apex-quants")
     assert get_infinit_strategy_tags(APEX_PRODUCT.address) == {StrategyTag.algorithmic_trading, StrategyTag.delta_neutral, StrategyTag.perpetual_futures}
     assert get_infinit_strategy_tags(APEX_PRODUCT.share_token) is None
+
+
+def test_identify_alphaprimer_protocol_curator() -> None:
+    """Attribute AlphaPrimer by protocol even if a vault on another chain copies its name."""
+    assert identify_curator(ALPHAPRIMER_CHAIN_ID, "apUSDC", "AlphaPrimer USDC Vault", ALPHAPRIMER_VAULT_ADDRESS, "alphaprimer") == "alphaprimer"
+    assert is_protocol_curator("alphaprimer")
+    assert identify_curator(1, "apUSDC", "AlphaPrimer USDC Vault", ALPHAPRIMER_VAULT_ADDRESS, "erc-4626") is None
 
 
 def test_identify_antarctic_vaults_as_protocol_curated() -> None:

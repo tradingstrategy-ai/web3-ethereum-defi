@@ -1,0 +1,33 @@
+name: AlphaPrimer
+slug: alphaprimer
+short_description: AlphaPrimer runs a USDC vault on Arbitrum that automatically switches between Aave, Compound and Fluid to earn more interest.
+long_description: |
+  [AlphaPrimer](https://alphaprimer.com/) runs DeFi Autopilot, a lending strategy for its [USDC vault on Arbitrum](https://tradingstrategy.ai/vaults/alphaprimer-usdc-vault). Depositors receive shares in the vault. Interest paid by borrowers increases the value of those shares.
+
+  The vault lends on [Aave V3](https://aave.com/), [Compound V3](https://compound.finance/) or [Fluid](https://fluid.io/), using **one market at a time**. AlphaPrimer's software [compares rates every 30 minutes](https://github.com/alphaprimer-research/defi-autopilot/blob/main/bot/run.py). It switches during hours when transaction costs are usually low, provided another market offers at least two percentage points more.
+
+  #### Access and risks
+
+  Anyone can deposit [at least 1 USDC](https://github.com/alphaprimer-research/defi-autopilot#key-features) while deposits are open. Withdrawals can take longer if borrowers have used most of the available funds in the active market. Losses in that market reduce the value of depositors' shares.
+
+  [Upgrading the vault](https://github.com/alphaprimer-research/defi-autopilot#roles) requires approval from four of five keyholders and a 24-hour wait. AlphaPrimer has published **no independent audit**. Its [security review](https://github.com/alphaprimer-research/defi-autopilot/blob/main/security/SECURITY_REVIEW.md) does not identify the reviewer.
+fee_description: |
+  The share price already reflects both fees. AlphaPrimer [calculates them](https://github.com/alphaprimer-research/defi-autopilot#fee-accounting) using a **high-water mark** shared by all depositors. This is the highest value the vault has recorded after settling fees, adjusted for deposits and withdrawals.
+
+  - The [performance fee](https://tradingstrategy.ai/glossary/performance-fee) is **10% of gains above the high-water mark**. After a loss, the vault must recover to that level before this fee applies again.
+  - The [management fee](https://tradingstrategy.ai/glossary/management-fee) accrues at **1% a year** on the high-water mark, even when the vault earns no interest.
+
+  The [contract limits](https://github.com/alphaprimer-research/defi-autopilot#key-features) the performance fee to 20% of gains above the mark and the management fee to 2% a year. Depositors pay no entry or withdrawal fee.
+links:
+  homepage: https://alphaprimer.com/
+  app: https://app.alphaprimer.com/
+  twitter: https://x.com/AlphaPrimer_R
+  github: https://github.com/alphaprimer-research/defi-autopilot
+  documentation: https://github.com/alphaprimer-research/defi-autopilot#readme
+  defillama: https://defillama.com/protocol/alphaprimer
+  audits: https://github.com/alphaprimer-research/defi-autopilot/blob/main/security/SECURITY_REVIEW.md
+  fees: https://github.com/alphaprimer-research/defi-autopilot#key-features
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/alphaprimer
+  integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/alphaprimer/index.html
+example_smart_contracts:
+  - https://arbiscan.io/address/0x87Ef5c25203886b1026ad907E7f84fBAABdF1fa9

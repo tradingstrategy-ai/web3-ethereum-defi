@@ -219,6 +219,10 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "USDai": VaultFeeMode.internalised_skimming,
     "AUTO Finance": VaultFeeMode.internalised_minting,
     "NashPoint": VaultFeeMode.internalised_skimming,
+    # Management and performance fees accrue in accruedFees, which
+    # totalAssets() excludes, so the share price is net of both.
+    # https://arbiscan.io/address/0x4e2DC401A2c825bDE8e8352De7b068d6fa7758c2#code
+    "AlphaPrimer": VaultFeeMode.internalised_skimming,
     # The reviewed Barker H1 deployment does not expose or publish a fee
     # schedule, so its accounting mode cannot be determined safely.
     "Barker": None,

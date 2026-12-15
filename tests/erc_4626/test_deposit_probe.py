@@ -25,6 +25,7 @@ from eth_defi.erc_4626 import deposit_probe
 from eth_defi.erc_4626.deposit_probe import DEFAULT_STATUS_PATH, VaultDepositProbeCandidate, VaultDepositProbeOutput, fetch_max_deposit_guidance, log_probe_tables, merge_redemption_flow_failure, prepare_probe_deposit_request, require_simulation, run_from_environment, select_candidates, update_status
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES, ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.alphaprimer.vault import AlphaPrimerVault
 from eth_defi.erc_4626.vault_protocol.csigma.deposit_redeem import CSUPERIOR_V2_POOL_ADDRESS, CsigmaDepositManager
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2DepositManager
 from eth_defi.erc_4626.vault_protocol.gains.deposit_redeem import GainsDepositManager, GainsRedemptionTicket
@@ -225,9 +226,11 @@ def test_erc4626_subclass_can_use_probe_generic_fallback_after_interface_check()
 
 def test_successful_readers_are_synchronous_manager_certified() -> None:
     """Successful guarded deposit probes enable public manager metadata."""
+    assert "eth_defi.erc_4626.vault_protocol.alphaprimer.vault.AlphaPrimerVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.kiln.vault.KilnVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.summer.vault.SummerVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.yearn.vault.YearnV3Vault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
+    assert object.__new__(AlphaPrimerVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(KilnVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(SummerVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(YearnV3Vault).get_deposit_manager_capability().as_initial_public_schema() is not None

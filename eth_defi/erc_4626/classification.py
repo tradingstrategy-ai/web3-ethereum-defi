@@ -22,6 +22,7 @@ from eth_defi.abi import ZERO_ADDRESS_STR, get_contract, get_deployed_contract
 from eth_defi.erc_4626.core import FLUID_WRAPPER_FEATURES, RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.constants import ARCUS_BRIDGE_VAULT, ARCUS_CHAIN_ID
+from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_CHAIN_ID, AXIS_ETHEREUM_STAKED_USDX_VAULT, AXIS_PLASMA_CHAIN_ID, AXIS_PLASMA_STAKED_USDX_VAULT
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.frankencoin.constants import FRANKENCOIN_SHARES_ADDRESS, FRANKENCOIN_SHARES_CHAIN_ID
@@ -458,6 +459,8 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
         return {ERC4626Feature.veranta_like, ERC4626Feature.gains_tranche_like} if chain_id == VERANTA_CHAIN_ID else None
     if normalised_address == SHIFT_DEFI_VAULT_ADDRESS:
         return {ERC4626Feature.shift_defi_like} if chain_id == SHIFT_DEFI_CHAIN_ID else None
+    if normalised_address == ALPHAPRIMER_VAULT_ADDRESS:
+        return {ERC4626Feature.alphaprimer_like} if chain_id == ALPHAPRIMER_CHAIN_ID else None
     if normalised_address == TORI_VAULT_ADDRESS:
         return {ERC4626Feature.tori_like} if chain_id == TORI_CHAIN_ID else None
     if normalised_address in NOVA_MARKETS_HARDCODED_PROTOCOLS:
@@ -2770,6 +2773,11 @@ def get_vault_class(features: set[ERC4626Feature]) -> type[VaultBase] | None:
 
         return NashpointNodeVault
 
+    elif ERC4626Feature.alphaprimer_like in features:
+        from eth_defi.erc_4626.vault_protocol.alphaprimer.vault import AlphaPrimerVault
+
+        return AlphaPrimerVault
+
     elif ERC4626Feature.barker_like in features:
         from eth_defi.erc_4626.vault_protocol.barker.vault import BarkerVault
 
@@ -3109,6 +3117,7 @@ def create_vault_instance_autodetect(
 #: For these, we need to do by vault contract address whitelisting here.
 #:
 HARDCODED_PROTOCOLS = {
+    ALPHAPRIMER_VAULT_ADDRESS: {ERC4626Feature.alphaprimer_like},
     TORI_VAULT_ADDRESS: {ERC4626Feature.tori_like},
     **NOVA_MARKETS_HARDCODED_PROTOCOLS,
     **{address: {ERC4626Feature.infinit_like} for address in INFINIT_PRODUCTS},
