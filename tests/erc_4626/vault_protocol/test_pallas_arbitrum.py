@@ -73,5 +73,5 @@ def test_pallas_basis_funding_fees(web3: Web3) -> None:
     assert fees.deposit == 0
     assert fees.withdraw == 0
     assert vault.get_high_water_mark() is HighWaterMark.vault_shared
-    assert vault.get_risk() is VaultTechnicalRisk.dangerous
+    assert vault.get_risk() is VaultTechnicalRisk.severe
     assert vault.get_link() == "https://app.pallas.fund/vault/basis-funding"

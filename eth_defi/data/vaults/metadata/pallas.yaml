@@ -30,7 +30,7 @@ long_description: |
 
   #### Who controls the money
 
-  Each vault passes its capital to a separate account that trades on the exchanges. This account is a [Safe multisig](https://pallas.fund/docs/#safe-and-governance), a wallet that needs approval from several signers. Pallas does **not disclose who the signers are** or how many must approve.
+  Each vault passes its capital to a separate account that trades on the exchanges. This account is a [Safe multisig](https://pallas.fund/docs/#safe-and-governance), a wallet that needs approval from several signers. For both Arbitrum vaults, [two of five signers](https://arbiscan.io/address/0x2D7DB275F78b52bcf2dAcBaB5F0F61696FcE6730#readProxyContract) can approve a transaction. Pallas does **not disclose who the signers are**.
 
   The [vault code](https://arbiscan.io/address/0x53d11d0bfe5eb274619f01b111bdbc93c2a2b88b#code) lets accounts authorised by Pallas set the share price used for deposits and withdrawals, pause the vault, change fees and replace the code itself. Governance changes wait for a [48-hour delay](https://pallas.fund/docs/#timelock-governance), which does not cover every operational action.
 

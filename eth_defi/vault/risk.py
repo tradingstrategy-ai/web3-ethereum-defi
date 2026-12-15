@@ -173,13 +173,13 @@ VAULT_PROTOCOL_RISK_MATRIX = {
     # oracles, no verified Nova-specific audit or public development history.
     "Nova Markets": VaultTechnicalRisk.dangerous,
     "KiloEx": None,
-    # Manual review 2026-12-11: Pallas names no operating company or team, has
-    # internal audits only and no public repository or development history.
-    # Depositor capital leaves the vault for a Safe whose signers and threshold
-    # are undisclosed, and authorised accounts set the share price and can
-    # upgrade the verified proxies.
+    # Manual review 2026-12-15: the deployed vault source is verified, but Pallas
+    # names no operating company or team, has internal audits only and no public
+    # repository or development history. Depositor capital leaves the Arbitrum
+    # vaults for 2-of-5 Safes whose signers Pallas does not identify, and
+    # authorised accounts set the share price and can upgrade the proxies.
     # https://pallas.fund/docs/#safe-and-governance
-    "Pallas": VaultTechnicalRisk.dangerous,
+    "Pallas": VaultTechnicalRisk.severe,
     # Kiln OmniVault contracts are audited and use verified beacon-proxy deployments.
     "Kiln": VaultTechnicalRisk.low,
     "Domination Finance": VaultTechnicalRisk.severe,
