@@ -1,22 +1,23 @@
 name: AlphaPrimer
 slug: alphaprimer
-short_description: |
-  AlphaPrimer runs a USDC vault that lends deposits on whichever of Aave, Compound and Fluid pays the best interest rate.
+short_description: AlphaPrimer runs a USDC vault on Arbitrum that automatically switches between Aave, Compound and Fluid to earn more interest.
 long_description: |
-  [AlphaPrimer](https://alphaprimer.com/) runs DeFi Autopilot, a single USDC vault on Arbitrum. The vault lends deposits to borrowers on [Aave V3](https://aave.com/), [Compound V3](https://compound.finance/) or [Fluid](https://fluid.io/), using **one market at a time**, and the interest raises the value of depositors' shares.
+  [AlphaPrimer](https://alphaprimer.com/) runs DeFi Autopilot, a lending strategy for its [USDC vault on Arbitrum](https://tradingstrategy.ai/vaults/alphaprimer-usdc-vault). Depositors receive shares in the vault. Interest paid by borrowers increases the value of those shares.
 
-  An automated program [checks the three rates every 30 minutes](https://github.com/alphaprimer-research/defi-autopilot/blob/main/bot/run.py). It moves the money when another market pays at least two percentage points more. Anyone can deposit 1 USDC or more.
+  The vault lends on [Aave V3](https://aave.com/), [Compound V3](https://compound.finance/) or [Fluid](https://fluid.io/), using **one market at a time**. AlphaPrimer's software [compares rates every 30 minutes](https://github.com/alphaprimer-research/defi-autopilot/blob/main/bot/run.py). It switches during hours when transaction costs are usually low, provided another market offers at least two percentage points more.
 
-  Withdrawals have no waiting period, but they depend on the lending market in use having enough cash available. Losses in that market would reduce the value of the vault.
+  #### Access and risks
 
-  AlphaPrimer publishes the vault's [source code](https://github.com/alphaprimer-research/defi-autopilot). The operator can replace the code after four of five keyholders approve and 24 hours pass. The [published security review](https://github.com/alphaprimer-research/defi-autopilot/blob/main/security/SECURITY_REVIEW.md) does not name its reviewer.
+  Anyone can deposit [at least 1 USDC](https://github.com/alphaprimer-research/defi-autopilot#key-features) while deposits are open. Withdrawals can take longer if borrowers have used most of the available funds in the active market. Losses in that market reduce the value of depositors' shares.
+
+  [Upgrading the vault](https://github.com/alphaprimer-research/defi-autopilot#roles) requires approval from four of five keyholders and a 24-hour wait. AlphaPrimer has published **no independent audit**. Its [security review](https://github.com/alphaprimer-research/defi-autopilot/blob/main/security/SECURITY_REVIEW.md) does not identify the reviewer.
 fee_description: |
-  AlphaPrimer charges two fees, both already deducted from the vault's share price:
+  The share price already reflects both fees. AlphaPrimer [calculates them](https://github.com/alphaprimer-research/defi-autopilot#fee-accounting) using a **high-water mark** shared by all depositors. This is the highest value the vault has recorded after settling fees, adjusted for deposits and withdrawals.
 
-  - A performance fee of **10% of the interest earned**. It applies only to gains above the vault's previous highest value.
-  - A management fee of **1% a year** on the money in the vault. It is also charged when the vault earns nothing.
+  - The [performance fee](https://tradingstrategy.ai/glossary/performance-fee) is **10% of gains above the high-water mark**. After a loss, the vault must recover to that level before this fee applies again.
+  - The [management fee](https://tradingstrategy.ai/glossary/management-fee) accrues at **1% a year** on the high-water mark, even when the vault earns no interest.
 
-  The contract caps these fees at [20% and 2% a year](https://github.com/alphaprimer-research/defi-autopilot#key-features). There are no deposit or withdrawal fees.
+  The [contract limits](https://github.com/alphaprimer-research/defi-autopilot#key-features) the performance fee to 20% of gains above the mark and the management fee to 2% a year. Depositors pay no entry or withdrawal fee.
 links:
   homepage: https://alphaprimer.com/
   app: https://app.alphaprimer.com/

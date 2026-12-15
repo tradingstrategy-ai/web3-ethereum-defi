@@ -200,6 +200,7 @@ PROTOCOL_CURATED_SLUGS: set[str] = {
     # Native strUSD is operated by Tori, distinct from Upshift's etrUSD vault.
     # https://docs.tori.finance/products/strusd
     "tori",
+    "alphaprimer",
     # Antarctic's reviewed AMLP/AHLP products form the exchange's own liquidity
     # system: https://docs.antarctic.exchange/technical-framework/hybird-lp-model
     "antarctic",
@@ -263,6 +264,7 @@ PROTOCOL_CURATOR_NAMES: dict[str, str] = {
     "fluid": "Fluid",
     "gmx": "GMX",
     "plutus": "Plutus",
+    "alphaprimer": "AlphaPrimer",
     "antarctic": "Antarctic",
     "arcus": "Arcus",
     "atoma": "Atoma",
@@ -409,6 +411,8 @@ SPONSOR_CURATOR_SLUGS: set[str] = {
 #: name containing FRAX or frxUSD establishes its denomination or strategy,
 #: not that Frax operates the vault.
 PROTOCOL_BOUND_CURATOR_SLUGS: set[str] = {
+    # Only the reviewed Arbitrum deployment is classified as AlphaPrimer.
+    "alphaprimer",
     # A wrapper holding avUSDC does not establish Veranta as its curator.
     "veranta",
     "frax-finance",

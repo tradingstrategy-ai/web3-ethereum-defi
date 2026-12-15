@@ -29,6 +29,7 @@ from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import DEPOSIT_CLOSED_PAUSED, VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositPermission, VaultFlowUnavailable
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
+from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import MigrationContext, discover_migrations
@@ -91,6 +92,7 @@ def test_alphaprimer_vault(vault: AlphaPrimerVault, monkeypatch: pytest.MonkeyPa
     """
     assert vault.features == {ERC4626Feature.alphaprimer_like}
     assert vault.get_protocol_name() == "AlphaPrimer"
+    assert vault.get_risk() is VaultTechnicalRisk.severe
     assert vault.name == "AlphaPrimer USDC Vault"
     assert vault.symbol == "apUSDC"
     assert vault.denomination_token.symbol == "USDC"
