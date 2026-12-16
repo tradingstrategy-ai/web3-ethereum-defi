@@ -52,6 +52,9 @@ source .local-test.env && \
 - For template work without Ghost, set `GHOST_DRAFT=false` and open
   `preview.html` in the bundle.
 
+Set `REPORTING_PERIOD=1Y` for an annual lookback. Use the same setting for the
+report and its investability check.
+
 ## 3. Update the draft in place
 
 The script refuses to replace an existing draft unless

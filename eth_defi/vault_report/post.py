@@ -44,7 +44,7 @@ from typing import Literal
 
 from eth_defi.vault_report.ghost import BLOG_URL, GhostContentClient, GhostPost, strip_ghost_ref
 from eth_defi.vault_report.podcasts import PODCAST_PAGE_URL, PodcastEpisode, render_podcast_episodes
-from eth_defi.vault_report.sections import AMM, CHART_RETURN, LENDING, LONG_SHORT, PERP_DEX, RWA, TOKENISED_FUND, canonical_vault_urls, web_link
+from eth_defi.vault_report.sections import AMM, CHART_RETURN, LENDING, LONG_SHORT, PERP_DEX, RWA, TOKENISED_FUND, ReportingPeriod, canonical_vault_urls, web_link
 
 #: Slug prefix of the monthly report posts. The Content API finds the previous
 #: report by this prefix, so changing it breaks the month-to-month continuity
@@ -446,6 +446,9 @@ class PostContext:
     #: Section or chart key -> bullet points describing the selection criteria; only what the chart and table do not show
     criteria_notes: dict[str, list[str]]
 
+    #: Lookback for the edition. The edition title and slug still follow the publication month.
+    reporting_period: ReportingPeriod = ReportingPeriod.monthly
+
     #: Previous report post with its HTML body, from the Ghost Content API, if found.
     #: Source of the evergreen sections and of the "previous report" link.
     previous: GhostPost | None = None
@@ -703,6 +706,8 @@ def build_post_html(context: PostContext) -> str:
         Ghost-compatible post HTML.
     """
     month = html.escape(context.month_label)
+    annual = context.reporting_period == ReportingPeriod.yearly
+    lookback = " over the preceding 365 days" if annual else ""
 
     # Copy from the previous post when it has the section, so the editor's wording carries over
     def _evergreen(heading_id: str) -> str:
@@ -710,7 +715,7 @@ def build_post_html(context: PostContext) -> str:
         return section or DEFAULT_EVERGREEN_SECTIONS[heading_id]
 
     parts = [
-        f'<p>In this monthly report, we examine the best-performing DeFi vaults across blockchains and decentralised exchanges for {month}. You can also <a href="{STABLECOIN_HUB_URL}">compare live stablecoin yields</a>.</p>',
+        f'<p>In this monthly report, we examine the best-performing DeFi vaults across blockchains and decentralised exchanges for {month}{lookback}. You can also <a href="{STABLECOIN_HUB_URL}">compare live stablecoin yields</a>.</p>',
         TABLE_OF_CONTENTS,
         _evergreen("about-the-report"),
         '<h2 id="report-content-updates">Report content updates</h2>',
@@ -757,9 +762,12 @@ def build_post_html(context: PostContext) -> str:
                 continue
         elif not _has_content(template):
             continue
-        parts += [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', template.intro]
+        intro = template.intro
+        if annual:
+            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days")
+        parts += [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro]
         parts.append(_bullets(context.criteria_notes.get(template.key, [])))
-        parts += [_image(context.charts[chart_key], alt) for chart_key, alt in template.charts if chart_key in context.charts]
+        parts += [_image(context.charts[chart_key], alt.replace("90-day", "365-day").replace("30 days", "365 days") if annual else alt) for chart_key, alt in template.charts if chart_key in context.charts]
         if template.key in context.tables:
             parts.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
 

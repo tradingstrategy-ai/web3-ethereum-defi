@@ -89,9 +89,9 @@ from eth_defi.vault_report.podcasts import PODCAST_SERVICES, PodcastEpisode, ico
 from eth_defi.vault_report.post import BEST_SECTIONS, NEW_VAULTS_CHART, BestSection, PostContext, build_post_html, build_preview_html, make_month_label, make_report_slug, make_report_title
 from eth_defi.vault_report.sections import (
     CHAIN_TABLE_COLUMNS,
-    CHART_RETURN,
     TOKENISED_FUND,
     ReportCriteria,
+    ReportingPeriod,
     ReportSection,
     calculate_chain_tvl_changes,
     calculate_chain_tvl_history,
@@ -253,6 +253,8 @@ class GeneratedReport:
     @property
     def meta_description(self) -> str:
         """Search description summarising what the monthly rankings cover."""
+        if self.context.reporting_period == ReportingPeriod.yearly:
+            return f"Compare one-year stablecoin vault returns, risk and total value locked in the {self.context.month_label} report."
         return f"Compare {self.context.month_label} stablecoin yields across DeFi vaults, with rankings, risk and total value locked."
 
 
@@ -360,7 +362,8 @@ def make_performance_panel(section: BestSection, criteria: ReportCriteria) -> Ch
         curves, that the legend returns are annualised, because the legend
         shows them without a unit label.
     """
-    subtitle = f"{section.ranked_by[0].upper()}{section.ranked_by[1:]}, at least {format_usd(group_min_tvl(section.group, criteria))} TVL"
+    ranking = section.ranked_by.replace("3M", "1Y") if criteria.reporting_period == ReportingPeriod.yearly else section.ranked_by
+    subtitle = f"{ranking[0].upper()}{ranking[1:]}, at least {format_usd(group_min_tvl(section.group, criteria))} TVL"
     if section.measure == "equity":
         subtitle += ", returns annualised"
     return ChartPanel(f"Performance of {section.subject}", subtitle, section.link)
@@ -388,9 +391,12 @@ def make_criteria_notes(criteria: ReportCriteria) -> dict[str, list[str]]:
         contain data from the export.
     """
     active = f"at least {criteria.min_events} deposit and redemption events"
+    ranking = "Vaults are ranked by their annualised last one-month returns"
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        ranking = "The main tables rank vaults by their annualised one-year return or one-year Sharpe ratio. New vaults are ranked by their one-month return."
     return {
         "best": [
-            "Vaults are ranked by their annualised last one-month returns",
+            ranking,
             f"Minimum {format_usd(criteria.min_tvl)} TVL in every table, {format_usd(criteria.amm_min_tvl)} for AMM pools and {format_usd(criteria.new_vault_min_tvl)} for new vaults; lending, RWA and new vaults also need {active}",
             '<a href="https://tradingstrategy.ai/vaults">View the live vault ranking</a>',
         ],
@@ -433,15 +439,25 @@ def collect_top_lists(comparable_df: pd.DataFrame, criteria: ReportCriteria) -> 
     ranked_df = exclude_amm_pools(comparable_df, criteria)
     lists = {}
     for section in BEST_SECTIONS:
-        lists[f"table:{section.key}"] = select_group(comparable_df, criteria, section.group, by=section.metric).head(table_depth)
+        lists[f"table:{section.key}"] = select_group(comparable_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(table_depth)
         lists[f"chart:{section.key}"] = select_performance_chart_vaults(comparable_df, criteria, section, chart_depth)
     lists["table:new"] = select_new_vaults(ranked_df, dataclasses.replace(criteria, top_n=table_depth))
-    # Same rule as select_vaults_by_chain(), but deeper per chain for the buffer
-    by_chain = rank_vaults(ranked_df.loc[ranked_df["current_nav"] >= criteria.chain_min_tvl])
-    lists["table:by_chain"] = by_chain.groupby("chain", sort=False).head(chain_depth)
+    lists["table:by_chain"] = select_vaults_by_chain(ranked_df, dataclasses.replace(criteria, chain_top_n=chain_depth), sort_by_chain=False)
     lists["chart:by_chain_best"] = select_chain_chart_vaults(ranked_df, dataclasses.replace(criteria, chain_top_n=chain_depth))
     lists["chart:hero"] = select_hero_vaults(select_yield_vaults(ranked_df, criteria), criteria, candidate_depth(HERO_VAULTS, ratio))
     return lists
+
+
+def table_ranking_metric(section: BestSection, criteria: ReportCriteria) -> str:
+    """Select the ranking column shared by the table and investability check.
+
+    :param section: Section describing the ranking measure.
+    :param criteria: Report period and selection thresholds.
+    :return: Export column with the best available return or Sharpe ratio.
+    """
+    if section.measure == "sharpe":
+        return "one_year_sharpe_best" if criteria.reporting_period == ReportingPeriod.yearly else section.metric
+    return criteria.ranking_return
 
 
 def select_performance_chart_vaults(comparable_df: pd.DataFrame, criteria: ReportCriteria, section: BestSection, depth: int) -> pd.DataFrame:
@@ -467,7 +483,7 @@ def select_performance_chart_vaults(comparable_df: pd.DataFrame, criteria: Repor
     :return:
         Chart vaults, best first.
     """
-    return select_group(comparable_df, criteria, section.group, by=section.chart_metric).pipe(exclude_chart_risks, criteria).head(depth)
+    return select_group(comparable_df, criteria, section.group, by=table_ranking_metric(section, criteria) if section.measure == "sharpe" else criteria.chart_return).pipe(exclude_chart_risks, criteria).head(depth)
 
 
 def select_new_chart_vaults(new_vaults_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -532,8 +548,8 @@ def select_hero_vaults(yield_universe: pd.DataFrame, criteria: ReportCriteria, d
     :return:
         Hero vaults, best first.
     """
-    candidates = yield_universe.loc[(yield_universe[CHART_RETURN] <= criteria.chart_max_return) & (yield_universe["three_months_volatility"] <= criteria.hero_max_volatility)]
-    return rank_vaults(candidates, CHART_RETURN).pipe(exclude_chart_risks, criteria).head(depth)
+    candidates = yield_universe.loc[(yield_universe[criteria.chart_return] <= criteria.chart_max_return) & (yield_universe[criteria.chart_volatility] <= criteria.hero_max_volatility)]
+    return rank_vaults(candidates, criteria.chart_return).pipe(exclude_chart_risks, criteria).head(depth)
 
 
 def run_report_checks(comparable_df: pd.DataFrame, data: VaultReportData, output_dir: Path, settings: VaultCheckSettings, criteria: ReportCriteria) -> CheckResult:
@@ -625,12 +641,16 @@ def build_report_sections(eligible_df: pd.DataFrame, criteria: ReportCriteria) -
         Section key -> section. Sections without vaults are omitted, which
         leaves their headings out of the post.
     """
-    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=section.metric).head(criteria.top_n)) for section in BEST_SECTIONS}
+    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(criteria.top_n)) for section in BEST_SECTIONS}
     # AMM pools move with the prices of their pooled crypto, so they are ranked only in their own
     # section unless ReportCriteria.include_amm_pools is set
     ranked_df = exclude_amm_pools(eligible_df, criteria)
     sections["new"] = ReportSection(select_new_vaults(ranked_df, criteria))
     sections["by_chain"] = ReportSection(select_vaults_by_chain(ranked_df, criteria), CHAIN_TABLE_COLUMNS, numbered=False)
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        for key, section in sections.items():
+            if key != "new":
+                section.columns = [{"3M ann.": "1Y ann.", "3M Sharpe": "1Y Sharpe"}.get(column, column) for column in section.columns]
     for key, section in sections.items():
         logger.info("Section %s: %d vaults", key, len(section.vaults_df))
     return {key: section for key, section in sections.items() if len(section.vaults_df) > 0}
@@ -740,7 +760,11 @@ def render_report_charts(
 
     # One filtered Parquet read for every vault that needs a price line, instead of one read per chart
     chart_ids = set(hero_vaults.index) | set(new_chart_vaults.index) | {vault_id for df in performance_vaults.values() for vault_id in df.index}
-    share_prices = read_vault_share_prices(data.prices_path, sorted(chart_ids), start_at=data.data_end_at - PRICE_HISTORY)
+    annual = criteria.reporting_period == ReportingPeriod.yearly
+    performance_window = datetime.timedelta(days=365) if annual else PERFORMANCE_WINDOW
+    sharpe_window = performance_window if annual else SHARPE_WINDOW
+    price_history = max(PRICE_HISTORY, performance_window + sharpe_window + datetime.timedelta(days=10), criteria.new_vault_max_age)
+    share_prices = read_vault_share_prices(data.prices_path, sorted(chart_ids), start_at=data.data_end_at - price_history)
     # Two daily tables: interpolated prices draw smooth equity curves and sparklines for sparsely
     # updated vaults, while forward-filled prices reproduce how the export calculates its 3M Sharpe ratio
     daily_prices = calculate_daily_share_prices(share_prices)
@@ -752,7 +776,7 @@ def render_report_charts(
 
     # The latest T-bill yield is the risk-free reference line of the dot plots, the scatter and the per-chain chart
     tbill_latest = get_latest_yield(tbill_yields) if tbill_yields is not None else None
-    benchmark_indices = fetch_benchmark_indices(data.data_end_at - PRICE_HISTORY, data.data_end_at, cache_dir, tbill_yields)
+    benchmark_indices = fetch_benchmark_indices(data.data_end_at - price_history, data.data_end_at, cache_dir, tbill_yields)
 
     # Like every chart, the average yields leave out Dangerous and worse vaults
     average_yield_vaults = select_average_yield_vaults(exclude_chart_risks(ranked_df, criteria), criteria)
@@ -804,15 +828,15 @@ def render_report_charts(
     difference = "Small dots: vaults · large dots: TVL-weighted average · right: difference to the US 3M T-bill and TVL"
     figures = {
         "chain_yields": (
-            create_average_yield_figure(chain_yields, average_yield_vaults, "chain", theme, chain_logos, tbill_latest, criteria.yield_chart_max_return),
+            create_average_yield_figure(chain_yields, average_yield_vaults, "chain", theme, chain_logos, tbill_latest, criteria.yield_chart_max_return, criteria=criteria),
             ChartPanel(f"Stablecoin vault yield on the {criteria.yield_top_chains} largest blockchains", difference, "tradingstrategy.ai/vaults/chains"),
         ),
         "protocol_yields": (
-            create_average_yield_figure(protocol_yields, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_latest, criteria.yield_chart_max_return),
+            create_average_yield_figure(protocol_yields, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_latest, criteria.yield_chart_max_return, criteria=criteria),
             ChartPanel(f"Stablecoin vault yield of the {criteria.yield_top_protocols} largest protocols", difference, "tradingstrategy.ai/vaults/protocols"),
         ),
         "protocol_high_yields": (
-            create_average_yield_figure(high_yield_protocols, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_latest, criteria.yield_max_return),
+            create_average_yield_figure(high_yield_protocols, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_latest, criteria.yield_max_return, criteria=criteria),
             ChartPanel(f"The {criteria.yield_top_protocols} highest-yielding protocols with at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} TVL", difference, "tradingstrategy.ai/vaults/protocols"),
         ),
     }
@@ -833,12 +857,12 @@ def render_report_charts(
         )
     if len(tvl_changes):
         figures["tvl_changes"] = (
-            create_tvl_change_figure(tvl_changes, theme, vault_properties),
+            create_tvl_change_figure(tvl_changes, theme, vault_properties, criteria=criteria),
             ChartPanel("Inflows and outflows", f"The {criteria.tvl_change_top_n} vaults with the largest increases and the {criteria.tvl_change_top_n} with the largest decreases", "tradingstrategy.ai/vaults"),
         )
     if len(chain_tvl_changes):
         figures["chain_tvl_changes"] = (
-            create_tvl_change_figure(chain_tvl_changes, theme, logos={chain: chain_logo(chain) for chain in chain_tvl_changes.index}),
+            create_tvl_change_figure(chain_tvl_changes, theme, logos={chain: chain_logo(chain) for chain in chain_tvl_changes.index}, criteria=criteria),
             ChartPanel("Inflows and outflows by blockchain", f"Net change of all vaults on the {criteria.tvl_change_top_n} blockchains with the largest increases and decreases", "tradingstrategy.ai/vaults/chains"),
         )
 
@@ -862,7 +886,7 @@ def render_report_charts(
             continue
         # The Sharpe ratio uses forward-filled prices like the exported 3M Sharpe, so its latest values match the table
         prices = sharpe_prices if section.measure == "sharpe" else daily_prices
-        figure = create_performance_figure(performance_series(df), prices, benchmark_indices, theme, PERFORMANCE_WINDOW, benchmark_logos=benchmark_logos, measure=section.measure, sharpe_window=SHARPE_WINDOW, split_legend=section.measure == "sharpe")
+        figure = create_performance_figure(performance_series(df), prices, benchmark_indices, theme, performance_window, benchmark_logos=benchmark_logos, measure=section.measure, sharpe_window=sharpe_window, split_legend=section.measure == "sharpe", sharpe_min_periods=sharpe_window.days if annual else 30)
         figures[section.chart_key] = (figure, make_performance_panel(section, criteria))
 
     # New vaults: the window is their age limit, and each line starts at the vault's first price
@@ -873,7 +897,7 @@ def render_report_charts(
     chain_chart_vaults = select_chain_chart_vaults(ranked_df, criteria)
     if len(chain_chart_vaults):
         figures["by_chain_best"] = (
-            create_chain_best_figure(chain_chart_vaults, theme, {chain: chain_logo(chain) for chain in chain_chart_vaults["chain"].unique()}, tbill_latest),
+            create_chain_best_figure(chain_chart_vaults, theme, {chain: chain_logo(chain) for chain in chain_chart_vaults["chain"].unique()}, tbill_latest, criteria=criteria),
             ChartPanel(
                 "The two best-performing vaults on each chain",
                 f"Large dots: the two best vaults · small dots: the runners-up · at least {format_usd(criteria.chain_min_tvl)} TVL",
@@ -882,11 +906,11 @@ def render_report_charts(
         )
 
     # The scatter needs both axes and the bubble size; dormant vaults would pile up on the log-scale edge
-    risk_return_vaults = select_moving_vaults(exclude_chart_risks(select_risk_return_vaults(yield_universe, ranked_df, criteria), criteria)).dropna(subset=["three_months_volatility", "three_months_cagr_best", "current_nav"])
+    risk_return_vaults = select_moving_vaults(exclude_chart_risks(select_risk_return_vaults(yield_universe, ranked_df, criteria), criteria), criteria=criteria).dropna(subset=[criteria.chart_volatility, criteria.chart_return, "current_nav"])
     if not len(risk_return_vaults):
-        logger.warning("No vault has three-month volatility and return, leaving out the risk and return chart")
+        logger.warning("No vault has volatility and return for the chart period, leaving out the risk and return chart")
     else:
-        risk_return_figure = create_risk_return_figure(risk_return_vaults, {tag: category.get("label", tag) for tag, category in data.categories.items()}, theme, criteria.scatter_max_return, tbill_latest)
+        risk_return_figure = create_risk_return_figure(risk_return_vaults, {tag: category.get("label", tag) for tag, category in data.categories.items()}, theme, criteria.scatter_max_return, tbill_latest, criteria=criteria)
         # The subtitle counts the drawn vaults, not the selection: outliers beyond the fitted axes are left out
         drawn = sum(len(trace.x) for trace in risk_return_figure.data)
         figures["risk_return"] = (
@@ -903,7 +927,7 @@ def render_report_charts(
         chart_paths[key] = compose_chart_panel(path, theme, panel.title, panel.subtitle, f"Data {data_date}", panel.link, path, scale=CHART_SCALE)
 
     # Hero images are drawn with Pillow, not Plotly, at fixed social image sizes
-    sparkline_start = pd.Timestamp(data.data_end_at - PERFORMANCE_WINDOW)
+    sparkline_start = pd.Timestamp(data.data_end_at - performance_window)
     sparklines = {vault_id: daily_prices.loc[daily_prices.index >= sparkline_start, vault_id] for vault_id in hero_vaults.index if vault_id in daily_prices.columns}
     # The column header already names the return; the risk and outlier filters are not repeated on the image
     hero_subtitle = f"≥ {format_usd(criteria.min_tvl)} TVL · {data_date}"
@@ -912,7 +936,7 @@ def render_report_charts(
     hero_properties = {vault_id: [(prop.text, hero_logos.get(prop.logo_uri)) for prop in vault_properties[vault_id]] for vault_id in hero_vaults.index}
     hero_path = output_dir / "hero.png"
     for path, size in ((hero_path, HERO_SIZE), (output_dir / "hero-square.png", SQUARE_HERO_SIZE)):
-        render_hero_image(hero_vaults, sparklines, month_label, hero_subtitle, theme, path, size=size, properties=hero_properties)
+        render_hero_image(hero_vaults, sparklines, month_label, hero_subtitle, theme, path, size=size, properties=hero_properties, reporting_period=criteria.reporting_period)
     return chart_paths, hero_path
 
 
@@ -1034,7 +1058,10 @@ def generate_monthly_vault_report(
     for key, section in sections.items():
         tables[key] = render_section_table(section)
         (output_dir / "tables" / f"{key}.html").write_text(tables[key])
-        section.vaults_df[CSV_COLUMNS].to_csv(output_dir / "tables" / f"{key}.csv", index=False)
+        columns = CSV_COLUMNS
+        if criteria.reporting_period == ReportingPeriod.yearly:
+            columns = [*columns, "one_year_cagr", "one_year_cagr_net", "one_year_sharpe_best", "one_year_volatility"]
+        section.vaults_df[columns].to_csv(output_dir / "tables" / f"{key}.csv", index=False)
 
     month_label = make_month_label(data_end_at)
     title = make_report_title(month_label)
@@ -1067,6 +1094,7 @@ def generate_monthly_vault_report(
     # publish_report_draft() renders the post again with the uploaded Ghost URLs
     context = PostContext(
         month_label=month_label,
+        reporting_period=criteria.reporting_period,
         stats=calculate_report_stats(data.vaults_df, eligible_df, data_end_at),
         tables=tables,
         charts={key: path.relative_to(output_dir).as_posix() for key, path in chart_paths.items()},
@@ -1181,6 +1209,7 @@ def write_report_manifest(report: GeneratedReport, ghost_post: GhostPost | None 
         "meta_title": report.meta_title,
         "meta_description": report.meta_description,
         "data_end_at": report.data_end_at.isoformat(),
+        "reporting_period": report.context.reporting_period.value,
         "stats": report.context.stats,
         "changelog_entries": report.changelog_entries,
         "excluded_vaults": str(report.excluded_vaults_path) if report.excluded_vaults_path else None,

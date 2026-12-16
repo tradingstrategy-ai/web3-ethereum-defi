@@ -318,6 +318,21 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     df["one_month_cagr_best"] = _pick_net(df, "one_month_cagr")
     df["three_months_cagr_best"] = _pick_net(df, "three_months_cagr")
     df["three_months_sharpe_best"] = _pick_net(df, "three_months_sharpe")
+    # The export already calculates the 365-day period, including fee-adjusted returns.
+    # Older exports can lack it. Keep those rows eligible for the monthly report.
+    if "period_results" in df:
+        annual = df["period_results"].map(lambda periods: find_period(periods, "1Y") if isinstance(periods, list) else {})
+    else:
+        annual = pd.Series(None, index=df.index, dtype=object)
+    for column, key in (
+        ("one_year_cagr", "cagr_gross"),
+        ("one_year_cagr_net", "cagr_net"),
+        ("one_year_returns", "returns_gross"),
+        ("one_year_sharpe_best", "sharpe"),
+        ("one_year_volatility", "volatility"),
+    ):
+        df[column] = pd.to_numeric(annual.map(lambda period, metric=key: period.get(metric) if isinstance(period, dict) else None, na_action="ignore"))
+    df["one_year_cagr_best"] = _pick_net(df, "one_year_cagr")
     df["is_perp_dex"] = df["flags"].apply(lambda flags: isinstance(flags, list) and PERP_DEX_TRADING_VAULT_FLAG in flags)
     df["three_months_max_drawdown"] = df["period_results"].apply(_get_three_months_drawdown) if "period_results" in df.columns else float("nan")
 

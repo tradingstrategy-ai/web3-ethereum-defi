@@ -182,6 +182,7 @@ The steps:
 
 1. **Generate a bundle** with the exporter and `GHOST_DRAFT=false`, or reuse the
    bundle of a run that created the Ghost draft.
+   Set `REPORTING_PERIOD=1Y` when previewing a trailing one-year edition.
 2. **Convert it to Markdown.** Headings, introductions and section notes come
    from `post.html`, tables from `tables/*.csv`, and the check results from
    `report.json` and the `vault-check-decisions-*.json` files. The comment uses

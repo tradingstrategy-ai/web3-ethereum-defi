@@ -64,6 +64,14 @@ are reused. The script:
 
 See the script docstring for all environment variables.
 
+Set `REPORTING_PERIOD=1Y` for a trailing 365-day edition. The default `1M`
+keeps one-month rankings and TVL changes alongside the usual three-month
+comparison charts. The annual edition uses one-year returns, Sharpe, volatility
+and TVL changes for the main comparisons. The new-vault section still ranks
+recent launches by one-month return. The edition month, 90-day table sparklines
+and 12-month market TVL history retain their existing formats. Use the same
+period when running the standalone investability check.
+
 ### Production data refresh
 
 Set `R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME` to the production private bucket.

@@ -35,7 +35,7 @@ from eth_defi.vault_report.logos import load_benchmark_logo_uri
 from eth_defi.vault_report.podcasts import parse_podcast_episode, render_podcast_episodes
 from eth_defi.vault_report.post import SECTION_TEMPLATES, extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
 from eth_defi.vault_report.report import collect_top_lists, generate_monthly_vault_report, make_vault_properties, publish_report_draft
-from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, RWA, TOKENISED_FUND, ReportCriteria, ReportSection, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, classify_vault, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, render_section_table, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
+from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, RWA, TOKENISED_FUND, ReportCriteria, ReportingPeriod, ReportSection, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, classify_vault, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, render_section_table, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
 from eth_defi.vault_report.theme import DARK_THEME
 from eth_defi.vault_report.vault_checks import RULES_VERSION, SCHEMA_VERSION, SCOPE_VERSION, CheckCandidate, CheckDecision, CheckValidationError, VaultCheckSettings, build_agent_command, build_check_candidates, candidate_depth, check_blacklist_entries, find_unreviewed_uncertain, parse_naive_utc_timestamp, read_check_decisions, read_flag_entries, run_check_agent, write_candidates_file
 from eth_defi.vault_report.vault_probes import Exposure, VaultFacts, raise_signals, select_probe
@@ -1335,3 +1335,47 @@ def test_draft_month_change_refuses_unsafe_update(monkeypatch: pytest.MonkeyPatc
         client.create_or_update_draft("October report", "october", "<p>Fresh</p>", overwrite_draft=True, last_write=record, existing_slug="september")
     client.session.put.assert_not_called()
     client.session.post.assert_not_called()
+
+
+def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Path) -> None:
+    """Annual rankings, checks and TVL changes use the same full lookback."""
+    records = [
+        make_vault_record(
+            "0xaa",
+            one_month_cagr_net=0.25,
+            period_results=[
+                {"period": "1M", "tvl_start": 100_000, "tvl_end": 120_000},
+                {"period": "1Y", "cagr_gross": 0.30, "cagr_net": 0.04, "returns_gross": 0.30, "sharpe": 2.0, "volatility": 0.12, "tvl_start": 100_000, "tvl_end": 900_000},
+            ],
+        ),
+        make_vault_record(
+            "0xbb",
+            one_month_cagr_net=0.16,
+            period_results=[
+                {"period": "1M", "tvl_start": 200_000, "tvl_end": 240_000},
+                {"period": "1Y", "cagr_gross": 0.10, "returns_gross": 0.10, "sharpe": 3.0, "volatility": 0.11, "tvl_start": 600_000, "tvl_end": 400_000},
+            ],
+        ),
+        make_vault_record(
+            "0xcc",
+            years=0.15,
+            one_month_cagr_net=0.80,
+            period_results=[{"period": "1Y", "cagr_gross": None, "returns_gross": 0.50, "tvl_start": 50_000, "tvl_end": 1_000_000}],
+        ),
+    ]
+    metrics = prepare_vault_metrics(records)
+    data = VaultReportData(metrics, prices_path)
+    criteria = ReportCriteria(reporting_period=ReportingPeriod.yearly)
+    report = generate_monthly_vault_report(data, tmp_path, criteria=criteria, render_charts=False)
+    assert list(report.sections["lending"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
+    assert list(report.sections["new"].vaults_df.index) == ["1-0xcc"]
+    assert "1Y ann." in report.sections["lending"].columns
+    assert "1Y ann." not in report.sections["new"].columns
+    eligible = filter_eligible_vaults(metrics, DATA_END_AT, criteria)
+    lists = collect_top_lists(select_comparable_vaults(eligible), criteria)
+    for name in ("table:lending", "chart:lending", "table:by_chain", "chart:by_chain_best"):
+        assert list(lists[name].index) == ["1-0xbb", "1-0xaa"]
+    assert calculate_tvl_changes(eligible, criteria)["tvl_change"].to_dict() == {"1-0xaa": 800_000.0, "1-0xbb": -200_000.0}
+    assert calculate_tvl_changes(eligible, ReportCriteria())["tvl_change"].to_dict() == {"1-0xbb": 40_000.0, "1-0xaa": 20_000.0}
+    assert json.loads((tmp_path / "report.json").read_text())["reporting_period"] == "1Y"
+    assert "over the preceding 365 days" in (tmp_path / "post.html").read_text()

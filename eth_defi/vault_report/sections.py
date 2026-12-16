@@ -46,6 +46,7 @@ the top vaults export; TVL is in USD; timestamps are naive UTC.
 """
 
 import datetime
+import enum
 import html
 import logging
 import re
@@ -147,6 +148,16 @@ OTHER = "other"
 
 #: Strategy-based ranking that can overlap the vault groups above.
 LONG_SHORT = "long_short"
+
+
+class ReportingPeriod(enum.StrEnum):
+    """Lookback used for the edition's rankings and performance comparisons."""
+
+    #: Monthly tables, with three-month comparison charts.
+    monthly = "1M"
+
+    #: Trailing 365-day rankings, performance charts and TVL changes.
+    yearly = "1Y"
 
 
 @dataclass(slots=True)
@@ -298,6 +309,28 @@ class ReportCriteria:
     #: Investability check: maximum number of prescreened vaults sent to the agent
     check_max_escalations: int = 20
 
+    #: Lookback for the edition's main rankings and charts.
+    reporting_period: ReportingPeriod = ReportingPeriod.monthly
+
+    def __post_init__(self) -> None:
+        """Validate the lookback and accept equivalent string values from callers."""
+        self.reporting_period = ReportingPeriod(self.reporting_period)
+
+    @property
+    def ranking_return(self) -> str:
+        """Select the export column used to rank the main tables."""
+        return "one_year_cagr_best" if self.reporting_period == ReportingPeriod.yearly else "one_month_cagr_best"
+
+    @property
+    def chart_return(self) -> str:
+        """Select the export return used in the comparison charts."""
+        return "one_year_cagr_best" if self.reporting_period == ReportingPeriod.yearly else CHART_RETURN
+
+    @property
+    def chart_volatility(self) -> str:
+        """Select volatility measured over the same period as chart returns."""
+        return "one_year_volatility" if self.reporting_period == ReportingPeriod.yearly else "three_months_volatility"
+
 
 #: Default columns for vault tables, same as in the previous blog posts.
 #: Cell values come from :py:func:`format_vault_cells`; there is deliberately
@@ -330,10 +363,10 @@ CHAIN_TABLE_COLUMNS = [
 ]
 
 #: Right-aligned numeric columns
-NUMERIC_COLUMNS = {"3M Sharpe", "Age (y)"}
+NUMERIC_COLUMNS = {"3M Sharpe", "1Y Sharpe", "Age (y)"}
 
 #: Columns whose values must not wrap onto two lines, e.g. ``>9,999%`` or ``$1.2M`` split at the comma or point
-NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "Lifetime ann.", "TVL"}
+NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "1Y ann.", "Lifetime ann.", "TVL"}
 
 
 @dataclass(slots=True)
@@ -581,7 +614,7 @@ def rank_vaults(df: pd.DataFrame, column: str = "one_month_cagr_best") -> pd.Dat
     :return:
         Sorted vault metrics, the same rows.
     """
-    tie_breaker = "three_months_returns" if column.startswith("three_months") else "one_month_returns"
+    tie_breaker = next((f"{prefix}_returns" for prefix in ("one_year", "three_months") if column.startswith(prefix)), "one_month_returns")
     return df.sort_values([column, tie_breaker], ascending=False, na_position="last")
 
 
@@ -604,7 +637,7 @@ def group_min_tvl(group: str, criteria: ReportCriteria) -> USDollarAmount:
     return criteria.amm_min_tvl if group == AMM else criteria.min_tvl
 
 
-def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str, *, by: str = "one_month_cagr_best") -> pd.DataFrame:
+def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str, *, by: str | None = None) -> pd.DataFrame:
     """Select the best vaults of a vault group.
 
     The selector of every best-performing section in
@@ -642,6 +675,7 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
     :return:
         All matching vaults, best first, not truncated.
     """
+    by = by or criteria.ranking_return
     activity_groups = (LENDING, RWA, OTHER)
     df = eligible_df
     if group == LONG_SHORT:
@@ -653,6 +687,8 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
         if group in activity_groups:
             matches &= df["event_count"] >= criteria.min_events
     mask = matches & (df["current_nav"] >= group_min_tvl(group, criteria))
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        mask &= df[criteria.ranking_return].notna()
     return rank_vaults(df.loc[mask & df[by].notna()], by)
 
 
@@ -702,7 +738,7 @@ def select_risk_return_vaults(yield_universe: pd.DataFrame, ranked_df: pd.DataFr
     :return:
         Vaults, best first.
     """
-    return rank_vaults(pd.concat([yield_universe, select_group(ranked_df, criteria, PERP_DEX, by=CHART_RETURN)]))
+    return rank_vaults(pd.concat([yield_universe, select_group(ranked_df, criteria, PERP_DEX, by=criteria.chart_return)]))
 
 
 def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -731,7 +767,7 @@ def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd
     return rank_vaults(df.loc[mask]).head(criteria.top_n)
 
 
-def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
+def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria, *, sort_by_chain: bool = True) -> pd.DataFrame:
     """Best vaults on each chain, including perpetual DEX chains.
 
     The *Vaults on each chain* table. Every group is ranked together, with
@@ -744,14 +780,20 @@ def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria) 
     :param criteria:
         Report thresholds.
 
+    :param sort_by_chain:
+        Alphabetise the display table. The investability check keeps the original rank order.
+
     :return:
         Up to :py:attr:`ReportCriteria.chain_top_n` vaults per chain, sorted
-        by chain name, then by one-month return.
+        by chain name, then by the table return metric.
     """
     # Rank globally first: groupby(sort=False).head() keeps the first rows of each chain in frame order
-    df = rank_vaults(eligible_df.loc[eligible_df["current_nav"] >= criteria.chain_min_tvl])
+    mask = eligible_df["current_nav"] >= criteria.chain_min_tvl
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        mask &= eligible_df[criteria.ranking_return].notna()
+    df = rank_vaults(eligible_df.loc[mask], criteria.ranking_return)
     top = df.groupby("chain", sort=False).head(criteria.chain_top_n)
-    return top.sort_values(["chain", "one_month_cagr_best"], ascending=[True, False])
+    return top.sort_values(["chain", criteria.ranking_return], ascending=[True, False]) if sort_by_chain else top
 
 
 def select_chain_chart_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -772,8 +814,8 @@ def select_chain_chart_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteri
     :return:
         Up to :py:attr:`ReportCriteria.chain_top_n` vaults per chain, best first within each chain.
     """
-    df = exclude_chart_risks(eligible_df.loc[(eligible_df["current_nav"] >= criteria.chain_min_tvl) & eligible_df[CHART_RETURN].notna()], criteria)
-    return rank_vaults(df, CHART_RETURN).groupby("chain", sort=False).head(criteria.chain_top_n)
+    df = exclude_chart_risks(eligible_df.loc[(eligible_df["current_nav"] >= criteria.chain_min_tvl) & eligible_df[criteria.chart_return].notna()], criteria)
+    return rank_vaults(df, criteria.chart_return).groupby("chain", sort=False).head(criteria.chain_top_n)
 
 
 def select_average_yield_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -808,11 +850,11 @@ def select_average_yield_vaults(eligible_df: pd.DataFrame, criteria: ReportCrite
         Selected vaults, unsorted.
     """
     df = eligible_df
-    mask = (df["current_nav"] >= criteria.yield_min_vault_tvl) & (df[CHART_RETURN] <= criteria.yield_max_return) & (df["three_months_volatility"] <= criteria.yield_max_volatility)
+    mask = (df["current_nav"] >= criteria.yield_min_vault_tvl) & (df[criteria.chart_return] <= criteria.yield_max_return) & (df[criteria.chart_volatility] <= criteria.yield_max_volatility)
     return df.loc[mask]
 
 
-def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str) -> pd.DataFrame:
+def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str, return_column: str = CHART_RETURN) -> pd.DataFrame:
     """Calculate the TVL-weighted average three-month yield per group.
 
     Weighting by current TVL answers "what does a dollar in this chain or
@@ -827,12 +869,15 @@ def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str) -> p
     :param group_column:
         ``chain`` or ``protocol``.
 
+    :param return_column:
+        Annualised return column for the chart lookback.
+
     :return:
         DataFrame indexed by group with columns ``tvl`` (USD), ``avg_return``
         (TVL-weighted annualised three-month return, 0.05 = 5%) and ``vault_count``.
     """
     df = yield_vaults
-    grouped = df.assign(weighted=df["current_nav"] * df[CHART_RETURN]).groupby(group_column).agg(tvl=("current_nav", "sum"), weighted=("weighted", "sum"), vault_count=("current_nav", "size"))
+    grouped = df.assign(weighted=df["current_nav"] * df[return_column]).groupby(group_column).agg(tvl=("current_nav", "sum"), weighted=("weighted", "sum"), vault_count=("current_nav", "size"))
     grouped["avg_return"] = grouped["weighted"] / grouped["tvl"]
     return grouped[["tvl", "avg_return", "vault_count"]]
 
@@ -854,7 +899,7 @@ def calculate_chain_yields(yield_vaults: pd.DataFrame, criteria: ReportCriteria)
     :return:
         See :py:func:`calculate_average_yields`, the top :py:attr:`ReportCriteria.yield_top_chains` chains by TVL.
     """
-    return calculate_average_yields(yield_vaults, "chain").nlargest(criteria.yield_top_chains, "tvl")
+    return calculate_average_yields(yield_vaults, "chain", criteria.chart_return).nlargest(criteria.yield_top_chains, "tvl")
 
 
 def calculate_protocol_yields(yield_vaults: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -878,7 +923,7 @@ def calculate_protocol_yields(yield_vaults: pd.DataFrame, criteria: ReportCriter
         least :py:attr:`ReportCriteria.yield_min_protocol_tvl` TVL.
     """
     identified = yield_vaults.loc[yield_vaults["protocol_identified"]]
-    yields = calculate_average_yields(identified, "protocol")
+    yields = calculate_average_yields(identified, "protocol", criteria.chart_return)
     return yields.loc[yields["tvl"] >= criteria.yield_min_protocol_tvl].nlargest(criteria.yield_top_protocols, "tvl")
 
 
@@ -904,7 +949,7 @@ def calculate_high_yield_protocols(yield_vaults: pd.DataFrame, criteria: ReportC
         :py:attr:`ReportCriteria.yield_top_protocols` protocols by average yield.
     """
     identified = yield_vaults.loc[yield_vaults["protocol_identified"]]
-    yields = calculate_average_yields(identified, "protocol")
+    yields = calculate_average_yields(identified, "protocol", criteria.chart_return)
     return yields.loc[yields["tvl"] >= criteria.yield_high_yield_min_protocol_tvl].nlargest(criteria.yield_top_protocols, "avg_return")
 
 
@@ -1012,7 +1057,7 @@ def calculate_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCriteria) -
         decreases, with ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns
         in USD, sorted from the largest increase to the largest decrease.
     """
-    return _largest_changes(_one_month_tvl_changes(eligible_df), criteria.tvl_change_top_n)
+    return _largest_changes(_period_tvl_changes(eligible_df, criteria.reporting_period), criteria.tvl_change_top_n)
 
 
 def calculate_chain_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -1035,29 +1080,34 @@ def calculate_chain_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCrite
         ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns in USD, sorted
         from the largest increase to the largest decrease.
     """
-    by_chain = _one_month_tvl_changes(eligible_df).groupby("chain")[["tvl_start", "tvl_end", "tvl_change"]].sum()
+    by_chain = _period_tvl_changes(eligible_df, criteria.reporting_period).groupby("chain")[["tvl_start", "tvl_end", "tvl_change"]].sum()
     # The chart labels bars with name, falling back to address; for a chain both are the chain name
     by_chain = by_chain.assign(name=by_chain.index, address=by_chain.index)
     return _largest_changes(by_chain, criteria.tvl_change_top_n)
 
 
-def _one_month_tvl_changes(eligible_df: pd.DataFrame) -> pd.DataFrame:
-    """One-month TVL change of each vault.
+def _period_tvl_changes(eligible_df: pd.DataFrame, period: ReportingPeriod) -> pd.DataFrame:
+    """TVL change of each vault over the requested period.
 
-    Vaults without one-month TVL data, e.g. too young for the period, are
+    Vaults without TVL data for the period, e.g. too young for the period, are
     dropped. Duplicate listings with the same name, chain and change are
     counted once.
 
     :param eligible_df:
         Vault metrics with ``period_results``, ``name`` and ``chain`` columns.
 
+    :param period:
+        Export period for the opening and closing balances.
+
     :return:
         The input rows with float ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns, in USD.
     """
-    one_month = eligible_df["period_results"].apply(find_period, period="1M")
+    if period == ReportingPeriod.yearly:
+        eligible_df = eligible_df.loc[eligible_df["one_year_cagr_best"].notna()]
+    period_results = eligible_df["period_results"].apply(find_period, period=period)
     df = eligible_df.assign(
-        tvl_start=one_month.apply(lambda p: p.get("tvl_start")).astype(float),
-        tvl_end=one_month.apply(lambda p: p.get("tvl_end")).astype(float),
+        tvl_start=period_results.apply(lambda p: p.get("tvl_start")).astype(float),
+        tvl_end=period_results.apply(lambda p: p.get("tvl_end")).astype(float),
     ).dropna(subset=["tvl_start", "tvl_end"])
     return df.assign(tvl_change=df["tvl_end"] - df["tvl_start"]).drop_duplicates(subset=["name", "chain", "tvl_change"])
 
@@ -1196,6 +1246,8 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
         "3M history": sparkline,
         "1M ann.": html.escape(format_return(row["one_month_cagr_net"], row["one_month_cagr"])),
         "3M ann.": html.escape(format_return(row["three_months_cagr_net"], row["three_months_cagr"])),
+        "1Y ann.": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
+        "1Y Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
         "Lifetime ann.": html.escape(format_return(row["cagr_net"], row["cagr"])),
         "3M Sharpe": html.escape(format_sharpe(row["three_months_sharpe_best"])),
         "TVL": html.escape(format_tvl(row["current_nav"])),

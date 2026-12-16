@@ -64,7 +64,7 @@ from plotly.graph_objects import Figure
 
 from eth_defi.vault_report.benchmarks import BTC, ETH, TREASURY_BILL
 from eth_defi.vault_report.logos import to_data_uri
-from eth_defi.vault_report.sections import CAPPED_ANNUALISED_RETURN, CAPPED_RETURN_LABEL, CHART_RETURN, PERP_DEX, format_return
+from eth_defi.vault_report.sections import CAPPED_ANNUALISED_RETURN, CAPPED_RETURN_LABEL, PERP_DEX, ReportCriteria, ReportingPeriod, format_return
 from eth_defi.vault_report.theme import ASSETS_DIR, FONT_REGULAR, FONT_SEMIBOLD, ChartTheme, apply_theme
 
 logger = logging.getLogger(__name__)
@@ -692,6 +692,8 @@ def create_performance_figure(
     measure: Literal["equity", "sharpe"] = "equity",
     sharpe_window: datetime.timedelta = datetime.timedelta(days=90),
     split_legend: bool = False,
+    *,
+    sharpe_min_periods: int = 30,
 ) -> Figure:
     """Draw the equity curves of vaults and their benchmarks in one chart.
 
@@ -768,6 +770,9 @@ def create_performance_figure(
     :param sharpe_window:
         Rolling window of the Sharpe ratio.
 
+    :param sharpe_min_periods:
+        Minimum daily returns required for each rolling Sharpe value.
+
     :param split_legend:
         Use the two-column legend entries, see :py:func:`add_logo_legend`.
 
@@ -783,7 +788,7 @@ def create_performance_figure(
     def measure_line(values: pd.Series) -> pd.Series:
         # Equity change in percent, or the rolling Sharpe ratio, within the chart window
         if sharpe:
-            return calculate_rolling_sharpe(values, sharpe_window).loc[start_at:end_at]
+            return calculate_rolling_sharpe(values, sharpe_window, min_periods=sharpe_min_periods).loc[start_at:end_at]
         return calculate_period_performance(values, start_at)
 
     # Vault id -> line values, in percent or Sharpe units, for the vaults with data in the window
@@ -923,7 +928,8 @@ def create_performance_figure(
     fig.update_layout(margin={"l": 110, "r": LEGEND_MARGIN, "t": 30, "b": 70})
     # The range leaves room for the end labels; fortnightly ticks counted back from the data date, so the
     # last tick is the data date
-    ticks = pd.date_range(end=end_at, periods=7, freq="14D")
+    tick_spacing = max(pd.Timedelta(days=14), pd.Timedelta(days=window.days // 6))
+    ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
     fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %d", showgrid=False)
     if log_scale:
         ticks = [tick for tick in LOG_SCALE_TICKS if 10 ** y_range[0] <= tick <= 10 ** y_range[1]]
@@ -963,6 +969,15 @@ def _format_usd_short(value: float) -> str:
     return f"{sign}${value / 1e3:.0f}k"
 
 
+def comparison_period_label(criteria: ReportCriteria) -> str:
+    """Name the return and volatility lookback for chart axes.
+
+    :param criteria: Report lookback and thresholds.
+    :return: Hyphenated lookback in English.
+    """
+    return "1-year" if criteria.reporting_period == ReportingPeriod.yearly else "3-month"
+
+
 def create_average_yield_figure(
     yields: pd.DataFrame,
     vault_returns: pd.DataFrame,
@@ -971,6 +986,8 @@ def create_average_yield_figure(
     logos: dict[str, str | None] | None = None,
     benchmark_yield: float | None = None,
     max_return: float = 0.4,
+    *,
+    criteria: ReportCriteria | None = None,
 ) -> Figure:
     """Draw a dot plot of vault yields per chain or protocol against the Treasury bill.
 
@@ -1034,13 +1051,15 @@ def create_average_yield_figure(
     :return:
         Plotly figure.
     """
+    criteria = criteria or ReportCriteria()
+
     logos = logos or {}
     # Plotly's y axis grows upwards, so sorting ascending puts the highest average at the top.
     # Row positions are integer y data coordinates.
     df = yields.sort_values("avg_return")
     positions = {group: position for position, group in enumerate(df.index)}
     points = vault_returns.loc[vault_returns[group_column].isin(positions)].copy()
-    points["x"] = points[CHART_RETURN] * 100
+    points["x"] = points[criteria.chart_return] * 100
     points = points.loc[points["x"].notna()]
 
     # Fit the axis to the averages, the T-bill and most vaults, see the docstring; strip outlier dots beyond it
@@ -1074,7 +1093,7 @@ def create_average_yield_figure(
     apply_theme(fig, theme, IMAGE_WIDTH, height)
     # Margins sized so the labels, the plot and the right column fill the panel width; the y range leaves
     # 0.7 rows of room below the first row and 0.3 above the last
-    fig.update_layout(xaxis_title="3-month yield, annualised", margin={"l": 254, "r": 264, "t": 50, "b": 90})
+    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} yield, annualised", margin={"l": 254, "r": 264, "t": 50, "b": 90})
     fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[lower - span * 0.04, upper + span * 0.04], ticksuffix="%", zeroline=True, zerolinecolor=theme.axis, zerolinewidth=1)
     fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.7, len(df) - 0.3])
 
@@ -1112,6 +1131,8 @@ def create_chain_best_figure(
     theme: ChartTheme,
     logos: dict[str, str | None] | None = None,
     benchmark_yield: float | None = None,
+    *,
+    criteria: ReportCriteria | None = None,
 ) -> Figure:
     """Draw the best vaults on each chain as a dot plot on a log return scale.
 
@@ -1145,14 +1166,16 @@ def create_chain_best_figure(
     :return:
         Plotly figure.
     """
+    criteria = criteria or ReportCriteria()
+
     logos = logos or {}
     # Input is ranked within each chain: the first row is the leader, the second the runner-up shown by name,
     # the rest are grey dots. Ascending sort puts the chain with the best vault at the top.
-    best = chain_vaults.groupby("chain", sort=False).head(1).sort_values(CHART_RETURN)
+    best = chain_vaults.groupby("chain", sort=False).head(1).sort_values(criteria.chart_return)
     second = chain_vaults.groupby("chain", sort=False).nth(1)
     positions = {chain: position for position, chain in enumerate(best["chain"])}
     floor = 0.1
-    points = chain_vaults.assign(x=(chain_vaults[CHART_RETURN] * 100).clip(lower=floor), y=chain_vaults["chain"].map(positions))
+    points = chain_vaults.assign(x=(chain_vaults[criteria.chart_return] * 100).clip(lower=floor), y=chain_vaults["chain"].map(positions))
     runners_up = points.loc[~points.index.isin(best.index) & ~points.index.isin(second.index)]
     leaders = points.loc[best.index]
     seconds = points.loc[second.index]
@@ -1168,7 +1191,7 @@ def create_chain_best_figure(
     # Two named vaults per row need more height than one
     height = max(IMAGE_HEIGHT, 140 + 64 * len(positions))
     apply_theme(fig, theme, IMAGE_WIDTH, height)
-    fig.update_layout(xaxis_title="3-month return, annualised (log scale)", margin={"l": 200, "r": 390, "t": 50, "b": 90})
+    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} return, annualised (log scale)", margin={"l": 200, "r": 390, "t": 50, "b": 90})
     top = max(float(points["x"].max()) * 1.6, 20.0)
     x_ticks = [tick for tick in (0.1, 1, 10, 100, 1_000, 10_000) if floor <= tick <= top]
     fig.update_xaxes(type="log", range=[np.log10(floor) - 0.1, np.log10(top)], tickvals=x_ticks, ticktext=[f"{tick:,g}%" for tick in x_ticks], showgrid=True, gridcolor=theme.grid)
@@ -1182,7 +1205,7 @@ def create_chain_best_figure(
         # The two best vaults, the best first
         lines = []
         for vault in (*leaders.loc[leaders["chain"] == chain].itertuples(), *seconds.loc[seconds["chain"] == chain].itertuples()):
-            value = getattr(vault, CHART_RETURN)
+            value = getattr(vault, criteria.chart_return)
             text = format_return(value, None)
             lines.append(f"{highlight_number(text, theme, value)}  {plain_text(shorten_text(vault.name or vault.address, 28))}")
         fig.add_annotation(
@@ -1209,7 +1232,7 @@ def create_chain_best_figure(
 TVL_CHANGE_OUTLIER_RATIO = 3
 
 
-def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, properties: dict[str, tuple[VaultProperty, ...]] | None = None, logos: dict[str, str | None] | None = None) -> Figure:
+def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, properties: dict[str, tuple[VaultProperty, ...]] | None = None, logos: dict[str, str | None] | None = None, *, criteria: ReportCriteria | None = None) -> Figure:
     """Draw the largest one-month TVL increases and decreases as diverging bars.
 
     Dollar amounts are quantities, so bars are the right form here: increases
@@ -1251,6 +1274,8 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
     :return:
         Plotly figure.
     """
+    criteria = criteria or ReportCriteria()
+
     properties = properties or {}
     logos = logos or {}
     # Plotly's y axis grows upwards, so reverse the rows to put the largest increase at the top. Values in $M.
@@ -1287,7 +1312,8 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
     step = next((step for step in (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1_000, 2_000, 5_000) if span / step <= 4), 10_000)
     ticks = np.arange(-(span // step) * step, span + step / 2, step)
     ticktext = [f"{'-' if tick < 0 else '+' if tick > 0 else ''}{_format_usd_short(abs(tick) * 1e6).replace('.0B', 'B').replace('.0M', 'M')}" if tick else "$0" for tick in ticks]
-    fig.update_layout(xaxis_title="TVL change in 30 days", bargap=0.3, margin={"l": 470, "r": 60, "t": 30, "b": 90})
+    days = 365 if criteria.reporting_period == ReportingPeriod.yearly else 30
+    fig.update_layout(xaxis_title=f"TVL change in {days} days", bargap=0.3, margin={"l": 470, "r": 60, "t": 30, "b": 90})
     fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[-span, span], tickvals=ticks, ticktext=ticktext, zeroline=True, zerolinecolor=theme.muted_text, zerolinewidth=2)
     fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.7, len(df) - 0.3])
     # Labels in the left margin: the vault name, then its curator, protocol and chain with their icons.
@@ -1318,7 +1344,7 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
 DORMANT_VOLATILITY = 1e-5
 
 
-def select_moving_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
+def select_moving_vaults(vaults_df: pd.DataFrame, *, criteria: ReportCriteria | None = None) -> pd.DataFrame:
     """Leave out dormant vaults whose share price has not moved over three months.
 
     Vaults with practically zero volatility and zero return, e.g. idle or
@@ -1331,7 +1357,9 @@ def select_moving_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     :return:
         Vaults with a moving share price.
     """
-    dormant = (vaults_df["three_months_volatility"].fillna(0) < DORMANT_VOLATILITY) & (vaults_df["three_months_cagr_best"].fillna(0).abs() < 0.001)
+    criteria = criteria or ReportCriteria()
+
+    dormant = (vaults_df[criteria.chart_volatility].fillna(0) < DORMANT_VOLATILITY) & (vaults_df[criteria.chart_return].fillna(0).abs() < 0.001)
     return vaults_df.loc[~dormant]
 
 
@@ -1341,6 +1369,8 @@ def create_risk_return_figure(
     theme: ChartTheme,
     max_return: float,
     benchmark_yield: float | None = None,
+    *,
+    criteria: ReportCriteria | None = None,
 ) -> Figure:
     """Draw a risk/return bubble scatter of vaults.
 
@@ -1377,9 +1407,11 @@ def create_risk_return_figure(
     :return:
         Plotly figure.
     """
-    df = vaults_df.dropna(subset=["three_months_volatility", "three_months_cagr_best", "current_nav"]).copy()
-    volatility = df["three_months_volatility"].clip(lower=1e-4) * 100
-    returns = df["three_months_cagr_best"] * 100
+    criteria = criteria or ReportCriteria()
+
+    df = vaults_df.dropna(subset=[criteria.chart_volatility, criteria.chart_return, "current_nav"]).copy()
+    volatility = df[criteria.chart_volatility].clip(lower=1e-4) * 100
+    returns = df[criteria.chart_return] * 100
 
     # Axes fitted to the bulk of the vaults, with room for the T-bill line
     tbill = (benchmark_yield or 0) * 100
@@ -1429,8 +1461,8 @@ def create_risk_return_figure(
     apply_theme(fig, theme, IMAGE_WIDTH, 900)
     margin = {"l": 90, "r": 330, "t": 40, "b": 80}
     fig.update_layout(
-        xaxis_title="3-month volatility, annualised (log scale)",
-        yaxis_title="3-month return, annualised",
+        xaxis_title=f"{comparison_period_label(criteria)} volatility, annualised (log scale)",
+        yaxis_title=f"{comparison_period_label(criteria)} return, annualised",
         margin=margin,
         legend={"font": {"size": 17, "color": theme.text}, "x": 1.02, "y": 1, "xanchor": "left", "itemsizing": "constant", "title": {"text": "Strategy", "font": {"color": theme.text}}},
     )

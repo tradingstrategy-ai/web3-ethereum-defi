@@ -35,6 +35,7 @@ Environment variables:
   ``force`` to replace it without the comparison
 - ``GHOST_DRAFT_SLUG``: existing waiting draft to update in place and rename to the new report
   month; requires ``GHOST_OVERWRITE_DRAFT`` and keeps the post id and editor link
+- ``REPORTING_PERIOD``: ``1M`` (default) or ``1Y`` for a 365-day lookback
 - ``MIN_TVL``: minimum TVL for the best-performing vault tables, default 100,000 USD
 - ``TOP_N``: vaults per best-performing table, default 20
 - ``RENDER_CHARTS``: set ``false`` to skip chart rendering
@@ -185,6 +186,7 @@ def main() -> None:
     cache_dir = _env_path("CACHE_DIR") or Path("~/.cache/tradingstrategy/vault-report").expanduser()
     defaults = ReportCriteria()
     criteria = ReportCriteria(
+        reporting_period=os.environ.get("REPORTING_PERIOD", "1M").strip().upper(),
         min_tvl=float(os.environ.get("MIN_TVL", defaults.min_tvl)),
         top_n=int(os.environ.get("TOP_N", defaults.top_n)),
     )

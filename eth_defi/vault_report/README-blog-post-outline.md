@@ -177,6 +177,11 @@ them; keep them when changing the templates in `post.py` or the notes in
 
 **Text**
 
+- A one-year edition is labelled by its publication month and states the
+  trailing 365-day lookback in the opening. Use one-year metrics in the main
+  rankings, comparisons and TVL changes. The new-vault section keeps the
+  one-month return and shows performance since launch.
+
 - The opening describes the best-performing DeFi vaults across blockchains
   and decentralised exchanges for the report month and links to
   [live stablecoin yields](https://tradingstrategy.ai/vaults/stablecoins).
