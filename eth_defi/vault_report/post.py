@@ -763,11 +763,22 @@ def build_post_html(context: PostContext) -> str:
         elif not _has_content(template):
             continue
         intro = template.intro
+        if annual and template.key == "new":
+            intro = f'<p>The best-performing <a href="{VAULTS_URL}/new-vaults">new vaults</a> first tracked during the past year. Each line starts with the vault’s first available price.</p>'
         if annual:
-            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days")
+            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
         parts += [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro]
         parts.append(_bullets(context.criteria_notes.get(template.key, [])))
-        parts += [_image(context.charts[chart_key], alt.replace("90-day", "365-day").replace("30 days", "365 days") if annual else alt) for chart_key, alt in template.charts if chart_key in context.charts]
+        for chart_key, alt in template.charts:
+            if chart_key not in context.charts:
+                continue
+            if annual:
+                alt = alt.replace("90-day", "365-day").replace("30 days", "365 days")
+                if chart_key == NEW_VAULTS_CHART:
+                    alt = "Cumulative returns of vaults first tracked in the last year, shown on a 365-day axis"
+                elif chart_key == "perp_dex_sharpe_performance":
+                    alt = "365-day rolling Sharpe ratios of perpetual futures DEX vaults, BTC and ETH"
+            parts.append(_image(context.charts[chart_key], alt))
         if template.key in context.tables:
             parts.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
 

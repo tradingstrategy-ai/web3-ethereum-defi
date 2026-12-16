@@ -29,6 +29,7 @@ separators, are therefore drawn on a transparent layer of their own and
 alpha-composited onto the image.
 """
 
+import datetime
 import logging
 from pathlib import Path
 
@@ -477,6 +478,33 @@ def _draw_sparkline(image: Image.Image, values: pd.Series, box: tuple[int, int, 
     draw.polygon([*points, (right, bottom), (left, bottom)], fill=_hex_to_rgba(colour, 40))
     draw.line(points, fill=_hex_to_rgba(colour), width=3, joint="curve")
     image.alpha_composite(layer)
+
+
+def render_table_sparkline(values: pd.Series, end_at: pd.Timestamp, window: datetime.timedelta, colour: str, output_path: Path) -> bool:
+    """Render a 4:1 price sparkline on the report's shared time window.
+
+    :param values: Daily share prices with a naive UTC date index.
+    :param end_at: Date of the last day in the reporting window.
+    :param window: Duration shown on the horizontal axis.
+    :param colour: Hex colour of the line.
+    :param output_path: Destination PNG. The parent directory must exist.
+    :return: Whether there are enough observations to write an image.
+    """
+    start_at = end_at - window
+    prices = values.loc[start_at:end_at].dropna()
+    if len(prices) < 2:
+        return False
+
+    width, height = 300, 75
+    padding = 3
+    plot_width = width - 2 * padding
+    # Keep the area before the first observation empty for a young vault.
+    left = padding + round(plot_width * (prices.index[0] - start_at) / window)
+    right = padding + round(plot_width * (prices.index[-1] - start_at) / window)
+    image = Image.new("RGBA", (width, height))
+    _draw_sparkline(image, prices, (left, padding, right, height - padding), colour)
+    image.save(output_path)
+    return True
 
 
 def render_hero_image(

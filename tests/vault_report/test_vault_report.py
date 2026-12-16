@@ -1358,7 +1358,10 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
         ),
         make_vault_record(
             "0xcc",
-            years=0.15,
+            years=0.5,
+            start_date="2026-03-24T00:00:00",
+            lifetime_return=0.12,
+            lifetime_return_net=0.09,
             one_month_cagr_net=0.80,
             period_results=[{"period": "1Y", "cagr_gross": None, "returns_gross": 0.50, "tvl_start": 50_000, "tvl_end": 1_000_000}],
         ),
@@ -1370,7 +1373,12 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
     assert list(report.sections["lending"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
     assert list(report.sections["new"].vaults_df.index) == ["1-0xcc"]
     assert "1Y ann." in report.sections["lending"].columns
-    assert "1Y ann." not in report.sections["new"].columns
+    assert "Since inception" in report.sections["new"].columns
+    assert "1Y history" in report.sections["new"].columns
+    assert report.sections["new"].vaults_df.loc["1-0xcc", "lifetime_return_best"] == pytest.approx(0.09)
+    assert "1-0xcc" in report.table_sparkline_paths
+    with Image.open(report.table_sparkline_paths["1-0xcc"]) as image:
+        assert image.size == (300, 75)
     eligible = filter_eligible_vaults(metrics, DATA_END_AT, criteria)
     lists = collect_top_lists(select_comparable_vaults(eligible), criteria)
     for name in ("table:lending", "chart:lending", "table:by_chain", "chart:by_chain_best"):
@@ -1379,3 +1387,29 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
     assert calculate_tvl_changes(eligible, ReportCriteria())["tvl_change"].to_dict() == {"1-0xbb": 40_000.0, "1-0xaa": 20_000.0}
     assert json.loads((tmp_path / "report.json").read_text())["reporting_period"] == "1Y"
     assert "over the preceding 365 days" in (tmp_path / "post.html").read_text()
+
+
+def test_yearly_new_vault_chart_has_full_benchmark_calendar() -> None:
+    """The annual axis and benchmark span the year, with vault returns beginning at first observation."""
+    end = pd.Timestamp(DATA_END_AT)
+    window = datetime.timedelta(days=365)
+    days = pd.date_range(end - window, end)
+    raw_prices = pd.DataFrame({"id": ["new"] * 3, "timestamp": [days[-2], days[-2] + pd.Timedelta(hours=8), end], "share_price": [1.0, 1.05, 1.1]})
+    prices = calculate_daily_share_prices(raw_prices, preserve_first_price=True)
+    benchmark = pd.Series(np.linspace(100, 104, len(days)), index=days, name=TREASURY_BILL)
+    figure = create_performance_figure(
+        [PerformanceSeries(vault_id="new", name="New vault", properties=(), benchmarks=(TREASURY_BILL,))],
+        prices,
+        {TREASURY_BILL: benchmark},
+        DARK_THEME,
+        window,
+        annualise_returns=False,
+        data_end_at=end,
+    )
+    vault_line = next(trace for trace in figure.data if trace.name == "New vault")
+    benchmark_line = next(trace for trace in figure.data if trace.name == TREASURY_BILL)
+    assert pd.Timestamp(figure.layout.xaxis.range[0]) == end - window
+    assert pd.Timestamp(vault_line.x[0]) == days[-2]
+    assert pd.Timestamp(benchmark_line.x[0]) == days[0]
+    assert pd.Timestamp(benchmark_line.x[-1]) == end
+    assert any("+10.0%" in annotation.text for annotation in figure.layout.annotations)

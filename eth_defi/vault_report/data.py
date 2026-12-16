@@ -333,6 +333,9 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     ):
         df[column] = pd.to_numeric(annual.map(lambda period, metric=key: period.get(metric) if isinstance(period, dict) else None, na_action="ignore"))
     df["one_year_cagr_best"] = _pick_net(df, "one_year_cagr")
+    lifetime_gross = pd.to_numeric(df.get("lifetime_return", pd.Series(index=df.index, dtype=float)), errors="coerce")
+    lifetime_net = pd.to_numeric(df.get("lifetime_return_net", pd.Series(index=df.index, dtype=float)), errors="coerce")
+    df["lifetime_return_best"] = lifetime_net.fillna(lifetime_gross)
     df["is_perp_dex"] = df["flags"].apply(lambda flags: isinstance(flags, list) and PERP_DEX_TRADING_VAULT_FLAG in flags)
     df["three_months_max_drawdown"] = df["period_results"].apply(_get_three_months_drawdown) if "period_results" in df.columns else float("nan")
 
@@ -525,7 +528,7 @@ def read_vault_share_prices(
     return df
 
 
-def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = True) -> pd.DataFrame:
+def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = True, *, preserve_first_price: bool = False) -> pd.DataFrame:
     """Resample share prices to a daily wide table.
 
     The hourly long-format prices are pivoted to one column per vault, then
@@ -551,6 +554,10 @@ def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = Tr
         forward fill instead, like the exported metrics do before calculating
         Sharpe ratios, see :py:func:`eth_defi.vault_report.charts.calculate_rolling_sharpe`.
 
+    :param preserve_first_price:
+        Use the first recorded share price on the opening day. This keeps
+        since-inception curves based on the same price as the export.
+
     :return:
         DataFrame indexed by daily ``DatetimeIndex`` with one column of
         share prices per vault id.
@@ -558,6 +565,11 @@ def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = Tr
     if len(prices_df) == 0:
         return pd.DataFrame()
     daily = prices_df.pivot_table(index="timestamp", columns="id", values="share_price", aggfunc="last").resample("D").last()
+    if preserve_first_price:
+        first_observations = prices_df.sort_values("timestamp").drop_duplicates("id")
+        for vault_id, timestamp, price in first_observations[["id", "timestamp", "share_price"]].itertuples(index=False, name=None):
+            if vault_id in daily.columns and pd.notna(price):
+                daily.loc[pd.Timestamp(timestamp).normalize(), vault_id] = price
     if interpolate:
         return daily.interpolate(method="time", limit_area="inside")
     return daily.ffill().where(daily.bfill().notna())

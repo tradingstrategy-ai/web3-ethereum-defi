@@ -201,9 +201,11 @@ The steps:
    git fetch -q origin pr-1600-assets
    export GIT_INDEX_FILE=/tmp/assets-index && rm -f $GIT_INDEX_FILE
    git read-tree origin/pr-1600-assets
-   for f in /tmp/vault-report/charts/*.png /tmp/vault-report/hero.png; do
+   bundle=/tmp/vault-report
+   for f in "$bundle"/charts/*.png "$bundle"/sparklines/*.png "$bundle"/hero.png; do
+       [ -f "$f" ] || continue
        blob=$(git hash-object -w "$f")
-       git update-index --add --cacheinfo 100644,$blob,draft-sep30/$(basename $f)
+       git update-index --add --cacheinfo "100644,$blob,draft-sep30/${f#"$bundle/"}"
    done
    commit=$(git commit-tree $(git write-tree) -p origin/pr-1600-assets -m "Add skeleton charts")
    git push -q origin "${commit}:refs/heads/pr-1600-assets"
@@ -212,7 +214,7 @@ The steps:
 
    Link the images by commit, not by branch name, so later uploads cannot
    change an older comment:
-   `https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/<commit>/draft-sep30/risk_return.png`.
+   `https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/<commit>/draft-sep30/charts/risk_return.png`.
 4. **Post or update the comment in place**, so the pull request keeps one
    current skeleton:
 

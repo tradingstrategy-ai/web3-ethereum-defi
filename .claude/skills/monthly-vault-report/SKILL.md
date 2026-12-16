@@ -54,6 +54,8 @@ source .local-test.env && \
 
 Set `REPORTING_PERIOD=1Y` for an annual lookback. Use the same setting for the
 report and its investability check.
+The annual mode uses the 365-day window for the new-vault chart and the table
+sparklines too.
 
 ## 3. Update the draft in place
 

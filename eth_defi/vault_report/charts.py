@@ -694,6 +694,8 @@ def create_performance_figure(
     split_legend: bool = False,
     *,
     sharpe_min_periods: int = 30,
+    annualise_returns: bool = True,
+    data_end_at: pd.Timestamp | None = None,
 ) -> Figure:
     """Draw the equity curves of vaults and their benchmarks in one chart.
 
@@ -770,6 +772,13 @@ def create_performance_figure(
     :param sharpe_window:
         Rolling window of the Sharpe ratio.
 
+    :param data_end_at:
+        Report date for a common window. When omitted, use the last price day.
+
+    :param annualise_returns:
+        Annualise the equity returns in the legend. When false, label the
+        cumulative return of the plotted series.
+
     :param sharpe_min_periods:
         Minimum daily returns required for each rolling Sharpe value.
 
@@ -780,7 +789,7 @@ def create_performance_figure(
         Plotly figure.
     """
     assert len(series) <= len(theme.series_colours), f"At most {len(theme.series_colours)} vaults fit one chart, got {len(series)}"
-    end_at = daily_prices.index.max()
+    end_at = data_end_at.normalize() if data_end_at is not None else daily_prices.index.max()
     start_at = end_at - pd.Timedelta(window)
 
     sharpe = measure == "sharpe"
@@ -789,7 +798,7 @@ def create_performance_figure(
         # Equity change in percent, or the rolling Sharpe ratio, within the chart window
         if sharpe:
             return calculate_rolling_sharpe(values, sharpe_window, min_periods=sharpe_min_periods).loc[start_at:end_at]
-        return calculate_period_performance(values, start_at)
+        return calculate_period_performance(values.loc[:end_at], start_at)
 
     # Vault id -> line values, in percent or Sharpe units, for the vaults with data in the window
     vaults = {}
@@ -806,7 +815,9 @@ def create_performance_figure(
     # Equity benchmarks are aligned to the vaults' days; Sharpe ones keep their history before the window
     # for the rolling calculation.
     wanted = [name for name in BENCHMARK_DASHES if name in benchmark_indices and 2 * sum(name in item.benchmarks for item in series) >= len(series) and not (sharpe and name == TREASURY_BILL)]
-    benchmarks = {name: measure_line(benchmark_indices[name] if sharpe else benchmark_indices[name].reindex(daily_prices.index, method="ffill")) for name in wanted}
+    # The annual benchmark has the full calendar even if every vault began later.
+    benchmark_days = pd.date_range(start_at, end_at) if data_end_at is not None else daily_prices.index
+    benchmarks = {name: measure_line(benchmark_indices[name] if sharpe else benchmark_indices[name].reindex(benchmark_days, method="ffill")) for name in wanted}
     benchmarks = {name: line for name, line in benchmarks.items() if len(line)}
 
     # Off-scale outliers: the reference is the median vault peak, but at least 10% (Sharpe 3) and the highest
@@ -854,6 +865,8 @@ def create_performance_figure(
         # Latest Sharpe ratio, or the annualised return over the line's own span, capped like the tables
         if sharpe:
             return f"{performance.iloc[-1]:,.2f}"
+        if not annualise_returns:
+            return f"{performance.iloc[-1]:+,.1f}%"
         # Compound the line's cumulative return to a year, so vaults younger than the window compare fairly
         days = (performance.index[-1] - performance.index[0]) / pd.Timedelta(days=1)
         if days < 1:
@@ -930,7 +943,7 @@ def create_performance_figure(
     # last tick is the data date
     tick_spacing = pd.Timedelta(days=window.days // 6 if window.days > 90 else 14)
     ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
-    fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %d", showgrid=False)
+    fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %Y" if window.days > 90 else "%b %d", showgrid=False)
     if log_scale:
         ticks = [tick for tick in LOG_SCALE_TICKS if 10 ** y_range[0] <= tick <= 10 ** y_range[1]]
         fig.update_yaxes(type="log", title="Returns (log scale)")
@@ -976,6 +989,18 @@ def comparison_period_label(criteria: ReportCriteria) -> str:
     :return: Hyphenated lookback in English.
     """
     return "1-year" if criteria.reporting_period == ReportingPeriod.yearly else "3-month"
+
+
+def treasury_reference_label(criteria: ReportCriteria, reference: float) -> str:
+    """Label the Treasury benchmark with the period of the return.
+
+    :param criteria: Report lookback and thresholds.
+    :param reference: Latest quoted yield or the one-year cumulative return.
+    :return: Benchmark annotation.
+    """
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        return f"US 3M T-bills, 1Y return {reference:.1%}"
+    return f"US 3M T-bill {reference:.1%}"
 
 
 def create_average_yield_figure(
@@ -1122,7 +1147,7 @@ def create_average_yield_figure(
 
     if benchmark_yield is not None:
         fig.add_vline(x=benchmark_yield * 100, line={"color": theme.benchmark, "width": 3, "dash": "dash"})
-        fig.add_annotation(text=f"US 3M T-bill {benchmark_yield:.1%}", x=benchmark_yield * 100, xref="x", y=1.0, yref="paper", yanchor="bottom", showarrow=False, font={"size": 18, "color": theme.benchmark})
+        fig.add_annotation(text=treasury_reference_label(criteria, benchmark_yield), x=benchmark_yield * 100, xref="x", y=1.0, yref="paper", yanchor="bottom", showarrow=False, font={"size": 18, "color": theme.benchmark})
     return fig
 
 
@@ -1223,7 +1248,7 @@ def create_chain_best_figure(
     if benchmark_yield is not None:
         # On a log axis, add_vline takes the data value but an annotation takes its log10
         fig.add_vline(x=benchmark_yield * 100, line={"color": theme.benchmark, "width": 3, "dash": "dash"})
-        fig.add_annotation(text=f"US 3M T-bill {benchmark_yield:.1%}", x=np.log10(benchmark_yield * 100), xref="x", y=1.0, yref="paper", yanchor="bottom", showarrow=False, font={"size": 18, "color": theme.benchmark})
+        fig.add_annotation(text=treasury_reference_label(criteria, benchmark_yield), x=np.log10(benchmark_yield * 100), xref="x", y=1.0, yref="paper", yanchor="bottom", showarrow=False, font={"size": 18, "color": theme.benchmark})
     return fig
 
 
@@ -1456,7 +1481,7 @@ def create_risk_return_figure(
 
     if benchmark_yield is not None:
         fig.add_hline(y=tbill, line={"color": theme.benchmark, "width": 3, "dash": "dash"})
-        fig.add_annotation(text=f"US 3M T-bill {benchmark_yield:.1%}", xref="paper", x=0.94, y=tbill, yanchor="bottom", xanchor="right", yshift=4, showarrow=False, font={"size": 17, "color": theme.benchmark})
+        fig.add_annotation(text=treasury_reference_label(criteria, benchmark_yield), xref="paper", x=0.94, y=tbill, yanchor="bottom", xanchor="right", yshift=4, showarrow=False, font={"size": 17, "color": theme.benchmark})
 
     apply_theme(fig, theme, IMAGE_WIDTH, 900)
     margin = {"l": 90, "r": 330, "t": 40, "b": 80}

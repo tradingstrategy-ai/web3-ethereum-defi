@@ -179,8 +179,10 @@ them; keep them when changing the templates in `post.py` or the notes in
 
 - A one-year edition is labelled by its publication month and states the
   trailing 365-day lookback in the opening. Use one-year metrics in the main
-  rankings, comparisons and TVL changes. The new-vault section keeps the
-  one-month return and shows performance since launch.
+  rankings, comparisons, sparklines and TVL changes. The annual new-vault chart uses the
+  full year and ranks vaults first tracked in that window by cumulative return.
+  Each vault’s line starts at its first recorded price. Compare annual returns
+  with the return of rolling US three-month Treasury bills over the same year.
 
 - The opening describes the best-performing DeFi vaults across blockchains
   and decentralised exchanges for the report month and links to

@@ -317,6 +317,11 @@ class ReportCriteria:
         self.reporting_period = ReportingPeriod(self.reporting_period)
 
     @property
+    def new_vault_window(self) -> datetime.timedelta:
+        """Return the maximum age and chart window for the new-vault section."""
+        return datetime.timedelta(days=365) if self.reporting_period == ReportingPeriod.yearly else self.new_vault_max_age
+
+    @property
     def ranking_return(self) -> str:
         """Select the export column used to rank the main tables."""
         return "one_year_cagr_best" if self.reporting_period == ReportingPeriod.yearly else "one_month_cagr_best"
@@ -366,7 +371,7 @@ CHAIN_TABLE_COLUMNS = [
 NUMERIC_COLUMNS = {"3M Sharpe", "1Y Sharpe", "Age (y)"}
 
 #: Columns whose values must not wrap onto two lines, e.g. ``>9,999%`` or ``$1.2M`` split at the comma or point
-NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "1Y ann.", "Lifetime ann.", "TVL"}
+NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "1Y ann.", "Lifetime ann.", "Since inception", "TVL"}
 
 
 @dataclass(slots=True)
@@ -392,6 +397,9 @@ class ReportSection:
     #: Filled in after the tables are selected, so only their vaults are probed; other vaults get an empty "3M history" cell
     #: instead of a broken image.
     sparkline_ids: frozenset[str] = frozenset()
+
+    #: Annual sparkline PNGs by vault ID, relative to the bundle or uploaded to Ghost.
+    annual_sparkline_urls: dict[str, str] = field(default_factory=dict)
 
 
 def filter_eligible_vaults(
@@ -759,10 +767,17 @@ def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd
         Report thresholds.
 
     :return:
-        Top :py:attr:`ReportCriteria.top_n` new vaults, best first by the one-month return.
+        Top :py:attr:`ReportCriteria.top_n` new vaults, ranked by one-month return
+        in the monthly edition and cumulative return since first tracking in the annual edition.
     """
     df = eligible_df
-    max_age_years = criteria.new_vault_max_age / datetime.timedelta(days=365)
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        start_at = df["end_date"].max() - criteria.new_vault_window
+        mask = df["start_date"].ge(start_at) & ~df["is_perp_dex"] & df["current_nav"].ge(criteria.new_vault_min_tvl) & df["event_count"].ge(criteria.min_events)
+        ranked = df.loc[mask & df["lifetime_return_best"].notna()]
+        return ranked.nlargest(criteria.top_n, "lifetime_return_best")
+
+    max_age_years = criteria.new_vault_window / datetime.timedelta(days=365)
     mask = ~df["is_perp_dex"] & (df["current_nav"] >= criteria.new_vault_min_tvl) & (df["event_count"] >= criteria.min_events) & (df["years"] <= max_age_years)
     return rank_vaults(df.loc[mask]).head(criteria.top_n)
 
@@ -1220,7 +1235,7 @@ def web_link(text: str, url: str | None) -> str:
     return f'<a href="{html.escape(url)}">{content}</a>' if isinstance(url, str) and url.startswith("https://") else content
 
 
-def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset()) -> dict[str, str]:
+def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset(), annual_sparkline_url: str | None = None) -> dict[str, str]:
     """Format one vault as HTML table cells.
 
     Every value is HTML-escaped here, because names, symbols and links come
@@ -1235,19 +1250,29 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
     :param sparkline_ids:
         Vault ids with a published sparkline; other vaults get an empty sparkline cell.
 
+    :param annual_sparkline_url:
+        Location of the annual history PNG, if generated.
+
     :return:
         Column label -> escaped cell HTML, for all columns in :py:data:`VAULT_TABLE_COLUMNS`.
     """
     vault_id = row["id"]
+
     # max-width:none stops the blog theme from shrinking the image inside a narrow table cell
-    sparkline = f'<img src="{SPARKLINE_URL.format(vault_id=vault_id)}" width="72" height="18" alt="" style="width:72px;max-width:none;height:18px;vertical-align:middle">' if vault_id in sparkline_ids else ""
+    def sparkline(source: str | None) -> str:
+        if source is None:
+            return ""
+        return f'<img src="{html.escape(source)}" width="72" height="18" alt="" style="width:72px;max-width:none;height:18px;vertical-align:middle">'
+
     return {
         "Vault": web_link(row["name"] or row["address"], row["trading_strategy_link"]),
-        "3M history": sparkline,
+        "3M history": sparkline(SPARKLINE_URL.format(vault_id=vault_id) if vault_id in sparkline_ids else None),
+        "1Y history": sparkline(annual_sparkline_url),
         "1M ann.": html.escape(format_return(row["one_month_cagr_net"], row["one_month_cagr"])),
         "3M ann.": html.escape(format_return(row["three_months_cagr_net"], row["three_months_cagr"])),
         "1Y ann.": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
         "1Y Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
+        "Since inception": f"{row['lifetime_return_best']:.1%}" if pd.notna(row.get("lifetime_return_best")) else "---",
         "Lifetime ann.": html.escape(format_return(row["cagr_net"], row["cagr"])),
         "3M Sharpe": html.escape(format_sharpe(row["three_months_sharpe_best"])),
         "TVL": html.escape(format_tvl(row["current_nav"])),
@@ -1286,7 +1311,7 @@ def render_section_table(section: ReportSection) -> str:
     rows = []
     # Tables have at most a few dozen rows, so iterrows() is fast enough and keeps the cell code readable
     for rank, (_, vault) in enumerate(section.vaults_df.iterrows(), start=1):
-        cells = format_vault_cells(vault, section.sparkline_ids)
+        cells = format_vault_cells(vault, section.sparkline_ids, section.annual_sparkline_urls.get(vault["id"]))
         tds = "".join(f'<td style="{_style(c)}">{cells[c]}</td>' for c in columns)
         if section.numbered:
             tds = f'<td style="text-align:right">{rank}</td>' + tds
