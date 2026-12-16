@@ -1,14 +1,16 @@
 """Generate three charts for reviewing the growth of vault strategies.
 
-Refreshes the production top-vaults JSON and cleaned hourly price Parquet
-using the monthly report's R2 configuration. Rejects either input when its
-embedded timestamp is over three days old.
+Refreshes the production JSON, cleaned hourly and daily prices and vault
+registry using the monthly report's trusted private R2 configuration.
+Rejects inputs older than three days. Keep the checkout up to date with
+the production scanner so it can deserialise the registry.
 
 The charts use 105 completed weeks, giving observations 104 weeks apart.
 The TVL series uses the website's weekly aggregation and latest known
 balances, including tokenised funds and untagged vaults in the overview.
-The latest export supplies vault identities and tags for every week, so
-the charts describe the history of the currently indexed cohort.
+Innovation growth counts all recorded deployments across denominations,
+even when they never had a price or a positive balance. Current tags
+and flags apply retrospectively to both series.
 
 Run from the repository root with the production R2 credentials configured::
 
@@ -32,12 +34,14 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from eth_defi.cloudflare_r2 import create_r2_client, fetch_r2_object_head
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.utils import setup_console_logging
+from eth_defi.vault import vaultdb
 from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault_report.branding import CHART_SCALE, PANEL_WIDTH, compose_chart_panel
 from eth_defi.vault_report.charts import chart_renderer, render_figure_png
-from eth_defi.vault_report.data import TVL_OUTLIER_THRESHOLD, VaultReportData, fetch_vault_report_data_from_r2
+from eth_defi.vault_report.data import PERP_DEX_TRADING_VAULT_FLAG, TVL_OUTLIER_THRESHOLD, VaultReportData, fetch_r2_report_file, fetch_vault_report_data_from_r2
 from eth_defi.vault_report.sections import RWA_STRATEGY_TAGS, TOKENISED_FUND_FLAG
 from eth_defi.vault_report.theme import DARK_THEME, apply_theme
 
@@ -51,15 +55,20 @@ WEEK_COUNT = 105
 USD_PER_BILLION = 1e9
 USD_PER_MILLION = 1e6
 STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick, StrategyTag.podcast_available}
+METRIC_TITLES = {
+    "Distinct strategy types": "Distinct strategy types in funded stablecoin vaults",
+    "TVL (USD)": "Economic growth · stablecoin TVL (USD)",
+    "Deployed vaults": "Innovation growth · total vaults deployed",
+}
 CHARTS = {
     "vault-strategy-types-growth": (
         "The growth of vault strategy types over time",
-        "Strategy tags in use, total TVL and vault count across the full stablecoin export",
+        "Strategy types in use, stablecoin TVL and deployments across all denominations",
         "tradingstrategy.ai/vaults/historical-tvl-asset-type",
     ),
     "rwa-growth": (
         "The growth of RWA",
-        "Vaults with real-world asset strategy tags, including inventory financing",
+        "Real-world asset strategies, including inventory financing",
         "tradingstrategy.ai/vaults/strategies/rwa",
     ),
     "trading-growth": (
@@ -68,6 +77,90 @@ CHARTS = {
         "tradingstrategy.ai/vaults/strategies/perpetual-futures",
     ),
 }
+
+
+def fetch_deployment_inputs(directory: Path) -> tuple[Path, Path]:
+    """Download the full registry and daily crypto history from the report's private bucket.
+
+    Only the scanner's trusted registry can be used because it is a Python pickle.
+    The monthly report loader has already validated the R2 configuration.
+
+    :param directory: Source-specific download cache beside the hourly prices.
+    :return: Registry and daily price paths, refreshed on every run.
+    :raises ValueError: A production object is absent or older than three days.
+    """
+    client = create_r2_client(
+        endpoint_url=os.environ.get("R2_DATA_ENDPOINT_URL") or os.environ["R2_VAULT_METADATA_ENDPOINT_URL"],
+        access_key_id=os.environ.get("R2_DATA_ACCESS_KEY_ID") or os.environ["R2_VAULT_METADATA_ACCESS_KEY_ID"],
+        secret_access_key=os.environ.get("R2_DATA_SECRET_ACCESS_KEY") or os.environ["R2_VAULT_METADATA_SECRET_ACCESS_KEY"],
+    )
+    bucket = os.environ["R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME"]
+    registry = directory / "vault-metadata-db.pickle"
+    crypto = directory / "crypto-cleaned-vault-prices-1d.parquet"
+    for path in (registry, crypto):
+        key = os.environ.get("UPLOAD_PREFIX", "") + path.name
+        head = fetch_r2_object_head(client, bucket, key)
+        if not head or not datetime.timedelta() <= native_datetime_utc_now() - head["LastModified"].astimezone(datetime.UTC).replace(tzinfo=None) <= MAX_AGE:
+            raise ValueError(f"Missing or stale production object: {key}")
+        fetch_r2_report_file(client, bucket, key, path, max_age=datetime.timedelta())
+    return registry, crypto
+
+
+def read_deployments(registry: Path, price_paths: list[Path]) -> pd.DataFrame:
+    """Find the earliest evidence of each deployment, independently of funding.
+
+    Scanner discovery sometimes postdates imported history. Earlier price rows
+    can move an ID's first observation back, but a price is never required.
+    Omit unresolved leads and failed scan placeholders using the scanner's rule.
+
+    :param registry: Trusted production vault database.
+    :param price_paths: Cleaned hourly and daily Parquet histories.
+    :return: Unique chain-qualified IDs with naive UTC first_seen, rwa and trading flags.
+    """
+    database = vaultdb.VaultDatabase.read(registry)
+    records = [
+        {
+            "id": spec.as_string_id(),
+            "first_seen": row["_detection_data"].first_seen_at,
+            "rwa": bool(RWA_STRATEGY_TAGS.intersection(row.get("_strategy_tags") or ())),
+            "trading": PERP_DEX_TRADING_VAULT_FLAG in (row.get("_flags") or ()),
+        }
+        for spec, row in database.rows.items()
+        if not vaultdb._is_broken_row(row)
+    ]
+    if not records:
+        message = "No deployments found in the production registry"
+        raise ValueError(message)
+    deployments = pd.DataFrame.from_records(records).set_index("id")
+    if not deployments.index.is_unique:
+        message = "Deployment IDs must be unique across the full registry"
+        raise ValueError(message)
+    logger.info("Found %d deployments, omitted %d failed scans and %d leads", len(deployments), len(database.rows) - len(deployments), len(database.leads))
+    with duckdb.connect() as connection:
+        prices = connection.execute('SELECT id, min("timestamp") AS first_price FROM read_parquet(?, union_by_name=true) GROUP BY id', [[str(path) for path in price_paths]]).df()
+    dates = deployments[["first_seen"]].join(prices.set_index("id"))
+    deployments["first_seen"] = dates.min(axis=1)
+    if deployments["first_seen"].isna().any():
+        message = "Expected dated deployments in the production registry"
+        raise ValueError(message)
+    return deployments
+
+
+def count_deployments(deployments: pd.DataFrame, sundays: pd.DatetimeIndex) -> pd.DataFrame:
+    """Count all vaults recorded before the next Monday, including pre-window deployments.
+
+    :param deployments: One row per vault from :func:`read_deployments`.
+    :param sundays: Week-ending dates at midnight UTC.
+    :return: Cumulative deployment counts indexed by Sunday, with one column per chart.
+    """
+    starts = deployments["first_seen"]
+    cutoffs = sundays + pd.Timedelta(days=1)
+    cohorts = {
+        "vault-strategy-types-growth": starts,
+        "rwa-growth": starts[deployments["rwa"]],
+        "trading-growth": starts[deployments["trading"]],
+    }
+    return pd.DataFrame({name: dates.sort_values().searchsorted(cutoffs, side="left") for name, dates in cohorts.items()}, index=sundays)
 
 
 def validate_freshness(data: VaultReportData) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -195,12 +288,12 @@ def render_growth_chart(series: pd.DataFrame, name: str, output_path: Path) -> N
     """
     theme = DARK_THEME
     rows = len(series.columns)
-    titles = ["Vaults with positive last-known TVL" if label == "Funded vaults" else label for label in series.columns]
+    titles = [METRIC_TITLES[label] for label in series.columns]
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.12, subplot_titles=titles)
     apply_theme(fig, theme, PANEL_WIDTH, 280 * rows)
     fig.update_layout(showlegend=False, margin={"l": 100, "r": 53, "t": 42, "b": 50})
     fig.update_annotations(xanchor="left", x=0, font={"color": theme.text, "size": 24})
-    colours = dict(zip(("Distinct strategy types", "TVL (USD)", "Funded vaults"), theme.series_colours[:3], strict=True))
+    colours = dict(zip(("Distinct strategy types", "TVL (USD)", "Deployed vaults"), theme.series_colours[:3], strict=True))
     for row, (metric, values) in enumerate(series.items(), start=1):
         colour = colours[metric]
         axis = {"tickformat": ",d"}
@@ -267,6 +360,22 @@ def summarise_charts(charts: dict[str, pd.DataFrame], vaults: pd.DataFrame, obse
     }
 
 
+def fetch_growth_charts(vaults: pd.DataFrame, tvl: pd.DataFrame, prices_path: Path) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """Combine stablecoin economics with deployments from the complete registry.
+
+    :param vaults: Non-blacklisted stablecoin export rows.
+    :param tvl: Weekly USD balances indexed by Sunday.
+    :param prices_path: Cleaned hourly Parquet in the production download cache.
+    :return: Metrics per chart, including funded counts for comparison, and strategy presence.
+    """
+    charts, present = build_growth_series(vaults, tvl)
+    registry, crypto = fetch_deployment_inputs(prices_path.parent)
+    counts = count_deployments(read_deployments(registry, [prices_path, crypto]), tvl.index)
+    for name, series in charts.items():
+        series["Deployed vaults"] = counts[name]
+    return charts, present
+
+
 def main() -> None:
     """Refresh production vault data, aggregate weekly growth and render the PNGs."""
     setup_console_logging("info")
@@ -288,11 +397,12 @@ def main() -> None:
         raise ValueError(message)
     tvl = weekly.ffill().loc[weeks]
     tvl.index += pd.Timedelta(days=6)
-    charts, present = build_growth_series(vaults, tvl)
+    charts, present = fetch_growth_charts(vaults, tvl, data.prices_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     with chart_renderer():
         for name, series in charts.items():
-            render_growth_chart(series, name, output_dir / f"{name}.png")
+            # Keep funded counts in the audit summary only.
+            render_growth_chart(series.drop(columns="Funded vaults"), name, output_dir / f"{name}.png")
 
     summary = {
         "export_count": len(data.vaults_df),
