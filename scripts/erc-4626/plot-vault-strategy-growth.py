@@ -1,4 +1,4 @@
-"""Generate three charts for reviewing the growth of vault strategies.
+"""Generate seven standalone charts for reviewing the growth of vault strategies.
 
 Refreshes the production JSON, cleaned hourly and daily prices and vault
 registry using the monthly report's trusted private R2 configuration.
@@ -18,8 +18,8 @@ Run from the repository root with the production R2 credentials configured::
     OUTPUT_DIR=/tmp/vault-strategy-growth poetry run python scripts/erc-4626/plot-vault-strategy-growth.py
 
 Set `CACHE_DIR` to override the report download cache. The output directory
-defaults to its `strategy-growth` subdirectory and receives three branded
-PNGs and a JSON summary for the PR comments.
+defaults to its `strategy-growth` subdirectory and receives one branded
+PNG per metric and group and a JSON summary for the PR comments.
 """
 
 import datetime
@@ -32,7 +32,6 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
 from eth_defi.cloudflare_r2 import create_r2_client, fetch_r2_object_head
 from eth_defi.compat import native_datetime_utc_now
@@ -55,27 +54,26 @@ WEEK_COUNT = 105
 USD_PER_BILLION = 1e9
 USD_PER_MILLION = 1e6
 STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick, StrategyTag.podcast_available}
-METRIC_TITLES = {
-    "Distinct strategy types": "Distinct strategy types in funded stablecoin vaults",
-    "TVL (USD)": "Economic growth · stablecoin TVL (USD)",
-    "Deployed vaults": "Innovation growth · total vaults deployed",
-}
+# Each image needs its own context when shared outside the PR.
 CHARTS = {
-    "vault-strategy-types-growth": (
-        "The growth of vault strategy types over time",
-        "Strategy types in use, stablecoin TVL and deployments across all denominations",
-        "tradingstrategy.ai/vaults/historical-tvl-asset-type",
-    ),
-    "rwa-growth": (
-        "The growth of RWA",
-        "Real-world asset strategies, including inventory financing",
-        "tradingstrategy.ai/vaults/strategies/rwa",
-    ),
-    "trading-growth": (
-        "The growth of trading",
-        "Vaults flagged for trading on perpetual futures exchanges",
-        "tradingstrategy.ai/vaults/strategies/perpetual-futures",
-    ),
+    "vault-strategy-types-growth": {
+        "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "Distinct strategy types in funded stablecoin vaults"),
+        "TVL (USD)": ("vault-economic-growth", "Economic growth", "Weekly stablecoin TVL in vaults and tokenised funds (USD)"),
+        "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Cumulative vault deployments across all denominations, including empty vaults"),
+    },
+    "rwa-growth": {
+        "TVL (USD)": ("rwa-economic-growth", "The growth of RWA", "Economic growth · weekly stablecoin TVL in real-world asset vaults (USD)"),
+        "Deployed vaults": ("rwa-innovation-growth", "The growth of RWA", "Innovation growth · cumulative real-world asset vault deployments across all denominations"),
+    },
+    "trading-growth": {
+        "TVL (USD)": ("trading-economic-growth", "The growth of trading", "Economic growth · weekly stablecoin TVL in perpetual futures DEX vaults (USD)"),
+        "Deployed vaults": ("trading-innovation-growth", "The growth of trading", "Innovation growth · cumulative perpetual futures DEX vault deployments across all denominations"),
+    },
+}
+CHART_LINKS = {
+    "vault-strategy-types-growth": "tradingstrategy.ai/vaults/historical-tvl-asset-type",
+    "rwa-growth": "tradingstrategy.ai/vaults/strategies/rwa",
+    "trading-growth": "tradingstrategy.ai/vaults/strategies/perpetual-futures",
 }
 
 
@@ -279,41 +277,76 @@ def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[s
     }, present
 
 
-def render_growth_chart(series: pd.DataFrame, name: str, output_path: Path) -> None:
-    """Render a branded PNG with a separate axis for each growth metric.
+def format_endpoint(value: float, metric: str) -> str:
+    """Format a chart endpoint in USD or whole units.
 
-    :param series: Weekly observations with one metric per column.
-    :param name: Key selecting the chart title, subtitle and footer link.
-    :param output_path: Destination for the complete chart PNG.
+    :param value: Unscaled weekly observation.
+    :param metric: Column name distinguishing balances from counts.
+    :return: Compact label for the first or last observation.
+    """
+    if metric != "TVL (USD)":
+        return f"{value:,.0f}"
+    if value >= USD_PER_BILLION:
+        return f"${value / USD_PER_BILLION:.2f}B"
+    if value >= USD_PER_MILLION:
+        return f"${value / USD_PER_MILLION:.2f}M"
+    return f"${value:,.0f}"
+
+
+def annotate_endpoints(fig: go.Figure, values: pd.Series, plotted: pd.Series) -> None:
+    """Label the first and last weekly values without covering the opening line.
+
+    :param fig: Figure to annotate in place.
+    :param values: Unscaled weekly balances or counts.
+    :param plotted: The same series in display units.
+    """
+    opening = plotted.iloc[:12]
+    below = opening.min() > plotted.max() * 0.15
+    start_y = opening.min() if below else opening.max()
+    for position, y, xshift, yshift in ((0, start_y, 0, -34 if below else 34), (-1, plotted.iloc[-1], 14, 0)):
+        fig.add_annotation(
+            x=values.index[position],
+            y=y,
+            text=f"<b>{format_endpoint(values.iloc[position], values.name)}</b>",
+            showarrow=False,
+            xanchor="left",
+            xshift=xshift,
+            yshift=yshift,
+            font={"color": DARK_THEME.text, "size": 25},
+        )
+
+
+def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
+    """Render a single weekly metric with its own dates, units and endpoint labels.
+
+    :param values: Weekly USD balances or counts, indexed by Sunday and named by metric.
+    :param name: Group key selecting the chart caption and source link.
+    :param output_dir: Destination for the standalone branded PNG.
     """
     theme = DARK_THEME
-    rows = len(series.columns)
-    titles = [METRIC_TITLES[label] for label in series.columns]
-    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.12, subplot_titles=titles)
-    apply_theme(fig, theme, PANEL_WIDTH, 280 * rows)
-    fig.update_layout(showlegend=False, margin={"l": 100, "r": 53, "t": 42, "b": 50})
-    fig.update_annotations(xanchor="left", x=0, font={"color": theme.text, "size": 24})
-    colours = dict(zip(("Distinct strategy types", "TVL (USD)", "Deployed vaults"), theme.series_colours[:3], strict=True))
-    for row, (metric, values) in enumerate(series.items(), start=1):
-        colour = colours[metric]
-        axis = {"tickformat": ",d"}
-        if metric == "TVL (USD)":
-            divisor, suffix = (USD_PER_BILLION, "B") if values.max() >= USD_PER_BILLION else (USD_PER_MILLION, "M")
-            values = values.div(divisor)
-            axis = {"tickformat": "~g", "tickprefix": "$", "ticksuffix": suffix}
-        fig.add_trace(go.Scatter(x=values.index, y=values, mode="lines", line={"color": colour, "width": 4}), row=row, col=1)
-        fig.add_trace(
-            go.Scatter(x=values.index[[0, -1]], y=values.iloc[[0, -1]], mode="markers", marker={"color": colour, "size": 10}),
-            row=row,
-            col=1,
-        )
-        fig.update_yaxes(row=row, col=1, side="left", rangemode="tozero", nticks=5, **axis)
-    first, last = series.index[[0, -1]]
-    fig.update_xaxes(range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)])
-    fig.update_xaxes(row=rows, col=1, tickformat="%b %Y", dtick="M4", tick0=first.replace(day=1))
-    title, subtitle, link = CHARTS[name]
+    metric = values.name
+    filename, title, subtitle = CHARTS[name][metric]
+    output_path = output_dir / f"{filename}.png"
+    colour = theme.series_colours[("Distinct strategy types", "TVL (USD)", "Deployed vaults").index(metric)]
+    fig = go.Figure()
+    apply_theme(fig, theme, PANEL_WIDTH, 510)
+    fig.update_layout(showlegend=False, margin={"l": 100, "r": 155, "t": 28, "b": 60})
+    axis = {"tickformat": ",d"}
+    plotted = values
+    if metric == "TVL (USD)":
+        divisor, suffix = (USD_PER_BILLION, "B") if values.max() >= USD_PER_BILLION else (USD_PER_MILLION, "M")
+        plotted = values.div(divisor)
+        axis = {"tickformat": "~g", "tickprefix": "$", "ticksuffix": suffix}
+
+    fig.add_trace(go.Scatter(x=values.index, y=plotted, mode="lines", line={"color": colour, "width": 4}))
+    fig.add_trace(go.Scatter(x=values.index[[0, -1]], y=plotted.iloc[[0, -1]], mode="markers", marker={"color": colour, "size": 12}))
+    # Place the opening label clear of price swings in the first few weeks.
+    annotate_endpoints(fig, values, plotted)
+    fig.update_yaxes(side="left", rangemode="tozero", nticks=6, **axis)
+    first, last = values.index[[0, -1]]
+    fig.update_xaxes(range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)], tickformat="%b %Y", dtick="M4", tick0=first.replace(day=1))
     render_figure_png(fig, output_path, scale=CHART_SCALE)
-    compose_chart_panel(output_path, theme, title, subtitle, f"Week ending {series.index[-1]:%Y-%m-%d}", link, output_path)
+    compose_chart_panel(output_path, theme, title, subtitle, f"Week ending {last:%Y-%m-%d}", CHART_LINKS[name], output_path)
 
 
 def summarise_coverage(vaults: pd.DataFrame, rates: pd.Series, tvl: pd.DataFrame) -> dict:
@@ -402,7 +435,8 @@ def main() -> None:
     with chart_renderer():
         for name, series in charts.items():
             # Keep funded counts in the audit summary only.
-            render_growth_chart(series.drop(columns="Funded vaults"), name, output_dir / f"{name}.png")
+            for metric in CHARTS[name]:
+                render_growth_chart(series[metric], name, output_dir)
 
     summary = {
         "export_count": len(data.vaults_df),
@@ -415,7 +449,7 @@ def main() -> None:
         "newly_represented_strategy_types": [STRATEGY_TAG_METADATA[StrategyTag(tag)]["label"] for tag in present.columns[present.iloc[-1] & ~present.iloc[0]]],
     }
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    logger.info("Wrote three charts and source timestamps to %s", output_dir)
+    logger.info("Wrote standalone charts and source timestamps to %s", output_dir)
 
 
 if __name__ == "__main__":
