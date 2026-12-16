@@ -928,7 +928,7 @@ def create_performance_figure(
     fig.update_layout(margin={"l": 110, "r": LEGEND_MARGIN, "t": 30, "b": 70})
     # The range leaves room for the end labels; fortnightly ticks counted back from the data date, so the
     # last tick is the data date
-    tick_spacing = max(pd.Timedelta(days=14), pd.Timedelta(days=window.days // 6))
+    tick_spacing = pd.Timedelta(days=window.days // 6 if window.days > 90 else 14)
     ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
     fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %d", showgrid=False)
     if log_scale:

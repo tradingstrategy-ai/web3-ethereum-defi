@@ -446,9 +446,6 @@ class PostContext:
     #: Section or chart key -> bullet points describing the selection criteria; only what the chart and table do not show
     criteria_notes: dict[str, list[str]]
 
-    #: Lookback for the edition. The edition title and slug still follow the publication month.
-    reporting_period: ReportingPeriod = ReportingPeriod.monthly
-
     #: Previous report post with its HTML body, from the Ghost Content API, if found.
     #: Source of the evergreen sections and of the "previous report" link.
     previous: GhostPost | None = None
@@ -462,6 +459,9 @@ class PostContext:
     #: Podcast guest logos and service icons -> image URL or relative path,
     #: see :py:func:`eth_defi.vault_report.podcasts.render_podcast_episodes`
     podcast_images: dict[str, str] = field(default_factory=dict)
+
+    #: Lookback for the edition. The edition title and slug still follow the publication month.
+    reporting_period: ReportingPeriod = ReportingPeriod.monthly
 
 
 def make_month_label(data_end_at: datetime.datetime) -> str:
