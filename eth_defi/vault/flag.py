@@ -913,6 +913,12 @@ The system checks your total equity meets the minimum for your tier when you att
 [More details on the GLP programme](https://help.grvt.io/en/articles/12760192-grvt-liquidity-provider-glp).
 """
 
+#: Re7 USD1 withdrawal liquidity after the USDX depeg.
+RE7_USD1_ILLIQUID = """The vault had **virtually no USD1 available for withdrawals** on 16 December 2026. Borrowers had taken more than 99.9% of the supplied USD1 against USDX, a token pledged to secure the loans that had lost its dollar peg. [Lista's liquidation report](https://blog.lista.org/the-re7-vault-forced-liquidation-a-recap-and-moving-forward)."""
+
+#: MEV USDT Vault withdrawal liquidity after the sUSDX depeg.
+MEV_USDT_VAULT_ILLIQUID = """The vault held **0.20 USDT available for withdrawals** against 8.19 million USDT of reported assets in the December 2026 review. Borrowers had taken almost all the USDT against sUSDX, a token pledged to secure the loans that had lost its dollar peg. The review found no withdrawals in the preceding 30 days. [Vault contract](https://bscscan.com/address/0x6402d64f035e18f9834591d3b994dfe41a0f162d)."""
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -921,6 +927,24 @@ The system checks your total equity meets the minimum for your tier when you att
 #:
 #: Make sure address is lowercased
 VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
+    # Re7 USD1 (Lista Moolah, indexed as Euler, BNB Smart Chain, Re7 Labs).
+    # Added 2026-12-16 following the annual newsletter investability review.
+    # The December review found over 99.9% of the supplied USD1 borrowed
+    # against depegged USDX, with virtually no cash available. The exporter
+    # cannot measure this vault's withdrawal capacity, so use the reviewed
+    # illiquid flag to exclude it from investable rankings.
+    # - https://tradingstrategy.ai/vaults/re7-usd1
+    # - https://bscscan.com/address/0x02a5ca3a749855d1002a78813e679584a96646d0
+    # - https://blog.lista.org/the-re7-vault-forced-liquidation-a-recap-and-moving-forward
+    "0x02a5ca3a749855d1002a78813e679584a96646d0": (VaultFlag.illiquid, RE7_USD1_ILLIQUID),
+    # MEV USDT Vault (Lista Moolah, indexed as Euler, BNB Smart Chain).
+    # Added 2026-12-16 following the annual newsletter investability review.
+    # Nearly all 8.19M USDT was lent against depegged sUSDX. The review
+    # found 0.20 USDT idle and no withdrawals in 30 days. The production
+    # capacity observation is unsupported, so use the reviewed illiquid flag.
+    # - https://tradingstrategy.ai/vaults/mev-usdt-vault
+    # - https://bscscan.com/address/0x6402d64f035e18f9834591d3b994dfe41a0f162d
+    "0x6402d64f035e18f9834591d3b994dfe41a0f162d": (VaultFlag.illiquid, MEV_USDT_VAULT_ILLIQUID),
     # Titan Bitcoin Staking (generic ERC-4626, Ethereum).
     # Added 2026-11-09 following the user's market-valuation audit, checked by
     # Codex. At block 26,378,588, totalAssets and token balance both equalled

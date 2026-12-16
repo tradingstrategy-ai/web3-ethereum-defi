@@ -789,6 +789,34 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
     for spec, _, _, _ in targets:
         assert updated[spec] == rows[spec] | {"_strategy_tags": (rows[spec]["_strategy_tags"] or set()) | looping_tags}
     assert updated[other_chain] == rows[other_chain]
+
+
+def test_lista_illiquid_vault_metadata_refresh(tmp_path: Path) -> None:
+    """Preview and persist both reviewed flags and only their chain-scoped rows."""
+    re7 = VaultSpec(56, "0x02a5ca3a749855d1002a78813e679584a96646d0")
+    mev = VaultSpec(56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d")
+    other_chain = VaultSpec(1, re7.vault_address)
+    original_row = {"Protocol": "Euler", "_flags": {VaultFlag.deposit}, "_notes": "Old note", "_description": "Lending vault"}
+    rows = {spec: original_row.copy() for spec in (re7, mev, other_chain)}
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "136-lista-vaults-illiquid.py")
+    (scripts_dir / migration.name).write_bytes(migration.source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    updated = VaultDatabase.read(path).rows
+    for spec, evidence in ((re7, "99.9%"), (mev, "0.20 USDT")):
+        assert evidence in updated[spec]["_notes"]
+        assert updated[spec] == original_row | {"_flags": {VaultFlag.deposit, VaultFlag.illiquid}, "_notes": updated[spec]["_notes"]}
+    assert updated[other_chain] == original_row
     assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
 
 
