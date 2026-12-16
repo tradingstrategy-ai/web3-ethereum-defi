@@ -396,8 +396,34 @@ def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_
 
 
 @pytest.mark.skipif(not CHOREOGRAPHER_CHROME_PATH.exists(), reason="Kaleido needs Chrome, install with plotly_get_chrome")
-def test_render_report_charts(tmp_path: Path, vaults_df: pd.DataFrame, prices_path: Path):
-    """All charts render as branded PNG panels, and the hero image has the social card size."""
+def test_render_report_charts(tmp_path: Path, vault_records: list[dict], prices_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Render branded charts and use withdrawal warnings for comparisons while keeping market TVL."""
+    warned_vault = "1-0xaa"
+    # A vault can have sufficient local cash and still inherit a structural
+    # warning from a pool it invests in, as with Harvest and 40acres.
+    vault_records[0]["withdrawal_capacity_limit"] = {"capacity_warning": True, "current_capacity": "330000", "current_tvl": "1000000"}
+    vault_records[1]["withdrawal_capacity_limit"] = {"capacity_warning": None, "pause_warning": True}
+    vaults_df = prepare_vault_metrics(vault_records)
+    original_read_share_prices = report_module.read_vault_share_prices
+    original_tvl_changes = report_module.calculate_tvl_changes
+    original_read_tvl_history = report_module.read_vault_tvl_history
+
+    def read_share_prices(path: Path, vault_ids: list[str], start_at: datetime.datetime) -> pd.DataFrame:
+        assert warned_vault not in vault_ids
+        assert "1-0xbb" in vault_ids
+        return original_read_share_prices(path, vault_ids, start_at=start_at)
+
+    def calculate_changes(frame: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
+        assert warned_vault not in frame.index
+        return original_tvl_changes(frame, criteria)
+
+    def read_tvl_history(path: Path, vault_ids: list[str], start_at: datetime.datetime, end_at: datetime.datetime) -> pd.DataFrame:
+        assert warned_vault in vault_ids
+        return original_read_tvl_history(path, vault_ids, start_at=start_at, end_at=end_at)
+
+    monkeypatch.setattr(report_module, "read_vault_share_prices", read_share_prices)
+    monkeypatch.setattr(report_module, "calculate_tvl_changes", calculate_changes)
+    monkeypatch.setattr(report_module, "read_vault_tvl_history", read_tvl_history)
     data = VaultReportData(vaults_df=vaults_df, prices_path=prices_path)
     report = generate_monthly_vault_report(data, output_dir=tmp_path / "out")
     assert set(report.chart_paths) == {
@@ -424,6 +450,8 @@ def test_render_report_charts(tmp_path: Path, vaults_df: pd.DataFrame, prices_pa
     assert Image.open(report.hero_path).size == HERO_SIZE
     assert Image.open(tmp_path / "out" / "hero-square.png").size == SQUARE_HERO_SIZE
     post_html = (tmp_path / "out" / "post.html").read_text()
+    assert "Vault 0xaa" not in post_html
+    assert "Vault 0xbb" in post_html
     assert 'src="charts/lending_performance.png"' in post_html
     assert 'src="charts/tvl_changes.png"' in post_html
 

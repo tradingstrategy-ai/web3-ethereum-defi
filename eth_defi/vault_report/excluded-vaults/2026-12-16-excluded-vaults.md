@@ -6,6 +6,8 @@ The review checks collateral valuations, deposit eligibility and withdrawal liqu
 
 The December edition uses a trailing 365-day lookback. The preview carries forward 6 exclusions from the [14 December review](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1896#issuecomment-7697771339). The exclusion table includes their earlier findings. Proposed vault flags await review.
 
+The refreshed preview also applies the production withdrawal warning to the rankings and comparison charts. The 16 December export flagged 278 vaults, including 123 that passed the report's initial eligibility checks and seven of the editorial exclusions below. The automatic filter also covers all four 40acres pools, Harvest USDC on Base (via its 40acres allocation), and Clearstar Prime USD₮0. Market TVL includes their balances.
+
 ## Excluded vaults
 
 | Vault | Chain | Protocol | Suspicious item | Reason | Confidence | Blacklist proposed |
@@ -25,7 +27,7 @@ The December edition uses a trailing 365-day lookback. The preview carries forwa
 
 ## Vaults under review
 
-The check could not decide on these vaults, so they stay in the report. The proposed `review_needed` flags await review.
+The editorial check left these vaults undecided. Clearstar Prime USD₮0 is excluded by the production withdrawal warning. The other vaults remain eligible for selection. The proposed `review_needed` flags await review.
 
 | Vault | Chain | Protocol | Reason |
 |---|---|---|---|

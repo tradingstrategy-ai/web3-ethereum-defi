@@ -28,9 +28,10 @@ How the universes are narrowed, see :py:func:`eth_defi.vault_report.report.gener
 1. :py:func:`filter_eligible_vaults` drops blacklisted vaults, vaults without
    TVL or a one-month return, and stale vaults. The result feeds the report
    statistics and the inflows and outflows.
-2. :py:func:`select_comparable_vaults` drops vaults whose protocol is not
-   identified, because their returns are often artefacts. Every table and
-   chart that compares returns starts from here.
+2. :py:func:`exclude_withdrawal_capacity_warnings` removes vaults with a
+   published liquidity warning from inflows, outflows and performance comparisons.
+   :py:func:`select_comparable_vaults` also drops unidentified protocols
+   from every table and chart that compares returns.
 3. The investability check (:py:mod:`eth_defi.vault_report.vault_checks`)
    removes vaults that are not investable in practice.
 4. :py:func:`exclude_amm_pools` leaves AMM pools only in their own section.
@@ -493,6 +494,25 @@ def exclude_chart_risks(vaults_df: pd.DataFrame, criteria: ReportCriteria) -> pd
     return vaults_df.loc[~(vaults_df["risk_numeric"] >= criteria.chart_min_excluded_risk)]
 
 
+def exclude_withdrawal_capacity_warnings(vaults_df: pd.DataFrame) -> pd.DataFrame:
+    """Keep vaults without an active production withdrawal capacity warning.
+
+    The export already applies the configured buffer threshold, structural
+    withdrawal constraints and Morpho warnings. Reuse its resulting decision,
+    including look-through warnings for vaults that allocate to another vault.
+    Older exports and unsupported or stale observations can lack a decision.
+
+    :param vaults_df:
+        Vault metrics with the optional ``withdrawal_capacity_limit`` export field.
+    :return:
+        Rows whose exported ``capacity_warning`` is absent, unknown or false.
+    """
+    if "withdrawal_capacity_limit" not in vaults_df:
+        return vaults_df
+    warned = vaults_df["withdrawal_capacity_limit"].map(lambda limit: isinstance(limit, dict) and limit.get("capacity_warning") is True)
+    return vaults_df.loc[~warned]
+
+
 def select_comparable_vaults(eligible_df: pd.DataFrame) -> pd.DataFrame:
     """Select the vaults that may appear in performance comparisons.
 
@@ -507,9 +527,10 @@ def select_comparable_vaults(eligible_df: pd.DataFrame) -> pd.DataFrame:
         Output of :py:func:`filter_eligible_vaults`.
 
     :return:
-        Eligible vaults with an identified protocol.
+        Eligible vaults with an identified protocol and no active withdrawal
+        capacity warning, see :py:func:`exclude_withdrawal_capacity_warnings`.
     """
-    return eligible_df.loc[eligible_df["protocol_identified"]]
+    return exclude_withdrawal_capacity_warnings(eligible_df.loc[eligible_df["protocol_identified"]])
 
 
 def is_identified_protocol(protocol: str | None, protocol_slug: str | None) -> bool:
@@ -1351,7 +1372,7 @@ def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     Excludes blacklisted vaults, see :py:func:`is_blacklisted`, like the
     website's historical TVL charts, so the totals match the website.
     Unlike the rankings, stale vaults, unidentified protocols, AMM pools and
-    vaults the investability check excluded are kept: the TVL charts report
+    vaults with withdrawal warnings or investability exclusions are kept: the TVL charts report
     where money is, not where to invest, and a stale vault still has a
     history up to when it stopped.
 

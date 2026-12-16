@@ -104,6 +104,7 @@ from eth_defi.vault_report.sections import (
     calculate_tvl_changes,
     exclude_amm_pools,
     exclude_chart_risks,
+    exclude_withdrawal_capacity_warnings,
     filter_eligible_vaults,
     group_min_tvl,
     rank_vaults,
@@ -828,9 +829,8 @@ def render_report_charts(
     tvl_vault_slugs = defi_vaults.loc[defi_vaults["protocol_identified"]].drop_duplicates("protocol").set_index("protocol")["protocol_slug"]
     # The fund NAV chart labels series by fund name, falling back to the address like the history helper
     fund_slugs = fund_vaults.assign(name=fund_vaults["name"].fillna(fund_vaults["address"])).drop_duplicates("name").set_index("name")["protocol_slug"]
-    # Inflows and outflows name individual vaults, so they leave out the vaults the investability check
-    # excluded; the TVL totals keep them because the money is there whether or not we recommend the vault
-    flow_vaults = apply_check_decisions(eligible_df, excluded)
+    # Inflows and outflows use the same liquidity and editorial exclusions as the rankings.
+    flow_vaults = apply_check_decisions(exclude_withdrawal_capacity_warnings(eligible_df), excluded)
     tvl_changes = calculate_tvl_changes(flow_vaults, criteria)
     chain_tvl_changes = calculate_chain_tvl_changes(flow_vaults, criteria)
     # Built once for every vault any chart names (hero, performance legends, inflows and outflows),
@@ -1087,7 +1087,6 @@ def generate_monthly_vault_report(
 
     data_end_at = data.data_end_at
     eligible_df = filter_eligible_vaults(data.vaults_df, data_end_at, criteria)
-    # Unidentified protocols are counted only in the TVL summaries, never ranked; their data is often broken
     comparable_df = select_comparable_vaults(eligible_df)
     check_result = None
     if vault_checks is not None:

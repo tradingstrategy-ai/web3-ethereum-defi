@@ -51,6 +51,12 @@ are reused. The script:
    podcasts* section, see [Latest podcasts](#latest-podcasts).
 5. Optionally runs the [investability check](#investability-check), which
    removes vaults that are not investable in practice from the rankings.
+   Rankings, performance charts and TVL-change charts also exclude vaults
+   with an active production withdrawal capacity warning, regardless of
+   whether the editorial check runs. This uses the export's
+   `withdrawal_capacity_limit.capacity_warning` decision, including measured,
+   structural and look-through warnings. Missing or unknown decisions leave
+   vaults available for editorial review. Market-wide TVL includes their balances.
 6. Writes a local bundle to `~/.cache/tradingstrategy/vault-report/reports/{slug}/`:
    `post.html`, a browser-viewable `preview.html`, `report.json`, `hero.png`,
    `hero-square.png`, `charts/*.png`, `tables/*.csv`, the podcast images in
