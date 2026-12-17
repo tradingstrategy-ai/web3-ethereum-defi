@@ -177,12 +177,6 @@ class BestSection:
     #: Heading anchor id
     heading_id: str
 
-    #: The ranked vaults in chart titles and alt texts, e.g. ``the best-performing lending vaults``
-    subject: str
-
-    #: What the chart compares the vaults against
-    benchmark: str = "their benchmarks"
-
     #: Table ranking column
     metric: str = "one_month_cagr_best"
 
@@ -204,6 +198,13 @@ class BestSection:
         return f"{self.key}_performance"
 
     @property
+    def chart_title(self) -> str:
+        """Title of the chart, with the vault category before the ranking."""
+        category = self.heading.split(" by ", 1)[0]
+        ranking = "highest Sharpe ratios" if self.measure == "sharpe" else "best performance"
+        return f"{category}: {ranking}"
+
+    @property
     def chart_metric(self) -> str:
         """Column that picks and ranks the chart vaults: the steadier three-month return, or the Sharpe ratio."""
         return self.metric if self.measure == "sharpe" else CHART_RETURN
@@ -211,8 +212,7 @@ class BestSection:
     @property
     def template(self) -> "SectionTemplate":
         """The post section of this group."""
-        alt = f"90-day performance of {self.subject} against {self.benchmark}"
-        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, alt),), level=3)
+        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, self.chart_title),), level=3)
 
 
 #: Chart key of the new vaults performance chart in :py:attr:`PostContext.charts`
@@ -228,7 +228,6 @@ BEST_SECTIONS = (
         group=LENDING,
         heading="Lending vaults",
         heading_id="best-performing-lending-vaults",
-        subject="the best-performing lending vaults",
         intro=f'<p>These vaults supply stablecoins such as USDC to <a href="{GLOSSARY_URL}/lending-protocol">lending protocols</a> and earn a share of the interest borrowers pay. Compare <a href="{VAULTS_URL}/stablecoins/usdc">USDC vaults</a> across protocols. Browse <a href="{VAULTS_URL}/protocols/morpho">Morpho vaults</a> for examples. See all <a href="{VAULTS_URL}/strategies/lending">lending vaults</a>.</p>',
     ),
     BestSection(
@@ -236,7 +235,6 @@ BEST_SECTIONS = (
         group=RWA,
         heading="Real-world asset (RWA) vaults",
         heading_id="best-performing-rwa-vaults",
-        subject="the best-performing RWA vaults",
         intro=f'<p>Vaults that invest in, lend against or finance <a href="{GLOSSARY_URL}/rwa">real-world assets</a>, such as private credit, trade finance and royalties. See all <a href="{VAULTS_URL}/strategies/rwa">RWA vaults</a>.</p><p>Real-world asset vaults are a new category and may still contain misclassifications, as we are refining the different RWA categories.</p>',
     ),
     BestSection(
@@ -244,18 +242,14 @@ BEST_SECTIONS = (
         group=PERP_DEX,
         heading="Perpetual futures DEX vaults by return",
         heading_id="best-performing-perp-dex-vaults",
-        subject="the best-performing perp DEX vaults",
         intro=f'<p>Vaults on <a href="{GLOSSARY_URL}/perpetual-future">perpetual futures</a> DEXes use discretionary trading, algorithmic trading or market making. Browse <a href="{VAULTS_URL}/protocols/hyperliquid">Hyperliquid vaults</a>, including its market-making vault, <a href="{VAULTS_URL}/hyperliquidity-provider-hlp">Hyperliquidity Provider (HLP)</a>. See all <a href="{VAULTS_URL}/strategies/perpetual-futures">perpetual futures vaults</a>.</p>',
-        benchmark="BTC and ETH",
     ),
     BestSection(
         key="perp_dex_sharpe",
         group=PERP_DEX,
         heading="Perpetual futures DEX vaults by Sharpe ratio",
         heading_id="best-performing-perp-dex-vaults-by-sharpe",
-        subject="perp DEX vaults with the best Sharpe ratio",
         intro=f'<p>The same vaults ranked by their three-month <a href="{GLOSSARY_URL}/sharpe">Sharpe ratio</a>, the return per unit of volatility. The ranking rewards steady returns over high but volatile ones; see <a href="{GLOSSARY_URL}/risk-adjusted-return">risk-adjusted return</a>.</p>',
-        benchmark="BTC and ETH",
         metric="three_months_sharpe_best",
         measure="sharpe",
         ranked_by="by 3M Sharpe ratio",
@@ -265,7 +259,6 @@ BEST_SECTIONS = (
         group=LONG_SHORT,
         heading="Long/short vaults",
         heading_id="best-performing-long-short-vaults",
-        subject="the best-performing long/short vaults",
         intro=f'<p>Long/short vaults combine long and short positions. Delta-neutral strategies aim for steady returns by balancing those positions to minimise net exposure to crypto market movements. Compare <a href="{VAULTS_URL}/strategies/long-short-portfolio">long/short portfolio vaults</a>.</p>',
         link="tradingstrategy.ai/vaults/strategies/long-short-portfolio",
     ),
@@ -274,7 +267,6 @@ BEST_SECTIONS = (
         group=AMM,
         heading="AMM pools",
         heading_id="best-performing-amm-pools",
-        subject="the best-performing AMM pools",
         intro=f'<p><a href="{GLOSSARY_URL}/amm">AMM</a> liquidity pools, such as GMX GM and GLV pools and YieldBasis pools, earn trading fees, but their returns also move with the prices of the pooled crypto assets. See all <a href="{VAULTS_URL}/strategies/amm">AMM vaults</a>.</p>',
     ),
     BestSection(
@@ -282,7 +274,6 @@ BEST_SECTIONS = (
         group=TOKENISED_FUND,
         heading="Tokenised funds",
         heading_id="best-performing-tokenised-funds",
-        subject="the best-performing tokenised funds",
         intro=f'<p>The <a href="{GLOSSARY_URL}/tokenised-fund">tokenised funds</a> with the best returns. Their yields follow money market, treasury and credit rates, and many are open only to qualified or institutional investors. See all <a href="{VAULTS_URL}/funds">tokenised funds</a>.</p><p>Often there is no clear distinction between a vault and a tokenised fund. From the technical point of view, both use exactly the same smart contract technology with whitelisting. For the report, we define a project as a tokenised fund if we find evidence that it has self-declared as a tokenised fund.</p>',
         link="tradingstrategy.ai/vaults/funds",
     ),
@@ -310,7 +301,7 @@ SECTION_TEMPLATES = (
         heading_id="best-performing-new-vaults",
         heading="New vaults",
         intro=f'<p>The best-performing vaults launched recently. Their short history makes their returns less reliable, so treat them as vaults to watch. See all <a href="{VAULTS_URL}/new-vaults">new vaults</a>.</p>',
-        charts=((NEW_VAULTS_CHART, "Performance of the best-performing new vaults since their launch against their benchmarks"),),
+        charts=((NEW_VAULTS_CHART, "New vaults: best performance"),),
         level=3,
     ),
     *(BEST_TEMPLATES[key] for key in ("lending", "rwa", "perp_dex", "perp_dex_sharpe", LONG_SHORT, "amm")),
@@ -319,7 +310,7 @@ SECTION_TEMPLATES = (
         heading_id="best-performing-vaults-on-each-chain",
         heading="Vaults on each chain",
         intro=f'<p>The best-performing vaults on each blockchain, for investors who stay on one chain. Browse <a href="{VAULTS_URL}/chains">vault listings by blockchain</a> for live data.</p>',
-        charts=(("by_chain_best", "The two best-performing vaults on each chain"),),
+        charts=(("by_chain_best", "Vaults on each chain: top two by return"),),
         level=3,
     ),
     BEST_TEMPLATES["tokenised_funds"],
@@ -335,7 +326,7 @@ SECTION_TEMPLATES = (
         heading_id="average-yield-by-protocol-high-tvl",
         heading="Yield by protocol, high TVL",
         intro=f'<p>The largest vault protocols by TVL, which hold most of the stablecoin deposits. See all <a href="{VAULTS_URL}/protocols">vault protocols</a>.</p>',
-        charts=(("protocol_yields", "Stablecoin vault yield of the largest protocols against the US Treasury bill"),),
+        charts=(("protocol_yields", "Largest protocols: stablecoin vault yields"),),
         level=3,
     ),
     SectionTemplate(
@@ -343,7 +334,7 @@ SECTION_TEMPLATES = (
         heading_id="average-yield-by-protocol-high-yield",
         heading="Yield by protocol, high yield",
         intro=f'<p>The protocols paying the highest average yield. High yields usually come with higher risk, so check where the yield comes from before investing. The <a href="{VAULTS_URL}/yield-protocol">vault yield by protocol</a> chart compares the yields of every protocol.</p>',
-        charts=(("protocol_high_yields", "Stablecoin vault yield of the highest-yielding protocols against the US Treasury bill"),),
+        charts=(("protocol_high_yields", "Vault protocols: highest stablecoin yields"),),
         level=3,
     ),
     SectionTemplate(
@@ -351,7 +342,7 @@ SECTION_TEMPLATES = (
         heading_id="average-yield-by-blockchain",
         heading="Yield by blockchain",
         intro=f'<p>Which blockchains pay the most on stablecoins. Check the <a href="{VAULTS_URL}/chains">vault listings by blockchain</a> for current yields.</p>',
-        charts=(("chain_yields", "Stablecoin vault yield on the largest blockchains against the US Treasury bill"),),
+        charts=(("chain_yields", "Largest blockchains: stablecoin vault yields"),),
         level=3,
     ),
     SectionTemplate(
@@ -359,7 +350,7 @@ SECTION_TEMPLATES = (
         heading_id="risk-and-return",
         heading="Risk and return",
         intro=f'<p>Higher returns usually come with higher <a href="{GLOSSARY_URL}/volatility">volatility</a>. Vaults above and to the left of the crowd offer better returns for their risk. The <a href="{VAULTS_URL}/yield-risk">vault yield and risk</a> chart compares the returns of all vaults with their risk ratings.</p>',
-        charts=(("risk_return", "Volatility risk and return of stablecoin vaults by strategy"),),
+        charts=(("risk_return", "Stablecoin vaults: risk and return"),),
     ),
     SectionTemplate(
         key="tvl",
@@ -373,7 +364,7 @@ SECTION_TEMPLATES = (
         heading_id="stablecoin-tvl-by-defi-vault-protocol",
         heading="Stablecoin TVL by DeFi vault protocol",
         intro=f'<p>Where the stablecoins deposited in DeFi vaults are, by protocol, over the last 12 months. Tokenised funds are shown separately below. The <a href="{VAULTS_URL}/historical-tvl-protocol">historical TVL by protocol</a> chart has the full history.</p>',
-        charts=(("protocol_tvl", "Stablecoin TVL by DeFi vault protocol"),),
+        charts=(("protocol_tvl", "DeFi vault protocols: stablecoin TVL"),),
         level=3,
     ),
     SectionTemplate(
@@ -381,7 +372,7 @@ SECTION_TEMPLATES = (
         heading_id="stablecoin-tvl-by-blockchain",
         heading="Stablecoin TVL by blockchain",
         intro=f'<p>The same deposits by the blockchain they are on. The <a href="{VAULTS_URL}/historical-tvl-chain">historical TVL by blockchain</a> chart has the full history.</p>',
-        charts=(("chain_tvl", "Stablecoin TVL by blockchain"),),
+        charts=(("chain_tvl", "Blockchains: stablecoin TVL"),),
         level=3,
     ),
     SectionTemplate(
@@ -389,7 +380,7 @@ SECTION_TEMPLATES = (
         heading_id="stablecoin-nav-by-tokenised-fund",
         heading="Stablecoin NAV by tokenised fund",
         intro=f'<p>Tokenised funds bring money market, treasury and credit funds onchain. The chart shows their net asset value (NAV) by fund over the last 12 months. See the <a href="{VAULTS_URL}/funds">tokenised funds</a> for the live data.</p>',
-        charts=(("fund_nav", "Stablecoin NAV by tokenised fund"),),
+        charts=(("fund_nav", "Tokenised funds: stablecoin NAV"),),
         level=3,
     ),
     SectionTemplate(
@@ -404,7 +395,7 @@ SECTION_TEMPLATES = (
         heading_id="inflows-and-outflows-by-vault",
         heading="Inflows and outflows by vault",
         intro=f'<p>The vaults with the largest TVL increases and decreases, in dollars. The <a href="{VAULTS_URL}/high-tvl">high TVL vaults</a> page ranks the vaults with at least $2M TVL.</p>',
-        charts=(("tvl_changes", "The largest vault TVL increases and decreases over the last 30 days"),),
+        charts=(("tvl_changes", "Vaults: largest TVL changes"),),
         level=3,
     ),
     SectionTemplate(
@@ -412,10 +403,13 @@ SECTION_TEMPLATES = (
         heading_id="inflows-and-outflows-by-blockchain",
         heading="Inflows and outflows by blockchain",
         intro=f'<p>The net TVL change of all vaults on each blockchain, for the blockchains with the largest increases and decreases. Browse <a href="{VAULTS_URL}/chains">vault listings by blockchain</a> for current TVL.</p>',
-        charts=(("chain_tvl_changes", "The largest net TVL increases and decreases by blockchain over the last 30 days"),),
+        charts=(("chain_tvl_changes", "Blockchains: largest net TVL changes"),),
         level=3,
     ),
 )
+
+#: Titles shared by the rendered panels and their descriptions in the post.
+CHART_TITLES = {key: title for template in SECTION_TEMPLATES for key, title in template.charts}
 
 
 @dataclass(slots=True)
@@ -769,16 +763,10 @@ def build_post_html(context: PostContext) -> str:
             intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
         parts += [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro]
         parts.append(_bullets(context.criteria_notes.get(template.key, [])))
-        for chart_key, alt in template.charts:
+        for chart_key, chart_title in template.charts:
             if chart_key not in context.charts:
                 continue
-            if annual:
-                alt = alt.replace("90-day", "365-day").replace("30 days", "365 days")
-                if chart_key == NEW_VAULTS_CHART:
-                    alt = "Cumulative returns of vaults first tracked in the last year, shown on a 365-day axis"
-                elif chart_key == "perp_dex_sharpe_performance":
-                    alt = "365-day rolling Sharpe ratios of perpetual futures DEX vaults, BTC and ETH"
-            parts.append(_image(context.charts[chart_key], alt))
+            parts.append(_image(context.charts[chart_key], chart_title))
         if template.key in context.tables:
             parts.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
 

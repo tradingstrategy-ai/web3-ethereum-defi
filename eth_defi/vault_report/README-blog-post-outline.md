@@ -255,14 +255,16 @@ them; keep them when changing the templates in `post.py` or the notes in
 
 **Charts**
 
+- Start chart titles with the category and follow with the metric or ranking.
+  Use *Lending vaults: best performance* for the lending chart. Use
+  *performance* at most once in a title.
 - Vaults are compared in one chart with a shared axis, never small multiples.
 - Legends: the vault name in bold, then the return, then the curator,
   protocol and chain with icons; the chain is left out when it belongs to the
   protocol, e.g. Hyperliquid vaults. Benchmarks take one row: logo, name,
   value.
-- The risk and return chart is titled *Volatility risk and return of stablecoin
-  vaults*. It shows strategy categories, never individual vault names, and
-  includes the perp DEX vaults as one *Perpetual futures* category.
+- The *Stablecoin vaults: risk and return* chart labels series by strategy
+  category and groups perp DEX vaults under *Perpetual futures*.
 - *Vaults on each chain* names the two best vaults on each chain.
 - Inflows and outflows leave out blacklisted and excluded vaults.
 

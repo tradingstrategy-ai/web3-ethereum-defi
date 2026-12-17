@@ -87,7 +87,7 @@ from eth_defi.vault_report.data import VaultReportData, calculate_daily_share_pr
 from eth_defi.vault_report.ghost import DraftRecord, GhostAdminClient, GhostPost, fingerprint_post_text
 from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_logo_uri, load_protocol_logo_path, load_protocol_logo_uri
 from eth_defi.vault_report.podcasts import PODCAST_SERVICES, PodcastEpisode, icon_image_key, logo_image_key
-from eth_defi.vault_report.post import BEST_SECTIONS, NEW_VAULTS_CHART, BestSection, PostContext, build_post_html, build_preview_html, make_month_label, make_report_slug, make_report_title
+from eth_defi.vault_report.post import BEST_SECTIONS, CHART_TITLES, NEW_VAULTS_CHART, BestSection, PostContext, build_post_html, build_preview_html, make_month_label, make_report_slug, make_report_title
 from eth_defi.vault_report.sections import (
     CHAIN_TABLE_COLUMNS,
     TOKENISED_FUND,
@@ -371,7 +371,7 @@ def make_performance_panel(section: BestSection, criteria: ReportCriteria) -> Ch
     subtitle = f"{ranking[0].upper()}{ranking[1:]}, at least {format_usd(group_min_tvl(section.group, criteria))} TVL"
     if section.measure == "equity":
         subtitle += ", returns annualised"
-    return ChartPanel(f"Performance of {section.subject}", subtitle, section.link)
+    return ChartPanel(section.chart_title, subtitle, section.link)
 
 
 def make_criteria_notes(criteria: ReportCriteria) -> dict[str, list[str]]:
@@ -525,7 +525,7 @@ def make_new_vaults_panel(criteria: ReportCriteria) -> ChartPanel:
         subtitle = f"First tracked in the last {criteria.new_vault_window.days} days, cumulative returns since inception, at least {format_usd(criteria.new_vault_min_tvl)} TVL"
     else:
         subtitle = f"Launched in the last {criteria.new_vault_window.days} days, by 1M return, at least {format_usd(criteria.new_vault_min_tvl)} TVL, returns annualised"
-    return ChartPanel("Performance of the best-performing new vaults", subtitle, "tradingstrategy.ai/vaults/new-vaults")
+    return ChartPanel(CHART_TITLES[NEW_VAULTS_CHART], subtitle, "tradingstrategy.ai/vaults/new-vaults")
 
 
 def select_hero_vaults(yield_universe: pd.DataFrame, criteria: ReportCriteria, depth: int = 5) -> pd.DataFrame:
@@ -846,41 +846,41 @@ def render_report_charts(
     figures = {
         "chain_yields": (
             create_average_yield_figure(chain_yields, average_yield_vaults, "chain", theme, chain_logos, tbill_reference, criteria.yield_chart_max_return, criteria=criteria),
-            ChartPanel(f"Stablecoin vault yield on the {criteria.yield_top_chains} largest blockchains", difference, "tradingstrategy.ai/vaults/chains"),
+            ChartPanel(CHART_TITLES["chain_yields"], difference, "tradingstrategy.ai/vaults/chains"),
         ),
         "protocol_yields": (
             create_average_yield_figure(protocol_yields, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_reference, criteria.yield_chart_max_return, criteria=criteria),
-            ChartPanel(f"Stablecoin vault yield of the {criteria.yield_top_protocols} largest protocols", difference, "tradingstrategy.ai/vaults/protocols"),
+            ChartPanel(CHART_TITLES["protocol_yields"], difference, "tradingstrategy.ai/vaults/protocols"),
         ),
         "protocol_high_yields": (
             create_average_yield_figure(high_yield_protocols, average_yield_vaults, "protocol", theme, protocol_group_logos, tbill_reference, criteria.yield_max_return, criteria=criteria),
-            ChartPanel(f"The {criteria.yield_top_protocols} highest-yielding protocols with at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} TVL", difference, "tradingstrategy.ai/vaults/protocols"),
+            ChartPanel(CHART_TITLES["protocol_high_yields"], f"{difference} · at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} TVL per protocol", "tradingstrategy.ai/vaults/protocols"),
         ),
     }
     if len(protocol_tvl):
         figures["protocol_tvl"] = (
             create_protocol_tvl_figure(protocol_tvl, theme, {name: load_protocol_logo_uri(tvl_vault_slugs.get(name), theme) for name in protocol_tvl.columns}),
-            ChartPanel("Stablecoin TVL by DeFi vault protocol", "Weekly over the last 12 months, tokenised funds excluded", "tradingstrategy.ai/vaults/historical-tvl-protocol"),
+            ChartPanel(CHART_TITLES["protocol_tvl"], "Weekly over the last 12 months, tokenised funds excluded", "tradingstrategy.ai/vaults/historical-tvl-protocol"),
         )
     if len(chain_tvl):
         figures["chain_tvl"] = (
             create_protocol_tvl_figure(chain_tvl, theme, {chain: chain_logo(chain) for chain in chain_tvl.columns if chain != "Other"}),
-            ChartPanel("Stablecoin TVL by blockchain", "Weekly over the last 12 months, tokenised funds excluded", "tradingstrategy.ai/vaults/historical-tvl-chain"),
+            ChartPanel(CHART_TITLES["chain_tvl"], "Weekly over the last 12 months, tokenised funds excluded", "tradingstrategy.ai/vaults/historical-tvl-chain"),
         )
     if len(fund_nav):
         figures["fund_nav"] = (
             create_protocol_tvl_figure(fund_nav, theme, {name: load_protocol_logo_uri(fund_slugs.get(name), theme) for name in fund_nav.columns}, value_label="NAV"),
-            ChartPanel("Stablecoin NAV by tokenised fund", "Weekly over the last 12 months", "tradingstrategy.ai/vaults/funds"),
+            ChartPanel(CHART_TITLES["fund_nav"], "Weekly over the last 12 months", "tradingstrategy.ai/vaults/funds"),
         )
     if len(tvl_changes):
         figures["tvl_changes"] = (
             create_tvl_change_figure(tvl_changes, theme, vault_properties, criteria=criteria),
-            ChartPanel("Inflows and outflows", f"The {criteria.tvl_change_top_n} vaults with the largest increases and the {criteria.tvl_change_top_n} with the largest decreases", "tradingstrategy.ai/vaults"),
+            ChartPanel(CHART_TITLES["tvl_changes"], f"The {criteria.tvl_change_top_n} vaults with the largest increases and the {criteria.tvl_change_top_n} with the largest decreases", "tradingstrategy.ai/vaults"),
         )
     if len(chain_tvl_changes):
         figures["chain_tvl_changes"] = (
             create_tvl_change_figure(chain_tvl_changes, theme, logos={chain: chain_logo(chain) for chain in chain_tvl_changes.index}, criteria=criteria),
-            ChartPanel("Inflows and outflows by blockchain", f"Net change of eligible vaults on the {criteria.tvl_change_top_n} blockchains with the largest increases and decreases", "tradingstrategy.ai/vaults/chains"),
+            ChartPanel(CHART_TITLES["chain_tvl_changes"], f"Net change of eligible vaults on the {criteria.tvl_change_top_n} blockchains with the largest increases and decreases", "tradingstrategy.ai/vaults/chains"),
         )
 
     benchmark_logos = {name: load_benchmark_logo_uri(name) for name in benchmark_indices}
@@ -919,7 +919,7 @@ def render_report_charts(
         figures["by_chain_best"] = (
             create_chain_best_figure(chain_chart_vaults, theme, {chain: chain_logo(chain) for chain in chain_chart_vaults["chain"].unique()}, tbill_reference, criteria=criteria),
             ChartPanel(
-                "The two best-performing vaults on each chain",
+                CHART_TITLES["by_chain_best"],
                 f"Large dots: the two best vaults · small dots: the runners-up · at least {format_usd(criteria.chain_min_tvl)} TVL",
                 "tradingstrategy.ai/vaults/chains",
             ),
@@ -935,7 +935,7 @@ def render_report_charts(
         drawn = sum(len(trace.x) for trace in risk_return_figure.data)
         figures["risk_return"] = (
             risk_return_figure,
-            ChartPanel("Volatility risk and return of stablecoin vaults", f"{drawn} vaults with at least {format_usd(criteria.min_tvl)} TVL, larger bubbles hold more TVL", "tradingstrategy.ai/vaults/yield-risk"),
+            ChartPanel(CHART_TITLES["risk_return"], f"{drawn} vaults with at least {format_usd(criteria.min_tvl)} TVL, larger bubbles hold more TVL", "tradingstrategy.ai/vaults/yield-risk"),
         )
 
     # Rendering in headless Chrome takes most of a run without the investability check, so it runs last
