@@ -15,6 +15,8 @@ adds. The pipeline that generates the post is described in
 | Title | The best-performing stablecoin vaults, {Month YYYY} |
 | Slug | `the-best-performing-stablecoin-vaults-{month}-{yyyy}` |
 | Excerpt | The best stablecoin yield in DeFi, {Month YYYY} report. |
+| Search title | Best stablecoin yields, {Month YYYY} |
+| Search description | Compare {Month YYYY} stablecoin yields across DeFi vaults, with rankings, risk and total value locked. |
 | Feature image | Left empty for the editor. The bundle's `hero.png` is a ready-made option, 1200×630: the top 5 stablecoin yield vaults with their curator, protocol and chain, and 90-day sparklines, excluding Dangerous or worse risk ratings, returns above 400%, volatility above 50% and vaults the investability check excluded |
 | Social image for X | `hero-square.png`, 1080×1080, attached by hand when posting |
 
@@ -28,8 +30,12 @@ Every stablecoin vault belongs to one group (`classify_vault()`):
 | Perpetual futures DEX | Flagged `perp_dex_trading_vault`: Hyperliquid, GRVT, Lighter, Hibachi, ApeX |
 | Tokenised fund | Flagged `tokenised_fund`: money market, treasury and credit funds such as BlackRock BUIDL |
 | Real-world assets (RWA) | An RWA strategy tag (`RWA_STRATEGY_TAGS`: `rwa`, `rwa_credit`, `rwa_lending`, `rwa_royalties`, `inventory_financing`), e.g. private credit, trade finance and royalty vaults. RWA lending vaults count as RWA, not lending |
-| Lending | A lending strategy tag, or a known lending protocol (`LENDING_PROTOCOL_SLUGS`: Aave, Morpho, Euler, Fluid, Spark, Silo, Llama Lend, Curvance and others) |
+| Lending | A lending strategy tag, or a known lending protocol (`LENDING_PROTOCOL_SLUGS`: Aave, Morpho, Euler, Fluid, Spark, Silo, Llama Lend, Curvance and others). Lagoon vaults require `lending` or `lending_optimisation` because looping can finance other strategies. |
 | Other | Everything else: yield aggregators, trading vaults and synthetic dollar vaults. No section of its own |
+
+The long/short ranking uses the long/short portfolio strategy tag and can
+overlap the groups above. Each vault keeps its existing group for the other
+rankings and follows that group’s activity requirement.
 
 ## Unidentified protocols
 
@@ -95,19 +101,22 @@ Every data section and subsection opens with an introduction paragraph that expl
 | 1 | About the report | Copied from the previous post, without empty paragraphs | — |
 | 2 | Report content updates | Data statistics with the figures in bold: chains, protocols, vault count, TVL; dataset subscription link after the statistics | The new integrations, under the opening sentence; changelog candidates are in `report.json` |
 | 3 | DeFi vault community news, {Month} | Introduction and two empty `h3` subsections: *News item 1* and *News item 2* | Rename and fill the news subsections, or remove unused ones, before publishing |
-| 3b | Latest podcasts | The **4 latest podcast episodes**: guest logo, title linked to the blog post, promotion text, YouTube and Spotify links | — |
+| 3b | Podcasts | Monthly editions feature the four latest episodes with logos, promotion text and listening links. Annual editions link every published episode from the edition's calendar year in one comma-separated paragraph | — |
 | 4 | The best-performing vaults | Section notes on the table ranking and format only: no introduction and no T-bill caption | Comment on the top vaults |
-| 4.1 | ↳ New vaults | Performance chart of the top 8 of the table, each line from the vault's launch, and table: launched in the last 60 days, at least $15k TVL. The chart subtitle states these rules, so the section has no notes | — |
+| 4.1 | ↳ Best returns | Annual edition only. One-year return chart and ranking table for vaults with at least $100k TVL | Comment on the leading vaults |
+| 4.1 | ↳ New vaults | Monthly edition only. Performance chart of the top 8 of the table, each line from the vault's launch, and table: launched in the last 60 days, at least $15k TVL. The chart subtitle states these rules, so the section has no notes | — |
 | 4.2 | ↳ Lending vaults | Performance chart and table, **by return** | — |
 | 4.3 | ↳ Real-world asset (RWA) vaults | Performance chart and table, **by return** | — |
 | 4.4 | ↳ Perpetual futures DEX vaults by return | Performance chart against BTC and ETH, and table, **by return** | — |
 | 4.5 | ↳ Perpetual futures DEX vaults by Sharpe ratio | 90-day rolling Sharpe ratio chart against BTC and ETH, and table, **by 3M Sharpe** | — |
-| 4.6 | ↳ AMM pools | Performance chart and table, **by return**, at least **$1M TVL** | — |
-| 4.7 | ↳ Vaults on each chain | Chart of the two best vaults and the runners-up on each chain, 3M return on a log scale; table of the top 3 per chain with at least $100k TVL | — |
-| 4.8 | ↳ Tokenised funds | Performance chart and table, by return | — |
+| 4.6 | ↳ Long/short vaults | Performance chart and table of vaults tagged as long/short portfolios | — |
+| 4.6b | ↳ Long/short vaults by Sharpe ratio | Rolling Sharpe ratio chart of tagged long/short portfolios. Use 90 days for the monthly edition and 365 days for the annual edition | — |
+| 4.7 | ↳ AMM pools | Performance chart and table, **by return**, at least **$1M TVL** | — |
+| 4.8 | ↳ Vaults on each chain | Chart of the two best vaults and the runners-up on each chain, 3M return on a log scale; table of the top 3 per chain with at least $100k TVL | — |
+| 4.9 | ↳ Tokenised funds | Performance chart and table, by return | — |
 | 5 | Yield by chain and protocol | How to read the dot plots | — |
 | 5.1 | ↳ Yield by protocol, high TVL | Dot plot of the **10 largest identified protocols by TVL**, each with at least $1M TVL | — |
-| 5.2 | ↳ Yield by protocol, high yield | Dot plot of the **10 highest-yielding identified protocols** among those with at least $150k TVL | Where the yield comes from |
+| 5.2 | ↳ Yield by protocol, high yield | Dot plot of the **10 highest-yielding identified protocols** among those with at least $150k in qualifying TVL. A line chart follows the same protocols over the edition window. Each point weights trailing share-price yields by that week’s average qualifying TVL | Where the yield comes from |
 | 5.3 | ↳ Yield by blockchain | Dot plot of the **10 largest blockchains by TVL** | Comment |
 | 6 | Risk and return | Chart titled *Volatility risk and return of stablecoin vaults*: a bubble scatter of 3M volatility against 3M return for the yield vaults and the perp DEX vaults, coloured by strategy, with all perp DEX vaults as one *Perpetual futures* category. Vaults are not labelled. The log-scale x axis runs from 0.01% to twice the 98th percentile volatility, at least 1% and at most 100%; the y axis runs from the 1st percentile return, floored at −15%, to 1.1× the 99th percentile return, at least three times the T-bill and 10% and at most `ReportCriteria.scatter_max_return`. Outliers beyond the axes are left out, without an off-scale marker; vaults with no share price movement are left out | — |
 | 7 | Vaults and tokenised funds TVL | — | — |
@@ -123,7 +132,7 @@ Every data section and subsection opens with an introduction paragraph that expl
 The average yield charts (sections 5.1 to 5.3) show:
 - each vault as a small dot and the TVL-weighted average as a large dot;
 - the US 3M T-bill as a dashed line;
-- a right-hand column with the average, its difference to the T-bill in percentage points, and the TVL.
+- a right-hand column with the average and the TVL.
 
 Outliers above 400% annualised return or 50% annualised volatility are left out of the averages. The x axis reaches the 90th percentile vault but at most twice the highest average; vault dots beyond it are not drawn but still count in the averages.
 
@@ -144,17 +153,21 @@ them; keep them when changing the templates in `post.py` or the notes in
   empty, with no instructions or copied news. The editor renames and fills
   them, or removes unused ones, before publishing.
 - *About the report*, *Report content updates*, *DeFi vault community news*
-  and *Latest podcasts* come before the data sections. *About the report*
+  and the podcast section come before the data sections. *About the report*
   and *Next steps*, the call to action, are copied from the previous post.
   *Partners* names each partner by organisation, never by X handle, with a
   link; the list is `PARTNERS` in `post.py`.
 - Data sections in this order: *The best-performing vaults*, *Yield by chain and protocol*,
   *Risk and return*, *Vaults and tokenised funds TVL*, *Inflows and outflows*. See the outline table
   for their subsections.
-- *New vaults*, *Vaults on each chain* and *Tokenised funds* are subsections
+- *Best returns*, *New vaults*, *Vaults on each chain* and *Tokenised funds* are subsections
   of *The best-performing vaults*, named like the other subsections (no
-  "The best-performing …" prefix). *New vaults* is the first subsection;
-  *Vaults on each chain* and *Tokenised funds* come after the vault groups.
+  "The best-performing …" prefix). *New vaults* is the first subsection of
+  the monthly edition. The annual edition's first chart section after the
+  prologue is *Best returns*, a chart and table ranked by CAGR
+  with at least $100k TVL. The section and chart link to the main vault
+  rankings at `/vaults`. *Vaults on each chain* and *Tokenised funds* come
+  after the vault groups.
 - There is no *Other vaults* section.
 - *Yield by chain and protocol* holds *Yield by protocol, high TVL*, *Yield by protocol,
   high yield* and *Yield by blockchain*, in that order.
@@ -170,8 +183,25 @@ them; keep them when changing the templates in `post.py` or the notes in
 
 **Text**
 
+- A one-year edition is labelled by its publication month and states the
+  trailing 365-day lookback in the opening. Vaults in the review need at least
+  180 days of observed price history. Rank by compound annual growth rate
+  (CAGR), net of known fees, over the available observations in the window.
+  Equity curves show cumulative returns and the legend shows the ranking CAGR.
+  The Sharpe charts and tables use the available portion of the one-year window.
+  Compare annual returns with the return of rolling US three-month Treasury
+  bills over the same year.
+
 - The opening describes the best-performing DeFi vaults across blockchains
-  and decentralised exchanges for the report month. *About the report*
+  and decentralised exchanges for the report month and links to
+  [live stablecoin yields](https://tradingstrategy.ai/vaults/stablecoins).
+  Link the first relevant mention of an asset or protocol to its listing.
+  For example, the lending introduction links to the USDC and Morpho listings,
+  and the perpetual futures introduction links to the Hyperliquid listing.
+  Use anchor text that names the destination. For an individual vault such as
+  Hyperliquidity Provider (HLP), copy the URL from the current vault page.
+  Use plain listing URLs with the default page and sort order.
+- *About the report*
   describes vaults as smart contracts that let users deposit funds and execute
   a predefined strategy with investors' money.
 - *Tokenised funds* explains that vaults and funds use the same smart contract
@@ -192,7 +222,8 @@ them; keep them when changing the templates in `post.py` or the notes in
   to the matching tradingstrategy.ai page or glossary entry, except the two
   empty news subsections and *The best-performing vaults*. The latter has no
   introduction or T-bill caption and goes straight to its subsections.
-- *Report content updates*: the generated figures stay; the editor writes the
+- *Report content updates* links to the most recent earlier published edition
+  by report month, when available. The generated figures stay; the editor writes the
   new integrations under the opening sentence. The changelog candidates go
   to `report.json`, not into the post.
 - After the statistics, include a permanent paragraph offering access to the
@@ -232,14 +263,18 @@ them; keep them when changing the templates in `post.py` or the notes in
 
 **Charts**
 
+- Start chart titles with the category and follow with the metric or ranking.
+  Use *Lending vaults: best performance* for the lending chart. Use
+  *performance* at most once in a title.
 - Vaults are compared in one chart with a shared axis, never small multiples.
-- Legends: the vault name in bold, then the return, then the curator,
-  protocol and chain with icons; the chain is left out when it belongs to the
-  protocol, e.g. Hyperliquid vaults. Benchmarks take one row: logo, name,
-  value.
-- The risk and return chart is titled *Volatility risk and return of stablecoin
-  vaults*. It shows strategy categories, never individual vault names, and
-  includes the perp DEX vaults as one *Perpetual futures* category.
+- Legends show the vault name in bold, the return, then the curator,
+  protocol and chain with icons. Omit a chain label that repeats the protocol
+  name. Use *Hyperliquid (core)* for the native chain and *Hyperliquid (EVM)*
+  for its EVM chain wherever charts name the chain. For native Hyperliquid
+  vaults, use *Hyperliquid (core)* in the protocol label. Each benchmark shows
+  its logo, name and value on one row.
+- The *Stablecoin vaults: risk and return* chart labels series by strategy
+  category and groups perp DEX vaults under *Perpetual futures*.
 - *Vaults on each chain* names the two best vaults on each chain.
 - Inflows and outflows leave out blacklisted and excluded vaults.
 

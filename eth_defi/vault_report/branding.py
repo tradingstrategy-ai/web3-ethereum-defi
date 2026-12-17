@@ -29,6 +29,7 @@ separators, are therefore drawn on a transparent layer of their own and
 alpha-composited onto the image.
 """
 
+import datetime
 import logging
 from pathlib import Path
 
@@ -36,7 +37,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from eth_defi.vault_report.sections import format_return
+from eth_defi.vault_report.sections import ReportingPeriod, format_return
 from eth_defi.vault_report.theme import ASSETS_DIR, FONT_REGULAR, FONT_SEMIBOLD, ChartTheme
 
 logger = logging.getLogger(__name__)
@@ -479,6 +480,33 @@ def _draw_sparkline(image: Image.Image, values: pd.Series, box: tuple[int, int, 
     image.alpha_composite(layer)
 
 
+def render_table_sparkline(values: pd.Series, end_at: pd.Timestamp, window: datetime.timedelta, colour: str, output_path: Path) -> bool:
+    """Render a 4:1 price sparkline on the report's shared time window.
+
+    :param values: Daily share prices with a naive UTC date index.
+    :param end_at: Date of the last day in the reporting window.
+    :param window: Duration shown on the horizontal axis.
+    :param colour: Hex colour of the line.
+    :param output_path: Destination PNG. The parent directory must exist.
+    :return: Whether there are enough observations to write an image.
+    """
+    start_at = end_at - window
+    prices = values.loc[start_at:end_at].dropna()
+    if len(prices) < 2:
+        return False
+
+    width, height = 300, 75
+    padding = 3
+    plot_width = width - 2 * padding
+    # Keep the area before the first observation empty for a young vault.
+    left = padding + round(plot_width * (prices.index[0] - start_at) / window)
+    right = padding + round(plot_width * (prices.index[-1] - start_at) / window)
+    image = Image.new("RGBA", (width, height))
+    _draw_sparkline(image, prices, (left, padding, right, height - padding), colour)
+    image.save(output_path)
+    return True
+
+
 def render_hero_image(
     vaults_df: pd.DataFrame,
     sparklines: dict[str, pd.Series],
@@ -488,11 +516,13 @@ def render_hero_image(
     output_path: Path,
     size: tuple[int, int] = HERO_SIZE,
     properties: dict[str, list[tuple[str, Image.Image | None]]] | None = None,
+    *,
+    reporting_period: ReportingPeriod = ReportingPeriod.monthly,
 ) -> Path:
     """Draw the social image of the month's top vaults.
 
     Each vault is a row with its name, its curator, protocol and chain with
-    their icons under the name, a 90-day price sparkline and its return as a
+    their icons under the name, a price sparkline and its return as a
     large number. Returns are shown as numbers rather than bars, because a
     yield is a rate, not a quantity.
 
@@ -511,7 +541,7 @@ def render_hero_image(
     because the image cannot grow. A row's properties stop when the next icon
     or text would not fit before the sparkline column.
 
-    The return is the net three-month annualised return when fee data exists
+    The return is the net annualised return over the comparison window when fee data exists
     and the gross one otherwise, without a marker, like the tables, see
     :py:func:`eth_defi.vault_report.sections.format_return`.
 
@@ -519,11 +549,10 @@ def render_hero_image(
         Top vaults in rank order, at most five are drawn, see
         :py:func:`eth_defi.vault_report.report.select_hero_vaults`. Needs the
         ``name``, ``address``, ``protocol_label``, ``chain``,
-        ``three_months_cagr_net`` and ``three_months_cagr`` columns, indexed
-        by vault id.
+        net and gross annualised return columns for the period, indexed by vault ID.
 
     :param sparklines:
-        Vault id -> daily share prices over the 90-day performance window.
+        Vault id -> daily share prices over the comparison window.
         Vaults without prices are drawn without a sparkline.
 
     :param month_label:
@@ -548,6 +577,9 @@ def render_hero_image(
         icons are Pillow images, rasterised from the chart logo URIs by
         :py:func:`eth_defi.vault_report.charts.rasterise_logos`, or ``None``.
         Vaults without an entry show their protocol and chain as text.
+
+    :param reporting_period:
+        The edition lookback. The monthly edition compares 90 days of returns.
 
     :return:
         ``output_path``.
@@ -590,7 +622,11 @@ def render_hero_image(
     header_font = _font(14)
     header_y = card_top + header_height / 2
     # "VAULT" lines up with the names after the rank badge; the return header is right-aligned with the returns
-    for text, x, anchor in (("VAULT", pad + 52, "lm"), ("90-DAY PRICE", spark_left, "lm"), ("3M RETURN, ANNUALISED", width - pad, "rm")):
+    annual = reporting_period == ReportingPeriod.yearly
+    price_heading = "365-DAY PRICE" if annual else "90-DAY PRICE"
+    return_heading = "1Y RETURN, ANNUALISED" if annual else "3M RETURN, ANNUALISED"
+    return_prefix = "one_year_cagr" if annual else "three_months_cagr"
+    for text, x, anchor in (("VAULT", pad + 52, "lm"), (price_heading, spark_left, "lm"), (return_heading, width - pad, "rm")):
         draw.text((x, header_y), text, font=header_font, fill=theme.muted_text, anchor=anchor)
     # Neutral hairlines: white on the dark theme, black on the light one
     separator = (255, 255, 255, 28) if theme.name == "dark" else (0, 0, 0, 24)
@@ -646,7 +682,7 @@ def render_hero_image(
             spark_half = min(24 if square else 20, row_height * 0.32)
             _draw_sparkline(image, sparklines[vault_id], (spark_left, int(middle - spark_half), spark_right, int(middle + spark_half)), theme.positive)
             draw = ImageDraw.Draw(image)
-        value = format_return(vault["three_months_cagr_net"], vault["three_months_cagr"])
+        value = format_return(vault[f"{return_prefix}_net"], vault[return_prefix])
         draw.text((width - pad, middle), value, font=value_font, fill=theme.positive, anchor="rm")
     image.alpha_composite(lines_layer)
 

@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,11 +50,11 @@ import requests
 from joblib import Parallel, delayed
 from tqdm_loggable.auto import tqdm
 
-from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.cloudflare_r2 import create_r2_client
-from eth_defi.research.vault_metrics import MAX_VALID_NAV, USDollarAmount, _get_trading_strategy_vault_link
+from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
+from eth_defi.research.vault_metrics import MAX_VALID_NAV, USDollarAmount, _get_chain_slug, _get_trading_strategy_vault_link
 from eth_defi.vault.flag import VaultFlag
-from eth_defi.vault_report.sections import OTHER_PROTOCOL, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
+from eth_defi.vault_report.sections import ANNUAL_MIN_HISTORY, CAPPED_ANNUALISED_RETURN, OTHER_PROTOCOL, REPORT_CHAIN_LABELS, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +242,19 @@ def _get_three_months_drawdown(period_results: list[dict] | None) -> float:
     return float(value) if value is not None else float("nan")
 
 
+def get_canonical_vault_links(vaults: pd.DataFrame) -> dict[tuple[str, str], str]:
+    """Index current site links for resolving legacy addresses in report copy.
+
+    :param vaults:
+        Export rows with string ``chain``, ``address`` and
+        ``trading_strategy_link`` columns. Current detail URLs have a flat slug.
+    :return:
+        Canonical detail URLs keyed by case-folded chain and address.
+    """
+    links = vaults[["chain", "address", "trading_strategy_link"]].dropna()
+    return {(_get_chain_slug(chain), address.lower()): link for chain, address, link in links.itertuples(index=False, name=None) if re.fullmatch(r"https://tradingstrategy\.ai/vaults/[^/?#]+", link)}
+
+
 def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     """Turn top vaults JSON records into a report DataFrame.
 
@@ -254,6 +268,9 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     - ``one_month_cagr_best``: net annualised one-month return when fee data
       is known, otherwise gross
     - ``three_months_cagr_best``: the same for the annualised three-month return
+    - ``one_year_cagr_best``: net or gross CAGR over the one-year window,
+      annualised over the actual observation span for younger vaults with at
+      least six months of prices
     - ``three_months_sharpe_best``: net Sharpe, falling back to gross
     - ``is_perp_dex``: perpetual DEX native trading vault
     - ``three_months_max_drawdown``: maximum drawdown of the three-month period
@@ -292,7 +309,8 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
         df[column] = pd.to_datetime(df[column], format="ISO8601", utc=True).dt.tz_localize(None)
     if "trading_strategy_link" not in df.columns:
         df["trading_strategy_link"] = None
-    df["trading_strategy_link"] = df["trading_strategy_link"].apply(lambda url: canonical_vault_urls(url) if isinstance(url, str) else url)
+    canonical_links = get_canonical_vault_links(df)
+    df["trading_strategy_link"] = df["trading_strategy_link"].apply(lambda url: canonical_vault_urls(url, canonical_links) if isinstance(url, str) else url)
     # Every table links the vault name to its page: build a missing link from the vault slug, like the exporter.
     # Anything not https:// counts as missing, because web_link() would render it as plain text.
     missing = ~df["trading_strategy_link"].apply(lambda url: isinstance(url, str) and url.startswith("https://"))
@@ -303,12 +321,42 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     df["one_month_cagr_best"] = _pick_net(df, "one_month_cagr")
     df["three_months_cagr_best"] = _pick_net(df, "three_months_cagr")
     df["three_months_sharpe_best"] = _pick_net(df, "three_months_sharpe")
+    periods = df.get("period_results", pd.Series(None, index=df.index, dtype=object))
+    annual = pd.DataFrame(
+        [find_period(row, "1Y") if isinstance(row, list) else {} for row in periods],
+        index=df.index,
+        columns=["samples_start_at", "samples_end_at", "cagr_gross", "cagr_net", "returns_gross", "returns_net", "sharpe", "volatility"],
+    )
+    sample_start = pd.to_datetime(annual["samples_start_at"], format="ISO8601", utc=True)
+    sample_end = pd.to_datetime(annual["samples_end_at"], format="ISO8601", utc=True)
+    duration = sample_end - sample_start
+    df["one_year_history_days"] = duration / pd.Timedelta(days=1)
+    qualified = duration.ge(ANNUAL_MIN_HISTORY)
+    years = duration.where(qualified) / pd.Timedelta(days=365.25)
+    # The export deliberately leaves CAGR blank for incomplete periods but
+    # publishes realised returns over their actual sample span, including fees.
+    for mode in ("gross", "net"):
+        realised = pd.to_numeric(annual[f"returns_{mode}"])
+        annualised = (1 + realised.where(realised.ge(-1))).pow(1 / years).sub(1).clip(upper=CAPPED_ANNUALISED_RETURN)
+        cagr = pd.to_numeric(annual[f"cagr_{mode}"]).fillna(annualised).where(qualified)
+        df["one_year_cagr_net" if mode == "net" else "one_year_cagr"] = cagr
+    for column, key in (
+        ("one_year_returns", "returns_gross"),
+        ("one_year_sharpe_best", "sharpe"),
+        ("one_year_volatility", "volatility"),
+    ):
+        df[column] = pd.to_numeric(annual[key]).where(qualified)
+    df["one_year_cagr_best"] = _pick_net(df, "one_year_cagr")
+    lifetime_gross = pd.to_numeric(df.get("lifetime_return", pd.Series(index=df.index, dtype=float)), errors="coerce")
+    lifetime_net = pd.to_numeric(df.get("lifetime_return_net", pd.Series(index=df.index, dtype=float)), errors="coerce")
+    df["lifetime_return_best"] = lifetime_net.fillna(lifetime_gross)
     df["is_perp_dex"] = df["flags"].apply(lambda flags: isinstance(flags, list) and PERP_DEX_TRADING_VAULT_FLAG in flags)
     df["three_months_max_drawdown"] = df["period_results"].apply(_get_three_months_drawdown) if "period_results" in df.columns else float("nan")
 
     # Broken share tokens report absurd TVL; one such vault would dominate every TVL total and ranking
     for column in ("current_nav", "peak_nav"):
         df[column] = df[column].where(df[column] <= MAX_VALID_NAV)
+    df["chain"] = df["chain_id"].map(REPORT_CHAIN_LABELS).fillna(df["chain"])
     df["group"] = df.apply(classify_vault, axis=1)
     # Generic ERC-4626, unknown and placeholder protocols form one "Other" pile until they are mapped,
     # so the TVL by protocol chart never shows them as a protocol of their own
@@ -495,7 +543,7 @@ def read_vault_share_prices(
     return df
 
 
-def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = True) -> pd.DataFrame:
+def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = True, *, preserve_first_price: bool = False) -> pd.DataFrame:
     """Resample share prices to a daily wide table.
 
     The hourly long-format prices are pivoted to one column per vault, then
@@ -521,6 +569,10 @@ def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = Tr
         forward fill instead, like the exported metrics do before calculating
         Sharpe ratios, see :py:func:`eth_defi.vault_report.charts.calculate_rolling_sharpe`.
 
+    :param preserve_first_price:
+        Use the first recorded share price on the opening day. This keeps
+        since-inception curves based on the same price as the export.
+
     :return:
         DataFrame indexed by daily ``DatetimeIndex`` with one column of
         share prices per vault id.
@@ -528,6 +580,11 @@ def calculate_daily_share_prices(prices_df: pd.DataFrame, interpolate: bool = Tr
     if len(prices_df) == 0:
         return pd.DataFrame()
     daily = prices_df.pivot_table(index="timestamp", columns="id", values="share_price", aggfunc="last").resample("D").last()
+    if preserve_first_price:
+        first_observations = prices_df.sort_values("timestamp").drop_duplicates("id")
+        for vault_id, timestamp, price in first_observations[["id", "timestamp", "share_price"]].itertuples(index=False, name=None):
+            if vault_id in daily.columns and pd.notna(price):
+                daily.loc[pd.Timestamp(timestamp).normalize(), vault_id] = price
     if interpolate:
         return daily.interpolate(method="time", limit_area="inside")
     return daily.ffill().where(daily.bfill().notna())

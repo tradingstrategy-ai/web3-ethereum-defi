@@ -35,6 +35,7 @@ Environment variables:
   ``force`` to replace it without the comparison
 - ``GHOST_DRAFT_SLUG``: existing waiting draft to update in place and rename to the new report
   month; requires ``GHOST_OVERWRITE_DRAFT`` and keeps the post id and editor link
+- ``REPORTING_PERIOD``: ``1M`` (default) or ``1Y`` for a 365-day lookback
 - ``MIN_TVL``: minimum TVL for the best-performing vault tables, default 100,000 USD
 - ``TOP_N``: vaults per best-performing table, default 20
 - ``RENDER_CHARTS``: set ``false`` to skip chart rendering
@@ -68,10 +69,10 @@ from tabulate import tabulate
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault_report.data import fetch_vault_report_data, fetch_vault_report_data_from_r2
 from eth_defi.vault_report.ghost import ADMIN_API_KEY_HELP, DraftRecord, GhostAdminClient, GhostAPIError, GhostContentClient
-from eth_defi.vault_report.podcasts import fetch_latest_podcast_episodes
-from eth_defi.vault_report.post import REPORT_SLUG_PREFIX, make_report_slug, read_changelog_entries
+from eth_defi.vault_report.podcasts import fetch_latest_podcast_episodes, fetch_yearly_podcast_episodes
+from eth_defi.vault_report.post import fetch_previous_report, make_report_slug, read_changelog_entries
 from eth_defi.vault_report.report import generate_monthly_vault_report, publish_report_draft
-from eth_defi.vault_report.sections import ReportCriteria
+from eth_defi.vault_report.sections import ReportCriteria, ReportingPeriod
 from eth_defi.vault_report.theme import get_theme
 from eth_defi.vault_report.vault_checks import VaultCheckSettings, excluded_rows
 
@@ -185,6 +186,7 @@ def main() -> None:
     cache_dir = _env_path("CACHE_DIR") or Path("~/.cache/tradingstrategy/vault-report").expanduser()
     defaults = ReportCriteria()
     criteria = ReportCriteria(
+        reporting_period=os.environ.get("REPORTING_PERIOD", "1M").strip().upper(),
         min_tvl=float(os.environ.get("MIN_TVL", defaults.min_tvl)),
         top_n=int(os.environ.get("TOP_N", defaults.top_n)),
     )
@@ -223,9 +225,12 @@ def main() -> None:
     podcasts = []
     if content_api_url and content_api_key:
         content_client = GhostContentClient(content_api_url, content_api_key)
-        previous = content_client.fetch_latest_post_by_slug_prefix(REPORT_SLUG_PREFIX)
+        previous = fetch_previous_report(content_client, data.data_end_at)
         logger.info("Previous report: %s", previous.slug if previous else "not found")
-        podcasts = fetch_latest_podcast_episodes(content_client)
+        if criteria.reporting_period == ReportingPeriod.yearly:
+            podcasts = fetch_yearly_podcast_episodes(content_client, data.data_end_at.date())
+        else:
+            podcasts = fetch_latest_podcast_episodes(content_client)
     else:
         logger.warning("GHOST_CONTENT_API_URL / GHOST_CONTENT_API_KEY not set, not reading the previous report or the podcast episodes")
 

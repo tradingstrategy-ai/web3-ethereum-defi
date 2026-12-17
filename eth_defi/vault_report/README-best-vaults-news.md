@@ -150,7 +150,8 @@ The pipeline then, in `report.publish_report_draft()`:
   (`<!--kg-card-begin: html-->`);
 - leaves the feature image empty for the editor, `hero.png` in the bundle being
   a ready-made option, and writes the editor link to `report.json` and the
-  script output.
+  script output. The search title and description also go to Ghost and the
+  manifest for review.
 
 Safety rules, see `GhostAdminClient.fetch_writable_draft()`:
 
@@ -159,11 +160,12 @@ Safety rules, see `GhostAdminClient.fetch_writable_draft()`:
 - an existing draft is replaced only with `GHOST_OVERWRITE_DRAFT=true`, and
   only when nobody has edited it since the pipeline wrote it: after each write
   the script records the draft's `updated_at` and a fingerprint of its text,
-  title, excerpt and feature image in `{CACHE_DIR}/ghost-drafts/{slug}.json`,
+  title, excerpt, search metadata and feature image in `{CACHE_DIR}/ghost-drafts/{slug}.json`,
   and compares the draft with that record before replacing it
   (`ghost.DraftRecord`). A draft re-saved by opening it in the editor passes;
   an edited one is refused. `GHOST_OVERWRITE_DRAFT=force` skips the comparison,
-  e.g. for a draft written before the record existed.
+  e.g. for a draft written before the record existed. A forced write also replaces
+  the search metadata.
 
 ## GitHub pull request comment drafts
 
@@ -180,6 +182,7 @@ The steps:
 
 1. **Generate a bundle** with the exporter and `GHOST_DRAFT=false`, or reuse the
    bundle of a run that created the Ghost draft.
+   Set `REPORTING_PERIOD=1Y` when previewing a trailing one-year edition.
 2. **Convert it to Markdown.** Headings, introductions and section notes come
    from `post.html`, tables from `tables/*.csv`, and the check results from
    `report.json` and the `vault-check-decisions-*.json` files. The comment uses
@@ -198,9 +201,11 @@ The steps:
    git fetch -q origin pr-1600-assets
    export GIT_INDEX_FILE=/tmp/assets-index && rm -f $GIT_INDEX_FILE
    git read-tree origin/pr-1600-assets
-   for f in /tmp/vault-report/charts/*.png /tmp/vault-report/hero.png; do
+   bundle=/tmp/vault-report
+   for f in "$bundle"/charts/*.png "$bundle"/sparklines/*.png "$bundle"/hero.png; do
+       [ -f "$f" ] || continue
        blob=$(git hash-object -w "$f")
-       git update-index --add --cacheinfo 100644,$blob,draft-sep30/$(basename $f)
+       git update-index --add --cacheinfo "100644,$blob,draft-sep30/${f#"$bundle/"}"
    done
    commit=$(git commit-tree $(git write-tree) -p origin/pr-1600-assets -m "Add skeleton charts")
    git push -q origin "${commit}:refs/heads/pr-1600-assets"
@@ -209,7 +214,7 @@ The steps:
 
    Link the images by commit, not by branch name, so later uploads cannot
    change an older comment:
-   `https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/<commit>/draft-sep30/risk_return.png`.
+   `https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/<commit>/draft-sep30/charts/risk_return.png`.
 4. **Post or update the comment in place**, so the pull request keeps one
    current skeleton:
 
@@ -221,6 +226,14 @@ The steps:
    Check afterwards that every image URL returns 200 and every index link has
    a matching anchor.
 
+## Ghost analytics setting
+
+Turn off **Settings → Analytics → Outbound link tagging** once in Ghost
+Admin, then check a rendered link to Trading Strategy for the Ghost `ref`
+query parameter. The generator cleans imported links, and Ghost controls
+tagging when it renders posts.
+See [Ghost's outbound link tagging documentation](https://ghost.org/help/member-sources/#outbound-link-tagging).
+
 ## Editor workflow
 
 1. Run the exporter with the investability check and the Admin API key.
@@ -228,6 +241,8 @@ The steps:
    entries; commit the reviewed entries.
 3. Open the draft from the editor link, rename and fill the empty *News item 1*
    and *News item 2* subsections, or remove unused ones. Write the highlight,
-   the new integrations and any commentary, add the feature image, and publish
-   from Ghost.
+   the new integrations and any commentary. Link the first relevant mention
+   of an asset or protocol to its listing. For individual vaults, copy the
+   current address-bar URL from the vault page. Check the search title and
+   description, add the feature image, and publish from Ghost.
 4. Attach `hero-square.png` when posting on X.

@@ -913,6 +913,23 @@ The system checks your total equity meets the minimum for your tier when you att
 [More details on the GLP programme](https://help.grvt.io/en/articles/12760192-grvt-liquidity-provider-glp).
 """
 
+#: Re7 USD1 withdrawal liquidity after the USDX depeg.
+RE7_USD1_ILLIQUID = """The vault had **virtually no USD1 available for withdrawals** on 16 December 2026. Borrowers had taken more than 99.9% of the supplied USD1 against USDX, a token pledged to secure the loans that had lost its dollar peg. [Lista's liquidation report](https://blog.lista.org/the-re7-vault-forced-liquidation-a-recap-and-moving-forward)."""
+
+#: MEV USDT Vault withdrawal liquidity after the sUSDX depeg.
+MEV_USDT_VAULT_ILLIQUID = """The vault held **0.20 USDT available for withdrawals** against 8.19 million USDT of reported assets in the December 2026 review. Borrowers had taken almost all the USDT against sUSDX, a token pledged to secure the loans that had lost its dollar peg. The review found no withdrawals in the preceding 30 days. [Vault contract](https://bscscan.com/address/0x6402d64f035e18f9834591d3b994dfe41a0f162d)."""
+
+#: Arcadia USDC borrower debt token, which has no public redemption path.
+ARCADIA_USDC_DEBT_TOKEN_ILLIQUID = """This token records **USDC owed by borrowers**. Its contract disables public deposits and withdrawals. Liquidity providers deposit into a separate lender tranche. [Arcadia lending pool and tranche addresses](https://docs.arcadia.finance/developers/contract-addresses/creditors)."""
+
+#: Curvance AUSD withdrawal liquidity measured during the annual newsletter review.
+CURVANCE_AUSD_LOW_LIQUIDITY = """The pool held **80,085 AUSD for immediate withdrawals** against 988,493 AUSD of assets on 17 December 2026. Larger withdrawals depend on cash returning to the pool. [Curvance withdrawal mechanics](https://docs.curvance.com/app/developer-docs/lending-protocol/ctoken)."""
+
+#: AlphaGrowth Base RWA on Base, based on the November–December 2026 withdrawal review.
+ALPHAGROWTH_BASE_RWA_ILLIQUID = """Borrowers used most of the pool’s USDC from 17 November to 13 December 2026. The pool held **less than 1% of its assets in cash** on nine daily checks, including [3 December](https://basescan.org/block/65740577), when it held just 255 USDC against 462,364 USDC of assets.
+
+Depositors [continued to withdraw](https://basescan.org/tx/0xbe953ec0980a7db4c05bc8bddc16de5ffc3b78956f7f4ecdc7cadd407972f8b5), but anyone seeking more than the available cash had to wait for repayments or new deposits. A [466,557 USDC repayment](https://basescan.org/tx/0x73112bea42c0a9e449aa5211701f2ef7cde048d9df3bbd2fa4415f01623c7115) on 14 December restored cash to almost the full value of the pool."""
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -921,6 +938,63 @@ The system checks your total equity meets the minimum for your tier when you att
 #:
 #: Make sure address is lowercased
 VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
+    # ArcadiaV2 USD Coin Debt (Arcadia Finance, Base and Optimism, darcV2USDC).
+    # Added 2026-12-17 following the manual annual newsletter chart review.
+    # Arcadia lists this same address on Base and Optimism as LendingPool USDC. Its
+    # DebtToken contract accounts for outstanding borrower liabilities.
+    # It mints debt on borrowing and burns debt on repayment. The internal
+    # paths emit ERC-4626 Deposit and Withdraw events, which measure changes
+    # in borrower debt rather than cash entering or leaving a lender position.
+    # DebtToken's public deposit, mint, withdraw, redeem and transfer methods
+    # revert with FunctionNotImplemented. The published +10.96% curve is
+    # therefore the change in debt per share. Use illiquid to exclude this
+    # address because a holder has no public redemption path by design.
+    # Arcadia documents the separate lender tranche and its wrapper below.
+    # - https://tradingstrategy.ai/vaults/arcadiav2-usd-coin-debt
+    # - https://basescan.org/address/0x3ec4a293fb906dd2cd440c20decb250def141df1
+    # - https://tradingstrategy.ai/vaults/arcadiav2-usd-coin-debt-2
+    # - https://optimistic.etherscan.io/address/0x3ec4a293fb906dd2cd440c20decb250def141df1
+    # - https://github.com/arcadia-finance/lending-v2/blob/v2.0.0/src/DebtToken.sol
+    # - https://docs.arcadia.finance/developers/contract-addresses/creditors
+    # - https://tradingstrategy.ai/vaults/senior-arcadiav2-usd-coin
+    # - https://tradingstrategy.ai/vaults/wrapped-senior-arcadiav2-usd-coin
+    "0x3ec4a293fb906dd2cd440c20decb250def141df1": (VaultFlag.illiquid, ARCADIA_USDC_DEBT_TOKEN_ILLIQUID),
+    # Curvance AUSD (Curvance, Monad, borrowable cAUSD).
+    # Added 2026-12-17 at the editor's request following the manual annual
+    # newsletter chart review. At Monad block 131,509,985 (06:21:14 UTC)
+    # assetsHeld() was 80,084.789324 AUSD and totalAssets() was
+    # 988,492.703927 AUSD. The same-block buffer was 8.10%, below the 15%
+    # withdrawal warning threshold. The production export returned unknown
+    # capacity for this exact cToken, so the warning filter did not catch it.
+    # Curvance documents liquidity, cooldown, collateral and pause checks
+    # on withdrawal. Hypersync showed 115 completed withdrawals totalling
+    # 685,845.720839 AUSD in the preceding 30 days, including 400.801564 AUSD
+    # on 16 December. This flag records a thin current cash buffer and is
+    # suitable for reassessment if the buffer recovers. Exits were still open.
+    # - https://tradingstrategy.ai/vaults/curvance-ausd-6
+    # - https://monadscan.com/address/0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2
+    # - https://monadscan.com/block/131509985
+    # - https://monadscan.com/tx/0x2bbc395dcb76e171387f347b167a6f78ac17e2b2341aba51221e1e18a5a0664e
+    # - https://docs.curvance.com/app/developer-docs/lending-protocol/ctoken
+    "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2": (VaultFlag.illiquid, CURVANCE_AUSD_LOW_LIQUIDITY),
+    # Re7 USD1 (Lista Moolah, indexed as Euler, BNB Smart Chain, Re7 Labs).
+    # Added 2026-12-16 following the annual newsletter investability review.
+    # The December review found over 99.9% of the supplied USD1 borrowed
+    # against depegged USDX, with virtually no cash available. The exporter
+    # cannot measure this vault's withdrawal capacity, so use the reviewed
+    # illiquid flag to exclude it from investable rankings.
+    # - https://tradingstrategy.ai/vaults/re7-usd1
+    # - https://bscscan.com/address/0x02a5ca3a749855d1002a78813e679584a96646d0
+    # - https://blog.lista.org/the-re7-vault-forced-liquidation-a-recap-and-moving-forward
+    "0x02a5ca3a749855d1002a78813e679584a96646d0": (VaultFlag.illiquid, RE7_USD1_ILLIQUID),
+    # MEV USDT Vault (Lista Moolah, indexed as Euler, BNB Smart Chain).
+    # Added 2026-12-16 following the annual newsletter investability review.
+    # Nearly all 8.19M USDT was lent against depegged sUSDX. The review
+    # found 0.20 USDT idle and no withdrawals in 30 days. The production
+    # capacity observation is unsupported, so use the reviewed illiquid flag.
+    # - https://tradingstrategy.ai/vaults/mev-usdt-vault
+    # - https://bscscan.com/address/0x6402d64f035e18f9834591d3b994dfe41a0f162d
+    "0x6402d64f035e18f9834591d3b994dfe41a0f162d": (VaultFlag.illiquid, MEV_USDT_VAULT_ILLIQUID),
     # Titan Bitcoin Staking (generic ERC-4626, Ethereum).
     # Added 2026-11-09 following the user's market-valuation audit, checked by
     # Codex. At block 26,378,588, totalAssets and token balance both equalled
@@ -1747,15 +1821,12 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # - Stream and Elixir contagion case study: https://pharos.watch/learn/case-studies/stream-elixir-contagion-2025/
     "0x385021b412c9d2dd70823f8b5ff353028a039806": (VaultFlag.illiquid, TREVEE_PLUSD_XUSD_COLLATERAL),
     #
-    # Review needed: vaults the 2026-09-30 investability checks could not decide
-    # consistently. VaultFlag.review_needed does not blacklist; see its docstring.
-    #
     # AlphaGrowth Base RWA (Euler EVK pool on Base, curator AlphaGrowth)
     #
     # Added 2026-09-30 as review_needed by the vault report investability check
     # (``eth_defi.vault_report.vault_checks``, skill ``check-top-list-vaults``). Two runs
-    # on data a few hours apart disagreed or could not decide, so a human must review the
-    # vault before it is blacklisted or cleared.
+    # on data a few hours apart disagreed. The 17 December decision below
+    # supersedes that review status and records the separate liquidity evidence.
     #
     # Opus 5.5 run, 2026-09-30 09:53 UTC: keep, medium confidence. About 22% of assets was
     # redeemable. Almost all borrowing, about $452k, is against Re Protocol reUSD (about
@@ -1777,12 +1848,82 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # $417, valued by oracle rather than a market. No scam evidence; reviewer should check
     # how the wrapped stock tokens are priced and redeemed.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Only 2.1% was redeemable. The pool accepts reUSD
+    # ($418 in DEX liquidity) and three wrapped equities (no quoted pools).
+    # Re raised its spread to 350 basis points. The permitted collateral list
+    # did not show how much borrowers pledged. The review recommended retaining
+    # review_needed pending checks of actual balances, stock redemption access
+    # for liquidators and proceeds through Re's redemption facility.
+    #
+    # - https://coindar.org/en/event/re-protocol-increased-the-reusd-spread-158017
+    # - https://basescan.org/token/0x7D214438D0F27AfCcC23B3d1e1a53906aCE5CFEa
+    # - https://basescan.org/token/0x31C2C14134e6E3B7ef9478297F199331133Fc2d8
+    # - https://basescan.org/token/0xFF05E1bD696900dc6A52CA35Ca61Bb1024eDa8e2
+    # - https://basescan.org/token/0x5cDa0E1CA4ce2af96315f7F8963C85399c172204
     # - https://tradingstrategy.ai/vaults/alphagrowth-base-rwa
     # - https://basescan.org/address/0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e
     # - Euler app: https://app.euler.finance/lend/0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e?network=8453
     # - reUSD: https://pharos.watch/stablecoin/reusd-re-protocol/
     # - wtSPYM markets: https://dexscreener.com/base/0x31c2c14134e6e3b7ef9478297f199331133fc2d8
-    "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e": (VaultFlag.review_needed, REVIEW_NEEDED_OFF_MARKET_COLLATERAL),
+    #
+    # 2026-12-17, manual annual newsletter review. The editor requested
+    # illiquid because the cash available for a large withdrawal repeatedly
+    # fell very low. This replaces review_needed. The earlier questions about
+    # collateral pricing are separate and do not establish a loss or a freeze.
+    #
+    # Euler lends USDC from this pool. A withdrawal above the pool's cash
+    # reverts with E_InsufficientCash. For each of 29 daily observations on
+    # Base we divided cash() by totalAssets() at the same block (both in
+    # six-decimal USDC). This is an upper bound shared by all depositors.
+    # An individual account can have a lower maxWithdraw(). These are samples,
+    # so they cannot establish how long each shortfall lasted within a day.
+    # - https://basescan.org/token/0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+    # - https://github.com/euler-xyz/euler-vault-kit/blob/4296c6568604a3b98637d506a4aac4952fdd6ba6/src/EVault/modules/Vault.sol#L218-L246
+    #
+    # Reproduction blocks in UTC date order, using the last observation for
+    # each date in the hourly price export, 17 November to 15 December 2026.
+    # Nov 17–23: 58796135, 59262338, 59642141, 60117344, 60453944, 60902145, 61335947
+    # Nov 24–30: 61767950, 62221553, 62631956, 63148559, 63535562, 63983765, 64390568
+    # Dec 01–07: 64858571, 65245574, 65740577, 66147380, 66591983, 67032986, 67445189
+    # Dec 08–15: 67758391, 68318193, 68733996, 69191199, 69598002, 70066005, 70494407, 70883210
+    #
+    # All 27 observations through 13 December fell below the catalogue's
+    # 15% warning level. Nine fell below 1%, including five consecutive
+    # samples on 3–7 December. The minimum on 3 December was 254.894812
+    # USDC against 462,364.208941 USDC (0.055%). Even a 1,000 USDC exit
+    # would have exceeded the pool's entire cash balance at that block.
+    # On 13 December it held 15,140.567716 of 481,558.349598 USDC (3.14%).
+    # - https://basescan.org/block/65740577
+    # - https://basescan.org/block/67445189
+    # - https://basescan.org/block/70066005
+    #
+    # On 14 December at 20:52 UTC a single Repay of 466,556.753586 USDC
+    # raised cash from 16,065.361250 to 482,622.114836 USDC between Base
+    # blocks 70455773 and 70455774. The USDC balance confirmed the increase.
+    # Only 0.908148 USDC remained borrowed. At block 71490495 on 17 December
+    # the pool held 225,582.769146 USDC against 225,583.677294 USDC of assets.
+    # A snapshot after this repayment misses the preceding cash shortages.
+    # - https://basescan.org/tx/0x73112bea42c0a9e449aa5211701f2ef7cde048d9df3bbd2fa4415f01623c7115
+    # - https://basescan.org/block/71490495
+    #
+    # Counterevidence from the 30 days ending 17 December 06:21 UTC.
+    # Of 483 Withdraw events, 482 matched outgoing USDC transfers by
+    # transaction hash, recipient and amount (571,013.117365 USDC gross).
+    # Of those, 426 paid 308,404.321332 USDC before the large repayment.
+    # The 20 November zero-share event for 0.018416 USDC was paired with
+    # DebtSocialized and had no payout. Euler emits both when writing off
+    # residual debt. Successful exits show that cash circulated, but gross
+    # volume over a month does not measure capacity for a single large exit.
+    # Reassess if the pool sustains a larger buffer through renewed borrowing.
+    # - https://basescan.org/tx/0xbe953ec0980a7db4c05bc8bddc16de5ffc3b78956f7f4ecdc7cadd407972f8b5
+    # - https://basescan.org/tx/0xa481e13077c1516d0f9ec3119799afda81850e39c893826aed3adff8888368e3
+    # - https://github.com/euler-xyz/euler-vault-kit/blob/4296c6568604a3b98637d506a4aac4952fdd6ba6/src/EVault/modules/Liquidation.sol#L232-L233
+    "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e": (VaultFlag.illiquid, ALPHAGROWTH_BASE_RWA_ILLIQUID),
+    #
+    # Review needed: vaults the 2026-09-30 investability checks could not decide
+    # consistently. VaultFlag.review_needed does not blacklist; see its docstring.
+    #
     # NetNet Credit (Morpho V2 on Robinhood Chain, curator NetNet)
     #
     # Added 2026-09-30 as review_needed by the vault report investability check
@@ -2172,6 +2313,19 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # on a penalised forced deallocation, so not excluded; reviewer should check whether
     # that is acceptable.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Morpho recorded 30 withdrawals in 14 days and showed
+    # 80.8% accessible through penalty-free forced withdrawals. The leveraged
+    # lira strategy (74.6% of assets) had $2,500 in DEX liquidity and secUSD
+    # (18.2%) had none. Retain review_needed until a reviewer compares recent
+    # issuer settlements with the prices used by both oracles and confirms
+    # that liquidators can redeem the tokens.
+    #
+    # - https://piku.co/app/detail/CarryTradeUSDTRYLeverage
+    # - https://etherscan.io/token/0x2bf11d2E04Bc40daa95c24B8b90EC4F5c57Dd326
+    # - https://etherscan.io/address/0xb5eff91f3937fDf4250A680016EF2331b3930BaB
+    # - https://etherscan.io/token/0xBe02E11FCa87e089C545B1A22467419828925fD0
+    # - https://etherscan.io/address/0x6E8875CdE24Ed9fF2B460aC12Be0F02B08b43383
     # - https://tradingstrategy.ai/vaults/alpha-usdc-forex-v2
     # - https://etherscan.io/address/0x153bd1abe60104bd46aa05a27fa12d1346d64a57
     # - Morpho app: https://app.morpho.org/ethereum/vault/0x153bd1abe60104bd46aa05a27fa12d1346d64a57
@@ -2287,6 +2441,23 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # redeemable, idle share 0 and pool utilisation about 100% for 29 days. No exploit
     # found; unchanged from earlier runs.
     #
+    # GPT-6 (Codex), 2026-12-14 11:44 UTC, uncertain with medium confidence.
+    # The vault could redeem 20.4% through a separate strategy. The liUSD-4w
+    # pool held 77.5% of assets and had no USDC available. The probe found
+    # no DEX liquidity for liUSD-4w. Euler quoted $1.24135 per token using
+    # infiniFi's iUSD accounting price and lock exchange rate. Holders can
+    # start a four-week unwind, but proceeds at that price remain unconfirmed.
+    # Keep review_needed until a reviewer compares USDC recovered from a
+    # completed unwind and redemption with the oracle quote at liquidation.
+    #
+    # - https://eth.blockscout.com/address/0x8bE237254C0832ff642aD0cB2bdfB8f79D7c7b1a
+    # - https://etherscan.io/token/0x66bCF6151D5558AfB47c38B20663589843156078
+    # - https://eth.blockscout.com/address/0x7D3da4436a415A729be72BFC39eADDa04e2bE393
+    # - https://eth.blockscout.com/address/0x9D8738b56cBA710c6a7bA24795500Ff4B6BA45CC?tab=contract
+    # - https://eth.blockscout.com/address/0xF8472D8D3Ef3f8aEb83A2B09aC69f40dF1ace66c?tab=contract
+    # - https://github.com/InfiniFi-Labs/infinifi-protocol
+    # - https://github.com/yearn/risk-score/blob/master/reports/report/infinifi.md
+    # - https://forum.euler.finance/t/reserve-fee-adjustment-for-infnifi-markets/1827
     # - https://tradingstrategy.ai/vaults/infinifi-markets
     # - https://etherscan.io/address/0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825
     # - Euler app: https://app.euler.finance/earn/0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825?network=1
@@ -2317,6 +2488,16 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # tokens have no DEX pairs). Exit liquidity is adequate today; collateral valuation
     # remains the open question.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Morpho showed 58.3% immediately withdrawable but
+    # 82.8% lent against Morini's own leveraged lira fund token. DEX liquidity
+    # was only $2,500. Piku describes scheduled redemptions. Retain review_needed
+    # until a reviewer confirms current dealing dates and compares the amounts
+    # actually paid to independent holders with the oracle valuation.
+    #
+    # - https://piku.co/app/detail/CarryTradeUSDTRYLeverage
+    # - https://etherscan.io/token/0x2bf11d2E04Bc40daa95c24B8b90EC4F5c57Dd326
+    # - https://etherscan.io/address/0xb5eff91f3937fDf4250A680016EF2331b3930BaB
     # - https://tradingstrategy.ai/vaults/morini-usdc-emerging-yield
     # - https://etherscan.io/address/0x58e0f0b81576f23c5f002d949b2bb11a5d2714d6
     # - Morpho app: https://app.morpho.org/ethereum/vault/0x58e0f0b81576f23c5f002d949b2bb11a5d2714d6

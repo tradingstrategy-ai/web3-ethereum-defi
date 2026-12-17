@@ -23,6 +23,7 @@ Example:
 
 Environment variables:
 
+- ``REPORTING_PERIOD``: ``1M`` (default) or ``1Y``, matching the report
 - ``VAULT_CHECK_AGENT``: ``claude``, ``codex`` or ``reuse``, default ``claude``
 - ``VAULT_CHECK_MODEL``, ``VAULT_CHECK_EFFORT``, ``VAULT_CHECK_DECISIONS``, ``VAULT_CHECK_OVERRIDES``,
   ``VAULT_CHECK_TIMEOUT``, ``MAX_WORKERS``: see ``generate-monthly-vault-report.py``
@@ -70,7 +71,9 @@ def main() -> None:
 
     # The report script uses the same defaults; different thresholds would build different
     # candidate lists and make the saved decisions unusable for the report
-    criteria = ReportCriteria()
+    criteria = ReportCriteria(
+        reporting_period=os.environ.get("REPORTING_PERIOD", "1M").strip().upper(),
+    )
     settings = VaultCheckSettings.from_env(default_agent="claude")
     assert settings is not None, "VAULT_CHECK_AGENT=none disables the check; use claude, codex or reuse"
     comparable_df = select_comparable_vaults(filter_eligible_vaults(data.vaults_df, data.data_end_at, criteria))

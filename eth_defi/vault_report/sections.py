@@ -11,6 +11,7 @@ Vaults are classified into groups; each group except *Other* is ranked in its ow
 - **Real-world assets (RWA):** strategy tagged as investing in, lending
   against or financing real-world assets, see :py:data:`RWA_STRATEGY_TAGS`
 - **Perpetual futures DEX:** Hyperliquid, GRVT, Lighter and other native trading vaults
+- **Long/short:** vaults tagged as long/short portfolios, alongside their existing group
 - **AMM pools:** GMX GM and GLV pools and Curve-based YieldBasis pools
 - **Tokenised funds:** vaults flagged ``tokenised_fund``, e.g. money market funds
 - **Other:** everything else, e.g. yield aggregators and trading vaults. It has no
@@ -27,9 +28,10 @@ How the universes are narrowed, see :py:func:`eth_defi.vault_report.report.gener
 1. :py:func:`filter_eligible_vaults` drops blacklisted vaults, vaults without
    TVL or a one-month return, and stale vaults. The result feeds the report
    statistics and the inflows and outflows.
-2. :py:func:`select_comparable_vaults` drops vaults whose protocol is not
-   identified, because their returns are often artefacts. Every table and
-   chart that compares returns starts from here.
+2. :py:func:`exclude_withdrawal_capacity_warnings` removes vaults with a
+   published liquidity warning from inflows, outflows and performance comparisons.
+   :py:func:`select_comparable_vaults` also drops unidentified protocols
+   from every table and chart that compares returns.
 3. The investability check (:py:mod:`eth_defi.vault_report.vault_checks`)
    removes vaults that are not investable in practice.
 4. :py:func:`exclude_amm_pools` leaves AMM pools only in their own section.
@@ -45,14 +47,18 @@ the top vaults export; TVL is in USD; timestamps are naive UTC.
 """
 
 import datetime
+import enum
 import html
 import logging
 import re
 from dataclasses import dataclass, field
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
 
+from eth_defi.chain import CHAIN_NAMES
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.research.vault_metrics import USDollarAmount, _get_trading_strategy_chain_link, _get_trading_strategy_protocol_link
 from eth_defi.types import Percent
 from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_vault_special_flags
@@ -90,8 +96,8 @@ CAPPED_RETURN_LABEL = ">9,999%"
 SPARKLINE_URL = "https://vault-sparklines.tradingstrategy.ai/sparkline-table-90d-{vault_id}.png"
 
 
-#: Strategy tags that make a vault a lending vault
-LENDING_STRATEGY_TAGS = frozenset(tag.value for tag in (StrategyTag.lending, StrategyTag.lending_optimisation, StrategyTag.lending_looping))
+#: Tags indicating that the vault supplies capital to lending markets.
+LENDING_STRATEGY_TAGS = frozenset(tag.value for tag in (StrategyTag.lending, StrategyTag.lending_optimisation))
 
 #: Strategy tags that make a vault a real-world asset (RWA) vault, see :py:class:`eth_defi.vault.strategy_tag.StrategyTag`.
 #:
@@ -142,6 +148,31 @@ PERP_DEX = "perp_dex"
 AMM = "amm"
 TOKENISED_FUND = "tokenised_fund"
 OTHER = "other"
+
+#: Display names for the two Hyperliquid chains, keyed by their distinct chain IDs.
+REPORT_CHAIN_LABELS = {HYPERCORE_CHAIN_ID: "Hyperliquid (core)", 999: "Hyperliquid (EVM)"}
+
+#: Original chain names for website URLs and logo lookups.
+REPORT_CHAIN_SOURCE_NAMES = {label: CHAIN_NAMES[chain_id] for chain_id, label in REPORT_CHAIN_LABELS.items()}
+
+#: Annual cross-category ranking.
+BEST_RETURNS = "best_returns"
+
+#: Strategy-based ranking that can overlap the vault groups above.
+LONG_SHORT = "long_short"
+
+#: The vault export defines six months as 180 days.
+ANNUAL_MIN_HISTORY = datetime.timedelta(days=180)
+
+
+class ReportingPeriod(enum.StrEnum):
+    """Lookback used for the edition's rankings and performance comparisons."""
+
+    #: Monthly tables, with three-month comparison charts.
+    monthly = "1M"
+
+    #: Trailing 365-day rankings, performance charts and TVL changes.
+    yearly = "1Y"
 
 
 @dataclass(slots=True)
@@ -293,6 +324,33 @@ class ReportCriteria:
     #: Investability check: maximum number of prescreened vaults sent to the agent
     check_max_escalations: int = 20
 
+    #: Lookback for the edition's main rankings and charts.
+    reporting_period: ReportingPeriod = ReportingPeriod.monthly
+
+    def __post_init__(self) -> None:
+        """Validate the lookback and accept equivalent string values from callers."""
+        self.reporting_period = ReportingPeriod(self.reporting_period)
+
+    @property
+    def new_vault_window(self) -> datetime.timedelta:
+        """Return the maximum age and chart window for the new-vault section."""
+        return self.new_vault_max_age
+
+    @property
+    def ranking_return(self) -> str:
+        """Select the export column used to rank the main tables."""
+        return "one_year_cagr_best" if self.reporting_period == ReportingPeriod.yearly else "one_month_cagr_best"
+
+    @property
+    def chart_return(self) -> str:
+        """Select the export return used in the comparison charts."""
+        return "one_year_cagr_best" if self.reporting_period == ReportingPeriod.yearly else CHART_RETURN
+
+    @property
+    def chart_volatility(self) -> str:
+        """Select volatility measured over the same period as chart returns."""
+        return "one_year_volatility" if self.reporting_period == ReportingPeriod.yearly else "three_months_volatility"
+
 
 #: Default columns for vault tables, same as in the previous blog posts.
 #: Cell values come from :py:func:`format_vault_cells`; there is deliberately
@@ -325,10 +383,10 @@ CHAIN_TABLE_COLUMNS = [
 ]
 
 #: Right-aligned numeric columns
-NUMERIC_COLUMNS = {"3M Sharpe", "Age (y)"}
+NUMERIC_COLUMNS = {"3M Sharpe", "Sharpe", "Age (y)"}
 
 #: Columns whose values must not wrap onto two lines, e.g. ``>9,999%`` or ``$1.2M`` split at the comma or point
-NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "Lifetime ann.", "TVL"}
+NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "CAGR", "Lifetime ann.", "Since inception", "TVL"}
 
 
 @dataclass(slots=True)
@@ -355,6 +413,9 @@ class ReportSection:
     #: instead of a broken image.
     sparkline_ids: frozenset[str] = frozenset()
 
+    #: Annual sparkline PNGs by vault ID, relative to the bundle or uploaded to Ghost.
+    annual_sparkline_urls: dict[str, str] = field(default_factory=dict)
+
 
 def filter_eligible_vaults(
     vaults_df: pd.DataFrame,
@@ -372,7 +433,7 @@ def filter_eligible_vaults(
       :py:mod:`eth_defi.vault.flag` since the export was made
     - vaults without a known TVL (``current_nav``, also ``NaN`` for broken
       share tokens above :py:data:`~eth_defi.research.vault_metrics.MAX_VALID_NAV`)
-      or one-month return, which cannot be ranked
+      or a return for the edition's ranking period, which cannot be ranked
     - stale vaults whose ``end_date`` is more than
       :py:attr:`ReportCriteria.max_data_age` before ``data_end_at``
     - lending markets whose borrower has defaulted, flagged
@@ -386,7 +447,7 @@ def filter_eligible_vaults(
     :param vaults_df:
         Vault metrics from :py:func:`eth_defi.vault_report.data.prepare_vault_metrics`,
         with ``risk``, ``address``, ``protocol``, ``current_nav``,
-        ``one_month_cagr_best``, ``end_date`` (naive UTC) and ``flags``
+        the edition's CAGR column, ``end_date`` (naive UTC) and ``flags``
         columns.
 
     :param data_end_at:
@@ -400,7 +461,7 @@ def filter_eligible_vaults(
     """
     stale_before = pd.Timestamp(data_end_at - criteria.max_data_age)
     defaulted = vaults_df["flags"].apply(lambda flags: isinstance(flags, list) and DELINQUENT_MARKETS_FLAG in flags)
-    mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df["one_month_cagr_best"].notna() & (vaults_df["end_date"] >= stale_before)
+    mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df[criteria.ranking_return].notna() & (vaults_df["end_date"] >= stale_before)
     eligible = vaults_df.loc[mask]
     logger.info("Eligible vaults for the report: %d out of %d", len(eligible), len(vaults_df))
     return eligible
@@ -447,6 +508,25 @@ def exclude_chart_risks(vaults_df: pd.DataFrame, criteria: ReportCriteria) -> pd
     return vaults_df.loc[~(vaults_df["risk_numeric"] >= criteria.chart_min_excluded_risk)]
 
 
+def exclude_withdrawal_capacity_warnings(vaults_df: pd.DataFrame) -> pd.DataFrame:
+    """Keep vaults without an active production withdrawal capacity warning.
+
+    The export already applies the configured buffer threshold, structural
+    withdrawal constraints and Morpho warnings. Reuse its resulting decision,
+    including look-through warnings for vaults that allocate to another vault.
+    Older exports and unsupported or stale observations can lack a decision.
+
+    :param vaults_df:
+        Vault metrics with the optional ``withdrawal_capacity_limit`` export field.
+    :return:
+        Rows whose exported ``capacity_warning`` is absent, unknown or false.
+    """
+    if "withdrawal_capacity_limit" not in vaults_df:
+        return vaults_df
+    warned = vaults_df["withdrawal_capacity_limit"].map(lambda limit: isinstance(limit, dict) and limit.get("capacity_warning") is True)
+    return vaults_df.loc[~warned]
+
+
 def select_comparable_vaults(eligible_df: pd.DataFrame) -> pd.DataFrame:
     """Select the vaults that may appear in performance comparisons.
 
@@ -461,9 +541,10 @@ def select_comparable_vaults(eligible_df: pd.DataFrame) -> pd.DataFrame:
         Output of :py:func:`filter_eligible_vaults`.
 
     :return:
-        Eligible vaults with an identified protocol.
+        Eligible vaults with an identified protocol and no active withdrawal
+        capacity warning, see :py:func:`exclude_withdrawal_capacity_warnings`.
     """
-    return eligible_df.loc[eligible_df["protocol_identified"]]
+    return exclude_withdrawal_capacity_warnings(eligible_df.loc[eligible_df["protocol_identified"]])
 
 
 def is_identified_protocol(protocol: str | None, protocol_slug: str | None) -> bool:
@@ -514,6 +595,8 @@ def classify_vault(vault: pd.Series) -> str:
        lending vaults count as RWA, see :py:data:`RWA_STRATEGY_TAGS`.
     5. :py:data:`LENDING`: a lending strategy tag, or a known lending protocol
        for adapters that set no tags, see :py:data:`LENDING_PROTOCOL_SLUGS`.
+       Lagoon vaults need an explicit lending or lending optimisation tag.
+       Other adapters can also identify lending through a looping tag.
     6. :py:data:`OTHER`: everything else.
 
     Applied row by row with :py:meth:`pandas.DataFrame.apply` in
@@ -541,6 +624,10 @@ def classify_vault(vault: pd.Series) -> str:
         return RWA
     if LENDING_STRATEGY_TAGS.intersection(tags) or vault["protocol_slug"] in LENDING_PROTOCOL_SLUGS:
         return LENDING
+    # Lagoon strategies can borrow to amplify a portfolio of unrelated assets.
+    # Syntropia Boosted, for example, pays interest to buy more synUSD.
+    if StrategyTag.lending_looping.value in tags and vault["protocol_slug"] != "lagoon-finance":
+        return LENDING
     return OTHER
 
 
@@ -562,10 +649,10 @@ def rank_vaults(df: pd.DataFrame, column: str = "one_month_cagr_best") -> pd.Dat
     launched vaults can share the same top value. Ties are broken with the
     absolute, non-annualised return of the same period (export
     ``three_months_returns`` or ``one_month_returns``), which is not capped:
-    three months for metrics whose name starts with ``three_months``, which
-    includes the three-month Sharpe ranking, one month otherwise. Vaults without the
-    metric sort last instead of being dropped, so callers decide whether to
-    filter them.
+    three months for metrics whose name starts with ``three_months`` and one
+    month for monthly tables. The annual edition uses TVL for ties because
+    its vaults can have different observation lengths. Vaults without the
+    metric sort last, so callers decide whether to filter them.
 
     :param df:
         Vault metrics with ``column`` and its tie-breaker column.
@@ -576,7 +663,10 @@ def rank_vaults(df: pd.DataFrame, column: str = "one_month_cagr_best") -> pd.Dat
     :return:
         Sorted vault metrics, the same rows.
     """
-    tie_breaker = "three_months_returns" if column.startswith("three_months") else "one_month_returns"
+    if column.startswith("one_year"):
+        tie_breaker = "current_nav"
+    else:
+        tie_breaker = "three_months_returns" if column.startswith("three_months") else "one_month_returns"
     return df.sort_values([column, tie_breaker], ascending=False, na_position="last")
 
 
@@ -599,7 +689,7 @@ def group_min_tvl(group: str, criteria: ReportCriteria) -> USDollarAmount:
     return criteria.amm_min_tvl if group == AMM else criteria.min_tvl
 
 
-def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str, *, by: str = "one_month_cagr_best") -> pd.DataFrame:
+def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str, *, by: str | None = None) -> pd.DataFrame:
     """Select the best vaults of a vault group.
 
     The selector of every best-performing section in
@@ -611,6 +701,10 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
 
     Applies the TVL threshold, :py:attr:`ReportCriteria.amm_min_tvl` for AMM
     pools, and the activity threshold for lending, RWA and other vaults.
+    The overall annual ranking and the long/short ranking span categories
+    while keeping the activity requirement of each vault's original group.
+    Long/short portfolios also require the strategy tag. The
+    common report policy controls whether AMM pools can appear here.
     Perpetual futures DEX vaults and tokenised funds have no comparable
     onchain deposit events, and AMM pools have the higher TVL threshold instead.
     Vaults without the ranking metric are dropped, because a table or chart
@@ -619,13 +713,14 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
     :param eligible_df:
         Comparable vaults, see :py:func:`select_comparable_vaults`, with
         ``group``, ``current_nav``, ``event_count`` and the ``by`` column.
+        Long/short selection also needs the exported ``strategy_tags`` list.
         AMM pools must still be included, as their own section uses this.
 
     :param criteria:
         Report thresholds.
 
     :param group:
-        Vault group, see :py:func:`classify_vault`.
+        Vault group from :py:func:`classify_vault`, :py:data:`LONG_SHORT` or :py:data:`BEST_RETURNS`.
 
     :param by:
         Ranking metric column.
@@ -633,10 +728,21 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
     :return:
         All matching vaults, best first, not truncated.
     """
+    by = by or criteria.ranking_return
+    activity_groups = (LENDING, RWA, OTHER)
     df = eligible_df
-    mask = (df["group"] == group) & (df["current_nav"] >= group_min_tvl(group, criteria))
-    if group in (LENDING, RWA, OTHER):
-        mask &= df["event_count"] >= criteria.min_events
+    if group in {BEST_RETURNS, LONG_SHORT}:
+        df = exclude_amm_pools(df, criteria)
+        matches = ~df["group"].isin(activity_groups) | df["event_count"].ge(criteria.min_events)
+        if group == LONG_SHORT:
+            matches &= df["strategy_tags"].map(lambda tags: isinstance(tags, list) and StrategyTag.long_short_portfolio.value in tags)
+    else:
+        matches = df["group"] == group
+        if group in activity_groups:
+            matches &= df["event_count"] >= criteria.min_events
+    mask = matches & (df["current_nav"] >= group_min_tvl(group, criteria))
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        mask &= df[criteria.ranking_return].notna()
     return rank_vaults(df.loc[mask & df[by].notna()], by)
 
 
@@ -686,13 +792,13 @@ def select_risk_return_vaults(yield_universe: pd.DataFrame, ranked_df: pd.DataFr
     :return:
         Vaults, best first.
     """
-    return rank_vaults(pd.concat([yield_universe, select_group(ranked_df, criteria, PERP_DEX, by=CHART_RETURN)]))
+    return rank_vaults(pd.concat([yield_universe, select_group(ranked_df, criteria, PERP_DEX, by=criteria.chart_return)]))
 
 
 def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
     """Best stablecoin yield vaults launched recently.
 
-    The *New vaults* table, and the base of its performance chart. Vault age
+    The monthly *New vaults* table and its performance chart. Vault age
     comes from the export ``years`` field, lifetime in years, so the maximum
     age :py:attr:`ReportCriteria.new_vault_max_age` is converted to years of
     365 days. Perp DEX vaults are left out as trading strategies, and the
@@ -707,15 +813,15 @@ def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd
         Report thresholds.
 
     :return:
-        Top :py:attr:`ReportCriteria.top_n` new vaults, best first by the one-month return.
+        Top :py:attr:`ReportCriteria.top_n` new vaults, ranked by one-month return.
     """
     df = eligible_df
-    max_age_years = criteria.new_vault_max_age / datetime.timedelta(days=365)
+    max_age_years = criteria.new_vault_window / datetime.timedelta(days=365)
     mask = ~df["is_perp_dex"] & (df["current_nav"] >= criteria.new_vault_min_tvl) & (df["event_count"] >= criteria.min_events) & (df["years"] <= max_age_years)
     return rank_vaults(df.loc[mask]).head(criteria.top_n)
 
 
-def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
+def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria, *, sort_by_chain: bool = True) -> pd.DataFrame:
     """Best vaults on each chain, including perpetual DEX chains.
 
     The *Vaults on each chain* table. Every group is ranked together, with
@@ -728,14 +834,20 @@ def select_vaults_by_chain(eligible_df: pd.DataFrame, criteria: ReportCriteria) 
     :param criteria:
         Report thresholds.
 
+    :param sort_by_chain:
+        Alphabetise the display table. The investability check keeps the original rank order.
+
     :return:
         Up to :py:attr:`ReportCriteria.chain_top_n` vaults per chain, sorted
-        by chain name, then by one-month return.
+        by chain name, then by the table return metric.
     """
     # Rank globally first: groupby(sort=False).head() keeps the first rows of each chain in frame order
-    df = rank_vaults(eligible_df.loc[eligible_df["current_nav"] >= criteria.chain_min_tvl])
+    mask = eligible_df["current_nav"] >= criteria.chain_min_tvl
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        mask &= eligible_df[criteria.ranking_return].notna()
+    df = rank_vaults(eligible_df.loc[mask], criteria.ranking_return)
     top = df.groupby("chain", sort=False).head(criteria.chain_top_n)
-    return top.sort_values(["chain", "one_month_cagr_best"], ascending=[True, False])
+    return top.sort_values(["chain", criteria.ranking_return], ascending=[True, False]) if sort_by_chain else top
 
 
 def select_chain_chart_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -756,8 +868,8 @@ def select_chain_chart_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteri
     :return:
         Up to :py:attr:`ReportCriteria.chain_top_n` vaults per chain, best first within each chain.
     """
-    df = exclude_chart_risks(eligible_df.loc[(eligible_df["current_nav"] >= criteria.chain_min_tvl) & eligible_df[CHART_RETURN].notna()], criteria)
-    return rank_vaults(df, CHART_RETURN).groupby("chain", sort=False).head(criteria.chain_top_n)
+    df = exclude_chart_risks(eligible_df.loc[(eligible_df["current_nav"] >= criteria.chain_min_tvl) & eligible_df[criteria.chart_return].notna()], criteria)
+    return rank_vaults(df, criteria.chart_return).groupby("chain", sort=False).head(criteria.chain_top_n)
 
 
 def select_average_yield_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -792,11 +904,11 @@ def select_average_yield_vaults(eligible_df: pd.DataFrame, criteria: ReportCrite
         Selected vaults, unsorted.
     """
     df = eligible_df
-    mask = (df["current_nav"] >= criteria.yield_min_vault_tvl) & (df[CHART_RETURN] <= criteria.yield_max_return) & (df["three_months_volatility"] <= criteria.yield_max_volatility)
+    mask = (df["current_nav"] >= criteria.yield_min_vault_tvl) & (df[criteria.chart_return] <= criteria.yield_max_return) & (df[criteria.chart_volatility] <= criteria.yield_max_volatility)
     return df.loc[mask]
 
 
-def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str) -> pd.DataFrame:
+def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str, return_column: str = CHART_RETURN) -> pd.DataFrame:
     """Calculate the TVL-weighted average three-month yield per group.
 
     Weighting by current TVL answers "what does a dollar in this chain or
@@ -811,12 +923,15 @@ def calculate_average_yields(yield_vaults: pd.DataFrame, group_column: str) -> p
     :param group_column:
         ``chain`` or ``protocol``.
 
+    :param return_column:
+        Annualised return column for the chart lookback.
+
     :return:
         DataFrame indexed by group with columns ``tvl`` (USD), ``avg_return``
         (TVL-weighted annualised three-month return, 0.05 = 5%) and ``vault_count``.
     """
     df = yield_vaults
-    grouped = df.assign(weighted=df["current_nav"] * df[CHART_RETURN]).groupby(group_column).agg(tvl=("current_nav", "sum"), weighted=("weighted", "sum"), vault_count=("current_nav", "size"))
+    grouped = df.assign(weighted=df["current_nav"] * df[return_column]).groupby(group_column).agg(tvl=("current_nav", "sum"), weighted=("weighted", "sum"), vault_count=("current_nav", "size"))
     grouped["avg_return"] = grouped["weighted"] / grouped["tvl"]
     return grouped[["tvl", "avg_return", "vault_count"]]
 
@@ -838,7 +953,7 @@ def calculate_chain_yields(yield_vaults: pd.DataFrame, criteria: ReportCriteria)
     :return:
         See :py:func:`calculate_average_yields`, the top :py:attr:`ReportCriteria.yield_top_chains` chains by TVL.
     """
-    return calculate_average_yields(yield_vaults, "chain").nlargest(criteria.yield_top_chains, "tvl")
+    return calculate_average_yields(yield_vaults, "chain", criteria.chart_return).nlargest(criteria.yield_top_chains, "tvl")
 
 
 def calculate_protocol_yields(yield_vaults: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -862,7 +977,7 @@ def calculate_protocol_yields(yield_vaults: pd.DataFrame, criteria: ReportCriter
         least :py:attr:`ReportCriteria.yield_min_protocol_tvl` TVL.
     """
     identified = yield_vaults.loc[yield_vaults["protocol_identified"]]
-    yields = calculate_average_yields(identified, "protocol")
+    yields = calculate_average_yields(identified, "protocol", criteria.chart_return)
     return yields.loc[yields["tvl"] >= criteria.yield_min_protocol_tvl].nlargest(criteria.yield_top_protocols, "tvl")
 
 
@@ -888,42 +1003,113 @@ def calculate_high_yield_protocols(yield_vaults: pd.DataFrame, criteria: ReportC
         :py:attr:`ReportCriteria.yield_top_protocols` protocols by average yield.
     """
     identified = yield_vaults.loc[yield_vaults["protocol_identified"]]
-    yields = calculate_average_yields(identified, "protocol")
+    yields = calculate_average_yields(identified, "protocol", criteria.chart_return)
     return yields.loc[yields["tvl"] >= criteria.yield_high_yield_min_protocol_tvl].nlargest(criteria.yield_top_protocols, "avg_return")
 
 
-#: Legacy vault page URLs and their current form. The website moved vault pages from
-#: ``/trading-view/`` and redirects the old paths; exports and posts made before the move still carry them.
-#:
-#: The post's writing rules require the current paths, and rewriting saves
-#: readers a redirect per click. Applied in order: vault pages first,
-#: because the per-chain listing pattern also matches the start of a vault
-#: page path and would turn it into a ``/vaults/chains/...`` link.
-LEGACY_VAULT_URLS = (
-    # /trading-view/{chain}/vaults/{slug} -> /vaults/{slug}
-    (re.compile(r"https://tradingstrategy\.ai/trading-view/[a-z0-9-]+/vaults/"), "https://tradingstrategy.ai/vaults/"),
-    # /trading-view/{chain}/vaults -> /vaults/chains/{chain}
-    (re.compile(r"https://tradingstrategy\.ai/trading-view/(?!vaults\b)([a-z0-9-]+)/vaults\b"), r"https://tradingstrategy.ai/vaults/chains/\1"),
-    # /trading-view/vaults... -> /vaults...
-    (re.compile(r"https://tradingstrategy\.ai/trading-view/vaults\b"), "https://tradingstrategy.ai/vaults"),
-)
+def calculate_protocol_yield_history(
+    daily_prices: pd.DataFrame,
+    weekly_tvl: pd.DataFrame,
+    vault_protocols: pd.Series,
+    lookback: datetime.timedelta,
+    criteria: ReportCriteria,
+) -> pd.DataFrame:
+    """Calculate trailing yield weighted by each week's eligible vault TVL.
+
+    Use the report's selected vaults. Annual editions can use the available
+    history within the lookback once a vault has six months of observations
+    at the week end. Both the return and volatility filters apply at that
+    point. Missing or excluded vaults contribute neither return nor TVL.
+
+    :param daily_prices: Forward-filled daily share prices, with one column
+        per vault ID. Prices are in the vault's denomination.
+    :param weekly_tvl: Average weekly USD TVL per vault, indexed by Monday
+        for each completed week.
+    :param vault_protocols: Protocol name per eligible vault ID.
+    :param lookback: Trailing return and volatility window, in days.
+    :param criteria: Minimum qualifying TVLs and maximum yield and volatility.
+    :return: One column per protocol, with Sunday timestamps and annualised
+        yields as fractions. A missing value means insufficient qualifying TVL.
+    """
+    vault_ids = vault_protocols.index.intersection(daily_prices.columns).intersection(weekly_tvl.columns)
+    if not len(vault_ids) or weekly_tvl.empty:
+        return pd.DataFrame()
+
+    prices = daily_prices.loc[:, vault_ids]
+    prices = prices.where(prices.gt(0))
+    daily_returns = prices.pct_change(fill_method=None)
+    opening_prices = prices.shift(lookback.days)
+    min_days = lookback.days
+    annualisation = 365.25 / lookback.days
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        min_days = ANNUAL_MIN_HISTORY.days
+        # Forward-filled daily prices have observations only between the
+        # first and last prices. The first day establishes a starting price.
+        elapsed_days = prices.notna().cumsum().sub(1).clip(upper=lookback.days)
+        opening_prices = opening_prices.where(elapsed_days.eq(lookback.days), prices.bfill().iloc[0], axis=1)
+        annualisation = 365.25 / elapsed_days.where(elapsed_days.ge(min_days))
+    yields = prices.div(opening_prices).pow(annualisation).sub(1)
+    volatility = daily_returns.rolling(lookback.days, min_periods=min_days).std().mul(365**0.5)
+
+    # Use the Monday-to-Sunday average TVL with the yield observed on Sunday.
+    tvl = weekly_tvl.loc[:, vault_ids].set_axis(weekly_tvl.index + pd.Timedelta(days=6))
+    yields = yields.reindex(tvl.index)
+    volatility = volatility.reindex(tvl.index)
+    weights = tvl.where(tvl.ge(criteria.yield_min_vault_tvl) & yields.le(criteria.yield_max_return) & volatility.le(criteria.yield_max_volatility))
+    protocols = vault_protocols.loc[vault_ids]
+    weighted_yields = weights.mul(yields).T.groupby(protocols).sum(min_count=1).T
+    qualifying_tvl = weights.T.groupby(protocols).sum(min_count=1).T
+    return weighted_yields.div(qualifying_tvl.where(qualifying_tvl.ge(criteria.yield_high_yield_min_protocol_tvl)))
 
 
-def canonical_vault_urls(text: str) -> str:
-    """Rewrite legacy vault page URLs to the website's current ``/vaults/`` paths.
+#: Listing paths can be shared without table view parameters.
+VAULT_LISTING_PATH = re.compile(r"/vaults(?:/(?:chains|protocols|strategies|stablecoins|curators|new-vaults|funds|high-tvl)(?:/[^/]+)?)?/?$")
+VAULT_LISTING_VIEW_PARAMS = frozenset({"page", "sort", "direction"})
+LEGACY_CHAIN_VAULT_PATH = re.compile(r"/trading-view/([^/]+)/vaults(?:/([^/]+)(/.*)?)?/?$")
 
-    Used on the export's ``trading_strategy_link`` values and on the HTML
-    copied from the previous post, see :py:data:`LEGACY_VAULT_URLS`.
+
+def canonical_vault_urls(text: str, vault_urls: dict[tuple[str, str], str] | None = None) -> str:
+    """Use current website paths for vault links in exports and inherited copy.
+
+    The old per-chain detail route can carry an address with a renamed slug.
+    Use the current export URL when it identifies the vault, or follow the
+    frontend address route that resolves the current slug.
 
     :param text:
-        A URL, or HTML with links.
-
+        A URL or HTML containing absolute Trading Strategy links.
+    :param vault_urls:
+        Current detail URLs keyed by chain slug and lower-case address.
     :return:
-        The text with legacy vault URLs rewritten, following the website's redirects.
+        The same text with current vault paths and plain listing links.
     """
-    for pattern, replacement in LEGACY_VAULT_URLS:
-        text = pattern.sub(replacement, text)
-    return text
+
+    def rewrite(match: re.Match[str]) -> str:
+        original = match[0]
+        url = urlsplit(html.unescape(original))
+        path = url.path
+        query = url.query
+        legacy = LEGACY_CHAIN_VAULT_PATH.fullmatch(path)
+        if legacy:
+            chain, slug, subpath = legacy.groups()
+            if slug:
+                address = next((value.lower() for key, value in parse_qsl(query) if key == "a" and re.fullmatch(r"0x[0-9a-f]{40}", value, re.IGNORECASE)), None)
+                if address:
+                    return (vault_urls or {}).get((chain.lower(), address), f"https://tradingstrategy.ai/vaults/address/{address}")
+                path = f"/vaults/{slug}{subpath or ''}"
+            else:
+                path = f"/vaults/chains/{chain}"
+        elif path == "/trading-view/vaults" or path.startswith("/trading-view/vaults/"):
+            path = path.removeprefix("/trading-view")
+        if query and VAULT_LISTING_PATH.fullmatch(path):
+            parameters = parse_qsl(query, keep_blank_values=True)
+            if any(key in VAULT_LISTING_VIEW_PARAMS for key, _ in parameters):
+                query = urlencode([(key, value) for key, value in parameters if key not in VAULT_LISTING_VIEW_PARAMS])
+        if (path, query) == (url.path, url.query):
+            return original
+        result = urlunsplit(url._replace(path=path, query=query))
+        return result.replace("&", "&amp;") if "&amp;" in original else result
+
+    return re.sub(r"""https://tradingstrategy\.ai/(?:trading-view|vaults)(?=[/?#"'<>\s]|$)[^"'<>\s]*""", rewrite, text)
 
 
 def find_period(period_results: list[dict] | None, period: str) -> dict:
@@ -980,7 +1166,7 @@ def calculate_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCriteria) -
         decreases, with ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns
         in USD, sorted from the largest increase to the largest decrease.
     """
-    return _largest_changes(_one_month_tvl_changes(eligible_df), criteria.tvl_change_top_n)
+    return _largest_changes(_period_tvl_changes(eligible_df, criteria.reporting_period), criteria.tvl_change_top_n)
 
 
 def calculate_chain_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
@@ -1003,29 +1189,34 @@ def calculate_chain_tvl_changes(eligible_df: pd.DataFrame, criteria: ReportCrite
         ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns in USD, sorted
         from the largest increase to the largest decrease.
     """
-    by_chain = _one_month_tvl_changes(eligible_df).groupby("chain")[["tvl_start", "tvl_end", "tvl_change"]].sum()
+    by_chain = _period_tvl_changes(eligible_df, criteria.reporting_period).groupby("chain")[["tvl_start", "tvl_end", "tvl_change"]].sum()
     # The chart labels bars with name, falling back to address; for a chain both are the chain name
     by_chain = by_chain.assign(name=by_chain.index, address=by_chain.index)
     return _largest_changes(by_chain, criteria.tvl_change_top_n)
 
 
-def _one_month_tvl_changes(eligible_df: pd.DataFrame) -> pd.DataFrame:
-    """One-month TVL change of each vault.
+def _period_tvl_changes(eligible_df: pd.DataFrame, period: ReportingPeriod) -> pd.DataFrame:
+    """TVL change of each vault over the requested period.
 
-    Vaults without one-month TVL data, e.g. too young for the period, are
+    Vaults without TVL data for the period, e.g. too young for the period, are
     dropped. Duplicate listings with the same name, chain and change are
     counted once.
 
     :param eligible_df:
         Vault metrics with ``period_results``, ``name`` and ``chain`` columns.
 
+    :param period:
+        Export period for the opening and closing balances.
+
     :return:
         The input rows with float ``tvl_start``, ``tvl_end`` and ``tvl_change`` columns, in USD.
     """
-    one_month = eligible_df["period_results"].apply(find_period, period="1M")
+    if period == ReportingPeriod.yearly:
+        eligible_df = eligible_df.loc[eligible_df["one_year_cagr_best"].notna()]
+    period_results = eligible_df["period_results"].apply(find_period, period=period)
     df = eligible_df.assign(
-        tvl_start=one_month.apply(lambda p: p.get("tvl_start")).astype(float),
-        tvl_end=one_month.apply(lambda p: p.get("tvl_end")).astype(float),
+        tvl_start=period_results.apply(lambda p: p.get("tvl_start")).astype(float),
+        tvl_end=period_results.apply(lambda p: p.get("tvl_end")).astype(float),
     ).dropna(subset=["tvl_start", "tvl_end"])
     return df.assign(tvl_change=df["tvl_end"] - df["tvl_start"]).drop_duplicates(subset=["name", "chain", "tvl_change"])
 
@@ -1138,7 +1329,7 @@ def web_link(text: str, url: str | None) -> str:
     return f'<a href="{html.escape(url)}">{content}</a>' if isinstance(url, str) and url.startswith("https://") else content
 
 
-def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset()) -> dict[str, str]:
+def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset(), annual_sparkline_url: str | None = None) -> dict[str, str]:
     """Format one vault as HTML table cells.
 
     Every value is HTML-escaped here, because names, symbols and links come
@@ -1153,23 +1344,35 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
     :param sparkline_ids:
         Vault ids with a published sparkline; other vaults get an empty sparkline cell.
 
+    :param annual_sparkline_url:
+        Location of the annual history PNG, if generated.
+
     :return:
         Column label -> escaped cell HTML, for all columns in :py:data:`VAULT_TABLE_COLUMNS`.
     """
     vault_id = row["id"]
+
     # max-width:none stops the blog theme from shrinking the image inside a narrow table cell
-    sparkline = f'<img src="{SPARKLINE_URL.format(vault_id=vault_id)}" width="72" height="18" alt="" style="width:72px;max-width:none;height:18px;vertical-align:middle">' if vault_id in sparkline_ids else ""
+    def sparkline(source: str | None) -> str:
+        if source is None:
+            return ""
+        return f'<img src="{html.escape(source)}" width="72" height="18" alt="" style="width:72px;max-width:none;height:18px;vertical-align:middle">'
+
     return {
         "Vault": web_link(row["name"] or row["address"], row["trading_strategy_link"]),
-        "3M history": sparkline,
+        "3M history": sparkline(SPARKLINE_URL.format(vault_id=vault_id) if vault_id in sparkline_ids else None),
+        "1Y history": sparkline(annual_sparkline_url),
         "1M ann.": html.escape(format_return(row["one_month_cagr_net"], row["one_month_cagr"])),
         "3M ann.": html.escape(format_return(row["three_months_cagr_net"], row["three_months_cagr"])),
+        "CAGR": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
+        "Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
+        "Since inception": f"{row['lifetime_return_best']:.1%}" if pd.notna(row.get("lifetime_return_best")) else "---",
         "Lifetime ann.": html.escape(format_return(row["cagr_net"], row["cagr"])),
         "3M Sharpe": html.escape(format_sharpe(row["three_months_sharpe_best"])),
         "TVL": html.escape(format_tvl(row["current_nav"])),
         "Age (y)": f"{row['years']:.2f}" if pd.notna(row["years"]) else "---",
         "Token": html.escape(row["denomination"] or ""),
-        "Chain": web_link(row["chain"], _get_trading_strategy_chain_link(row["chain"])),
+        "Chain": web_link(row["chain"], _get_trading_strategy_chain_link(REPORT_CHAIN_SOURCE_NAMES.get(row["chain"], row["chain"]))),
         "Protocol": web_link(row["protocol"], _get_trading_strategy_protocol_link(row["protocol_slug"])) if row["protocol_identified"] else OTHER_PROTOCOL,
     }
 
@@ -1202,7 +1405,7 @@ def render_section_table(section: ReportSection) -> str:
     rows = []
     # Tables have at most a few dozen rows, so iterrows() is fast enough and keeps the cell code readable
     for rank, (_, vault) in enumerate(section.vaults_df.iterrows(), start=1):
-        cells = format_vault_cells(vault, section.sparkline_ids)
+        cells = format_vault_cells(vault, section.sparkline_ids, section.annual_sparkline_urls.get(vault["id"]))
         tds = "".join(f'<td style="{_style(c)}">{cells[c]}</td>' for c in columns)
         if section.numbered:
             tds = f'<td style="text-align:right">{rank}</td>' + tds
@@ -1242,7 +1445,7 @@ def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     Excludes blacklisted vaults, see :py:func:`is_blacklisted`, like the
     website's historical TVL charts, so the totals match the website.
     Unlike the rankings, stale vaults, unidentified protocols, AMM pools and
-    vaults the investability check excluded are kept: the TVL charts report
+    vaults with withdrawal warnings or investability exclusions are kept: the TVL charts report
     where money is, not where to invest, and a stale vault still has a
     history up to when it stopped.
 
