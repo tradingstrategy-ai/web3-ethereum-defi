@@ -33,9 +33,11 @@ crystallises at withdrawal settlement based on the investor's deposit cost.
 Vault JSON identifies this as ``fee_mode: externalised`` and
 ``high_water_mark: investor_level``. See
 :py:class:`~eth_defi.vault.fee.HighWaterMark` for how Lagoon's shared
-high-water mark differs. The generic return calculator leaves Pear's net
-figures unset. Applying the performance fee requires the investor's cost
-basis, and applying the minimum withdrawal charge requires a redemption amount.
+high-water mark differs. The export publishes the configured rates in
+``gross_fees`` and retains ``externalised`` in ``net_fees.fee_mode``.
+The net performance and withdrawal rates are null because applying those
+charges requires the investor's deposit cost and redemption amount.
+The generic return calculator leaves Pear's investor net returns unset.
 
 Vault JSON also includes the
 HyperCore trading account in ``other_data.pear.hypercore_address`` and the

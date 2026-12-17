@@ -1369,13 +1369,14 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
     assert exported["withdraw_fee"] == 0.0
     assert exported["gross_fees"]["performance"] == pytest.approx(0.20)
     assert exported["gross_fees"]["fee_mode"] == "externalised"
-    assert exported["net_fees"]["fee_mode"] is None
+    assert exported["net_fees"] == {"fee_mode": "externalised", "management": 0.0, "performance": None, "deposit": 0.0, "withdraw": None, "protocol": None}
     assert exported["risk"] == "Dangerous"
     assert "https://github.com/orgs/pear-protocol/repositories" in exported["notes"]
     assert exported["deposit_permission"] == "unsupported_protocol"
     assert exported["deposit_manager"]["can_deposit"] is False
     assert exported["deposit_manager"]["deposit_unsupported_reason"] == "pear_unverified_contract_source"
     assert exported["lifetime_return_net"] is None
+    assert exported["cagr_net"] is None
     assert any(period["returns_gross"] is not None for period in exported["period_results"])
     assert all(period["returns_net"] is None for period in exported["period_results"])
 

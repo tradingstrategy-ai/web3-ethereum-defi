@@ -459,11 +459,14 @@ class FeeData:
             performance fee needs the investor's cost basis. Percentage rates
             alone cannot determine that return.
         :return: For internalised fees, a new schedule with only the entry
-            and exit rates retained. For Pear, a copy with an unknown net mode
-            to suppress percentage-only estimates. Otherwise, the original schedule.
+            and exit rates retained. For Pear, a copy with the fee mode
+            retained and the investor-specific rates unset. Otherwise, the
+            original schedule.
         """
         if vault_protocol_name == "Pear":
-            return replace(self, fee_mode=None)
+            # Keep the known accounting mode for display. Only gross_fees
+            # carries the advertised rates for charges that need investor inputs.
+            return replace(self, performance=None, withdraw=None)
         if self.internalised:
             return FeeData(
                 fee_mode=self.fee_mode,
