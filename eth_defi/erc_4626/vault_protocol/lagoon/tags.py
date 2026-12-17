@@ -947,6 +947,81 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
 #: address, including reused addresses. These must take precedence
 #: over the address-only table above.
 CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
+    #: Vault: Gami USDC High Yield.
+    #: Added: 2026-12-17.
+    #: High Yield explicitly uses the Core mix of money markets, fixed
+    #: rates and tokenised real-world assets with higher borrowing limits.
+    #: Gami assesses each allocation, sizes the borrowing loops for stress
+    #: and rebalances as liquidity and rates change. The manager describes
+    #: the mandate, without disclosing current weights.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/1/0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed
+    #: - https://app.lagoon.finance/vault/1/0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46
+    (1, "0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed"): {
+        StrategyTag.discretionary_trading,
+        StrategyTag.lending_looping,
+        StrategyTag.multistrategy,
+        StrategyTag.rwa,
+    },
+    #: Vault: 9Summits Institutional Credit USDC on Arc.
+    #: Added: 2026-12-17.
+    #: The Arc mandate specifies fixed payments from offchain borrowers
+    #: and collateral-backed receivables. The curator sends USDC to a
+    #: settlement address and returns scheduled payments to this vault.
+    #: Rekord records the underlying cash flows. These terms independently
+    #: confirm the same credit strategy as the Ethereum deployment.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/5042/0x9b5126ad8cfdb216eaec3bd54a2ec3b01f742e27
+    #: - https://app.lagoon.finance/api/vault?chainId=5042&address=0x9b5126ad8cfdb216eaec3bd54a2ec3b01f742e27
+    #: - https://app.lagoon.finance/vault/1/0x6a39fe461278376f61acbbb6759550e24a78a7b2
+    (5042, "0x9b5126ad8cfdb216eaec3bd54a2ec3b01f742e27"): {
+        StrategyTag.rwa,
+        StrategyTag.rwa_credit,
+        StrategyTag.rwa_lending,
+    },
+    #: Vault: Jarvis FX Neutral on Base.
+    #: Added: 2026-12-17.
+    #: Jarvis pairs long and short EUR/USD exposures to offset currency
+    #: risk. The instruments may be spot, margin or derivatives. The mandate
+    #: does not specify a particular derivative or a funding trade.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/8453/0x06e8b5fde792d74fd2112ece0c2c3f1e5b42f394
+    #: - https://app.lagoon.finance/api/vault?chainId=8453&address=0x06e8b5fde792d74fd2112ece0c2c3f1e5b42f394
+    (8453, "0x06e8b5fde792d74fd2112ece0c2c3f1e5b42f394"): {
+        StrategyTag.delta_neutral,
+        StrategyTag.fx,
+    },
+    #: Vault: Dark Jedi Quant Night Stinger on HyperEVM.
+    #: Added: 2026-12-17.
+    #: The strategy checks momentum, liquidity and volatility before
+    #: placing trades. Its execution rules keep funds idle if required data
+    #: or risk checks fail. The manager does not specify the instruments.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/999/0x706741d8b6934e3fa7195a55efd97305f9d9d0ef
+    #: - https://app.lagoon.finance/api/vault?chainId=999&address=0x706741d8b6934e3fa7195a55efd97305f9d9d0ef
+    (999, "0x706741d8b6934e3fa7195a55efd97305f9d9d0ef"): {
+        StrategyTag.algorithmic_trading,
+    },
+    #: Vault: Etesia Multistrat on HyperEVM.
+    #: Added: 2026-12-17.
+    #: Etesia combines five systematic strategies in long and short
+    #: Hyperliquid perpetuals. The mandate specifies two trend systems,
+    #: liquidation reversion, statistical arbitrage and a fade of extended
+    #: moves. It explicitly rules out discretionary intervention.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/999/0xf38760cf03b1271746bdc4628e811d8e9c4eb09e
+    #: - https://app.lagoon.finance/api/vault?chainId=999&address=0xf38760cf03b1271746bdc4628e811d8e9c4eb09e
+    (999, "0xf38760cf03b1271746bdc4628e811d8e9c4eb09e"): {
+        StrategyTag.algorithmic_trading,
+        StrategyTag.long_short_portfolio,
+        StrategyTag.mean_reversion,
+        StrategyTag.multistrategy,
+        StrategyTag.perpetual_futures,
+        StrategyTag.statistical_arbitrage,
+        StrategyTag.trend_following,
+    },
     #: Vault: DeltaUSD HyperLiquid USDN Funding Arb.
     #: Added: 2026-09-28.
     #: Decision material: The maintained Lagoon description documents
@@ -980,13 +1055,19 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: alongside exchange liquidity, fixed-rate positions and buying discounted
     #: stablecoins for redemption. It gives no priority to borrower interest
     #: that would justify ranking the entire portfolio as a lender.
+    #: Reviewed: 2026-12-17.
+    #: 9Summits identifies Flagship USDC as its own curated product.
+    #: Its team reviews each protocol and the source of returns before
+    #: allocating capital across the opportunities described above.
     #: Sources:
     #: - https://9summits.io/
     #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc
     #: - https://app.lagoon.finance/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
     #: - https://vaults.9summits.io/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
     #: - https://vaults.9summits.io/
+    #: - https://app.lagoon.finance/vault/1/0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc
     (1, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc"): {
+        StrategyTag.discretionary_trading,
         StrategyTag.arbitrage,
         StrategyTag.liquidity_provider,
         StrategyTag.multistrategy,
@@ -1000,6 +1081,10 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: portfolio one for one. The manager combines exchange fees, arbitrage,
     #: incentives and fixed-income positions with money-market interest.
     #: The share price therefore measures the combined strategy.
+    #: Reviewed: 2026-12-17.
+    #: Syntropia runs the shared delta-neutral portfolio in software.
+    #: The execution system watches liquidity and pegs and can run
+    #: protective trades automatically when a venue breaches its limits.
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x1b2cb79a4564206f53ba80b4d780f251b4ae6765
     #: - https://app.lagoon.finance/vault/1/0x1b2CB79a4564206f53Ba80b4d780F251b4Ae6765
@@ -1007,7 +1092,9 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: - https://syntropia.ai/
     #: - https://docs.syntropia.ai/risk
     #: - https://docs.syntropia.ai/transparency
+    #: - https://docs.syntropia.ai/infrastructure
     (1, "0x1b2cb79a4564206f53ba80b4d780f251b4ae6765"): {
+        StrategyTag.algorithmic_trading,
         StrategyTag.arbitrage,
         StrategyTag.delta_neutral,
         StrategyTag.liquidity_provider,
@@ -1021,6 +1108,12 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: the junior tranche. It borrows USDC against synUSD to increase exposure
     #: to the shared portfolio and pays borrowing costs. Retain the looping
     #: tag to describe how the manager finances the additional exposure.
+    #: Reviewed: 2026-12-17.
+    #: The transparency report traces the junior tranche through to
+    #: synUSD. Its leveraged exposure is to the same software-run mix
+    #: of delta-neutral liquidity provision and arbitrage as Core. These
+    #: tags describe the underlying positions. The loop describes funding.
+    #: The target leverage alone cannot establish median gross exposure.
     #: Sources:
     #: - https://docs.syntropia.ai/risk
     #: - https://docs.syntropia.ai/transparency
@@ -1029,7 +1122,14 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: - https://syntropia.ai/
     #: - https://syntropia.ai/vault/synusd
     #: - https://syntropia.ai/vault/synusdx
+    #: - https://docs.syntropia.ai/infrastructure
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x1b2cb79a4564206f53ba80b4d780f251b4ae6765
     (1, "0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5"): {
+        StrategyTag.algorithmic_trading,
+        StrategyTag.arbitrage,
+        StrategyTag.delta_neutral,
+        StrategyTag.liquidity_provider,
+        StrategyTag.multistrategy,
         StrategyTag.lending_looping,
     },
     #: Vault: Syntropia USDC.
@@ -1042,6 +1142,10 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: funds can also take direct exposure to synUSD. The tranche receives
     #: a share of portfolio yield, so the senior claim alone does not establish
     #: that money-market interest drives its returns.
+    #: Reviewed: 2026-12-17.
+    #: Syntropia runs the shared delta-neutral portfolio in software.
+    #: The execution system watches liquidity and pegs and can run
+    #: protective trades automatically when a venue breaches its limits.
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=1&address=0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
     #: - https://app.lagoon.finance/vault/1/0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
@@ -1054,6 +1158,7 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: - https://docs.syntropia.ai/transparency
     #: - https://docs.syntropia.ai/why-syntropia
     (1, "0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8"): {
+        StrategyTag.algorithmic_trading,
         StrategyTag.arbitrage,
         StrategyTag.delta_neutral,
         StrategyTag.liquidity_provider,
@@ -1298,6 +1403,15 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: Morpho vaults and markets as its allocation and describes leverage
     #: as conditional on carry. This supports a lending mandate even though
     #: the manager can also use other venues and earn incentive rewards.
+    #: Reviewed: 2026-12-17.
+    #: DeTrade also holds Sentora Protected RWA via Ethereum. Its
+    #: 180 oracle snapshots from 9 September through 17 December cover
+    #: 100 distinct UTC dates. Each has 22.6–32.2% of NAV in sentPRIME.
+    #: At 07:00 UTC on 17 December the position was worth 199,424 USDC
+    #: out of 620,337 USDC. The reported oracle 0xd000E6BcAd5457E8F4de67eDdeFe50BCC4B3d743
+    #: matches Upshift's published Sentora Protected RWA deployment.
+    #: Retain lending for Murmurr USDC One and Aave V4. The RWA tag
+    #: takes precedence for the report because of the additional exposure.
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=8453&address=0x8092ca384d44260ea4feaf7457b629b8dc6f88f0
     #: - https://app.lagoon.finance/vault/8453/0x8092ca384d44260ea4feaf7457b629b8dc6f88f0
@@ -1305,7 +1419,11 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: - https://app.detrade.fund/
     #: - https://detrade.fund/
     #: - https://docs.detrade.fund/vaults
+    #: - https://api.detrade.fund/oracle/detrade-core-usdc/snapshots?limit=180
+    #: - https://docs.upshift.finance/contracts/addresses
+    #: - https://app.lagoon.finance/vault/1/0x7d2c2f54792ad72cb834d298f542145b06b703cb
     (8453, "0x8092ca384d44260ea4feaf7457b629b8dc6f88f0"): {
+        StrategyTag.rwa,
         StrategyTag.amm,
         StrategyTag.carry_trade,
         StrategyTag.lending,
