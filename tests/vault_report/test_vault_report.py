@@ -437,6 +437,7 @@ def test_render_report_charts(tmp_path: Path, vault_records: list[dict], prices_
         "chain_yields",
         "protocol_yields",
         "protocol_high_yields",
+        "protocol_yield_ranking",
         "protocol_tvl",
         "chain_tvl",
         "fund_nav",
@@ -470,7 +471,7 @@ def test_render_report_charts_without_prices(tmp_path: Path, vaults_df: pd.DataF
     pd.DataFrame({"id": ["1-0xother"], "timestamp": [pd.Timestamp(DATA_END_AT)], "share_price": [1.0], "total_assets": [1.0]}).to_parquet(empty_prices)
     data = VaultReportData(vaults_df=vaults_df, prices_path=empty_prices)
     report = generate_monthly_vault_report(data, output_dir=tmp_path / "out")
-    assert set(report.chart_paths) == {"chain_yields", "protocol_yields", "protocol_high_yields", "tvl_changes", "chain_tvl_changes", "risk_return", "by_chain_best"}
+    assert set(report.chart_paths) == {"chain_yields", "protocol_yields", "protocol_high_yields", "protocol_yield_ranking", "tvl_changes", "chain_tvl_changes", "risk_return", "by_chain_best"}
     assert "lending" in report.context.tables
 
 

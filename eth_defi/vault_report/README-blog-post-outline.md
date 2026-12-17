@@ -115,7 +115,7 @@ Every data section and subsection opens with an introduction paragraph that expl
 | 4.9 | ↳ Tokenised funds | Performance chart and table, by return | — |
 | 5 | Yield by chain and protocol | How to read the dot plots | — |
 | 5.1 | ↳ Yield by protocol, high TVL | Dot plot of the **10 largest identified protocols by TVL**, each with at least $1M TVL | — |
-| 5.2 | ↳ Yield by protocol, high yield | Dot plot of the **10 highest-yielding identified protocols** among those with at least $150k TVL | Where the yield comes from |
+| 5.2 | ↳ Yield by protocol, high yield | Dot plot of the **10 highest-yielding identified protocols** among those with at least $150k in qualifying TVL. A separate bar chart shows their TVL-weighted yield, qualifying TVL and vault count | Where the yield comes from |
 | 5.3 | ↳ Yield by blockchain | Dot plot of the **10 largest blockchains by TVL** | Comment |
 | 6 | Risk and return | Chart titled *Volatility risk and return of stablecoin vaults*: a bubble scatter of 3M volatility against 3M return for the yield vaults and the perp DEX vaults, coloured by strategy, with all perp DEX vaults as one *Perpetual futures* category. Vaults are not labelled. The log-scale x axis runs from 0.01% to twice the 98th percentile volatility, at least 1% and at most 100%; the y axis runs from the 1st percentile return, floored at −15%, to 1.1× the 99th percentile return, at least three times the T-bill and 10% and at most `ReportCriteria.scatter_max_return`. Outliers beyond the axes are left out, without an off-scale marker; vaults with no share price movement are left out | — |
 | 7 | Vaults and tokenised funds TVL | — | — |

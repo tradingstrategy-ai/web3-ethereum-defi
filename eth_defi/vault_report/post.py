@@ -353,7 +353,10 @@ SECTION_TEMPLATES = (
         heading_id="average-yield-by-protocol-high-yield",
         heading="Yield by protocol, high yield",
         intro=f'<p>The protocols paying the highest average yield. High yields usually come with higher risk, so check where the yield comes from before investing. The <a href="{VAULTS_URL}/yield-protocol">vault yield by protocol</a> chart compares the yields of every protocol.</p>',
-        charts=(("protocol_high_yields", "Vault protocols: highest stablecoin yields"),),
+        charts=(
+            ("protocol_high_yields", "Vault protocols: highest stablecoin yields"),
+            ("protocol_yield_ranking", "Protocols: highest TVL-weighted yields"),
+        ),
         level=3,
     ),
     SectionTemplate(

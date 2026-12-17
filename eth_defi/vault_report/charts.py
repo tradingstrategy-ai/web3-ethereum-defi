@@ -1160,6 +1160,60 @@ def create_average_yield_figure(
     return fig
 
 
+def create_protocol_yield_ranking_figure(
+    yields: pd.DataFrame,
+    theme: ChartTheme,
+    logos: dict[str, str | None],
+    criteria: ReportCriteria,
+) -> Figure:
+    """Compare protocol averages on a shared yield axis.
+
+    Each bar is a TVL-weighted yield. The value columns show its yield and
+    the eligible TVL and vault count behind the average.
+
+    :param yields: Protocol-indexed ranking from
+        :py:func:`eth_defi.vault_report.sections.calculate_high_yield_protocols`.
+        ``avg_return`` is an annualised fraction, ``tvl`` is USD,
+        and ``vault_count`` is the number of vaults contributing to the yield.
+    :param theme: Report colours and fonts.
+    :param logos: Protocol name to logo data URI, when available.
+    :param criteria: Report lookback and thresholds.
+    :return: Horizontal bars ordered from highest yield to lowest.
+    """
+    df = yields.sort_values("avg_return", kind="stable")
+    values = df["avg_return"] * 100
+    positions = list(range(len(df)))
+    fig = go.Figure(
+        go.Bar(
+            x=values,
+            y=positions,
+            orientation="h",
+            width=0.56,
+            marker={"color": [theme.positive if value >= 0 else theme.negative for value in values], "cornerradius": 5},
+            hoverinfo="skip",
+        )
+    )
+    apply_theme(fig, theme, IMAGE_WIDTH, max(480, 150 + 60 * len(df)))
+    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} TVL-weighted yield, annualised", margin={"l": 255, "r": 330, "t": 62, "b": 85})
+    low, high = min(float(values.min()), 0.0), max(float(values.max()), 0.0)
+    padding = max((high - low) * 0.07, 0.25)
+    fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[low - padding if low else 0, high + padding], ticksuffix="%")
+    fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.65, len(df) - 0.35])
+
+    value_columns = ((1.12, "Yield"), (1.28, "Eligible TVL"), (1.39, "Vaults"))
+    for x, header in value_columns:
+        fig.add_annotation(text=header, xref="paper", yref="paper", x=x, y=1.04, xanchor="right", showarrow=False, font={"size": 18, "color": theme.muted_text})
+    for position, (protocol, row) in enumerate(df.iterrows()):
+        logo = logos.get(protocol)
+        if logo:
+            fig.add_layout_image(source=logo, xref="paper", yref="y", x=-0.26, y=position, sizex=0.04, sizey=0.55, xanchor="left", yanchor="middle")
+        fig.add_annotation(text=wrap_label(protocol, 18), xref="paper", yref="y", x=-0.20, y=position, xanchor="left", align="left", showarrow=False, font={"size": 20, "color": theme.text})
+        labels = (f"<b>{row['avg_return']:.2%}</b>", _format_usd_short(row["tvl"]), f"{row['vault_count']:,.0f}")
+        for (x, _), label in zip(value_columns, labels, strict=True):
+            fig.add_annotation(text=label, xref="paper", yref="y", x=x, y=position, xanchor="right", showarrow=False, font={"size": 20, "color": theme.text})
+    return fig
+
+
 def create_chain_best_figure(
     chain_vaults: pd.DataFrame,
     theme: ChartTheme,

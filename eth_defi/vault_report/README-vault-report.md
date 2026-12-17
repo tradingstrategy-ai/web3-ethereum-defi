@@ -226,7 +226,9 @@ short, the post has:
   tokenised funds;
 - yield by chain and protocol: dot plots for the 10 largest protocols by TVL, the 10
   highest-yielding protocols with at least $150k TVL and the 10 largest
-  blockchains, against the T-bill;
+  blockchains, against the T-bill. The high-yield protocol section also has a
+  bar chart ranking the same protocols by TVL-weighted yield and showing
+  eligible TVL and vault count;
 - a risk and return scatter of the yield and perp DEX vaults by strategy;
 - vaults and tokenised funds TVL: stablecoin TVL by DeFi vault protocol and by
   blockchain and stablecoin NAV by tokenised fund over 12 months;

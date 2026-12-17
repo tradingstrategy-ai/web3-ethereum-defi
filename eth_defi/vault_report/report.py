@@ -76,6 +76,7 @@ from eth_defi.vault_report.charts import (
     create_chain_best_figure,
     create_performance_figure,
     create_protocol_tvl_figure,
+    create_protocol_yield_ranking_figure,
     create_risk_return_figure,
     create_tvl_change_figure,
     rasterise_logos,
@@ -698,6 +699,7 @@ def render_report_charts(
     - ``by_chain_best``: the two best vaults on each chain
     - ``chain_yields``, ``protocol_yields``, ``protocol_high_yields``: the
       *Yield by chain and protocol* dot plots against the US T-bill
+    - ``protocol_yield_ranking``: a bar chart of the highest TVL-weighted protocol yields
     - ``risk_return``: the volatility and return scatter
     - ``protocol_tvl``, ``chain_tvl``, ``fund_nav``: 12-month weekly TVL and NAV
     - ``tvl_changes``, ``chain_tvl_changes``: the 30-day inflows and outflows
@@ -858,6 +860,15 @@ def render_report_charts(
             ChartPanel(CHART_TITLES["protocol_high_yields"], f"{difference} · at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} TVL per protocol", "tradingstrategy.ai/vaults/protocols"),
         ),
     }
+    if not high_yield_protocols.empty:
+        figures["protocol_yield_ranking"] = (
+            create_protocol_yield_ranking_figure(high_yield_protocols, theme, protocol_group_logos, criteria),
+            ChartPanel(
+                CHART_TITLES["protocol_yield_ranking"],
+                f"Top {len(high_yield_protocols)} by average yield · at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} in eligible TVL per protocol",
+                "tradingstrategy.ai/vaults/yield-protocol",
+            ),
+        )
     if len(protocol_tvl):
         figures["protocol_tvl"] = (
             create_protocol_tvl_figure(protocol_tvl, theme, {name: load_protocol_logo_uri(tvl_vault_slugs.get(name), theme) for name in protocol_tvl.columns}),
