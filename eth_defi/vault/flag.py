@@ -919,6 +919,12 @@ RE7_USD1_ILLIQUID = """The vault had **virtually no USD1 available for withdrawa
 #: MEV USDT Vault withdrawal liquidity after the sUSDX depeg.
 MEV_USDT_VAULT_ILLIQUID = """The vault held **0.20 USDT available for withdrawals** against 8.19 million USDT of reported assets in the December 2026 review. Borrowers had taken almost all the USDT against sUSDX, a token pledged to secure the loans that had lost its dollar peg. The review found no withdrawals in the preceding 30 days. [Vault contract](https://bscscan.com/address/0x6402d64f035e18f9834591d3b994dfe41a0f162d)."""
 
+#: Arcadia USDC borrower debt token, which has no public redemption path.
+ARCADIA_USDC_DEBT_TOKEN_ILLIQUID = """This token records **USDC owed by borrowers**. Its contract disables public deposits and withdrawals. Liquidity providers deposit into a separate lender tranche. [Arcadia lending pool and tranche addresses](https://docs.arcadia.finance/developers/contract-addresses/creditors)."""
+
+#: Curvance AUSD withdrawal liquidity measured during the annual newsletter review.
+CURVANCE_AUSD_LOW_LIQUIDITY = """The pool held **80,085 AUSD for immediate withdrawals** against 988,493 AUSD of assets on 17 December 2026. Larger withdrawals depend on cash returning to the pool. [Curvance withdrawal mechanics](https://docs.curvance.com/app/developer-docs/lending-protocol/ctoken)."""
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -927,6 +933,45 @@ MEV_USDT_VAULT_ILLIQUID = """The vault held **0.20 USDT available for withdrawal
 #:
 #: Make sure address is lowercased
 VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
+    # ArcadiaV2 USD Coin Debt (Arcadia Finance, Base and Optimism, darcV2USDC).
+    # Added 2026-12-17 following the manual annual newsletter chart review.
+    # Arcadia lists this same address on Base and Optimism as LendingPool USDC. Its
+    # DebtToken contract accounts for outstanding borrower liabilities.
+    # It mints debt on borrowing and burns debt on repayment. The internal
+    # paths emit ERC-4626 Deposit and Withdraw events, which measure changes
+    # in borrower debt rather than cash entering or leaving a lender position.
+    # DebtToken's public deposit, mint, withdraw, redeem and transfer methods
+    # revert with FunctionNotImplemented. The published +10.96% curve is
+    # therefore the change in debt per share. Use illiquid to exclude this
+    # address because a holder has no public redemption path by design.
+    # Arcadia documents the separate lender tranche and its wrapper below.
+    # - https://tradingstrategy.ai/vaults/arcadiav2-usd-coin-debt
+    # - https://basescan.org/address/0x3ec4a293fb906dd2cd440c20decb250def141df1
+    # - https://tradingstrategy.ai/vaults/arcadiav2-usd-coin-debt-2
+    # - https://optimistic.etherscan.io/address/0x3ec4a293fb906dd2cd440c20decb250def141df1
+    # - https://github.com/arcadia-finance/lending-v2/blob/v2.0.0/src/DebtToken.sol
+    # - https://docs.arcadia.finance/developers/contract-addresses/creditors
+    # - https://tradingstrategy.ai/vaults/senior-arcadiav2-usd-coin
+    # - https://tradingstrategy.ai/vaults/wrapped-senior-arcadiav2-usd-coin
+    "0x3ec4a293fb906dd2cd440c20decb250def141df1": (VaultFlag.illiquid, ARCADIA_USDC_DEBT_TOKEN_ILLIQUID),
+    # Curvance AUSD (Curvance, Monad, borrowable cAUSD).
+    # Added 2026-12-17 at the editor's request following the manual annual
+    # newsletter chart review. At Monad block 131,509,985 (06:21:14 UTC)
+    # assetsHeld() was 80,084.789324 AUSD and totalAssets() was
+    # 988,492.703927 AUSD. The same-block buffer was 8.10%, below the 15%
+    # withdrawal warning threshold. The production export returned unknown
+    # capacity for this exact cToken, so the warning filter did not catch it.
+    # Curvance documents liquidity, cooldown, collateral and pause checks
+    # on withdrawal. Hypersync showed 115 completed withdrawals totalling
+    # 685,845.720839 AUSD in the preceding 30 days, including 400.801564 AUSD
+    # on 16 December. This flag records a thin current cash buffer and is
+    # suitable for reassessment if the buffer recovers. Exits were still open.
+    # - https://tradingstrategy.ai/vaults/curvance-ausd-6
+    # - https://monadscan.com/address/0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2
+    # - https://monadscan.com/block/131509985
+    # - https://monadscan.com/tx/0x2bbc395dcb76e171387f347b167a6f78ac17e2b2341aba51221e1e18a5a0664e
+    # - https://docs.curvance.com/app/developer-docs/lending-protocol/ctoken
+    "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2": (VaultFlag.illiquid, CURVANCE_AUSD_LOW_LIQUIDITY),
     # Re7 USD1 (Lista Moolah, indexed as Euler, BNB Smart Chain, Re7 Labs).
     # Added 2026-12-16 following the annual newsletter investability review.
     # The December review found over 99.9% of the supplied USD1 borrowed
