@@ -319,7 +319,7 @@ def annotate_endpoints(fig: go.Figure, values: pd.Series, plotted: pd.Series) ->
 
 
 def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
-    """Render a single weekly metric with elapsed months, units and endpoint labels.
+    """Render a weekly metric with month and year labels at calendar quarters.
 
     :param values: Weekly USD balances or counts, indexed by Sunday and named by metric.
     :param name: Group key selecting the chart caption.
@@ -347,13 +347,11 @@ def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
     annotate_endpoints(fig, values, plotted)
     fig.update_yaxes(side="left", rangemode="tozero", nticks=6, **axis)
     first, last = values.index[[0, -1]]
-    # Each 13-week quarter spans three months in the two-year window.
-    ticks = values.index[::13]
     fig.update_xaxes(
         range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)],
-        tickmode="array",
-        tickvals=ticks,
-        ticktext=[f"Month {quarter * 3}" for quarter in range(len(ticks))],
+        tick0=first.to_period("Q").start_time,
+        dtick="M3",
+        tickformat="%b %Y",
     )
     render_figure_png(fig, output_path, scale=CHART_SCALE)
     compose_chart_panel(output_path, theme, title, subtitle, "", "tradingstrategy.ai/vaults", output_path)
