@@ -995,6 +995,50 @@ def calculate_high_yield_protocols(yield_vaults: pd.DataFrame, criteria: ReportC
     return yields.loc[yields["tvl"] >= criteria.yield_high_yield_min_protocol_tvl].nlargest(criteria.yield_top_protocols, "avg_return")
 
 
+def calculate_protocol_yield_history(
+    daily_prices: pd.DataFrame,
+    weekly_tvl: pd.DataFrame,
+    vault_protocols: pd.Series,
+    lookback: datetime.timedelta,
+    criteria: ReportCriteria,
+) -> pd.DataFrame:
+    """Calculate trailing yield weighted by each week's eligible vault TVL.
+
+    Use the report's selected vaults and require a full share-price lookback
+    for each point. Both the return and the volatility filters apply at the
+    week end. Missing or excluded vaults contribute neither return nor TVL.
+
+    :param daily_prices: Forward-filled daily share prices, with one column
+        per vault ID. Prices are in the vault's denomination.
+    :param weekly_tvl: Average weekly USD TVL per vault, indexed by Monday
+        for each completed week.
+    :param vault_protocols: Protocol name per eligible vault ID.
+    :param lookback: Trailing return and volatility window, in days.
+    :param criteria: Minimum qualifying TVLs and maximum yield and volatility.
+    :return: One column per protocol, with Sunday timestamps and annualised
+        yields as fractions. A missing value means insufficient qualifying TVL.
+    """
+    vault_ids = vault_protocols.index.intersection(daily_prices.columns).intersection(weekly_tvl.columns)
+    if not len(vault_ids) or weekly_tvl.empty:
+        return pd.DataFrame()
+
+    prices = daily_prices.loc[:, vault_ids]
+    prices = prices.where(prices.gt(0))
+    daily_returns = prices.pct_change(fill_method=None)
+    yields = prices.div(prices.shift(lookback.days)).pow(365.25 / lookback.days).sub(1)
+    volatility = daily_returns.rolling(lookback.days).std().mul(365**0.5)
+
+    # Use the Monday-to-Sunday average TVL with the yield observed on Sunday.
+    tvl = weekly_tvl.loc[:, vault_ids].set_axis(weekly_tvl.index + pd.Timedelta(days=6))
+    yields = yields.reindex(tvl.index)
+    volatility = volatility.reindex(tvl.index)
+    weights = tvl.where(tvl.ge(criteria.yield_min_vault_tvl) & yields.le(criteria.yield_max_return) & volatility.le(criteria.yield_max_volatility))
+    protocols = vault_protocols.loc[vault_ids]
+    weighted_yields = weights.mul(yields).T.groupby(protocols).sum(min_count=1).T
+    qualifying_tvl = weights.T.groupby(protocols).sum(min_count=1).T
+    return weighted_yields.div(qualifying_tvl.where(qualifying_tvl.ge(criteria.yield_high_yield_min_protocol_tvl)))
+
+
 #: Listing paths can be shared without table view parameters.
 VAULT_LISTING_PATH = re.compile(r"/vaults(?:/(?:chains|protocols|strategies|stablecoins|curators|new-vaults|funds|high-tvl)(?:/[^/]+)?)?/?$")
 VAULT_LISTING_VIEW_PARAMS = frozenset({"page", "sort", "direction"})

@@ -76,7 +76,7 @@ from eth_defi.vault_report.charts import (
     create_chain_best_figure,
     create_performance_figure,
     create_protocol_tvl_figure,
-    create_protocol_yield_ranking_figure,
+    create_protocol_yield_history_figure,
     create_risk_return_figure,
     create_tvl_change_figure,
     rasterise_logos,
@@ -101,6 +101,7 @@ from eth_defi.vault_report.sections import (
     calculate_fund_nav_history,
     calculate_high_yield_protocols,
     calculate_protocol_tvl_history,
+    calculate_protocol_yield_history,
     calculate_protocol_yields,
     calculate_tvl_changes,
     exclude_amm_pools,
@@ -699,7 +700,7 @@ def render_report_charts(
     - ``by_chain_best``: the two best vaults on each chain
     - ``chain_yields``, ``protocol_yields``, ``protocol_high_yields``: the
       *Yield by chain and protocol* dot plots against the US T-bill
-    - ``protocol_yield_ranking``: a bar chart of the highest TVL-weighted protocol yields
+    - ``protocol_yield_ranking``: trailing TVL-weighted yield lines for the highest-yielding protocols
     - ``risk_return``: the volatility and return scatter
     - ``protocol_tvl``, ``chain_tvl``, ``fund_nav``: 12-month weekly TVL and NAV
     - ``tvl_changes``, ``chain_tvl_changes``: the 30-day inflows and outflows
@@ -772,13 +773,19 @@ def render_report_charts(
     new_chart_vaults = select_new_chart_vaults(sections["new"].vaults_df, criteria) if "new" in sections else empty
     hero_vaults = select_hero_vaults(yield_universe, criteria, HERO_VAULTS)
 
+    # The dot plot and the yield history share a report-date cohort and ranking.
+    average_yield_vaults = select_average_yield_vaults(exclude_chart_risks(ranked_df, criteria), criteria)
+    high_yield_protocols = calculate_high_yield_protocols(average_yield_vaults, criteria)
+    history_vaults = average_yield_vaults.loc[average_yield_vaults["protocol"].isin(high_yield_protocols.index)]
+
     # One filtered Parquet read for every vault that needs a price line, instead of one read per chart
     chart_ids = set(hero_vaults.index) | set(new_chart_vaults.index) | {vault_id for df in performance_vaults.values() for vault_id in df.index}
     annual = criteria.reporting_period == ReportingPeriod.yearly
     performance_window = datetime.timedelta(days=365) if annual else PERFORMANCE_WINDOW
     sharpe_window = performance_window if annual else SHARPE_WINDOW
     price_history = max(PRICE_HISTORY, performance_window + sharpe_window + datetime.timedelta(days=10), criteria.new_vault_window)
-    share_prices = read_vault_share_prices(data.prices_path, sorted(chart_ids), start_at=data.data_end_at - price_history)
+    prices = read_vault_share_prices(data.prices_path, sorted(chart_ids.union(history_vaults.index)), start_at=data.data_end_at - price_history)
+    share_prices = prices.loc[prices["id"].isin(chart_ids)]
     # Two daily tables: interpolated prices draw smooth equity curves and sparklines for sparsely
     # updated vaults, while forward-filled prices reproduce how the export calculates its 3M Sharpe ratio
     daily_prices = calculate_daily_share_prices(share_prices)
@@ -798,11 +805,8 @@ def render_report_charts(
     else:
         tbill_reference = get_latest_yield(tbill_yields) if tbill_yields is not None else None
 
-    # Like every chart, the average yields leave out Dangerous and worse vaults
-    average_yield_vaults = select_average_yield_vaults(exclude_chart_risks(ranked_df, criteria), criteria)
     chain_yields = calculate_chain_yields(average_yield_vaults, criteria)
     protocol_yields = calculate_protocol_yields(average_yield_vaults, criteria)
-    high_yield_protocols = calculate_high_yield_protocols(average_yield_vaults, criteria)
     chain_logo_cache: dict[str, str | None] = {}
 
     # Chain logos are downloaded from the website and needed by several charts and the vault
@@ -860,12 +864,20 @@ def render_report_charts(
             ChartPanel(CHART_TITLES["protocol_high_yields"], f"{difference} · at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} TVL per protocol", "tradingstrategy.ai/vaults/protocols"),
         ),
     }
-    if not high_yield_protocols.empty:
+    history_prices = calculate_daily_share_prices(prices.loc[prices["id"].isin(history_vaults.index)], interpolate=False)
+    yield_history = calculate_protocol_yield_history(history_prices, tvl_history, history_vaults["protocol"], performance_window, criteria)
+    end = pd.Timestamp(data.data_end_at).normalize()
+    start = end - performance_window
+    if not yield_history.empty:
+        yield_history = yield_history.loc[start:end].reindex(columns=high_yield_protocols.index)
+    if not yield_history.dropna(how="all").empty:
+        bills = benchmark_indices.get(TREASURY_BILL, pd.Series(dtype=float))
+        bill_returns = bills.div(bills.shift(performance_window.days)).pow(365.25 / performance_window.days).sub(1).reindex(yield_history.index)
         figures["protocol_yield_ranking"] = (
-            create_protocol_yield_ranking_figure(high_yield_protocols, theme, protocol_group_logos, criteria),
+            create_protocol_yield_history_figure(yield_history, theme, protocol_group_logos, criteria, start, end, bill_returns),
             ChartPanel(
                 CHART_TITLES["protocol_yield_ranking"],
-                f"Top {len(high_yield_protocols)} by average yield · at least {format_usd(criteria.yield_high_yield_min_protocol_tvl)} in eligible TVL per protocol",
+                "Weekly estimates for the report-date leaders · weighted by each week's eligible TVL",
                 "tradingstrategy.ai/vaults/yield-protocol",
             ),
         )

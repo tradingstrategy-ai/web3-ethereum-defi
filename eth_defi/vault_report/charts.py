@@ -1160,57 +1160,79 @@ def create_average_yield_figure(
     return fig
 
 
-def create_protocol_yield_ranking_figure(
+def create_protocol_yield_history_figure(
     yields: pd.DataFrame,
     theme: ChartTheme,
     logos: dict[str, str | None],
     criteria: ReportCriteria,
+    start_at: pd.Timestamp,
+    end_at: pd.Timestamp,
+    treasury_yield: pd.Series,
 ) -> Figure:
-    """Compare protocol averages on a shared yield axis.
+    """Plot trailing TVL-weighted yields over the edition's chart window.
 
-    Each bar is a TVL-weighted yield. The value columns show its yield and
-    the eligible TVL and vault count behind the average.
-
-    :param yields: Protocol-indexed ranking from
-        :py:func:`eth_defi.vault_report.sections.calculate_high_yield_protocols`.
-        ``avg_return`` is an annualised fraction, ``tvl`` is USD,
-        and ``vault_count`` is the number of vaults contributing to the yield.
+    :param yields: Annualised yield fractions by week end and protocol, in
+        the report-date ranking order.
     :param theme: Report colours and fonts.
-    :param logos: Protocol name to logo data URI, when available.
-    :param criteria: Report lookback and thresholds.
-    :return: Horizontal bars ordered from highest yield to lowest.
+    :param logos: Protocol name to logo data URI.
+    :param criteria: Report lookback and thresholds used for axis labels.
+    :param start_at: First date displayed, naive UTC.
+    :param end_at: Last date displayed, naive UTC.
+    :param treasury_yield: Annualised Treasury bill returns as fractions, with
+        the same week ends as the protocol chart. May be empty.
+    :return: A comparison chart with a shared yield axis.
     """
-    df = yields.sort_values("avg_return", kind="stable")
-    values = df["avg_return"] * 100
-    positions = list(range(len(df)))
-    fig = go.Figure(
-        go.Bar(
-            x=values,
-            y=positions,
-            orientation="h",
-            width=0.56,
-            marker={"color": [theme.positive if value >= 0 else theme.negative for value in values], "cornerradius": 5},
-            hoverinfo="skip",
-        )
-    )
-    apply_theme(fig, theme, IMAGE_WIDTH, max(480, 150 + 60 * len(df)))
-    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} TVL-weighted yield, annualised", margin={"l": 255, "r": 330, "t": 62, "b": 85})
-    low, high = min(float(values.min()), 0.0), max(float(values.max()), 0.0)
-    padding = max((high - low) * 0.07, 0.25)
-    fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[low - padding if low else 0, high + padding], ticksuffix="%")
-    fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.65, len(df) - 0.35])
+    # Keep unusually high peaks from flattening other protocols' lines.
+    # An arrow labels the actual peak when the line moves above the plot.
+    peaks = yields.max().dropna()
+    ceiling = float("inf")
+    if len(peaks) >= 3:
+        reference = max(float(peaks.median()), 0.10)
+        ordinary_peaks = peaks.loc[peaks <= 3 * reference]
+        if len(ordinary_peaks) < len(peaks):
+            ceiling = 1.12 * max(float(ordinary_peaks.max()), reference)
 
-    value_columns = ((1.12, "Yield"), (1.28, "Eligible TVL"), (1.39, "Vaults"))
-    for x, header in value_columns:
-        fig.add_annotation(text=header, xref="paper", yref="paper", x=x, y=1.04, xanchor="right", showarrow=False, font={"size": 18, "color": theme.muted_text})
-    for position, (protocol, row) in enumerate(df.iterrows()):
-        logo = logos.get(protocol)
-        if logo:
-            fig.add_layout_image(source=logo, xref="paper", yref="y", x=-0.26, y=position, sizex=0.04, sizey=0.55, xanchor="left", yanchor="middle")
-        fig.add_annotation(text=wrap_label(protocol, 18), xref="paper", yref="y", x=-0.20, y=position, xanchor="left", align="left", showarrow=False, font={"size": 20, "color": theme.text})
-        labels = (f"<b>{row['avg_return']:.2%}</b>", _format_usd_short(row["tvl"]), f"{row['vault_count']:,.0f}")
-        for (x, _), label in zip(value_columns, labels, strict=True):
-            fig.add_annotation(text=label, xref="paper", yref="y", x=x, y=position, xanchor="right", showarrow=False, font={"size": 20, "color": theme.text})
+    fig = go.Figure()
+    entries = []
+    for position, (protocol, series) in enumerate(yields.items()):
+        observed = series.dropna()
+        if observed.empty:
+            continue
+        colour = theme.series_colours[position % len(theme.series_colours)]
+        dash = ("solid", "dash", "dot")[position // len(theme.series_colours) % 3]
+        fig.add_trace(go.Scatter(x=series.index, y=series.where(series.le(ceiling)) * 100, mode="lines", name=protocol, line={"color": colour, "width": 4, "dash": dash}))
+        latest = float(observed.iloc[-1])
+        if latest <= ceiling:
+            fig.add_trace(go.Scatter(x=observed.index[-1:], y=[latest * 100], mode="markers", marker={"size": 10, "color": colour}, showlegend=False))
+        peak = float(observed.max())
+        if peak > ceiling:
+            fig.add_trace(
+                go.Scatter(
+                    x=[observed.idxmax()],
+                    y=[ceiling * 100],
+                    text=[f"{peak:.0%}"],
+                    textposition="top center",
+                    textfont={"size": 17, "color": colour},
+                    mode="markers+text",
+                    marker={"symbol": "triangle-up", "size": 14, "color": colour},
+                    showlegend=False,
+                )
+            )
+        detail = f"{latest:.2%} · {observed.index[-1]:%d %b}"
+        entries.append(LegendEntry(f"{position + 1}. {protocol}", colour, logos.get(protocol), dash=dash, detail=detail))
+
+    observed_bills = treasury_yield.dropna()
+    if not observed_bills.empty:
+        colour = theme.benchmark
+        dash = BENCHMARK_DASHES[TREASURY_BILL]
+        fig.add_trace(go.Scatter(x=treasury_yield.index, y=treasury_yield * 100, mode="lines", name=TREASURY_BILL, line={"color": colour, "width": 2, "dash": dash}))
+        entries.append(LegendEntry(TREASURY_BILL, colour, dash=dash, detail=f"{observed_bills.iloc[-1]:.2%}", inline=True))
+
+    apply_theme(fig, theme, LEGEND_CHART_WIDTH, IMAGE_HEIGHT)
+    fig.update_layout(margin={"l": 110, "r": LEGEND_MARGIN, "t": 28, "b": 70})
+    fig.update_xaxes(range=[start_at, end_at], tickformat="%b %Y" if criteria.reporting_period == ReportingPeriod.yearly else "%b %d")
+    fig.update_yaxes(title=f"Trailing {comparison_period_label(criteria)} yield, annualised", side="left", ticksuffix="%", showgrid=True)
+    add_logo_legend(fig, entries, theme, row_height=min(0.09, 0.96 / max(len(entries), 1)))
     return fig
 
 

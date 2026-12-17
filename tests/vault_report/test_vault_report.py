@@ -36,7 +36,7 @@ from eth_defi.vault_report.logos import load_benchmark_logo_uri
 from eth_defi.vault_report.podcasts import parse_podcast_episode, render_podcast_episodes
 from eth_defi.vault_report.post import SECTION_TEMPLATES, extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
 from eth_defi.vault_report.report import collect_top_lists, generate_monthly_vault_report, make_vault_properties, publish_report_draft
-from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, RWA, TOKENISED_FUND, ReportCriteria, ReportingPeriod, ReportSection, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, classify_vault, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, render_section_table, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
+from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, RWA, TOKENISED_FUND, ReportCriteria, ReportingPeriod, ReportSection, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yield_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, classify_vault, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, render_section_table, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
 from eth_defi.vault_report.theme import DARK_THEME
 from eth_defi.vault_report.vault_checks import RULES_VERSION, SCHEMA_VERSION, SCOPE_VERSION, CheckCandidate, CheckDecision, CheckValidationError, VaultCheckSettings, build_agent_command, build_check_candidates, candidate_depth, check_blacklist_entries, find_unreviewed_uncertain, parse_naive_utc_timestamp, read_check_decisions, read_flag_entries, run_check_agent, write_candidates_file
 from eth_defi.vault_report.vault_probes import Exposure, VaultFacts, raise_signals, select_probe
@@ -219,6 +219,29 @@ def test_average_yields(vaults_df: pd.DataFrame):
     assert list(high_yield["avg_return"]) == sorted(high_yield["avg_return"], reverse=True)
     assert len(high_yield) == 2
     assert calculate_high_yield_protocols(yield_vaults, ReportCriteria(yield_high_yield_min_protocol_tvl=10e9)).empty
+
+
+def test_protocol_yield_history() -> None:
+    """Use each week's own TVL and omit vaults without a full trailing window."""
+    days = pd.date_range("2025-12-29", "2026-01-25")
+    days_elapsed = np.arange(len(days))
+    prices = pd.DataFrame(
+        {
+            "early": 1.10 ** (days_elapsed / 365.25),
+            "late": 1.30 ** (days_elapsed / 365.25),
+        },
+        index=days,
+    )
+    prices.loc[:"2026-01-04", "late"] = np.nan
+    monday = pd.date_range("2025-12-29", periods=4, freq="W-MON")
+    tvl = pd.DataFrame({"early": [200_000, 200_000, 100_000, 50_000], "late": [0, 100_000, 300_000, 50_000]}, index=monday)
+    protocols = pd.Series({"early": "Morpho", "late": "Morpho"})
+    history = calculate_protocol_yield_history(prices, tvl, protocols, datetime.timedelta(days=7), ReportCriteria())
+
+    assert pd.isna(history.loc["2026-01-04", "Morpho"])
+    assert history.loc["2026-01-11", "Morpho"] == pytest.approx(0.10)
+    assert history.loc["2026-01-18", "Morpho"] == pytest.approx(0.25)
+    assert pd.isna(history.loc["2026-01-25", "Morpho"])
 
 
 def test_filter_excludes_defaulted_lending_markets():
@@ -471,7 +494,7 @@ def test_render_report_charts_without_prices(tmp_path: Path, vaults_df: pd.DataF
     pd.DataFrame({"id": ["1-0xother"], "timestamp": [pd.Timestamp(DATA_END_AT)], "share_price": [1.0], "total_assets": [1.0]}).to_parquet(empty_prices)
     data = VaultReportData(vaults_df=vaults_df, prices_path=empty_prices)
     report = generate_monthly_vault_report(data, output_dir=tmp_path / "out")
-    assert set(report.chart_paths) == {"chain_yields", "protocol_yields", "protocol_high_yields", "protocol_yield_ranking", "tvl_changes", "chain_tvl_changes", "risk_return", "by_chain_best"}
+    assert set(report.chart_paths) == {"chain_yields", "protocol_yields", "protocol_high_yields", "tvl_changes", "chain_tvl_changes", "risk_return", "by_chain_best"}
     assert "lending" in report.context.tables
 
 

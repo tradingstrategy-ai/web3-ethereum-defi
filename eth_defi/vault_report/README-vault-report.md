@@ -227,8 +227,12 @@ short, the post has:
 - yield by chain and protocol: dot plots for the 10 largest protocols by TVL, the 10
   highest-yielding protocols with at least $150k TVL and the 10 largest
   blockchains, against the T-bill. The high-yield protocol section also has a
-  bar chart ranking the same protocols by TVL-weighted yield and showing
-  eligible TVL and vault count;
+  time series for the same protocols, with trailing share-price yields weighted
+  by each completed week’s eligible TVL. The lines use 90-day returns for the
+  monthly edition and 365-day returns for the annual edition. The report-date
+  dot plot uses the export’s fee-adjusted yields when available. The history
+  uses recorded share prices without an additional fee adjustment. A labelled
+  triangle marks a peak above the plot’s range.
 - a risk and return scatter of the yield and perp DEX vaults by strategy;
 - vaults and tokenised funds TVL: stablecoin TVL by DeFi vault protocol and by
   blockchain and stablecoin NAV by tokenised fund over 12 months;
