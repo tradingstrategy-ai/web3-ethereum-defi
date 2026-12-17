@@ -309,6 +309,12 @@ def test_rolling_sharpe_chart():
     assert fig.layout.yaxis.title.text == "Sharpe ratio, 90-day rolling"
     assert fig.layout.yaxis.range[0] == 0
 
+    falling_prices = prices.assign(b=prices["b"] * 0.99 ** np.arange(len(prices)))
+    signed = create_performance_figure(series, falling_prices, indices, DARK_THEME, measure="sharpe", show_negative_sharpe=True)
+    downside = min(calculate_rolling_sharpe(falling_prices["b"]).loc[index[-91] :])
+    assert signed.layout.yaxis.range[0] < downside < 0
+    assert 0 in signed.layout.yaxis.tickvals
+
 
 def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_path: Path):
     """The bundle contains the post, tables and manifest, and reuses evergreen sections."""
@@ -828,8 +834,8 @@ def test_long_short_report_ranking(tmp_path: Path, prices_path: Path) -> None:
     tag = ["long_short_portfolio"]
     metrics = prepare_vault_metrics(
         [
-            make_vault_record("0xa1", **perp, strategy_tags=tag, one_month_cagr_net=0.20, three_months_cagr=0.30),
-            make_vault_record("0xa2", **perp, strategy_tags=tag, one_month_cagr_net=0.25, three_months_cagr=0.10),
+            make_vault_record("0xa1", **perp, strategy_tags=tag, one_month_cagr_net=0.20, three_months_cagr=0.30, three_months_sharpe=1.5, period_results=[{"period": "1Y", "cagr_gross": 0.30, "sharpe": 2.5}]),
+            make_vault_record("0xa2", **perp, strategy_tags=tag, one_month_cagr_net=0.25, three_months_cagr=0.10, three_months_sharpe=2.5, period_results=[{"period": "1Y", "cagr_gross": 0.10, "sharpe": 1.5}]),
             make_vault_record("0xa3", **perp, strategy_tags=tag, current_nav=50_000),
             make_vault_record("0xa4", **perp, strategy_tags=["algorithmic_trading"], one_month_cagr_net=0.70),
             make_vault_record("0xa5", protocol="Yearn", protocol_slug="yearn", strategy_tags=tag, event_count=2, one_month_cagr_net=0.80),
@@ -847,6 +853,11 @@ def test_long_short_report_ranking(tmp_path: Path, prices_path: Path) -> None:
     candidates = collect_top_lists(comparable, criteria)
     assert list(candidates["table:long_short"].index) == ["1-0xa2", "1-0xa1"]
     assert list(candidates["chart:long_short"].index) == ["1-0xa1", "1-0xa2"]
+
+    assert list(candidates["chart:long_short_sharpe"].index) == ["1-0xa2", "1-0xa1"]
+    annual = ReportCriteria(reporting_period=ReportingPeriod.yearly)
+    comparable_annual = select_comparable_vaults(filter_eligible_vaults(metrics, DATA_END_AT, annual))
+    assert list(collect_top_lists(comparable_annual, annual)["chart:long_short_sharpe"].index) == ["1-0xa1", "1-0xa2"]
 
 
 def test_check_decisions_validation(tmp_path: Path, vaults_df: pd.DataFrame):

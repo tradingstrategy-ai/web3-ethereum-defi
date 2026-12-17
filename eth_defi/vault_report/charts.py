@@ -694,6 +694,7 @@ def create_performance_figure(
     split_legend: bool = False,
     *,
     sharpe_min_periods: int = 30,
+    show_negative_sharpe: bool = False,
     annualise_returns: bool = True,
     data_end_at: pd.Timestamp | None = None,
 ) -> Figure:
@@ -782,6 +783,10 @@ def create_performance_figure(
     :param sharpe_min_periods:
         Minimum daily returns required for each rolling Sharpe value.
 
+    :param show_negative_sharpe:
+        Extend the Sharpe chart axis below zero when the data includes losses
+        on a risk-adjusted basis.
+
     :param split_legend:
         Use the two-column legend entries, see :py:func:`add_logo_legend`.
 
@@ -844,8 +849,12 @@ def create_performance_figure(
 
     # The 0% equity line, or zero Sharpe, drawn as a reference line and always a tick
     baseline = 0.0 if sharpe else EQUITY_CURVE_BASE
-    # Sharpe ratios are drawn on a 0-x scale; negative values are clipped at the bottom edge
-    bottom, top = (0.0, high) if sharpe else (to_axis(low), to_axis(high))
+    # Signed Sharpe charts include zero and retain the full range of the plotted lines.
+    if sharpe:
+        bottom = min(0.0, low) if show_negative_sharpe else 0.0
+        top = max(0.0, high)
+    else:
+        bottom, top = to_axis(low), to_axis(high)
     # 6% headroom, plus a minimum, so near-flat lending curves get a usable range instead of a zero span
     padding = (top - bottom) * 0.06 + 0.2
     if log_scale:
@@ -853,7 +862,7 @@ def create_performance_figure(
         # value, and a wiped-out vault reaches 0, which has no logarithm: floor the axis at a 99% loss
         y_range = (np.log10(max(bottom - padding, bottom * 0.9, 1.0)), np.log10(top + padding))
     else:
-        y_range = (0.0 if sharpe else bottom - padding, top + padding)
+        y_range = (bottom if sharpe and bottom == 0.0 else bottom - padding, top + padding)
 
     def position(value: float) -> float:
         # Paper y coordinate of a line end, for the end labels: the plot spans the whole y range, so paper y

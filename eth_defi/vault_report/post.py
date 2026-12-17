@@ -192,6 +192,12 @@ class BestSection:
     #: Introduction paragraph HTML, with links to the website
     intro: str = ""
 
+    #: Whether to show a separate ranking table beneath the chart.
+    include_table: bool = True
+
+    #: Include negative rolling Sharpe values on the chart axis.
+    show_negative_sharpe: bool = False
+
     @property
     def chart_key(self) -> str:
         """Key of the performance chart in :py:attr:`PostContext.charts`."""
@@ -263,6 +269,19 @@ BEST_SECTIONS = (
         link="tradingstrategy.ai/vaults/strategies/long-short-portfolio",
     ),
     BestSection(
+        key="long_short_sharpe",
+        group=LONG_SHORT,
+        heading="Long/short vaults by Sharpe ratio",
+        heading_id="long-short-vaults-by-sharpe",
+        intro=f'<p>Compare <a href="{VAULTS_URL}/strategies/long-short-portfolio">long/short vaults</a> by their rolling three-month <a href="{GLOSSARY_URL}/sharpe">Sharpe ratio</a>, which measures return per unit of volatility.</p>',
+        metric="three_months_sharpe_best",
+        measure="sharpe",
+        ranked_by="by 3M Sharpe ratio",
+        link="tradingstrategy.ai/vaults/strategies/long-short-portfolio",
+        include_table=False,
+        show_negative_sharpe=True,
+    ),
+    BestSection(
         key="amm",
         group=AMM,
         heading="AMM pools",
@@ -304,7 +323,7 @@ SECTION_TEMPLATES = (
         charts=((NEW_VAULTS_CHART, "New vaults: best performance"),),
         level=3,
     ),
-    *(BEST_TEMPLATES[key] for key in ("lending", "rwa", "perp_dex", "perp_dex_sharpe", LONG_SHORT, "amm")),
+    *(BEST_TEMPLATES[key] for key in ("lending", "rwa", "perp_dex", "perp_dex_sharpe", LONG_SHORT, "long_short_sharpe", "amm")),
     SectionTemplate(
         key="by_chain",
         heading_id="best-performing-vaults-on-each-chain",

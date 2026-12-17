@@ -444,7 +444,8 @@ def collect_top_lists(comparable_df: pd.DataFrame, criteria: ReportCriteria) -> 
     ranked_df = exclude_amm_pools(comparable_df, criteria)
     lists = {}
     for section in BEST_SECTIONS:
-        lists[f"table:{section.key}"] = select_group(comparable_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(table_depth)
+        if section.include_table:
+            lists[f"table:{section.key}"] = select_group(comparable_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(table_depth)
         lists[f"chart:{section.key}"] = select_performance_chart_vaults(comparable_df, criteria, section, chart_depth)
     lists["table:new"] = select_new_vaults(ranked_df, dataclasses.replace(criteria, top_n=table_depth))
     lists["table:by_chain"] = select_vaults_by_chain(ranked_df, dataclasses.replace(criteria, chain_top_n=chain_depth), sort_by_chain=False)
@@ -629,7 +630,7 @@ def log_check_summary(result: CheckResult | None) -> None:
 def build_report_sections(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> dict[str, ReportSection]:
     """Select vaults for all report tables.
 
-    One table per best-performing vault group in
+    One table per section with a ranking table in
     :py:data:`~eth_defi.vault_report.post.BEST_SECTIONS`, ranked by the
     group's :py:attr:`~eth_defi.vault_report.post.BestSection.metric`, plus
     the *New vaults* and *Vaults on each chain* tables. The keys match
@@ -649,7 +650,7 @@ def build_report_sections(eligible_df: pd.DataFrame, criteria: ReportCriteria) -
         Section key -> section. Sections without vaults are omitted, which
         leaves their headings out of the post.
     """
-    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(criteria.top_n)) for section in BEST_SECTIONS}
+    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(criteria.top_n)) for section in BEST_SECTIONS if section.include_table}
     # AMM pools move with the prices of their pooled crypto, so they are ranked only in their own
     # section unless ReportCriteria.include_amm_pools is set
     ranked_df = exclude_amm_pools(eligible_df, criteria)
@@ -765,7 +766,7 @@ def render_report_charts(
     # The yield charts group vaults by protocol label; this maps a label back to its logo slug
     protocol_slugs = eligible_df.drop_duplicates("protocol").set_index("protocol")["protocol_slug"]
 
-    performance_vaults = {section: select_performance_chart_vaults(comparable_df, criteria, section, criteria.performance_chart_vaults) for section in BEST_SECTIONS if section.key in sections}
+    performance_vaults = {section: select_performance_chart_vaults(comparable_df, criteria, section, criteria.performance_chart_vaults) for section in BEST_SECTIONS if section.key in sections or not section.include_table}
     new_chart_vaults = select_new_chart_vaults(sections["new"].vaults_df, criteria) if "new" in sections else empty
     hero_vaults = select_hero_vaults(yield_universe, criteria, HERO_VAULTS)
 
@@ -903,7 +904,7 @@ def render_report_charts(
             continue
         # The Sharpe ratio uses forward-filled prices like the exported 3M Sharpe, so its latest values match the table
         prices = sharpe_prices if section.measure == "sharpe" else daily_prices
-        figure = create_performance_figure(performance_series(df), prices, benchmark_indices, theme, performance_window, benchmark_logos=benchmark_logos, measure=section.measure, sharpe_window=sharpe_window, split_legend=section.measure == "sharpe", sharpe_min_periods=sharpe_window.days if annual else 30, data_end_at=pd.Timestamp(data.data_end_at) if annual else None)
+        figure = create_performance_figure(performance_series(df), prices, benchmark_indices, theme, performance_window, benchmark_logos=benchmark_logos, measure=section.measure, sharpe_window=sharpe_window, split_legend=section.measure == "sharpe", sharpe_min_periods=sharpe_window.days if annual else 30, show_negative_sharpe=section.show_negative_sharpe, data_end_at=pd.Timestamp(data.data_end_at) if annual else None)
         figures[section.chart_key] = (figure, make_performance_panel(section, criteria))
 
     # Each new-vault curve begins at its first observed price inside the edition window.

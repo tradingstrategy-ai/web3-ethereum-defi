@@ -109,6 +109,7 @@ Every data section and subsection opens with an introduction paragraph that expl
 | 4.4 | ↳ Perpetual futures DEX vaults by return | Performance chart against BTC and ETH, and table, **by return** | — |
 | 4.5 | ↳ Perpetual futures DEX vaults by Sharpe ratio | 90-day rolling Sharpe ratio chart against BTC and ETH, and table, **by 3M Sharpe** | — |
 | 4.6 | ↳ Long/short vaults | Performance chart and table of vaults tagged as long/short portfolios | — |
+| 4.6b | ↳ Long/short vaults by Sharpe ratio | Rolling Sharpe ratio chart of tagged long/short portfolios. Use 90 days for the monthly edition and 365 days for the annual edition | — |
 | 4.7 | ↳ AMM pools | Performance chart and table, **by return**, at least **$1M TVL** | — |
 | 4.8 | ↳ Vaults on each chain | Chart of the two best vaults and the runners-up on each chain, 3M return on a log scale; table of the top 3 per chain with at least $100k TVL | — |
 | 4.9 | ↳ Tokenised funds | Performance chart and table, by return | — |
