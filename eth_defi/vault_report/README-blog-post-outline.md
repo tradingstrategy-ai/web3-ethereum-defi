@@ -30,7 +30,7 @@ Every stablecoin vault belongs to one group (`classify_vault()`):
 | Perpetual futures DEX | Flagged `perp_dex_trading_vault`: Hyperliquid, GRVT, Lighter, Hibachi, ApeX |
 | Tokenised fund | Flagged `tokenised_fund`: money market, treasury and credit funds such as BlackRock BUIDL |
 | Real-world assets (RWA) | An RWA strategy tag (`RWA_STRATEGY_TAGS`: `rwa`, `rwa_credit`, `rwa_lending`, `rwa_royalties`, `inventory_financing`), e.g. private credit, trade finance and royalty vaults. RWA lending vaults count as RWA, not lending |
-| Lending | A lending strategy tag, or a known lending protocol (`LENDING_PROTOCOL_SLUGS`: Aave, Morpho, Euler, Fluid, Spark, Silo, Llama Lend, Curvance and others) |
+| Lending | A lending strategy tag, or a known lending protocol (`LENDING_PROTOCOL_SLUGS`: Aave, Morpho, Euler, Fluid, Spark, Silo, Llama Lend, Curvance and others). Lagoon vaults require `lending` or `lending_optimisation` because looping can finance other strategies. |
 | Other | Everything else: yield aggregators, trading vaults and synthetic dollar vaults. No section of its own |
 
 The long/short ranking uses the long/short portfolio strategy tag and can

@@ -15,43 +15,6 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=8453&address=0xf56bfe07b8d6e6d74258cdb6969a633629b06b08
     "0xf56bfe07b8d6e6d74258cdb6969a633629b06b08": {StrategyTag.directional_trading, StrategyTag.discretionary_trading, StrategyTag.multistrategy},
-    #: Vault: DeltaUSD HyperLiquid USDN Funding Arb.
-    #: Added: 2026-09-28.
-    #: Decision material: The maintained Lagoon description documents
-    #: delta-neutral funding-rate arbitrage using offsetting SMARDEX
-    #: Perpetuals and Hyperliquid positions, plus Everything Earn allocations
-    #: through lending and liquidity markets.
-    #: Sources:
-    #: - https://app.lagoon.finance/vault/1/0x01f461a0bbb218bc1943aa027c5bbc424391e541
-    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x01f461a0bBb218Bc1943aa027c5bBC424391E541
-    #: - https://app.lagoon.finance/api/vaults?chainId=1&pageIndex=0&pageSize=1000
-    #: - https://everything.inc/
-    #: - https://everything.inc/unified-liquidity
-    "0x01f461a0bbb218bc1943aa027c5bbc424391e541": {
-        StrategyTag.arbitrage,
-        StrategyTag.delta_neutral,
-        StrategyTag.funding_rate_arbitrage,
-        StrategyTag.lending,
-        StrategyTag.liquidity_provider,
-        StrategyTag.multistrategy,
-        StrategyTag.perpetual_futures,
-    },
-    #: Vault: 9Summits flagship USDC.
-    #: Added: 2026-09-28.
-    #: Decision material: The maintained Lagoon and 9Summits descriptions
-    #: document DEX liquidity provision, money-market lending, fixed-income
-    #: positions and buying depegged stablecoins for redemption.
-    #: Sources:
-    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc
-    #: - https://app.lagoon.finance/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
-    #: - https://vaults.9summits.io/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
-    #: - https://vaults.9summits.io/
-    "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc": {
-        StrategyTag.arbitrage,
-        StrategyTag.lending,
-        StrategyTag.liquidity_provider,
-        StrategyTag.multistrategy,
-    },
     #: Vault: 9Summits flagship ETH.
     #: Added: 2026-09-28.
     #: Decision material: The maintained Lagoon description documents DEX
@@ -92,25 +55,6 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x09252d2c4afca9b1479efdd39faa53de9ff23114
     "0x09252d2c4afca9b1479efdd39faa53de9ff23114": {StrategyTag.amm, StrategyTag.lending, StrategyTag.lending_looping, StrategyTag.liquidity_provider, StrategyTag.money_market_fund, StrategyTag.multistrategy, StrategyTag.rwa, StrategyTag.rwa_credit},
-    #: Vault: Syntropia USDC Core.
-    #: Added: 2026-09-28.
-    #: Decision material: The maintained product description documents DEX
-    #: liquidity provision, money-market lending, fixed-income assets and
-    #: arbitrage within Syntropia's delta-neutral multi-strategy offering.
-    #: Sources:
-    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x1b2cb79a4564206f53ba80b4d780f251b4ae6765
-    #: - https://app.lagoon.finance/vault/1/0x1b2CB79a4564206f53Ba80b4d780F251b4Ae6765
-    #: - https://syntropia.ai/vault/synusd
-    #: - https://syntropia.ai/
-    #: - https://docs.syntropia.ai/risk
-    #: - https://docs.syntropia.ai/transparency
-    "0x1b2cb79a4564206f53ba80b4d780f251b4ae6765": {
-        StrategyTag.arbitrage,
-        StrategyTag.delta_neutral,
-        StrategyTag.lending,
-        StrategyTag.liquidity_provider,
-        StrategyTag.multistrategy,
-    },
     #: Vault: Gami ETH.
     #: Added: 2026-09-28.
     #: Decision material: Lagoon and Gami document allocations across
@@ -380,20 +324,6 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x8417430a31851ae0a36a854394227c5d86be8fc9
     "0x8417430a31851ae0a36a854394227c5d86be8fc9": {StrategyTag.amm, StrategyTag.delta_neutral, StrategyTag.lending, StrategyTag.liquidity_provider, StrategyTag.market_making, StrategyTag.market_making_amm, StrategyTag.multistrategy},
-    #: Vault: Syntropia Boosted.
-    #: Added: 2026-09-28.
-    #: Decision material: Lagoon and Syntropia document supplying synUSD as
-    #: collateral, borrowing USDC and looping the proceeds back into synUSD.
-    #: Sources:
-    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x8dF3dEba711AE4A9af16cbcA5e4fbB1402f036D5
-    #: - https://app.lagoon.finance/vault/1/0x8dF3dEba711AE4A9af16cbcA5e4fbB1402f036D5
-    #: - https://syntropia.ai/
-    #: - https://syntropia.ai/vault/synusd
-    #: - https://syntropia.ai/vault/synusdx
-    "0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5": {
-        StrategyTag.lending,
-        StrategyTag.lending_looping,
-    },
     #: Vault: RockSolid rETH Vault.
     #: Added: 2026-09-28.
     #: Decision material: Lagoon and RockSolid document lending-market
@@ -612,29 +542,6 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: - https://9summits.io/
     "0xd0c4c9386f7509c44987f43136be7d4349ccddc9": {
         StrategyTag.arbitrage,
-        StrategyTag.lending,
-        StrategyTag.liquidity_provider,
-        StrategyTag.multistrategy,
-    },
-    #: Vault: Syntropia USDC.
-    #: Added: 2026-09-28.
-    #: Decision material: Lagoon and Syntropia document senior lending into a
-    #: shared delta-neutral portfolio spanning DEX liquidity provision,
-    #: money-market lending, fixed-income assets and arbitrage.
-    #: Sources:
-    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
-    #: - https://app.lagoon.finance/vault/1/0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
-    #: - https://syntropia.ai/
-    #: - https://syntropia.ai/discover
-    #: - https://syntropia.ai/vault/synusd
-    #: - https://docs.syntropia.ai/
-    #: - https://docs.syntropia.ai/risk
-    #: - https://docs.syntropia.ai/infrastructure
-    #: - https://docs.syntropia.ai/transparency
-    #: - https://docs.syntropia.ai/why-syntropia
-    "0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8": {
-        StrategyTag.arbitrage,
-        StrategyTag.delta_neutral,
         StrategyTag.lending,
         StrategyTag.liquidity_provider,
         StrategyTag.multistrategy,
@@ -1040,6 +947,118 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
 #: address, including reused addresses. These must take precedence
 #: over the address-only table above.
 CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
+    #: Vault: DeltaUSD HyperLiquid USDN Funding Arb.
+    #: Added: 2026-09-28.
+    #: Decision material: The maintained Lagoon description documents
+    #: delta-neutral funding-rate arbitrage using offsetting SMARDEX
+    #: Perpetuals and Hyperliquid positions, plus Everything Earn allocations
+    #: through lending and liquidity markets.
+    #: Removed lending on 2026-12-17. Lagoon identifies the spread between
+    #: SMARDEX and Hyperliquid funding rates as the main return source.
+    #: Everything Earn can lend idle funds, so a lending ranking would
+    #: attribute the performance of the perpetual futures positions to loans.
+    #: Sources:
+    #: - https://app.lagoon.finance/vault/1/0x01f461a0bbb218bc1943aa027c5bbc424391e541
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x01f461a0bBb218Bc1943aa027c5bBC424391E541
+    #: - https://app.lagoon.finance/api/vaults?chainId=1&pageIndex=0&pageSize=1000
+    #: - https://everything.inc/
+    #: - https://everything.inc/unified-liquidity
+    (1, "0x01f461a0bbb218bc1943aa027c5bbc424391e541"): {
+        StrategyTag.arbitrage,
+        StrategyTag.delta_neutral,
+        StrategyTag.funding_rate_arbitrage,
+        StrategyTag.liquidity_provider,
+        StrategyTag.multistrategy,
+        StrategyTag.perpetual_futures,
+    },
+    #: Vault: 9Summits flagship USDC.
+    #: Added: 2026-09-28.
+    #: Decision material: The maintained Lagoon and 9Summits descriptions
+    #: document DEX liquidity provision, money-market lending, fixed-income
+    #: positions and buying depegged stablecoins for redemption.
+    #: Removed lending on 2026-12-17. The Flagship mandate lists lending
+    #: alongside exchange liquidity, fixed-rate positions and buying discounted
+    #: stablecoins for redemption. It gives no priority to borrower interest
+    #: that would justify ranking the entire portfolio as a lender.
+    #: Sources:
+    #: - https://9summits.io/
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc
+    #: - https://app.lagoon.finance/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
+    #: - https://vaults.9summits.io/vault/1/0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc
+    #: - https://vaults.9summits.io/
+    (1, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc"): {
+        StrategyTag.arbitrage,
+        StrategyTag.liquidity_provider,
+        StrategyTag.multistrategy,
+    },
+    #: Vault: Syntropia USDC Core.
+    #: Added: 2026-09-28.
+    #: Decision material: The maintained product description documents DEX
+    #: liquidity provision, money-market lending, fixed-income assets and
+    #: arbitrage within Syntropia's delta-neutral multi-strategy offering.
+    #: Removed lending on 2026-12-17. Core shares (synUSD) track the entire
+    #: portfolio one for one. The manager combines exchange fees, arbitrage,
+    #: incentives and fixed-income positions with money-market interest.
+    #: The share price therefore measures the combined strategy.
+    #: Sources:
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x1b2cb79a4564206f53ba80b4d780f251b4ae6765
+    #: - https://app.lagoon.finance/vault/1/0x1b2CB79a4564206f53Ba80b4d780F251b4Ae6765
+    #: - https://syntropia.ai/vault/synusd
+    #: - https://syntropia.ai/
+    #: - https://docs.syntropia.ai/risk
+    #: - https://docs.syntropia.ai/transparency
+    (1, "0x1b2cb79a4564206f53ba80b4d780f251b4ae6765"): {
+        StrategyTag.arbitrage,
+        StrategyTag.delta_neutral,
+        StrategyTag.liquidity_provider,
+        StrategyTag.multistrategy,
+    },
+    #: Vault: Syntropia Boosted.
+    #: Added: 2026-09-28.
+    #: Decision material: Lagoon and Syntropia document supplying synUSD as
+    #: collateral, borrowing USDC and looping the proceeds back into synUSD.
+    #: Removed lending on 2026-12-17. Boosted shares (synUSDx) represent
+    #: the junior tranche. It borrows USDC against synUSD to increase exposure
+    #: to the shared portfolio and pays borrowing costs. Retain the looping
+    #: tag to describe how the manager finances the additional exposure.
+    #: Sources:
+    #: - https://docs.syntropia.ai/risk
+    #: - https://docs.syntropia.ai/transparency
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0x8dF3dEba711AE4A9af16cbcA5e4fbB1402f036D5
+    #: - https://app.lagoon.finance/vault/1/0x8dF3dEba711AE4A9af16cbcA5e4fbB1402f036D5
+    #: - https://syntropia.ai/
+    #: - https://syntropia.ai/vault/synusd
+    #: - https://syntropia.ai/vault/synusdx
+    (1, "0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5"): {
+        StrategyTag.lending_looping,
+    },
+    #: Vault: Syntropia USDC.
+    #: Added: 2026-09-28.
+    #: Decision material: Lagoon and Syntropia document senior lending into a
+    #: shared delta-neutral portfolio spanning DEX liquidity provision,
+    #: money-market lending, fixed-income assets and arbitrage.
+    #: Removed lending on 2026-12-17. Syntropia describes synUSD+ as the
+    #: senior tranche financing synUSDx within a shared portfolio. Surplus
+    #: funds can also take direct exposure to synUSD. The tranche receives
+    #: a share of portfolio yield, so the senior claim alone does not establish
+    #: that money-market interest drives its returns.
+    #: Sources:
+    #: - https://app.lagoon.finance/api/vault?chainId=1&address=0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
+    #: - https://app.lagoon.finance/vault/1/0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8
+    #: - https://syntropia.ai/
+    #: - https://syntropia.ai/discover
+    #: - https://syntropia.ai/vault/synusd
+    #: - https://docs.syntropia.ai/
+    #: - https://docs.syntropia.ai/risk
+    #: - https://docs.syntropia.ai/infrastructure
+    #: - https://docs.syntropia.ai/transparency
+    #: - https://docs.syntropia.ai/why-syntropia
+    (1, "0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8"): {
+        StrategyTag.arbitrage,
+        StrategyTag.delta_neutral,
+        StrategyTag.liquidity_provider,
+        StrategyTag.multistrategy,
+    },
     #: Vault: stETH Redemption Carry.
     #: Added: 2026-09-28.
     #: Decision material: Lagoon documents buying discounted stETH on Curve,
@@ -1275,6 +1294,10 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: The website links this exact Core product and its opportunity-selection policy
     #: describes "selecting trusted protocols with active incentive campaigns".
     #: Automatic compounding does not remove that investment discretion.
+    #: Retained lending on 2026-12-17. DeTrade's Core USDC page names
+    #: Morpho vaults and markets as its allocation and describes leverage
+    #: as conditional on carry. This supports a lending mandate even though
+    #: the manager can also use other venues and earn incentive rewards.
     #: Sources:
     #: - https://app.lagoon.finance/api/vault?chainId=8453&address=0x8092ca384d44260ea4feaf7457b629b8dc6f88f0
     #: - https://app.lagoon.finance/vault/8453/0x8092ca384d44260ea4feaf7457b629b8dc6f88f0

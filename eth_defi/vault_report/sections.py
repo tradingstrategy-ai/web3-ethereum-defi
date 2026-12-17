@@ -94,8 +94,8 @@ CAPPED_RETURN_LABEL = ">9,999%"
 SPARKLINE_URL = "https://vault-sparklines.tradingstrategy.ai/sparkline-table-90d-{vault_id}.png"
 
 
-#: Strategy tags that make a vault a lending vault
-LENDING_STRATEGY_TAGS = frozenset(tag.value for tag in (StrategyTag.lending, StrategyTag.lending_optimisation, StrategyTag.lending_looping))
+#: Tags indicating that the vault supplies capital to lending markets.
+LENDING_STRATEGY_TAGS = frozenset(tag.value for tag in (StrategyTag.lending, StrategyTag.lending_optimisation))
 
 #: Strategy tags that make a vault a real-world asset (RWA) vault, see :py:class:`eth_defi.vault.strategy_tag.StrategyTag`.
 #:
@@ -581,6 +581,8 @@ def classify_vault(vault: pd.Series) -> str:
        lending vaults count as RWA, see :py:data:`RWA_STRATEGY_TAGS`.
     5. :py:data:`LENDING`: a lending strategy tag, or a known lending protocol
        for adapters that set no tags, see :py:data:`LENDING_PROTOCOL_SLUGS`.
+       Lagoon vaults need an explicit lending or lending optimisation tag.
+       Other adapters can also identify lending through a looping tag.
     6. :py:data:`OTHER`: everything else.
 
     Applied row by row with :py:meth:`pandas.DataFrame.apply` in
@@ -607,6 +609,10 @@ def classify_vault(vault: pd.Series) -> str:
     if RWA_STRATEGY_TAGS.intersection(tags):
         return RWA
     if LENDING_STRATEGY_TAGS.intersection(tags) or vault["protocol_slug"] in LENDING_PROTOCOL_SLUGS:
+        return LENDING
+    # Lagoon strategies can borrow to amplify a portfolio of unrelated assets.
+    # Syntropia Boosted, for example, pays interest to buy more synUSD.
+    if StrategyTag.lending_looping.value in tags and vault["protocol_slug"] != "lagoon-finance":
         return LENDING
     return OTHER
 

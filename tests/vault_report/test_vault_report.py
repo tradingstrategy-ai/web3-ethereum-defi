@@ -1107,6 +1107,20 @@ def test_latest_podcasts_section(tmp_path: Path, vaults_df: pd.DataFrame, prices
     assert not (tmp_path / "empty" / "podcasts").exists()
 
 
+def test_lagoon_borrowing_loop_classification() -> None:
+    """Distinguish a leveraged Lagoon portfolio from a lender.
+
+    Lagoon allows borrowing against non-lending positions. Preserve the
+    existing classification for other protocols and explicit lenders.
+
+    :return: None after checking the report groups.
+    """
+    looping = make_vault_record("0x71", protocol="Lagoon Finance", protocol_slug="lagoon-finance", strategy_tags=["lending_looping"])
+    lender = make_vault_record("0x72", protocol="Lagoon Finance", protocol_slug="lagoon-finance", strategy_tags=["lending_optimisation", "lending_looping"])
+    ipor = make_vault_record("0x73", protocol="IPOR", protocol_slug="ipor", strategy_tags=["lending_looping"])
+    assert prepare_vault_metrics([looping, lender, ipor])["group"].tolist() == [OTHER, LENDING, LENDING]
+
+
 def test_rwa_vaults_section(tmp_path: Path, vault_records: list[dict], prices_path: Path):
     """RWA-tagged vaults get their own group and subsection, including RWA lending vaults."""
     rwa = make_vault_record("0x66", protocol="Lagoon Finance", protocol_slug="lagoon-finance", strategy_tags=["rwa_lending"], one_month_cagr_net=0.14)

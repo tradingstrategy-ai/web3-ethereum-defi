@@ -7,9 +7,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from web3 import Web3
 
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
+from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -111,3 +113,49 @@ def test_lagoon_strategy_invalid_detection_fails(pipeline: dict, features: set[E
     with pytest.raises(ValueError, match=expected_error):
         runner.run_pending_migrations(dry_run=False, **pipeline)
     assert path.read_bytes() == before
+
+
+def test_lagoon_lending_tag_refresh(pipeline: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the corrected adapter tags and the persisted lending removal.
+
+    Preview must leave the database untouched. Apply must preserve independent
+    annotations, the borrowing loop and a deployment on another chain.
+
+    :param pipeline: Disposable metadata and numbered runner directories.
+    :param monkeypatch: Avoid the Lagoon contract version network probe.
+    :return: None after verifying the scanner and migrated metadata.
+    """
+    monkeypatch.setattr(LagoonVault, "fetch_version", lambda self: LagoonVersion.legacy)
+    mixed = {StrategyTag.arbitrage, StrategyTag.liquidity_provider, StrategyTag.multistrategy}
+    neutral = mixed | {StrategyTag.delta_neutral}
+    expected = {
+        VaultSpec(1, "0x01f461a0bbb218bc1943aa027c5bbc424391e541"): neutral | {StrategyTag.funding_rate_arbitrage, StrategyTag.perpetual_futures},
+        VaultSpec(1, "0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc"): mixed,
+        VaultSpec(1, "0x1b2cb79a4564206f53ba80b4d780f251b4ae6765"): neutral,
+        VaultSpec(1, "0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5"): {StrategyTag.lending_looping},
+        VaultSpec(1, "0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8"): neutral,
+    }
+    script = next(item for item in runner.discover_migrations() if item.name == "139-lagoon-lending-tags.py")
+    scripts = pipeline["scripts_dir"]
+    (scripts / SCRIPT).unlink()
+    (scripts / script.name).write_bytes(script.source)
+
+    path = pipeline["data_dir"] / "vault-metadata-db.pickle"
+    database = VaultDatabase.read(path)
+    template = database.rows[TARGET]
+    other_chain = VaultSpec(8453, next(iter(expected)).vault_address)
+    assert LagoonVault(Web3(), other_chain).get_strategy_tags() is None
+    for spec, tags in expected.items():
+        assert LagoonVault(Web3(), spec).get_strategy_tags() == tags
+    for spec, tags in (expected | {other_chain: set()}).items():
+        detection = replace(template["_detection_data"], address=spec.vault_address, chain=spec.chain_id)
+        database.rows[spec] = dict(template, _detection_data=detection, _strategy_tags=tags | {StrategyTag.lending, StrategyTag.podcast_available})
+    database.write(path)
+    before = path.read_bytes()
+    assert runner.run_pending_migrations(dry_run=True, **pipeline) == [script.name]
+    assert path.read_bytes() == before
+    assert runner.run_pending_migrations(dry_run=False, **pipeline) == [script.name]
+    for spec in expected:
+        database.rows[spec]["_strategy_tags"].remove(StrategyTag.lending)
+    assert VaultDatabase.read(path).rows == database.rows
+    assert runner.run_pending_migrations(dry_run=True, **pipeline) == []
