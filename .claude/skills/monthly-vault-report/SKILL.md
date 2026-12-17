@@ -54,8 +54,9 @@ source .local-test.env && \
 
 Set `REPORTING_PERIOD=1Y` for an annual lookback. Use the same setting for the
 report and its investability check.
-The annual mode uses the 365-day window for the new-vault chart and the table
-sparklines too.
+The annual edition opens with the *Best returns* chart and table for vaults
+with at least $100k TVL. It omits the monthly *New vaults* section and uses a
+365-day window for the table sparklines.
 
 ## 3. Update the draft in place
 

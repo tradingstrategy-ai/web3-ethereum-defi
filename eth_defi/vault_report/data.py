@@ -54,7 +54,7 @@ from eth_defi.cloudflare_r2 import create_r2_client
 from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.research.vault_metrics import MAX_VALID_NAV, USDollarAmount, _get_chain_slug, _get_trading_strategy_vault_link
 from eth_defi.vault.flag import VaultFlag
-from eth_defi.vault_report.sections import OTHER_PROTOCOL, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
+from eth_defi.vault_report.sections import OTHER_PROTOCOL, REPORT_CHAIN_LABELS, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
 
 logger = logging.getLogger(__name__)
 
@@ -342,6 +342,7 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     # Broken share tokens report absurd TVL; one such vault would dominate every TVL total and ranking
     for column in ("current_nav", "peak_nav"):
         df[column] = df[column].where(df[column] <= MAX_VALID_NAV)
+    df["chain"] = df["chain_id"].map(REPORT_CHAIN_LABELS).fillna(df["chain"])
     df["group"] = df.apply(classify_vault, axis=1)
     # Generic ERC-4626, unknown and placeholder protocols form one "Other" pile until they are mapped,
     # so the TVL by protocol chart never shows them as a protocol of their own

@@ -220,7 +220,8 @@ described in [README-blog-post-outline.md](./README-blog-post-outline.md). In
 short, the post has:
 
 - the four latest podcast episodes;
-- the best-performing vaults: new vaults first, then lending, real-world asset
+- the annual *Best returns* opening chart and ranking table, with at least $100k TVL per vault, after the table of contents;
+- the best-performing vaults: new vaults first in the monthly edition, then lending, real-world asset
   (RWA), perp DEX by return, perp DEX by Sharpe ratio and AMM pools, each with
   a performance chart and a table, then the best vaults on each chain and
   tokenised funds;

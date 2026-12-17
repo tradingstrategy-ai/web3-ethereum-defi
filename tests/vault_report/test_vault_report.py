@@ -732,10 +732,17 @@ def test_vault_properties(vaults_df: pd.DataFrame):
     vault["curator_name"], vault["curator_slug"], vault["chain"] = "Morpho", "morpho", "Morpho"
     assert [prop.text for prop in make_vault_properties(vault, DARK_THEME, lambda chain: None)] == ["Morpho"]
 
-    # Hyperliquid vaults on Hypercore, a native perp DEX chain, show the protocol only
-    hyperliquid = vaults_df.loc["1-0xff"].copy()
-    hyperliquid["chain_id"] = 9999
-    assert [prop.text for prop in make_vault_properties(hyperliquid, DARK_THEME, lambda chain: None)] == ["Hyperliquid"]
+    hyperliquid = prepare_vault_metrics(
+        [
+            make_vault_record("0xcf", chain_id=9999, chain="Hyperliquid", protocol="Hyperliquid", protocol_slug="hyperliquid"),
+            make_vault_record("0xce", chain_id=999, chain="Hyperliquid"),
+        ]
+    )
+    core, evm = [hyperliquid.iloc[i] for i in range(len(hyperliquid))]
+    assert [core["chain"], evm["chain"]] == ["Hyperliquid (core)", "Hyperliquid (EVM)"]
+    assert [prop.text for prop in make_vault_properties(core, DARK_THEME, lambda chain: None)] == ["Hyperliquid (core)"]
+    assert [prop.text for prop in make_vault_properties(evm, DARK_THEME, lambda chain: None)] == ["Morpho", "Hyperliquid (EVM)"]
+    assert 'href="https://tradingstrategy.ai/vaults/chains/hyperliquid"' in format_vault_cells(evm)["Chain"]
 
 
 def test_table_sparklines(vaults_df: pd.DataFrame):
@@ -1444,28 +1451,30 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
             one_month_cagr_net=0.80,
             period_results=[{"period": "1Y", "cagr_gross": None, "returns_gross": 0.50, "tvl_start": 50_000, "tvl_end": 1_000_000}],
         ),
+        make_vault_record("0xdd", current_nav=99_999, period_results=[{"period": "1Y", "cagr_gross": 0.8, "returns_gross": 0.8}]),
     ]
     metrics = prepare_vault_metrics(records)
     data = VaultReportData(metrics, prices_path)
     criteria = ReportCriteria(reporting_period=ReportingPeriod.yearly)
     report = generate_monthly_vault_report(data, tmp_path, criteria=criteria, render_charts=False)
     assert list(report.sections["lending"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
-    assert list(report.sections["new"].vaults_df.index) == ["1-0xcc"]
-    assert "1Y ann." in report.sections["lending"].columns
-    assert "Since inception" in report.sections["new"].columns
-    assert "1Y history" in report.sections["new"].columns
-    assert report.sections["new"].vaults_df.loc["1-0xcc", "lifetime_return_best"] == pytest.approx(0.09)
-    assert "1-0xcc" in report.table_sparkline_paths
-    with Image.open(report.table_sparkline_paths["1-0xcc"]) as image:
+    assert "new" not in report.sections
+    assert list(report.sections["best_returns"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
+    assert {"1Y ann.", "1Y history"} <= set(report.sections["best_returns"].columns)
+    post = (tmp_path / "post.html").read_text()
+    assert '<h3 id="best-performing-new-vaults">' not in post
+    assert post.index('<h2 id="best-one-year-vault-returns">') < post.index('<h2 id="about-the-report">')
+    with Image.open(report.table_sparkline_paths["1-0xaa"]) as image:
         assert image.size == (300, 75)
     eligible = filter_eligible_vaults(metrics, DATA_END_AT, criteria)
     lists = collect_top_lists(select_comparable_vaults(eligible), criteria)
-    for name in ("table:lending", "chart:lending", "table:by_chain", "chart:by_chain_best"):
+    assert "table:new" not in lists
+    for name in ("table:best_returns", "chart:best_returns", "table:lending", "chart:lending", "table:by_chain", "chart:by_chain_best"):
         assert list(lists[name].index) == ["1-0xbb", "1-0xaa"]
     assert calculate_tvl_changes(eligible, criteria)["tvl_change"].to_dict() == {"1-0xaa": 800_000.0, "1-0xbb": -200_000.0}
     assert calculate_tvl_changes(eligible, ReportCriteria())["tvl_change"].to_dict() == {"1-0xbb": 40_000.0, "1-0xaa": 20_000.0}
     assert json.loads((tmp_path / "report.json").read_text())["reporting_period"] == "1Y"
-    assert "over the preceding 365 days" in (tmp_path / "post.html").read_text()
+    assert "over the preceding 365 days" in post
 
 
 def test_yearly_new_vault_chart_has_full_benchmark_calendar() -> None:

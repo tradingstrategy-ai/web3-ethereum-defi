@@ -44,7 +44,7 @@ from typing import Literal
 
 from eth_defi.vault_report.ghost import BLOG_URL, GhostContentClient, GhostPost, strip_ghost_ref
 from eth_defi.vault_report.podcasts import PODCAST_PAGE_URL, PodcastEpisode, render_podcast_episodes
-from eth_defi.vault_report.sections import AMM, CHART_RETURN, LENDING, LONG_SHORT, PERP_DEX, RWA, TOKENISED_FUND, ReportingPeriod, canonical_vault_urls, web_link
+from eth_defi.vault_report.sections import AMM, BEST_RETURNS, CHART_RETURN, LENDING, LONG_SHORT, PERP_DEX, RWA, TOKENISED_FUND, ReportingPeriod, canonical_vault_urls, web_link
 
 #: Slug prefix of the monthly report posts. The Content API finds the previous
 #: report by this prefix, so changing it breaks the month-to-month continuity
@@ -206,6 +206,8 @@ class BestSection:
     @property
     def chart_title(self) -> str:
         """Title of the chart, with the vault category before the ranking."""
+        if self.group == BEST_RETURNS:
+            return "Vaults: highest one-year returns"
         category = self.heading.split(" by ", 1)[0]
         ranking = "highest Sharpe ratios" if self.measure == "sharpe" else "best performance"
         return f"{category}: {ranking}"
@@ -218,7 +220,7 @@ class BestSection:
     @property
     def template(self) -> "SectionTemplate":
         """The post section of this group."""
-        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, self.chart_title),), level=3)
+        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, self.chart_title),), level=2 if self.group == BEST_RETURNS else 3)
 
 
 #: Chart key of the new vaults performance chart in :py:attr:`PostContext.charts`
@@ -229,6 +231,14 @@ NEW_VAULTS_CHART = "new_performance"
 #: vaults appear twice, ranked by return and by Sharpe ratio, because a raw
 #: return ranking of trading vaults favours the most volatile ones.
 BEST_SECTIONS = (
+    BestSection(
+        key=BEST_RETURNS,
+        group=BEST_RETURNS,
+        heading="Best returns",
+        heading_id="best-one-year-vault-returns",
+        intro=f'<p>The stablecoin vaults with the highest annualised returns over the preceding 365 days. Compare current yields in the <a href="{STABLECOIN_HUB_URL}">live stablecoin vault rankings</a>.</p>',
+        link="tradingstrategy.ai/vaults/stablecoins",
+    ),
     BestSection(
         key="lending",
         group=LENDING,
@@ -431,7 +441,7 @@ SECTION_TEMPLATES = (
 )
 
 #: Titles shared by the rendered panels and their descriptions in the post.
-CHART_TITLES = {key: title for template in SECTION_TEMPLATES for key, title in template.charts}
+CHART_TITLES = {key: title for template in (BEST_TEMPLATES[BEST_RETURNS], *SECTION_TEMPLATES) for key, title in template.charts}
 
 
 @dataclass(slots=True)
@@ -730,12 +740,27 @@ def build_post_html(context: PostContext) -> str:
         section = extract_section_html(context.previous.html or "", heading_id, context.vault_urls) if context.previous else None
         return section or DEFAULT_EVERGREEN_SECTIONS[heading_id]
 
+    def _render_section(template: SectionTemplate) -> list[str]:
+        intro = template.intro
+        if annual:
+            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
+        rendered = [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro, _bullets(context.criteria_notes.get(template.key, []))]
+        rendered.extend(_image(context.charts[key], title) for key, title in template.charts if key in context.charts)
+        if template.key in context.tables:
+            rendered.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
+        return rendered
+
+    def _has_content(template: SectionTemplate) -> bool:
+        return template.key in context.tables or any(chart_key in context.charts for chart_key, _ in template.charts)
+
     parts = [
         f'<p>In this monthly report, we examine the best-performing DeFi vaults across blockchains and decentralised exchanges for {month}{lookback}. You can also <a href="{STABLECOIN_HUB_URL}">compare live stablecoin yields</a>.</p>',
         TABLE_OF_CONTENTS,
-        _evergreen("about-the-report"),
-        '<h2 id="report-content-updates">Report content updates</h2>',
     ]
+    opening = BEST_TEMPLATES[BEST_RETURNS]
+    if annual and _has_content(opening):
+        parts.extend(_render_section(opening))
+    parts.extend([_evergreen("about-the-report"), '<h2 id="report-content-updates">Report content updates</h2>'])
 
     previous_month = report_month_from_slug(context.previous.slug) if context.previous else None
     if context.previous and previous_month:
@@ -765,10 +790,9 @@ def build_post_html(context: PostContext) -> str:
             f"<!--kg-card-begin: html-->\n{render_podcast_episodes(context.podcasts, context.podcast_images)}\n<!--kg-card-end: html-->",
         ]
 
-    def _has_content(template: SectionTemplate) -> bool:
-        return template.key in context.tables or any(chart_key in context.charts for chart_key, _ in template.charts)
-
     for index, template in enumerate(SECTION_TEMPLATES):
+        if annual and template.key == "new":
+            continue
         if template.group:
             # A grouping heading is shown when any subsection up to the next heading of its level is.
             # Subsections are found by position, not by an explicit parent key, so the flat
@@ -778,19 +802,7 @@ def build_post_html(context: PostContext) -> str:
                 continue
         elif not _has_content(template):
             continue
-        intro = template.intro
-        if annual and template.key == "new":
-            intro = f'<p>The best-performing <a href="{VAULTS_URL}/new-vaults">new vaults</a> first tracked during the past year. Each line starts with the vault’s first available price.</p>'
-        if annual:
-            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
-        parts += [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro]
-        parts.append(_bullets(context.criteria_notes.get(template.key, [])))
-        for chart_key, chart_title in template.charts:
-            if chart_key not in context.charts:
-                continue
-            parts.append(_image(context.charts[chart_key], chart_title))
-        if template.key in context.tables:
-            parts.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
+        parts.extend(_render_section(template))
 
     parts += [render_partners_section(), _evergreen("next-steps")]
     return "\n".join(part for part in parts if part)

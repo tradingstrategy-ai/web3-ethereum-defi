@@ -32,6 +32,7 @@ import requests
 from eth_defi.research.vault_metrics import _get_chain_slug
 from eth_defi.vault.protocol_metadata import FORMATTED_LOGOS_DIR
 from eth_defi.vault_report.benchmarks import BTC, ETH, TREASURY_BILL
+from eth_defi.vault_report.sections import REPORT_CHAIN_SOURCE_NAMES
 from eth_defi.vault_report.theme import ASSETS_DIR, ChartTheme
 
 logger = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ def fetch_chain_logo_uri(chain_name: str, cache_dir: Path, timeout: float = 20.0
     result per chain for one run.
 
     :param chain_name:
-        Chain name as in the vault metadata, e.g. ``Hypercore``.
+        Chain name from the vault metadata or the report display labels.
 
     :param cache_dir:
         Logo cache directory, ``logos/`` under the report download cache.
@@ -137,7 +138,7 @@ def fetch_chain_logo_uri(chain_name: str, cache_dir: Path, timeout: float = 20.0
     :return:
         SVG data URI, or ``None`` if the website has no logo for the chain or the download fails.
     """
-    slug = _get_chain_slug(chain_name)
+    slug = _get_chain_slug(REPORT_CHAIN_SOURCE_NAMES.get(chain_name, chain_name))
     path = cache_dir / f"chain-{slug}.svg"
     if not path.exists():
         url = CHAIN_LOGO_URL.format(slug=slug)

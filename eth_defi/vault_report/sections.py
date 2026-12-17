@@ -56,7 +56,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
 
+from eth_defi.chain import CHAIN_NAMES
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.research.vault_metrics import USDollarAmount, _get_trading_strategy_chain_link, _get_trading_strategy_protocol_link
 from eth_defi.types import Percent
 from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_vault_special_flags
@@ -146,6 +148,15 @@ PERP_DEX = "perp_dex"
 AMM = "amm"
 TOKENISED_FUND = "tokenised_fund"
 OTHER = "other"
+
+#: Display names for the two Hyperliquid chains, keyed by their distinct chain IDs.
+REPORT_CHAIN_LABELS = {HYPERCORE_CHAIN_ID: "Hyperliquid (core)", 999: "Hyperliquid (EVM)"}
+
+#: Original chain names for website URLs and logo lookups.
+REPORT_CHAIN_SOURCE_NAMES = {label: CHAIN_NAMES[chain_id] for chain_id, label in REPORT_CHAIN_LABELS.items()}
+
+#: Annual cross-category ranking.
+BEST_RETURNS = "best_returns"
 
 #: Strategy-based ranking that can overlap the vault groups above.
 LONG_SHORT = "long_short"
@@ -320,7 +331,7 @@ class ReportCriteria:
     @property
     def new_vault_window(self) -> datetime.timedelta:
         """Return the maximum age and chart window for the new-vault section."""
-        return datetime.timedelta(days=365) if self.reporting_period == ReportingPeriod.yearly else self.new_vault_max_age
+        return self.new_vault_max_age
 
     @property
     def ranking_return(self) -> str:
@@ -684,8 +695,9 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
 
     Applies the TVL threshold, :py:attr:`ReportCriteria.amm_min_tvl` for AMM
     pools, and the activity threshold for lending, RWA and other vaults.
-    Long/short portfolios are selected by strategy tag across groups, with
-    each vault keeping the activity requirement of its original group. The
+    The overall annual ranking and the long/short ranking span categories
+    while keeping the activity requirement of each vault's original group.
+    Long/short portfolios also require the strategy tag. The
     common report policy controls whether AMM pools can appear here.
     Perpetual futures DEX vaults and tokenised funds have no comparable
     onchain deposit events, and AMM pools have the higher TVL threshold instead.
@@ -702,7 +714,7 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
         Report thresholds.
 
     :param group:
-        Vault group from :py:func:`classify_vault`, or :py:data:`LONG_SHORT`.
+        Vault group from :py:func:`classify_vault`, :py:data:`LONG_SHORT` or :py:data:`BEST_RETURNS`.
 
     :param by:
         Ranking metric column.
@@ -713,10 +725,11 @@ def select_group(eligible_df: pd.DataFrame, criteria: ReportCriteria, group: str
     by = by or criteria.ranking_return
     activity_groups = (LENDING, RWA, OTHER)
     df = eligible_df
-    if group == LONG_SHORT:
+    if group in {BEST_RETURNS, LONG_SHORT}:
         df = exclude_amm_pools(df, criteria)
-        matches = df["strategy_tags"].map(lambda tags: isinstance(tags, list) and StrategyTag.long_short_portfolio.value in tags)
-        matches &= ~df["group"].isin(activity_groups) | (df["event_count"] >= criteria.min_events)
+        matches = ~df["group"].isin(activity_groups) | df["event_count"].ge(criteria.min_events)
+        if group == LONG_SHORT:
+            matches &= df["strategy_tags"].map(lambda tags: isinstance(tags, list) and StrategyTag.long_short_portfolio.value in tags)
     else:
         matches = df["group"] == group
         if group in activity_groups:
@@ -779,7 +792,7 @@ def select_risk_return_vaults(yield_universe: pd.DataFrame, ranked_df: pd.DataFr
 def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd.DataFrame:
     """Best stablecoin yield vaults launched recently.
 
-    The *New vaults* table, and the base of its performance chart. Vault age
+    The monthly *New vaults* table and its performance chart. Vault age
     comes from the export ``years`` field, lifetime in years, so the maximum
     age :py:attr:`ReportCriteria.new_vault_max_age` is converted to years of
     365 days. Perp DEX vaults are left out as trading strategies, and the
@@ -794,16 +807,9 @@ def select_new_vaults(eligible_df: pd.DataFrame, criteria: ReportCriteria) -> pd
         Report thresholds.
 
     :return:
-        Top :py:attr:`ReportCriteria.top_n` new vaults, ranked by one-month return
-        in the monthly edition and cumulative return since first tracking in the annual edition.
+        Top :py:attr:`ReportCriteria.top_n` new vaults, ranked by one-month return.
     """
     df = eligible_df
-    if criteria.reporting_period == ReportingPeriod.yearly:
-        start_at = df["end_date"].max() - criteria.new_vault_window
-        mask = df["start_date"].ge(start_at) & ~df["is_perp_dex"] & df["current_nav"].ge(criteria.new_vault_min_tvl) & df["event_count"].ge(criteria.min_events)
-        ranked = df.loc[mask & df["lifetime_return_best"].notna()]
-        return ranked.nlargest(criteria.top_n, "lifetime_return_best")
-
     max_age_years = criteria.new_vault_window / datetime.timedelta(days=365)
     mask = ~df["is_perp_dex"] & (df["current_nav"] >= criteria.new_vault_min_tvl) & (df["event_count"] >= criteria.min_events) & (df["years"] <= max_age_years)
     return rank_vaults(df.loc[mask]).head(criteria.top_n)
@@ -1349,7 +1355,7 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
         "TVL": html.escape(format_tvl(row["current_nav"])),
         "Age (y)": f"{row['years']:.2f}" if pd.notna(row["years"]) else "---",
         "Token": html.escape(row["denomination"] or ""),
-        "Chain": web_link(row["chain"], _get_trading_strategy_chain_link(row["chain"])),
+        "Chain": web_link(row["chain"], _get_trading_strategy_chain_link(REPORT_CHAIN_SOURCE_NAMES.get(row["chain"], row["chain"]))),
         "Protocol": web_link(row["protocol"], _get_trading_strategy_protocol_link(row["protocol_slug"])) if row["protocol_identified"] else OTHER_PROTOCOL,
     }
 

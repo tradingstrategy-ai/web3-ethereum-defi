@@ -64,6 +64,7 @@ from pathlib import Path
 import pandas as pd
 from tqdm_loggable.auto import tqdm
 
+from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.perp_dex.parquet import PERP_DEX_NATIVE_CHAIN_IDS
 from eth_defi.research.vault_metrics import USDollarAmount
 from eth_defi.vault_report.benchmarks import TREASURY_BILL, fetch_benchmark_indices, fetch_treasury_bill_yields, get_latest_yield, select_benchmarks
@@ -90,7 +91,9 @@ from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_log
 from eth_defi.vault_report.podcasts import PODCAST_SERVICES, PodcastEpisode, icon_image_key, logo_image_key
 from eth_defi.vault_report.post import BEST_SECTIONS, CHART_TITLES, NEW_VAULTS_CHART, BestSection, PostContext, build_post_html, build_preview_html, make_month_label, make_report_slug, make_report_title
 from eth_defi.vault_report.sections import (
+    BEST_RETURNS,
     CHAIN_TABLE_COLUMNS,
+    REPORT_CHAIN_LABELS,
     TOKENISED_FUND,
     ReportCriteria,
     ReportingPeriod,
@@ -323,9 +326,10 @@ def make_vault_properties(vault: pd.Series, theme: ChartTheme, chain_logo: Calla
 
     The curator is left out when the vault has none or when it is the
     protocol itself, e.g. a protocol curating its own vaults, and the chain
-    when it belongs to the protocol: a native perp DEX chain such as
-    Hyperliquid's Hypercore, or a chain with the protocol's name. Protocol and
-    curator logos come from the vault metadata, chain logos from the website.
+    when its name repeats the protocol. Native Hyperliquid vaults use the Core
+    chain label in place of the protocol so they are distinct from HyperEVM.
+    Protocol and curator logos come from the vault metadata. Chain logos
+    come from the website.
 
     :param vault:
         Vault metrics row with ``curator_name``, ``curator_slug``, ``protocol_label``,
@@ -347,10 +351,13 @@ def make_vault_properties(vault: pd.Series, theme: ChartTheme, chain_logo: Calla
     # by name, e.g. a protocol curating its own vaults, would repeat the same label and logo
     if isinstance(curator, str) and curator.strip() and curator_slug != vault["protocol_slug"] and curator.strip().lower() != protocol.lower():
         properties.append(VaultProperty(curator.strip(), load_protocol_logo_uri(curator_slug if isinstance(curator_slug, str) else None, theme)))
-    properties.append(VaultProperty(protocol, load_protocol_logo_uri(vault["protocol_slug"], theme) if vault["protocol_identified"] else None))
-    # A native perp DEX chain belongs to its protocol, e.g. Hyperliquid on Hypercore or GRVT on GRVT, so the protocol is shown once
-    if vault["chain_id"] not in PERP_DEX_NATIVE_CHAIN_IDS and vault["chain"].strip().lower() != protocol.lower():
-        properties.append(VaultProperty(vault["chain"], chain_logo(vault["chain"])))
+    chain_id = vault["chain_id"]
+    chain = REPORT_CHAIN_LABELS.get(chain_id, vault["chain"])
+    # Native Hyperliquid vaults use the Core chain name in the protocol label.
+    core_native = chain_id == HYPERCORE_CHAIN_ID and vault["protocol_slug"] == "hyperliquid"
+    properties.append(VaultProperty(chain if core_native else protocol, load_protocol_logo_uri(vault["protocol_slug"], theme) if vault["protocol_identified"] else None))
+    if (chain_id not in PERP_DEX_NATIVE_CHAIN_IDS or chain_id in REPORT_CHAIN_LABELS) and not core_native and chain.strip().lower() != protocol.lower():
+        properties.append(VaultProperty(chain, chain_logo(chain)))
     return tuple(properties)
 
 
@@ -399,12 +406,14 @@ def make_criteria_notes(criteria: ReportCriteria) -> dict[str, list[str]]:
     """
     active = f"at least {criteria.min_events} deposit and redemption events"
     ranking = "Vaults are ranked by their annualised last one-month returns"
+    thresholds = f"Minimum {format_usd(criteria.min_tvl)} TVL in every table, {format_usd(criteria.amm_min_tvl)} for AMM pools and {format_usd(criteria.new_vault_min_tvl)} for new vaults. Lending, RWA and new vaults also need {active}"
     if criteria.reporting_period == ReportingPeriod.yearly:
-        ranking = "The main tables rank vaults by their annualised one-year return or one-year Sharpe ratio. New vaults first tracked in the last year are ranked by cumulative return since inception."
+        ranking = "The main tables rank vaults by their annualised one-year return or one-year Sharpe ratio."
+        thresholds = f"Minimum {format_usd(criteria.min_tvl)} TVL in the rankings and {format_usd(criteria.amm_min_tvl)} for AMM pools. Lending and RWA rankings also require {active}"
     return {
         "best": [
             ranking,
-            f"Minimum {format_usd(criteria.min_tvl)} TVL in every table, {format_usd(criteria.amm_min_tvl)} for AMM pools and {format_usd(criteria.new_vault_min_tvl)} for new vaults; lending, RWA and new vaults also need {active}",
+            thresholds,
             '<a href="https://tradingstrategy.ai/vaults">View the live vault ranking</a>',
         ],
     }
@@ -445,11 +454,15 @@ def collect_top_lists(comparable_df: pd.DataFrame, criteria: ReportCriteria) -> 
     # AMM pools are ranked only in their own best-performing section, see build_report_sections()
     ranked_df = exclude_amm_pools(comparable_df, criteria)
     lists = {}
+    annual = criteria.reporting_period == ReportingPeriod.yearly
     for section in BEST_SECTIONS:
+        if section.key == BEST_RETURNS and not annual:
+            continue
         if section.include_table:
             lists[f"table:{section.key}"] = select_group(comparable_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(table_depth)
         lists[f"chart:{section.key}"] = select_performance_chart_vaults(comparable_df, criteria, section, chart_depth)
-    lists["table:new"] = select_new_vaults(ranked_df, dataclasses.replace(criteria, top_n=table_depth))
+    if not annual:
+        lists["table:new"] = select_new_vaults(ranked_df, dataclasses.replace(criteria, top_n=table_depth))
     lists["table:by_chain"] = select_vaults_by_chain(ranked_df, dataclasses.replace(criteria, chain_top_n=chain_depth), sort_by_chain=False)
     lists["chart:by_chain_best"] = select_chain_chart_vaults(ranked_df, dataclasses.replace(criteria, chain_top_n=chain_depth))
     lists["chart:hero"] = select_hero_vaults(select_yield_vaults(ranked_df, criteria), criteria, candidate_depth(HERO_VAULTS, ratio))
@@ -524,10 +537,7 @@ def make_new_vaults_panel(criteria: ReportCriteria) -> ChartPanel:
     :return:
         Chart panel texts.
     """
-    if criteria.reporting_period == ReportingPeriod.yearly:
-        subtitle = f"First tracked in the last {criteria.new_vault_window.days} days, cumulative returns since inception, at least {format_usd(criteria.new_vault_min_tvl)} TVL"
-    else:
-        subtitle = f"Launched in the last {criteria.new_vault_window.days} days, by 1M return, at least {format_usd(criteria.new_vault_min_tvl)} TVL, returns annualised"
+    subtitle = f"Launched in the last {criteria.new_vault_window.days} days, by 1M return, at least {format_usd(criteria.new_vault_min_tvl)} TVL, returns annualised"
     return ChartPanel(CHART_TITLES[NEW_VAULTS_CHART], subtitle, "tradingstrategy.ai/vaults/new-vaults")
 
 
@@ -652,19 +662,18 @@ def build_report_sections(eligible_df: pd.DataFrame, criteria: ReportCriteria) -
         Section key -> section. Sections without vaults are omitted, which
         leaves their headings out of the post.
     """
-    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(criteria.top_n)) for section in BEST_SECTIONS if section.include_table}
+    annual = criteria.reporting_period == ReportingPeriod.yearly
+    sections = {section.key: ReportSection(select_group(eligible_df, criteria, section.group, by=table_ranking_metric(section, criteria)).head(criteria.top_n)) for section in BEST_SECTIONS if section.include_table and (section.key != BEST_RETURNS or annual)}
     # AMM pools move with the prices of their pooled crypto, so they are ranked only in their own
     # section unless ReportCriteria.include_amm_pools is set
     ranked_df = exclude_amm_pools(eligible_df, criteria)
-    sections["new"] = ReportSection(select_new_vaults(ranked_df, criteria))
+    if not annual:
+        sections["new"] = ReportSection(select_new_vaults(ranked_df, criteria))
     sections["by_chain"] = ReportSection(select_vaults_by_chain(ranked_df, criteria), CHAIN_TABLE_COLUMNS, numbered=False)
-    if criteria.reporting_period == ReportingPeriod.yearly:
-        for key, section in sections.items():
-            if key == "new":
-                section.columns = ["Since inception" if column == "1M ann." else column for column in section.columns if column not in {"3M ann.", "3M Sharpe", "Lifetime ann."}]
-            else:
-                section.columns = [{"3M ann.": "1Y ann.", "3M Sharpe": "1Y Sharpe"}.get(column, column) for column in section.columns]
-            section.columns = ["1Y history" if column == "3M history" else column for column in section.columns]
+    if annual:
+        annual_columns = {"3M ann.": "1Y ann.", "3M Sharpe": "1Y Sharpe", "3M history": "1Y history"}
+        for section in sections.values():
+            section.columns = [annual_columns.get(column, column) for column in section.columns]
     for key, section in sections.items():
         logger.info("Section %s: %d vaults", key, len(section.vaults_df))
     return {key: section for key, section in sections.items() if len(section.vaults_df) > 0}
@@ -930,12 +939,8 @@ def render_report_charts(
         figure = create_performance_figure(performance_series(df), prices, benchmark_indices, theme, performance_window, benchmark_logos=benchmark_logos, measure=section.measure, sharpe_window=sharpe_window, split_legend=section.measure == "sharpe", sharpe_min_periods=sharpe_window.days if annual else 30, show_negative_sharpe=section.show_negative_sharpe, data_end_at=pd.Timestamp(data.data_end_at) if annual else None)
         figures[section.chart_key] = (figure, make_performance_panel(section, criteria))
 
-    # Each new-vault curve begins at its first observed price inside the edition window.
     if len(new_chart_vaults):
-        new_prices = daily_prices
-        if annual:
-            new_prices = calculate_daily_share_prices(share_prices.loc[share_prices["id"].isin(new_chart_vaults.index)], preserve_first_price=True)
-        figure = create_performance_figure(performance_series(new_chart_vaults), new_prices, benchmark_indices, theme, criteria.new_vault_window, benchmark_logos=benchmark_logos, annualise_returns=not annual, data_end_at=pd.Timestamp(data.data_end_at) if annual else None)
+        figure = create_performance_figure(performance_series(new_chart_vaults), daily_prices, benchmark_indices, theme, criteria.new_vault_window, benchmark_logos=benchmark_logos)
         figures[NEW_VAULTS_CHART] = (figure, make_new_vaults_panel(criteria))
 
     chain_chart_vaults = select_chain_chart_vaults(ranked_df, criteria)
