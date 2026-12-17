@@ -925,6 +925,11 @@ ARCADIA_USDC_DEBT_TOKEN_ILLIQUID = """This token records **USDC owed by borrower
 #: Curvance AUSD withdrawal liquidity measured during the annual newsletter review.
 CURVANCE_AUSD_LOW_LIQUIDITY = """The pool held **80,085 AUSD for immediate withdrawals** against 988,493 AUSD of assets on 17 December 2026. Larger withdrawals depend on cash returning to the pool. [Curvance withdrawal mechanics](https://docs.curvance.com/app/developer-docs/lending-protocol/ctoken)."""
 
+#: AlphaGrowth Base RWA on Base, based on the November–December 2026 withdrawal review.
+ALPHAGROWTH_BASE_RWA_ILLIQUID = """Borrowers used most of the pool’s USDC from 17 November to 13 December 2026. The pool held **less than 1% of its assets in cash** on nine daily checks, including [3 December](https://basescan.org/block/65740577), when it held just 255 USDC against 462,364 USDC of assets.
+
+Depositors [continued to withdraw](https://basescan.org/tx/0xbe953ec0980a7db4c05bc8bddc16de5ffc3b78956f7f4ecdc7cadd407972f8b5), but anyone seeking more than the available cash had to wait for repayments or new deposits. A [466,557 USDC repayment](https://basescan.org/tx/0x73112bea42c0a9e449aa5211701f2ef7cde048d9df3bbd2fa4415f01623c7115) on 14 December restored cash to almost the full value of the pool."""
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -1816,15 +1821,12 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # - Stream and Elixir contagion case study: https://pharos.watch/learn/case-studies/stream-elixir-contagion-2025/
     "0x385021b412c9d2dd70823f8b5ff353028a039806": (VaultFlag.illiquid, TREVEE_PLUSD_XUSD_COLLATERAL),
     #
-    # Review needed: vaults the 2026-09-30 investability checks could not decide
-    # consistently. VaultFlag.review_needed does not blacklist; see its docstring.
-    #
     # AlphaGrowth Base RWA (Euler EVK pool on Base, curator AlphaGrowth)
     #
     # Added 2026-09-30 as review_needed by the vault report investability check
     # (``eth_defi.vault_report.vault_checks``, skill ``check-top-list-vaults``). Two runs
-    # on data a few hours apart disagreed or could not decide, so a human must review the
-    # vault before it is blacklisted or cleared.
+    # on data a few hours apart disagreed. The 17 December decision below
+    # supersedes that review status and records the separate liquidity evidence.
     #
     # Opus 5.5 run, 2026-09-30 09:53 UTC: keep, medium confidence. About 22% of assets was
     # redeemable. Almost all borrowing, about $452k, is against Re Protocol reUSD (about
@@ -1851,7 +1853,64 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # - Euler app: https://app.euler.finance/lend/0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e?network=8453
     # - reUSD: https://pharos.watch/stablecoin/reusd-re-protocol/
     # - wtSPYM markets: https://dexscreener.com/base/0x31c2c14134e6e3b7ef9478297f199331133fc2d8
-    "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e": (VaultFlag.review_needed, REVIEW_NEEDED_OFF_MARKET_COLLATERAL),
+    #
+    # 2026-12-17, manual annual newsletter review. The editor requested
+    # illiquid because the cash available for a large withdrawal repeatedly
+    # fell very low. This replaces review_needed. The earlier questions about
+    # collateral pricing are separate and do not establish a loss or a freeze.
+    #
+    # Euler lends USDC from this pool. A withdrawal above the pool's cash
+    # reverts with E_InsufficientCash. For each of 29 daily observations on
+    # Base we divided cash() by totalAssets() at the same block (both in
+    # six-decimal USDC). This is an upper bound shared by all depositors.
+    # An individual account can have a lower maxWithdraw(). These are samples,
+    # so they cannot establish how long each shortfall lasted within a day.
+    # - https://basescan.org/token/0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+    # - https://github.com/euler-xyz/euler-vault-kit/blob/4296c6568604a3b98637d506a4aac4952fdd6ba6/src/EVault/modules/Vault.sol#L218-L246
+    #
+    # Reproduction blocks in UTC date order, using the last observation for
+    # each date in the hourly price export, 17 November to 15 December 2026.
+    # Nov 17–23: 58796135, 59262338, 59642141, 60117344, 60453944, 60902145, 61335947
+    # Nov 24–30: 61767950, 62221553, 62631956, 63148559, 63535562, 63983765, 64390568
+    # Dec 01–07: 64858571, 65245574, 65740577, 66147380, 66591983, 67032986, 67445189
+    # Dec 08–15: 67758391, 68318193, 68733996, 69191199, 69598002, 70066005, 70494407, 70883210
+    #
+    # All 27 observations through 13 December fell below the catalogue's
+    # 15% warning level. Nine fell below 1%, including five consecutive
+    # samples on 3–7 December. The minimum on 3 December was 254.894812
+    # USDC against 462,364.208941 USDC (0.055%). Even a 1,000 USDC exit
+    # would have exceeded the pool's entire cash balance at that block.
+    # On 13 December it held 15,140.567716 of 481,558.349598 USDC (3.14%).
+    # - https://basescan.org/block/65740577
+    # - https://basescan.org/block/67445189
+    # - https://basescan.org/block/70066005
+    #
+    # On 14 December at 20:52 UTC a single Repay of 466,556.753586 USDC
+    # raised cash from 16,065.361250 to 482,622.114836 USDC between Base
+    # blocks 70455773 and 70455774. The USDC balance confirmed the increase.
+    # Only 0.908148 USDC remained borrowed. At block 71490495 on 17 December
+    # the pool held 225,582.769146 USDC against 225,583.677294 USDC of assets.
+    # A snapshot after this repayment misses the preceding cash shortages.
+    # - https://basescan.org/tx/0x73112bea42c0a9e449aa5211701f2ef7cde048d9df3bbd2fa4415f01623c7115
+    # - https://basescan.org/block/71490495
+    #
+    # Counterevidence from the 30 days ending 17 December 06:21 UTC.
+    # Of 483 Withdraw events, 482 matched outgoing USDC transfers by
+    # transaction hash, recipient and amount (571,013.117365 USDC gross).
+    # Of those, 426 paid 308,404.321332 USDC before the large repayment.
+    # The 20 November zero-share event for 0.018416 USDC was paired with
+    # DebtSocialized and had no payout. Euler emits both when writing off
+    # residual debt. Successful exits show that cash circulated, but gross
+    # volume over a month does not measure capacity for a single large exit.
+    # Reassess if the pool sustains a larger buffer through renewed borrowing.
+    # - https://basescan.org/tx/0xbe953ec0980a7db4c05bc8bddc16de5ffc3b78956f7f4ecdc7cadd407972f8b5
+    # - https://basescan.org/tx/0xa481e13077c1516d0f9ec3119799afda81850e39c893826aed3adff8888368e3
+    # - https://github.com/euler-xyz/euler-vault-kit/blob/4296c6568604a3b98637d506a4aac4952fdd6ba6/src/EVault/modules/Liquidation.sol#L232-L233
+    "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e": (VaultFlag.illiquid, ALPHAGROWTH_BASE_RWA_ILLIQUID),
+    #
+    # Review needed: vaults the 2026-09-30 investability checks could not decide
+    # consistently. VaultFlag.review_needed does not blacklist; see its docstring.
+    #
     # NetNet Credit (Morpho V2 on Robinhood Chain, curator NetNet)
     #
     # Added 2026-09-30 as review_needed by the vault report investability check

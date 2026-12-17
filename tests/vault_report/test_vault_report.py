@@ -18,6 +18,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import pytest
 import requests
+from eth_typing import HexAddress
 from PIL import Image, ImageDraw
 
 from eth_defi.research.vault_correlation import choose_vaults_for_correlation_comparison
@@ -1213,19 +1214,20 @@ def test_chain_tvl_changes(vaults_df: pd.DataFrame):
     assert by_chain.loc["Base", "name"] == "Base"
 
 
-def test_flag_py_blacklist_applies_to_report(vault_records: list[dict]):
+@pytest.mark.parametrize("address", ["0xf80c0529bd94c773844e459853cd91b9263dd525", "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"], ids=["king-rss", "alphagrowth-base-rwa"])
+def test_flag_py_blacklist_applies_to_report(vault_records: list[dict], address: HexAddress) -> None:
     """A vault blacklisted in flag.py leaves the report even when the export does not rate it Blacklisted yet."""
-    king_rss = make_vault_record("0xf80c0529bd94c773844e459853cd91b9263dd525", chain="Base", one_month_cagr_net=0.3)
-    df = prepare_vault_metrics([*vault_records, king_rss])
-    assert king_rss["risk"] != "Blacklisted"
-    assert king_rss["id"] not in filter_eligible_vaults(df, DATA_END_AT, ReportCriteria()).index
-    assert king_rss["id"] not in select_tvl_history_vaults(df).index
+    vault = make_vault_record(address, chain="Base", one_month_cagr_net=0.3)
+    df = prepare_vault_metrics([*vault_records, vault])
+    assert vault["risk"] != "Blacklisted"
+    assert vault["id"] not in filter_eligible_vaults(df, DATA_END_AT, ReportCriteria()).index
+    assert vault["id"] not in select_tvl_history_vaults(df).index
 
 
 def test_review_needed_vault_stays_in_report(vault_records: list[dict]):
     """A vault flagged review_needed is not blacklisted: it stays in the report and gets a public note."""
     assert VaultFlag.review_needed not in BAD_FLAGS
-    address = "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"  # AlphaGrowth Base RWA, review_needed since 2026-09-30
+    address = "0x5435bc53f2c61298167cdb11cdf0db2bfa259ca0"  # Edge UltraYield USDC on Base
     assert get_vault_special_flags(address) == {VaultFlag.review_needed}
     assert get_notes(address).startswith("Under review:")
     vault = make_vault_record(address, chain="Base", one_month_cagr_net=0.3)

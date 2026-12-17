@@ -792,7 +792,7 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "targets"),
+    ("name", "targets", "previous_flags"),
     [
         (
             "136-lista-vaults-illiquid.py",
@@ -800,6 +800,7 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
                 (VaultSpec(56, "0x02a5ca3a749855d1002a78813e679584a96646d0"), "Euler", "99.9%"),
                 (VaultSpec(56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d"), "Euler", "0.20 USDT"),
             ),
+            {VaultFlag.deposit},
         ),
         (
             "137-reviewed-lending-vaults-illiquid.py",
@@ -808,13 +809,19 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
                 (VaultSpec(10, "0x3ec4a293fb906dd2cd440c20decb250def141df1"), "Arcadia Finance", "owed by borrowers"),
                 (VaultSpec(143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2"), "Curvance", "80,085 AUSD"),
             ),
+            {VaultFlag.deposit},
+        ),
+        (
+            "138-alphagrowth-base-rwa-illiquid.py",
+            ((VaultSpec(8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"), "Euler", "466,557 USDC"),),
+            {VaultFlag.deposit, VaultFlag.review_needed},
         ),
     ],
 )
-def test_illiquid_vault_metadata_refresh(tmp_path: Path, name: str, targets: tuple[tuple[VaultSpec, str, str], ...]) -> None:
+def test_illiquid_vault_metadata_refresh(tmp_path: Path, name: str, targets: tuple[tuple[VaultSpec, str, str], ...], previous_flags: set[VaultFlag]) -> None:
     """Preview and persist reviewed illiquid flags for just their chain-scoped rows."""
     other_chain = VaultSpec(1, targets[0][0].vault_address)
-    original_row = {"_flags": {VaultFlag.deposit}, "_notes": "Old note", "_description": "Lending vault"}
+    original_row = {"_flags": previous_flags, "_notes": "Old note", "_description": "Lending vault"}
     rows = {spec: original_row | {"Protocol": protocol} for spec, protocol, _ in targets}
     rows[other_chain] = original_row | {"Protocol": targets[0][1]}
     data_dir = tmp_path / "data"
