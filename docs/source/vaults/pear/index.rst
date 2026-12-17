@@ -34,15 +34,36 @@ Vault JSON identifies this as ``fee_mode: externalised`` and
 ``high_water_mark: investor_level``. See
 :py:class:`~eth_defi.vault.fee.HighWaterMark` for how Lagoon's shared
 high-water mark differs. The export publishes the configured rates in
-``gross_fees`` and retains ``externalised`` in ``net_fees.fee_mode``.
+``gross_fees``. The net schedule retains ``externalised`` in ``net_fees.fee_mode``
+when the estimate is available. If only a gross monthly APY is available,
+the export leaves the net mode unset to prevent the protocol page from
+labelling the gross figure as fees-inclusive.
 The net performance and withdrawal rates are null because applying those
 charges requires the investor's deposit cost and redemption amount.
-The lifetime estimate assumes a single 10,000 USDC deposit at the earliest
-available share price and full redemption at the latest observed share price.
-It uses the published fee rates, charges the performance fee on positive
-gains and applies the larger of the proportional withdrawal fee and its
-minimum. Other periods have no net return estimate. The export records the
-assumed deposit in ``other_data.pear.lifetime_example_deposit``.
+
+All periods follow one investor who deposits 10,000 USDC at the first
+available share price and holds the same shares. The first observation
+can postdate launch if the price history is incomplete. When a net estimate
+is available, the export records the deposit in ``other_data.pear.example_deposit``.
+
+Gross returns measure the change in share price. Net returns measure the
+change in what the investor could withdraw. A period starting at the first
+observation uses the original deposit as its opening value. Later periods
+compare full redemption proceeds at both endpoints. A flat month therefore
+has a zero net return for an existing holder. A flat period starting at
+the first observation includes the withdrawal charge. This distinction
+matters when comparing Pear with vaults that model a new deposit in each
+period. When a gain shrinks, the performance fee falls with it, so the
+holder's net loss for that period can be smaller than the gross loss.
+
+Both valuations use the latest scanned fee terms. The performance fee
+applies to gains above the original deposit. The withdrawal charge is the
+larger of the percentage of gross proceeds and the minimum fee.
+
+The estimate requires a HyperEVM USDC vault with zero deposit and management
+fees, known performance and withdrawal rates and a known minimum charge.
+A zero opening value leaves the period's net return undefined. The usual
+history requirements apply to annualised figures.
 
 Vault JSON also includes the
 HyperCore trading account in ``other_data.pear.hypercore_address`` and the

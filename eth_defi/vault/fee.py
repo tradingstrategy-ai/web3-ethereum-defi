@@ -393,7 +393,10 @@ class FeeData:
     already reflects management and performance fees. Only its separate
     entry and exit fees affect that calculation.
 
-    An unknown rate is ``None``. Use ``0.0`` for a fee known to be zero.
+    Use ``0.0`` for a known zero rate and ``None`` for an unknown rate.
+    In ``net_fees``, ``None`` also covers rates that depend on the position.
+    Pear's performance charge depends on the investor's cost basis and
+    its withdrawal charge has a fixed minimum.
     """
 
     #: How the vault accounts for fees in this schedule.
