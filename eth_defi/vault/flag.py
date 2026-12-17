@@ -1848,6 +1848,19 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # $417, valued by oracle rather than a market. No scam evidence; reviewer should check
     # how the wrapped stock tokens are priced and redeemed.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Only 2.1% was redeemable. The pool accepts reUSD
+    # ($418 in DEX liquidity) and three wrapped equities (no quoted pools).
+    # Re raised its spread to 350 basis points. The permitted collateral list
+    # did not show how much borrowers pledged. The review recommended retaining
+    # review_needed pending checks of actual balances, stock redemption access
+    # for liquidators and proceeds through Re's redemption facility.
+    #
+    # - https://coindar.org/en/event/re-protocol-increased-the-reusd-spread-158017
+    # - https://basescan.org/token/0x7D214438D0F27AfCcC23B3d1e1a53906aCE5CFEa
+    # - https://basescan.org/token/0x31C2C14134e6E3B7ef9478297F199331133Fc2d8
+    # - https://basescan.org/token/0xFF05E1bD696900dc6A52CA35Ca61Bb1024eDa8e2
+    # - https://basescan.org/token/0x5cDa0E1CA4ce2af96315f7F8963C85399c172204
     # - https://tradingstrategy.ai/vaults/alphagrowth-base-rwa
     # - https://basescan.org/address/0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e
     # - Euler app: https://app.euler.finance/lend/0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e?network=8453
@@ -2300,6 +2313,19 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # on a penalised forced deallocation, so not excluded; reviewer should check whether
     # that is acceptable.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Morpho recorded 30 withdrawals in 14 days and showed
+    # 80.8% accessible through penalty-free forced withdrawals. The leveraged
+    # lira strategy (74.6% of assets) had $2,500 in DEX liquidity and secUSD
+    # (18.2%) had none. Retain review_needed until a reviewer compares recent
+    # issuer settlements with the prices used by both oracles and confirms
+    # that liquidators can redeem the tokens.
+    #
+    # - https://piku.co/app/detail/CarryTradeUSDTRYLeverage
+    # - https://etherscan.io/token/0x2bf11d2E04Bc40daa95c24B8b90EC4F5c57Dd326
+    # - https://etherscan.io/address/0xb5eff91f3937fDf4250A680016EF2331b3930BaB
+    # - https://etherscan.io/token/0xBe02E11FCa87e089C545B1A22467419828925fD0
+    # - https://etherscan.io/address/0x6E8875CdE24Ed9fF2B460aC12Be0F02B08b43383
     # - https://tradingstrategy.ai/vaults/alpha-usdc-forex-v2
     # - https://etherscan.io/address/0x153bd1abe60104bd46aa05a27fa12d1346d64a57
     # - Morpho app: https://app.morpho.org/ethereum/vault/0x153bd1abe60104bd46aa05a27fa12d1346d64a57
@@ -2415,6 +2441,23 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # redeemable, idle share 0 and pool utilisation about 100% for 29 days. No exploit
     # found; unchanged from earlier runs.
     #
+    # GPT-6 (Codex), 2026-12-14 11:44 UTC, uncertain with medium confidence.
+    # The vault could redeem 20.4% through a separate strategy. The liUSD-4w
+    # pool held 77.5% of assets and had no USDC available. The probe found
+    # no DEX liquidity for liUSD-4w. Euler quoted $1.24135 per token using
+    # infiniFi's iUSD accounting price and lock exchange rate. Holders can
+    # start a four-week unwind, but proceeds at that price remain unconfirmed.
+    # Keep review_needed until a reviewer compares USDC recovered from a
+    # completed unwind and redemption with the oracle quote at liquidation.
+    #
+    # - https://eth.blockscout.com/address/0x8bE237254C0832ff642aD0cB2bdfB8f79D7c7b1a
+    # - https://etherscan.io/token/0x66bCF6151D5558AfB47c38B20663589843156078
+    # - https://eth.blockscout.com/address/0x7D3da4436a415A729be72BFC39eADDa04e2bE393
+    # - https://eth.blockscout.com/address/0x9D8738b56cBA710c6a7bA24795500Ff4B6BA45CC?tab=contract
+    # - https://eth.blockscout.com/address/0xF8472D8D3Ef3f8aEb83A2B09aC69f40dF1ace66c?tab=contract
+    # - https://github.com/InfiniFi-Labs/infinifi-protocol
+    # - https://github.com/yearn/risk-score/blob/master/reports/report/infinifi.md
+    # - https://forum.euler.finance/t/reserve-fee-adjustment-for-infnifi-markets/1827
     # - https://tradingstrategy.ai/vaults/infinifi-markets
     # - https://etherscan.io/address/0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825
     # - Euler app: https://app.euler.finance/earn/0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825?network=1
@@ -2445,6 +2488,16 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # tokens have no DEX pairs). Exit liquidity is adequate today; collateral valuation
     # remains the open question.
     #
+    # 2026-12-14, Codex (GPT-6), vault report investability check, uncertain,
+    # medium confidence. Morpho showed 58.3% immediately withdrawable but
+    # 82.8% lent against Morini's own leveraged lira fund token. DEX liquidity
+    # was only $2,500. Piku describes scheduled redemptions. Retain review_needed
+    # until a reviewer confirms current dealing dates and compares the amounts
+    # actually paid to independent holders with the oracle valuation.
+    #
+    # - https://piku.co/app/detail/CarryTradeUSDTRYLeverage
+    # - https://etherscan.io/token/0x2bf11d2E04Bc40daa95c24B8b90EC4F5c57Dd326
+    # - https://etherscan.io/address/0xb5eff91f3937fDf4250A680016EF2331b3930BaB
     # - https://tradingstrategy.ai/vaults/morini-usdc-emerging-yield
     # - https://etherscan.io/address/0x58e0f0b81576f23c5f002d949b2bb11a5d2714d6
     # - Morpho app: https://app.morpho.org/ethereum/vault/0x58e0f0b81576f23c5f002d949b2bb11a5d2714d6

@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Literal
 
 from eth_defi.vault_report.ghost import BLOG_URL, GhostContentClient, GhostPost, strip_ghost_ref
-from eth_defi.vault_report.podcasts import PODCAST_PAGE_URL, PodcastEpisode, render_podcast_episodes
+from eth_defi.vault_report.podcasts import PODCAST_PAGE_URL, PodcastEpisode, render_podcast_episodes, render_yearly_podcast_episodes
 from eth_defi.vault_report.sections import AMM, BEST_RETURNS, CHART_RETURN, LENDING, LONG_SHORT, PERP_DEX, RWA, TOKENISED_FUND, ReportingPeriod, canonical_vault_urls, web_link
 
 #: Slug prefix of the monthly report posts. The Content API finds the previous
@@ -207,7 +207,7 @@ class BestSection:
     def chart_title(self) -> str:
         """Title of the chart, with the vault category before the ranking."""
         if self.group == BEST_RETURNS:
-            return "Vaults: highest one-year returns"
+            return "Vaults: highest CAGR"
         category = self.heading.split(" by ", 1)[0]
         ranking = "highest Sharpe ratios" if self.measure == "sharpe" else "best performance"
         return f"{category}: {ranking}"
@@ -220,7 +220,7 @@ class BestSection:
     @property
     def template(self) -> "SectionTemplate":
         """The post section of this group."""
-        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, self.chart_title),), level=2 if self.group == BEST_RETURNS else 3)
+        return SectionTemplate(key=self.key, heading_id=self.heading_id, heading=self.heading, intro=self.intro, charts=((self.chart_key, self.chart_title),), level=3)
 
 
 #: Chart key of the new vaults performance chart in :py:attr:`PostContext.charts`
@@ -236,8 +236,7 @@ BEST_SECTIONS = (
         group=BEST_RETURNS,
         heading="Best returns",
         heading_id="best-one-year-vault-returns",
-        intro=f'<p>The stablecoin vaults with the highest annualised returns over the preceding 365 days. Compare current yields in the <a href="{STABLECOIN_HUB_URL}">live stablecoin vault rankings</a>.</p>',
-        link="tradingstrategy.ai/vaults/stablecoins",
+        intro=f'<p>The stablecoin vaults with the highest CAGR. The curves show cumulative returns within the past 365 days, starting at each vault’s first available price in that window. Compare current yields in the <a href="{VAULTS_URL}">live vault rankings</a>.</p>',
     ),
     BestSection(
         key="lending",
@@ -325,6 +324,7 @@ SECTION_TEMPLATES = (
         # No introduction and no T-bill caption: the heading leads straight to its subsections
         group=True,
     ),
+    BEST_TEMPLATES[BEST_RETURNS],
     SectionTemplate(
         key="new",
         heading_id="best-performing-new-vaults",
@@ -441,7 +441,7 @@ SECTION_TEMPLATES = (
 )
 
 #: Titles shared by the rendered panels and their descriptions in the post.
-CHART_TITLES = {key: title for template in (BEST_TEMPLATES[BEST_RETURNS], *SECTION_TEMPLATES) for key, title in template.charts}
+CHART_TITLES = {key: title for template in SECTION_TEMPLATES for key, title in template.charts}
 
 
 @dataclass(slots=True)
@@ -479,7 +479,7 @@ class PostContext:
     #: Current detail URLs by chain slug and lower-case vault address
     vault_urls: dict[tuple[str, str], str] = field(default_factory=dict)
 
-    #: Latest podcast episodes, newest first; the section is left out when empty
+    #: Podcast episodes for this edition, newest first; the section is left out when empty
     podcasts: list[PodcastEpisode] = field(default_factory=list)
 
     #: Podcast guest logos and service icons -> image URL or relative path,
@@ -649,7 +649,7 @@ def read_changelog_entries(changelog_path: Path, since: datetime.date, keywords:
     return entries
 
 
-def _image(src: str, alt: str) -> str:
+def _image(src: str, alt: str, href: str | None = None) -> str:
     """Create a Ghost image card.
 
     :param src:
@@ -658,10 +658,16 @@ def _image(src: str, alt: str) -> str:
     :param alt:
         Alternative text.
 
+    :param href:
+        Optional destination for the image link.
+
     :return:
         Image card HTML.
     """
-    return f'<figure class="kg-card kg-image-card"><img src="{html.escape(src)}" class="kg-image" alt="{html.escape(alt)}" loading="lazy"></figure>'
+    image = f'<img src="{html.escape(src)}" class="kg-image" alt="{html.escape(alt)}" loading="lazy">'
+    if href:
+        image = f'<a href="{html.escape(href)}">{image}</a>'
+    return f'<figure class="kg-card kg-image-card">{image}</figure>'
 
 
 def _bullets(items: list[str]) -> str:
@@ -706,7 +712,7 @@ def build_post_html(context: PostContext) -> str:
        generated statistics; the editor writes the month's integrations
        under the opening sentence
     4. *DeFi vault community news*: an introduction and two empty news subsections
-    5. *Latest podcasts*, when episodes were read
+    5. Recent podcast episodes, or the calendar year's episodes for an annual edition
     6. The data sections of :py:data:`SECTION_TEMPLATES`, each only when it has content
     7. *Partners*, rendered from :py:data:`PARTNERS`, and *Next steps*,
        copied from the previous post
@@ -715,7 +721,7 @@ def build_post_html(context: PostContext) -> str:
     publishing. The post has no editor callouts; the other parts the editor
     completes are listed in the editor workflow of ``README-vault-report.md``.
 
-    Tables and the podcast list are wrapped in ``<!--kg-card-begin: html-->``
+    Tables and the monthly podcast cards are wrapped in ``<!--kg-card-begin: html-->``
     comments so Ghost imports each as one raw HTML card and keeps its
     markup, see
     :py:meth:`eth_defi.vault_report.ghost.GhostAdminClient.create_or_update_draft`.
@@ -743,9 +749,10 @@ def build_post_html(context: PostContext) -> str:
     def _render_section(template: SectionTemplate) -> list[str]:
         intro = template.intro
         if annual:
-            intro = intro.replace("three-month", "one-year").replace("last 30 days", "last 365 days").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
+            intro = intro.replace("annualised three-month return", "CAGR").replace("their three-month", "their").replace("over the last 30 days", "over the last 365 days, using the available history for newer vaults").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
         rendered = [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro, _bullets(context.criteria_notes.get(template.key, []))]
-        rendered.extend(_image(context.charts[key], title) for key, title in template.charts if key in context.charts)
+        chart_link = VAULTS_URL if template.key == BEST_RETURNS else None
+        rendered.extend(_image(context.charts[key], title, chart_link) for key, title in template.charts if key in context.charts)
         if template.key in context.tables:
             rendered.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
         return rendered
@@ -756,11 +763,9 @@ def build_post_html(context: PostContext) -> str:
     parts = [
         f'<p>In this monthly report, we examine the best-performing DeFi vaults across blockchains and decentralised exchanges for {month}{lookback}. You can also <a href="{STABLECOIN_HUB_URL}">compare live stablecoin yields</a>.</p>',
         TABLE_OF_CONTENTS,
+        _evergreen("about-the-report"),
+        '<h2 id="report-content-updates">Report content updates</h2>',
     ]
-    opening = BEST_TEMPLATES[BEST_RETURNS]
-    if annual and _has_content(opening):
-        parts.extend(_render_section(opening))
-    parts.extend([_evergreen("about-the-report"), '<h2 id="report-content-updates">Report content updates</h2>'])
 
     previous_month = report_month_from_slug(context.previous.slug) if context.previous else None
     if context.previous and previous_month:
@@ -784,20 +789,27 @@ def build_post_html(context: PostContext) -> str:
 
     # News before the data analytics sections; without the Content API there are no episodes and no section
     if context.podcasts:
-        parts += [
-            '<h2 id="latest-podcasts">Latest podcasts</h2>',
-            f'<p>The latest episodes of the <a href="{PODCAST_PAGE_URL}">Trading Strategy podcast</a>. We interview onchain strategy researchers, quants and vault curators.</p>',
-            f"<!--kg-card-begin: html-->\n{render_podcast_episodes(context.podcasts, context.podcast_images)}\n<!--kg-card-end: html-->",
-        ]
+        if annual:
+            year = month.rsplit(" ", 1)[-1]
+            parts += [
+                f'<h2 id="latest-podcasts">Podcast episodes in {year}</h2>',
+                render_yearly_podcast_episodes(context.podcasts),
+            ]
+        else:
+            parts += [
+                '<h2 id="latest-podcasts">Latest podcasts</h2>',
+                f'<p>The latest episodes of the <a href="{PODCAST_PAGE_URL}">Trading Strategy podcast</a>. We interview onchain strategy researchers, quants and vault curators.</p>',
+                f"<!--kg-card-begin: html-->\n{render_podcast_episodes(context.podcasts, context.podcast_images)}\n<!--kg-card-end: html-->",
+            ]
 
-    for index, template in enumerate(SECTION_TEMPLATES):
-        if annual and template.key == "new":
-            continue
+    skipped_section = "new" if annual else BEST_RETURNS
+    templates = tuple(template for template in SECTION_TEMPLATES if template.key != skipped_section)
+    for index, template in enumerate(templates):
         if template.group:
             # A grouping heading is shown when any subsection up to the next heading of its level is.
             # Subsections are found by position, not by an explicit parent key, so the flat
             # SECTION_TEMPLATES order is the single source of the post's outline.
-            subsections = itertools.takewhile(lambda sub: sub.level > template.level, SECTION_TEMPLATES[index + 1 :])
+            subsections = itertools.takewhile(lambda sub: sub.level > template.level, templates[index + 1 :])
             if not any(_has_content(sub) for sub in subsections):
                 continue
         elif not _has_content(template):

@@ -62,6 +62,7 @@ import plotly.graph_objects as go
 from PIL import Image, ImageFont
 from plotly.graph_objects import Figure
 
+from eth_defi.types import Percent
 from eth_defi.vault_report.benchmarks import BTC, ETH, TREASURY_BILL
 from eth_defi.vault_report.logos import to_data_uri
 from eth_defi.vault_report.sections import CAPPED_ANNUALISED_RETURN, CAPPED_RETURN_LABEL, PERP_DEX, ReportCriteria, ReportingPeriod, format_return
@@ -610,6 +611,9 @@ class PerformanceSeries:
     #: Rank shown in the legend and the line end badge. Defaults to the position in the chart.
     rank: int | None = None
 
+    #: Annual edition's ranking CAGR, as a fraction. The curve shows cumulative growth.
+    ranking_cagr: Percent | None = None
+
 
 #: Benchmark line dash styles. Benchmarks share one neutral colour, so they do not compete with the vault colours,
 #: and the dash tells them apart. The order is also the order of the benchmark rows in the legend.
@@ -901,8 +905,12 @@ def create_performance_figure(
         fig.add_trace(go.Scatter(x=performance.index, y=scale(performance), mode="lines", line={"color": theme.surface, "width": 8}, showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=performance.index, y=scale(performance), mode="lines", name=item.name, line={"color": colour, "width": 3.5}))
         note = " ▲" if item.vault_id in off_scale else ""
-        last = vaults[item.vault_id].iloc[-1]
-        entries.append(LegendEntry(f"{rank}. {item.name}", colour, detail=f"{highlight_number(describe(vaults[item.vault_id]), theme, last)}{note}", properties=item.properties))
+        value = vaults[item.vault_id].iloc[-1]
+        detail = describe(vaults[item.vault_id])
+        if not sharpe and item.ranking_cagr is not None:
+            value = item.ranking_cagr
+            detail = CAPPED_RETURN_LABEL if value >= CAPPED_ANNUALISED_RETURN else f"{value:+.1%}"
+        entries.append(LegendEntry(f"{rank}. {item.name}", colour, detail=f"{highlight_number(detail, theme, value)}{note}", properties=item.properties))
         # The rank badge: the rank number in the surface colour on the series colour
         badge = {"font": {"size": 15, "color": theme.surface, "weight": 700}, "bgcolor": colour, "borderpad": 3}
         if item.vault_id in off_scale:
@@ -953,14 +961,15 @@ def create_performance_figure(
     tick_spacing = pd.Timedelta(days=window.days // 6 if window.days > 90 else 14)
     ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
     fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %Y" if window.days > 90 else "%b %d", showgrid=False)
+    return_axis = "Cumulative return" if data_end_at is not None else "Returns"
     if log_scale:
         ticks = [tick for tick in LOG_SCALE_TICKS if 10 ** y_range[0] <= tick <= 10 ** y_range[1]]
-        fig.update_yaxes(type="log", title="Returns (log scale)")
+        fig.update_yaxes(type="log", title=f"{return_axis} (log scale)")
     else:
         # Ticks at multiples of the step from the baseline, so 0% or zero Sharpe is always a tick
         step = next((step for step in LINEAR_TICK_STEPS if (y_range[1] - y_range[0]) / step <= 7), LINEAR_TICK_STEPS[-1])
         ticks = list(np.arange(np.ceil((y_range[0] - baseline) / step) * step, y_range[1] - baseline, step) + baseline)
-        fig.update_yaxes(title=f"Sharpe ratio, {sharpe_window.days}-day rolling" if sharpe else "Returns")
+        fig.update_yaxes(title=f"Sharpe ratio, {sharpe_window.days}-day rolling" if sharpe else return_axis)
     # Equity index ticks are labelled as returns: index 120 is +20%, and the base is a plain 0%
     ticktext = [f"{tick:,.4g}" for tick in ticks] if sharpe else [f"{tick - EQUITY_CURVE_BASE:+,.4g}%" if round(tick, 6) != EQUITY_CURVE_BASE else "0%" for tick in ticks]
     fig.update_yaxes(range=list(y_range), tickvals=ticks, ticktext=ticktext)
@@ -1028,8 +1037,7 @@ def create_average_yield_figure(
     A yield is a position on a rate scale, not a quantity, so each group is a
     row of dots rather than a bar: small dots for individual vaults, showing the
     spread, and a large dot for the TVL-weighted average. The right-hand column
-    gives the average, its difference to the Treasury bill in percentage points,
-    and the group's TVL.
+    gives the average and the group's TVL.
 
     Beating the risk-free rate is the point of a stablecoin vault, so an
     average dot is green when it is at or above the Treasury bill yield and
@@ -1052,7 +1060,7 @@ def create_average_yield_figure(
     Layout, in design pixels: groups are rows, the highest average at the
     top, 58 px apart, and the figure grows beyond :py:data:`IMAGE_HEIGHT` for
     more rows. The 254 px left margin holds each group's logo and wrapped
-    name; the 264 px right margin holds the value column. Both are placed in
+    name; the 200 px right margin holds the value column. Both are placed in
     paper x, negative into the left margin and above 1 into the right one.
 
     :param yields:
@@ -1127,7 +1135,8 @@ def create_average_yield_figure(
     apply_theme(fig, theme, IMAGE_WIDTH, height)
     # Margins sized so the labels, the plot and the right column fill the panel width; the y range leaves
     # 0.7 rows of room below the first row and 0.3 above the last
-    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} yield, annualised", margin={"l": 254, "r": 264, "t": 50, "b": 90})
+    yield_label = "CAGR" if criteria.reporting_period == ReportingPeriod.yearly else f"{comparison_period_label(criteria)} yield, annualised"
+    fig.update_layout(xaxis_title=yield_label, margin={"l": 254, "r": 200, "t": 50, "b": 90})
     fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[lower - span * 0.04, upper + span * 0.04], ticksuffix="%", zeroline=True, zerolinecolor=theme.axis, zerolinewidth=1)
     fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.7, len(df) - 0.3])
 
@@ -1138,13 +1147,9 @@ def create_average_yield_figure(
             # Paper x in the left margin; the image keeps its aspect ratio within 3% of the plot width and 0.6 rows
             fig.add_layout_image(source=logo, xref="paper", yref="y", x=-0.235, y=position, sizex=0.03, sizey=0.6, xanchor="left", yanchor="middle")
         fig.add_annotation(text=wrap_label(group, 16), xref="paper", yref="y", x=-0.19, y=position, xanchor="left", align="left", showarrow=False, font={"size": 20, "color": theme.text})
-        # Round before formatting so a tiny negative difference does not print as -0.0
-        # The average takes its dot's colour, the difference to the T-bill is green or red, the TVL is muted
-        difference = round((row["avg_return"] - benchmark_yield) * 100, 1) + 0.0 if benchmark_yield is not None else None
         average_colour = theme.positive if benchmark_yield is None or row["avg_return"] >= benchmark_yield else theme.text
-        spread = f" <span style='color:{theme.positive if difference >= 0 else theme.negative}'>{difference:+.1f} pp</span>" if difference is not None else ""
         fig.add_annotation(
-            text=f"<span style='color:{average_colour}'><b>{row['avg_return']:.1%}</b></span>{spread}<span style='color:{theme.muted_text}'> · {_format_usd_short(row['tvl'])}</span>",
+            text=f"<span style='color:{average_colour}'><b>{row['avg_return']:.1%}</b></span><span style='color:{theme.muted_text}'> · {_format_usd_short(row['tvl'])}</span>",
             xref="paper",
             yref="y",
             x=1.02,
@@ -1231,7 +1236,8 @@ def create_protocol_yield_history_figure(
     apply_theme(fig, theme, LEGEND_CHART_WIDTH, IMAGE_HEIGHT)
     fig.update_layout(margin={"l": 110, "r": LEGEND_MARGIN, "t": 28, "b": 70})
     fig.update_xaxes(range=[start_at, end_at], tickformat="%b %Y" if criteria.reporting_period == ReportingPeriod.yearly else "%b %d")
-    fig.update_yaxes(title=f"Trailing {comparison_period_label(criteria)} yield, annualised", side="left", ticksuffix="%", showgrid=True)
+    yield_label = "TVL-weighted CAGR" if criteria.reporting_period == ReportingPeriod.yearly else f"Trailing {comparison_period_label(criteria)} yield, annualised"
+    fig.update_yaxes(title=yield_label, side="left", ticksuffix="%", showgrid=True)
     add_logo_legend(fig, entries, theme, row_height=min(0.09, 0.96 / max(len(entries), 1)))
     return fig
 
@@ -1301,7 +1307,8 @@ def create_chain_best_figure(
     # Two named vaults per row need more height than one
     height = max(IMAGE_HEIGHT, 140 + 64 * len(positions))
     apply_theme(fig, theme, IMAGE_WIDTH, height)
-    fig.update_layout(xaxis_title=f"{comparison_period_label(criteria)} return, annualised (log scale)", margin={"l": 200, "r": 390, "t": 50, "b": 90})
+    return_label = "CAGR" if criteria.reporting_period == ReportingPeriod.yearly else f"{comparison_period_label(criteria)} return, annualised"
+    fig.update_layout(xaxis_title=f"{return_label} (log scale)", margin={"l": 200, "r": 390, "t": 50, "b": 90})
     top = max(float(points["x"].max()) * 1.6, 20.0)
     x_ticks = [tick for tick in (0.1, 1, 10, 100, 1_000, 10_000) if floor <= tick <= top]
     fig.update_xaxes(type="log", range=[np.log10(floor) - 0.1, np.log10(top)], tickvals=x_ticks, ticktext=[f"{tick:,g}%" for tick in x_ticks], showgrid=True, gridcolor=theme.grid)
@@ -1422,8 +1429,8 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
     step = next((step for step in (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1_000, 2_000, 5_000) if span / step <= 4), 10_000)
     ticks = np.arange(-(span // step) * step, span + step / 2, step)
     ticktext = [f"{'-' if tick < 0 else '+' if tick > 0 else ''}{_format_usd_short(abs(tick) * 1e6).replace('.0B', 'B').replace('.0M', 'M')}" if tick else "$0" for tick in ticks]
-    days = 365 if criteria.reporting_period == ReportingPeriod.yearly else 30
-    fig.update_layout(xaxis_title=f"TVL change in {days} days", bargap=0.3, margin={"l": 470, "r": 60, "t": 30, "b": 90})
+    change_label = "TVL change over up to 365 days" if criteria.reporting_period == ReportingPeriod.yearly else "TVL change in 30 days"
+    fig.update_layout(xaxis_title=change_label, bargap=0.3, margin={"l": 470, "r": 60, "t": 30, "b": 90})
     fig.update_xaxes(showgrid=True, gridcolor=theme.grid, range=[-span, span], tickvals=ticks, ticktext=ticktext, zeroline=True, zerolinecolor=theme.muted_text, zerolinewidth=2)
     fig.update_yaxes(showgrid=False, showticklabels=False, showline=False, zeroline=False, range=[-0.7, len(df) - 0.3])
     # Labels in the left margin: the vault name, then its curator, protocol and chain with their icons.
@@ -1572,7 +1579,7 @@ def create_risk_return_figure(
     margin = {"l": 90, "r": 330, "t": 40, "b": 80}
     fig.update_layout(
         xaxis_title=f"{comparison_period_label(criteria)} volatility, annualised (log scale)",
-        yaxis_title=f"{comparison_period_label(criteria)} return, annualised",
+        yaxis_title="CAGR" if criteria.reporting_period == ReportingPeriod.yearly else f"{comparison_period_label(criteria)} return, annualised",
         margin=margin,
         legend={"font": {"size": 17, "color": theme.text}, "x": 1.02, "y": 1, "xanchor": "left", "itemsizing": "constant", "title": {"text": "Strategy", "font": {"color": theme.text}}},
     )

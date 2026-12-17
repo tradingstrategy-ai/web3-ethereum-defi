@@ -98,12 +98,12 @@ Every data section and subsection opens with an introduction paragraph that expl
 |---|---|---|---|
 | — | *Intro paragraph* | One generated sentence | The month's highlight |
 | — | *Table of contents* | `<div id="table-of-contents"></div>` in an HTML card, filled by the Ghost theme from the headings, as in the earlier posts | — |
-| — | Best returns | Annual edition only. One-year return chart and ranking table for vaults with at least $100k TVL | Comment on the leading vaults |
 | 1 | About the report | Copied from the previous post, without empty paragraphs | — |
 | 2 | Report content updates | Data statistics with the figures in bold: chains, protocols, vault count, TVL; dataset subscription link after the statistics | The new integrations, under the opening sentence; changelog candidates are in `report.json` |
 | 3 | DeFi vault community news, {Month} | Introduction and two empty `h3` subsections: *News item 1* and *News item 2* | Rename and fill the news subsections, or remove unused ones, before publishing |
-| 3b | Latest podcasts | The **4 latest podcast episodes**: guest logo, title linked to the blog post, promotion text, YouTube and Spotify links | — |
+| 3b | Podcasts | Monthly editions feature the four latest episodes with logos, promotion text and listening links. Annual editions link every published episode from the edition's calendar year in one comma-separated paragraph | — |
 | 4 | The best-performing vaults | Section notes on the table ranking and format only: no introduction and no T-bill caption | Comment on the top vaults |
+| 4.1 | ↳ Best returns | Annual edition only. One-year return chart and ranking table for vaults with at least $100k TVL | Comment on the leading vaults |
 | 4.1 | ↳ New vaults | Monthly edition only. Performance chart of the top 8 of the table, each line from the vault's launch, and table: launched in the last 60 days, at least $15k TVL. The chart subtitle states these rules, so the section has no notes | — |
 | 4.2 | ↳ Lending vaults | Performance chart and table, **by return** | — |
 | 4.3 | ↳ Real-world asset (RWA) vaults | Performance chart and table, **by return** | — |
@@ -132,7 +132,7 @@ Every data section and subsection opens with an introduction paragraph that expl
 The average yield charts (sections 5.1 to 5.3) show:
 - each vault as a small dot and the TVL-weighted average as a large dot;
 - the US 3M T-bill as a dashed line;
-- a right-hand column with the average, its difference to the T-bill in percentage points, and the TVL.
+- a right-hand column with the average and the TVL.
 
 Outliers above 400% annualised return or 50% annualised volatility are left out of the averages. The x axis reaches the 90th percentile vault but at most twice the highest average; vault dots beyond it are not drawn but still count in the averages.
 
@@ -153,19 +153,20 @@ them; keep them when changing the templates in `post.py` or the notes in
   empty, with no instructions or copied news. The editor renames and fills
   them, or removes unused ones, before publishing.
 - *About the report*, *Report content updates*, *DeFi vault community news*
-  and *Latest podcasts* come before the data sections. *About the report*
+  and the podcast section come before the data sections. *About the report*
   and *Next steps*, the call to action, are copied from the previous post.
   *Partners* names each partner by organisation, never by X handle, with a
   link; the list is `PARTNERS` in `post.py`.
 - Data sections in this order: *The best-performing vaults*, *Yield by chain and protocol*,
   *Risk and return*, *Vaults and tokenised funds TVL*, *Inflows and outflows*. See the outline table
   for their subsections.
-- *New vaults*, *Vaults on each chain* and *Tokenised funds* are subsections
+- *Best returns*, *New vaults*, *Vaults on each chain* and *Tokenised funds* are subsections
   of *The best-performing vaults*, named like the other subsections (no
   "The best-performing …" prefix). *New vaults* is the first subsection of
-  the monthly edition. The annual edition opens after the table of contents
-  with *Best returns*, a chart and table ranked by annualised one-year return
-  with at least $100k TVL. *Vaults on each chain* and *Tokenised funds* come
+  the monthly edition. The annual edition's first chart section after the
+  prologue is *Best returns*, a chart and table ranked by CAGR
+  with at least $100k TVL. The section and chart link to the main vault
+  rankings at `/vaults`. *Vaults on each chain* and *Tokenised funds* come
   after the vault groups.
 - There is no *Other vaults* section.
 - *Yield by chain and protocol* holds *Yield by protocol, high TVL*, *Yield by protocol,
@@ -183,9 +184,13 @@ them; keep them when changing the templates in `post.py` or the notes in
 **Text**
 
 - A one-year edition is labelled by its publication month and states the
-  trailing 365-day lookback in the opening. Use one-year metrics in the main
-  rankings, comparisons, sparklines and TVL changes. Compare annual returns
-  with the return of rolling US three-month Treasury bills over the same year.
+  trailing 365-day lookback in the opening. Vaults in the review need at least
+  180 days of observed price history. Rank by compound annual growth rate
+  (CAGR), net of known fees, over the available observations in the window.
+  Equity curves show cumulative returns and the legend shows the ranking CAGR.
+  The Sharpe charts and tables use the available portion of the one-year window.
+  Compare annual returns with the return of rolling US three-month Treasury
+  bills over the same year.
 
 - The opening describes the best-performing DeFi vaults across blockchains
   and decentralised exchanges for the report month and links to

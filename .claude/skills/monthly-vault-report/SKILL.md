@@ -54,9 +54,13 @@ source .local-test.env && \
 
 Set `REPORTING_PERIOD=1Y` for an annual lookback. Use the same setting for the
 report and its investability check.
-The annual edition opens with the *Best returns* chart and table for vaults
-with at least $100k TVL. It omits the monthly *New vaults* section and uses a
-365-day window for the table sparklines.
+The annual edition leads the chart sections after the prologue with *Best
+returns* for vaults with at least $100k TVL. It omits the monthly *New vaults*
+section and uses a 365-day window for the table sparklines. Require at least
+180 days of observed prices and rank returns by CAGR over the available
+history within that window. The prologue lists
+the edition year's published podcasts in one comma-separated paragraph, with
+each episode number and name linked to its blog post.
 
 ## 3. Update the draft in place
 

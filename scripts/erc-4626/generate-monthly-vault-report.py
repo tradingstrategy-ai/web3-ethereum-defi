@@ -69,10 +69,10 @@ from tabulate import tabulate
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault_report.data import fetch_vault_report_data, fetch_vault_report_data_from_r2
 from eth_defi.vault_report.ghost import ADMIN_API_KEY_HELP, DraftRecord, GhostAdminClient, GhostAPIError, GhostContentClient
-from eth_defi.vault_report.podcasts import fetch_latest_podcast_episodes
+from eth_defi.vault_report.podcasts import fetch_latest_podcast_episodes, fetch_yearly_podcast_episodes
 from eth_defi.vault_report.post import fetch_previous_report, make_report_slug, read_changelog_entries
 from eth_defi.vault_report.report import generate_monthly_vault_report, publish_report_draft
-from eth_defi.vault_report.sections import ReportCriteria
+from eth_defi.vault_report.sections import ReportCriteria, ReportingPeriod
 from eth_defi.vault_report.theme import get_theme
 from eth_defi.vault_report.vault_checks import VaultCheckSettings, excluded_rows
 
@@ -227,7 +227,10 @@ def main() -> None:
         content_client = GhostContentClient(content_api_url, content_api_key)
         previous = fetch_previous_report(content_client, data.data_end_at)
         logger.info("Previous report: %s", previous.slug if previous else "not found")
-        podcasts = fetch_latest_podcast_episodes(content_client)
+        if criteria.reporting_period == ReportingPeriod.yearly:
+            podcasts = fetch_yearly_podcast_episodes(content_client, data.data_end_at.date())
+        else:
+            podcasts = fetch_latest_podcast_episodes(content_client)
     else:
         logger.warning("GHOST_CONTENT_API_URL / GHOST_CONTENT_API_KEY not set, not reading the previous report or the podcast episodes")
 

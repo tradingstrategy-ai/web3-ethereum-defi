@@ -161,6 +161,9 @@ BEST_RETURNS = "best_returns"
 #: Strategy-based ranking that can overlap the vault groups above.
 LONG_SHORT = "long_short"
 
+#: The vault export defines six months as 180 days.
+ANNUAL_MIN_HISTORY = datetime.timedelta(days=180)
+
 
 class ReportingPeriod(enum.StrEnum):
     """Lookback used for the edition's rankings and performance comparisons."""
@@ -380,10 +383,10 @@ CHAIN_TABLE_COLUMNS = [
 ]
 
 #: Right-aligned numeric columns
-NUMERIC_COLUMNS = {"3M Sharpe", "1Y Sharpe", "Age (y)"}
+NUMERIC_COLUMNS = {"3M Sharpe", "Sharpe", "Age (y)"}
 
 #: Columns whose values must not wrap onto two lines, e.g. ``>9,999%`` or ``$1.2M`` split at the comma or point
-NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "1Y ann.", "Lifetime ann.", "Since inception", "TVL"}
+NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "CAGR", "Lifetime ann.", "Since inception", "TVL"}
 
 
 @dataclass(slots=True)
@@ -430,7 +433,7 @@ def filter_eligible_vaults(
       :py:mod:`eth_defi.vault.flag` since the export was made
     - vaults without a known TVL (``current_nav``, also ``NaN`` for broken
       share tokens above :py:data:`~eth_defi.research.vault_metrics.MAX_VALID_NAV`)
-      or one-month return, which cannot be ranked
+      or a return for the edition's ranking period, which cannot be ranked
     - stale vaults whose ``end_date`` is more than
       :py:attr:`ReportCriteria.max_data_age` before ``data_end_at``
     - lending markets whose borrower has defaulted, flagged
@@ -444,7 +447,7 @@ def filter_eligible_vaults(
     :param vaults_df:
         Vault metrics from :py:func:`eth_defi.vault_report.data.prepare_vault_metrics`,
         with ``risk``, ``address``, ``protocol``, ``current_nav``,
-        ``one_month_cagr_best``, ``end_date`` (naive UTC) and ``flags``
+        the edition's CAGR column, ``end_date`` (naive UTC) and ``flags``
         columns.
 
     :param data_end_at:
@@ -458,7 +461,7 @@ def filter_eligible_vaults(
     """
     stale_before = pd.Timestamp(data_end_at - criteria.max_data_age)
     defaulted = vaults_df["flags"].apply(lambda flags: isinstance(flags, list) and DELINQUENT_MARKETS_FLAG in flags)
-    mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df["one_month_cagr_best"].notna() & (vaults_df["end_date"] >= stale_before)
+    mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df[criteria.ranking_return].notna() & (vaults_df["end_date"] >= stale_before)
     eligible = vaults_df.loc[mask]
     logger.info("Eligible vaults for the report: %d out of %d", len(eligible), len(vaults_df))
     return eligible
@@ -646,10 +649,10 @@ def rank_vaults(df: pd.DataFrame, column: str = "one_month_cagr_best") -> pd.Dat
     launched vaults can share the same top value. Ties are broken with the
     absolute, non-annualised return of the same period (export
     ``three_months_returns`` or ``one_month_returns``), which is not capped:
-    three months for metrics whose name starts with ``three_months``, which
-    includes the three-month Sharpe ranking, one month otherwise. Vaults without the
-    metric sort last instead of being dropped, so callers decide whether to
-    filter them.
+    three months for metrics whose name starts with ``three_months`` and one
+    month for monthly tables. The annual edition uses TVL for ties because
+    its vaults can have different observation lengths. Vaults without the
+    metric sort last, so callers decide whether to filter them.
 
     :param df:
         Vault metrics with ``column`` and its tie-breaker column.
@@ -660,7 +663,10 @@ def rank_vaults(df: pd.DataFrame, column: str = "one_month_cagr_best") -> pd.Dat
     :return:
         Sorted vault metrics, the same rows.
     """
-    tie_breaker = next((f"{prefix}_returns" for prefix in ("one_year", "three_months") if column.startswith(prefix)), "one_month_returns")
+    if column.startswith("one_year"):
+        tie_breaker = "current_nav"
+    else:
+        tie_breaker = "three_months_returns" if column.startswith("three_months") else "one_month_returns"
     return df.sort_values([column, tie_breaker], ascending=False, na_position="last")
 
 
@@ -1010,9 +1016,10 @@ def calculate_protocol_yield_history(
 ) -> pd.DataFrame:
     """Calculate trailing yield weighted by each week's eligible vault TVL.
 
-    Use the report's selected vaults and require a full share-price lookback
-    for each point. Both the return and the volatility filters apply at the
-    week end. Missing or excluded vaults contribute neither return nor TVL.
+    Use the report's selected vaults. Annual editions can use the available
+    history within the lookback once a vault has six months of observations
+    at the week end. Both the return and volatility filters apply at that
+    point. Missing or excluded vaults contribute neither return nor TVL.
 
     :param daily_prices: Forward-filled daily share prices, with one column
         per vault ID. Prices are in the vault's denomination.
@@ -1031,8 +1038,18 @@ def calculate_protocol_yield_history(
     prices = daily_prices.loc[:, vault_ids]
     prices = prices.where(prices.gt(0))
     daily_returns = prices.pct_change(fill_method=None)
-    yields = prices.div(prices.shift(lookback.days)).pow(365.25 / lookback.days).sub(1)
-    volatility = daily_returns.rolling(lookback.days).std().mul(365**0.5)
+    opening_prices = prices.shift(lookback.days)
+    min_days = lookback.days
+    annualisation = 365.25 / lookback.days
+    if criteria.reporting_period == ReportingPeriod.yearly:
+        min_days = ANNUAL_MIN_HISTORY.days
+        # Forward-filled daily prices have observations only between the
+        # first and last prices. The first day establishes a starting price.
+        elapsed_days = prices.notna().cumsum().sub(1).clip(upper=lookback.days)
+        opening_prices = opening_prices.where(elapsed_days.eq(lookback.days), prices.bfill().iloc[0], axis=1)
+        annualisation = 365.25 / elapsed_days.where(elapsed_days.ge(min_days))
+    yields = prices.div(opening_prices).pow(annualisation).sub(1)
+    volatility = daily_returns.rolling(lookback.days, min_periods=min_days).std().mul(365**0.5)
 
     # Use the Monday-to-Sunday average TVL with the yield observed on Sunday.
     tvl = weekly_tvl.loc[:, vault_ids].set_axis(weekly_tvl.index + pd.Timedelta(days=6))
@@ -1347,8 +1364,8 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
         "1Y history": sparkline(annual_sparkline_url),
         "1M ann.": html.escape(format_return(row["one_month_cagr_net"], row["one_month_cagr"])),
         "3M ann.": html.escape(format_return(row["three_months_cagr_net"], row["three_months_cagr"])),
-        "1Y ann.": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
-        "1Y Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
+        "CAGR": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
+        "Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
         "Since inception": f"{row['lifetime_return_best']:.1%}" if pd.notna(row.get("lifetime_return_best")) else "---",
         "Lifetime ann.": html.escape(format_return(row["cagr_net"], row["cagr"])),
         "3M Sharpe": html.escape(format_sharpe(row["three_months_sharpe_best"])),

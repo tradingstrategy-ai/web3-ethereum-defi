@@ -244,6 +244,19 @@ def test_protocol_yield_history() -> None:
     assert pd.isna(history.loc["2026-01-25", "Morpho"])
 
 
+def test_annual_protocol_yield_history_admits_vaults_after_six_months() -> None:
+    """Weekly CAGR uses the available history only after it reaches 180 days."""
+    days = pd.date_range("2026-01-05", periods=189)
+    prices = pd.DataFrame({"vault": 1.12 ** (np.arange(len(days)) / 365.25)}, index=days)
+    monday = pd.date_range(days[0], days[-1], freq="W-MON")
+    tvl = pd.DataFrame({"vault": 1_000_000}, index=monday)
+    criteria = ReportCriteria(reporting_period=ReportingPeriod.yearly)
+    history = calculate_protocol_yield_history(prices, tvl, pd.Series({"vault": "Morpho"}), datetime.timedelta(days=365), criteria)
+
+    assert pd.isna(history.loc[days[174], "Morpho"])
+    assert history.loc[days[181], "Morpho"] == pytest.approx(0.12)
+
+
 def test_filter_excludes_defaulted_lending_markets():
     """A lending market flagged ``delinquent_markets`` is left out of every listing."""
     records = [make_vault_record("0xaa"), make_vault_record("0xbb", protocol="Wildcat", protocol_slug="wildcat", flags=["delinquent_markets"])]
@@ -863,10 +876,11 @@ def test_long_short_report_ranking(tmp_path: Path, prices_path: Path) -> None:
     """The tagged ranking appears in the post and uses the same investability candidates."""
     perp = {"protocol": "Hyperliquid", "protocol_slug": "hyperliquid", "flags": ["perp_dex_trading_vault"], "event_count": 2}
     tag = ["long_short_portfolio"]
+    history = {"period": "1Y", "samples_start_at": (DATA_END_AT - datetime.timedelta(days=365)).isoformat(), "samples_end_at": DATA_END_AT.isoformat()}
     metrics = prepare_vault_metrics(
         [
-            make_vault_record("0xa1", **perp, strategy_tags=tag, one_month_cagr_net=0.20, three_months_cagr=0.30, three_months_sharpe=1.5, period_results=[{"period": "1Y", "cagr_gross": 0.30, "sharpe": 2.5}]),
-            make_vault_record("0xa2", **perp, strategy_tags=tag, one_month_cagr_net=0.25, three_months_cagr=0.10, three_months_sharpe=2.5, period_results=[{"period": "1Y", "cagr_gross": 0.10, "sharpe": 1.5}]),
+            make_vault_record("0xa1", **perp, strategy_tags=tag, one_month_cagr_net=0.20, three_months_cagr=0.30, three_months_sharpe=1.5, period_results=[{**history, "cagr_gross": 0.30, "sharpe": 2.5}]),
+            make_vault_record("0xa2", **perp, strategy_tags=tag, one_month_cagr_net=0.25, three_months_cagr=0.10, three_months_sharpe=2.5, period_results=[{**history, "cagr_gross": 0.10, "sharpe": 1.5}]),
             make_vault_record("0xa3", **perp, strategy_tags=tag, current_nav=50_000),
             make_vault_record("0xa4", **perp, strategy_tags=["algorithmic_trading"], one_month_cagr_net=0.70),
             make_vault_record("0xa5", protocol="Yearn", protocol_slug="yearn", strategy_tags=tag, event_count=2, one_month_cagr_net=0.80),
@@ -1423,15 +1437,19 @@ def test_draft_month_change_refuses_unsafe_update(monkeypatch: pytest.MonkeyPatc
     client.session.post.assert_not_called()
 
 
-def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Path) -> None:
-    """Annual rankings, checks and TVL changes use the same full lookback."""
+def test_yearly_report_ranks_by_cagr_with_six_months_of_history(tmp_path: Path, prices_path: Path) -> None:
+    """Annual tables and charts use CAGR over the available history, including for the check."""
+
+    def annual_period(days: int, **metrics: float) -> dict:
+        return {"period": "1Y", "samples_start_at": (DATA_END_AT - datetime.timedelta(days=days)).isoformat(), "samples_end_at": DATA_END_AT.isoformat(), **metrics}
+
     records = [
         make_vault_record(
             "0xaa",
             one_month_cagr_net=0.25,
             period_results=[
                 {"period": "1M", "tvl_start": 100_000, "tvl_end": 120_000},
-                {"period": "1Y", "cagr_gross": 0.30, "cagr_net": 0.04, "returns_gross": 0.30, "sharpe": 2.0, "volatility": 0.12, "tvl_start": 100_000, "tvl_end": 900_000},
+                annual_period(365, cagr_gross=0.30, cagr_net=0.04, returns_gross=0.30, returns_net=0.04, sharpe=2.0, volatility=0.12, tvl_start=100_000, tvl_end=900_000),
             ],
         ),
         make_vault_record(
@@ -1439,7 +1457,7 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
             one_month_cagr_net=0.16,
             period_results=[
                 {"period": "1M", "tvl_start": 200_000, "tvl_end": 240_000},
-                {"period": "1Y", "cagr_gross": 0.10, "returns_gross": 0.10, "sharpe": 3.0, "volatility": 0.11, "tvl_start": 600_000, "tvl_end": 400_000},
+                annual_period(365, cagr_gross=0.10, returns_gross=0.10, sharpe=3.0, volatility=0.11, tvl_start=600_000, tvl_end=400_000),
             ],
         ),
         make_vault_record(
@@ -1449,32 +1467,49 @@ def test_yearly_report_uses_full_period_metrics(tmp_path: Path, prices_path: Pat
             lifetime_return=0.12,
             lifetime_return_net=0.09,
             one_month_cagr_net=0.80,
-            period_results=[{"period": "1Y", "cagr_gross": None, "returns_gross": 0.50, "tvl_start": 50_000, "tvl_end": 1_000_000}],
+            period_results=[annual_period(180, returns_gross=0.09, returns_net=0.06, tvl_start=50_000, tvl_end=1_000_000)],
         ),
-        make_vault_record("0xdd", current_nav=99_999, period_results=[{"period": "1Y", "cagr_gross": 0.8, "returns_gross": 0.8}]),
+        make_vault_record("0xdd", current_nav=99_999, period_results=[annual_period(365, returns_gross=0.8)]),
+        make_vault_record("0xee", period_results=[annual_period(179, returns_gross=0.9, tvl_start=10, tvl_end=1_000_000)]),
     ]
     metrics = prepare_vault_metrics(records)
     data = VaultReportData(metrics, prices_path)
     criteria = ReportCriteria(reporting_period=ReportingPeriod.yearly)
-    report = generate_monthly_vault_report(data, tmp_path, criteria=criteria, render_charts=False)
-    assert list(report.sections["lending"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
+    episodes = [
+        parse_podcast_episode(make_episode_post("episode-13-yearn", "Episode #13: Yearn")),
+        parse_podcast_episode(make_episode_post("tau-labs-podcast-1", "Podcast #1: TAU Labs")),
+    ]
+    report = generate_monthly_vault_report(data, tmp_path, criteria=criteria, render_charts=False, podcasts=episodes)
+    expected_order = ["1-0xcc", "1-0xbb", "1-0xaa"]
+    assert metrics.loc["1-0xcc", "one_year_cagr_best"] == pytest.approx(1.06 ** (365.25 / 180) - 1)
+    assert pd.isna(metrics.loc["1-0xee", "one_year_cagr_best"])
+    assert list(report.sections["lending"].vaults_df.index) == expected_order
     assert "new" not in report.sections
-    assert list(report.sections["best_returns"].vaults_df.index) == ["1-0xbb", "1-0xaa"]
-    assert {"1Y ann.", "1Y history"} <= set(report.sections["best_returns"].columns)
+    assert list(report.sections["best_returns"].vaults_df.index) == expected_order
+    assert {"CAGR", "1Y history"} <= set(report.sections["best_returns"].columns)
     post = (tmp_path / "post.html").read_text()
     assert '<h3 id="best-performing-new-vaults">' not in post
-    assert post.index('<h2 id="best-one-year-vault-returns">') < post.index('<h2 id="about-the-report">')
+    about = post.index('<h2 id="about-the-report">')
+    news = post.index('<h2 id="defi-vault-community-news">')
+    podcasts = post.index('<h2 id="latest-podcasts">Podcast episodes in 2026</h2>')
+    rankings = post.index('<h2 id="the-best-performing-vaults">')
+    best_returns = post.index('<h3 id="best-one-year-vault-returns">')
+    lending = post.index('<h3 id="best-performing-lending-vaults">')
+    assert about < news < podcasts < rankings < best_returns < lending
+    assert '<p><a href="https://tradingstrategy.ai/blog/episode-13-yearn">Episode #13: Yearn</a>, <a href="https://tradingstrategy.ai/blog/tau-labs-podcast-1">Episode #1: TAU Labs</a></p>' in post
+    assert not (tmp_path / "podcasts").exists()
     with Image.open(report.table_sparkline_paths["1-0xaa"]) as image:
         assert image.size == (300, 75)
     eligible = filter_eligible_vaults(metrics, DATA_END_AT, criteria)
     lists = collect_top_lists(select_comparable_vaults(eligible), criteria)
     assert "table:new" not in lists
     for name in ("table:best_returns", "chart:best_returns", "table:lending", "chart:lending", "table:by_chain", "chart:by_chain_best"):
-        assert list(lists[name].index) == ["1-0xbb", "1-0xaa"]
-    assert calculate_tvl_changes(eligible, criteria)["tvl_change"].to_dict() == {"1-0xaa": 800_000.0, "1-0xbb": -200_000.0}
+        assert list(lists[name].index) == expected_order
+    assert calculate_tvl_changes(eligible, criteria)["tvl_change"].to_dict() == {"1-0xcc": 950_000.0, "1-0xaa": 800_000.0, "1-0xbb": -200_000.0}
     assert calculate_tvl_changes(eligible, ReportCriteria())["tvl_change"].to_dict() == {"1-0xbb": 40_000.0, "1-0xaa": 20_000.0}
     assert json.loads((tmp_path / "report.json").read_text())["reporting_period"] == "1Y"
     assert "over the preceding 365 days" in post
+    assert "at least 180 days of observed price history" in post
 
 
 def test_yearly_new_vault_chart_has_full_benchmark_calendar() -> None:

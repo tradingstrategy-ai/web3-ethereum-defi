@@ -46,9 +46,9 @@ are reused. The script:
    and copies its *About the report* and *Next steps* sections. *Partners* is
    rendered from `PARTNERS` in `post.py`.
    Changelog entries added since its publication are offered to the editor.
-   The same API reads the four latest
-   [podcast](https://tradingstrategy.ai/podcast) episodes for the *Latest
-   podcasts* section, see [Latest podcasts](#latest-podcasts).
+   The same API reads the four latest [podcast](https://tradingstrategy.ai/podcast)
+   episodes for monthly editions and the calendar year's podcasts for annual
+   editions. See [Latest podcasts](#latest-podcasts).
 5. Optionally runs the [investability check](#investability-check), which
    removes vaults that are not investable in practice from the rankings.
    Rankings, performance charts and TVL-change charts also exclude vaults
@@ -72,12 +72,13 @@ See the script docstring for all environment variables.
 
 Set `REPORTING_PERIOD=1Y` for a trailing 365-day edition. The default `1M`
 keeps one-month rankings and TVL changes alongside the usual three-month
-comparison charts. The annual edition uses one-year returns, Sharpe, volatility
-and TVL changes. The new-vault chart and table cover vaults first tracked in
-that year, ranked by cumulative return since inception. The curves begin at
-each vault’s first available price. Table sparklines use the same annual
-window and are generated from the cleaned prices. Use the same period when
-running the standalone investability check.
+comparison charts. The annual review requires at least 180 days of observed
+prices. It ranks by CAGR over the available history in the one-year window,
+net of fees when known. Sharpe, volatility and vault TVL changes use that same
+history. Equity curves show cumulative returns and their legends show the
+ranking CAGR. Table sparklines use the same window and are generated from the
+cleaned prices. The annual edition omits the monthly New vaults section. Use
+the same period when running the standalone investability check.
 
 ### Production data refresh
 
@@ -219,8 +220,8 @@ The section order, selection rules and editor input of each section are
 described in [README-blog-post-outline.md](./README-blog-post-outline.md). In
 short, the post has:
 
-- the four latest podcast episodes;
-- the annual *Best returns* opening chart and ranking table, with at least $100k TVL per vault, after the table of contents;
+- the four latest podcast episodes in monthly editions, or the calendar year's episode links in annual editions;
+- the annual *Best returns* chart and ranking table, with at least $100k TVL per vault, at the start of the chart sections after the prologue;
 - the best-performing vaults: new vaults first in the monthly edition, then lending, real-world asset
   (RWA), perp DEX by return, perp DEX by Sharpe ratio and AMM pools, each with
   a performance chart and a table, then the best vaults on each chain and
@@ -284,7 +285,7 @@ the other vaults. See
 
 ### Latest podcasts
 
-The post lists the four latest episodes of the
+The monthly edition lists the four latest episodes of the
 [Trading Strategy podcast](https://tradingstrategy.ai/podcast) before the data
 sections (`eth_defi.vault_report.podcasts`). Episodes are blog posts on Ghost,
 selected like the website's podcast page: the latest published posts whose
@@ -304,6 +305,11 @@ emails. The tiles are written to `podcasts/` in the bundle and uploaded to
 Ghost with the charts. An episode post without a Spotify, YouTube or guest page
 link logs a warning and is shown without it. The section is left out when the
 Ghost Content API is not configured.
+
+The annual edition lists every numbered episode published from 1 January
+through the edition's data date. It includes Ghost titles beginning with
+either *Episode #* or *Podcast #*. One comma-separated paragraph links each
+episode number and name to its blog post.
 
 ### Unidentified protocols
 

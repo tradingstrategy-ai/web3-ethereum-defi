@@ -1,10 +1,12 @@
-"""Latest Trading Strategy podcast episodes for the monthly vault report.
+"""Trading Strategy podcast episodes for the vault report.
 
 The `Trading Strategy podcast <https://tradingstrategy.ai/podcast>`__ publishes
 each episode as a blog post on Ghost. The website lists every post whose title
-contains "episode" (``src/routes/podcast/+page.ts`` in the frontend), and this
-module uses the same rule through the
-`Ghost Content API <https://ghost.org/docs/content-api/>`__.
+contains "episode" (``src/routes/podcast/+page.ts`` in the frontend). Monthly
+editions use the same rule through the
+`Ghost Content API <https://ghost.org/docs/content-api/>`__. Annual editions
+include all numbered episodes from the edition's calendar year, including
+those originally titled "Podcast #".
 
 Each episode post follows the same template, which this module reads:
 
@@ -191,6 +193,53 @@ def fetch_latest_podcast_episodes(client: GhostContentClient, count: int = LATES
     episodes = [parse_podcast_episode(post) for post in client.fetch_latest_posts(PODCAST_FILTER, limit=count)]
     logger.info("Latest podcast episodes: %s", ", ".join(episode.title for episode in episodes))
     return episodes
+
+
+def fetch_yearly_podcast_episodes(client: GhostContentClient, through: datetime.date) -> list[PodcastEpisode]:
+    """Fetch all numbered podcasts published during the report's calendar year.
+
+    The earliest episode titles start with "Podcast #". Later titles start
+    with "Episode #". Page through both to include the full calendar year.
+
+    :param client:
+        Ghost Content API client for the blog.
+    :param through:
+        Last UTC date to include, usually the report's data date.
+
+    :return:
+        Published episodes, newest first.
+    """
+    year_start = through.replace(month=1, day=1)
+    next_day = through + datetime.timedelta(days=1)
+    nql_filter = f"(title:~^'episode #',title:~^'podcast #')+published_at:>='{year_start}'+published_at:<'{next_day}'"
+    episodes = []
+    page_size = 15
+    page = 1
+    while True:
+        posts = client.fetch_latest_posts(nql_filter, limit=page_size, page=page)
+        episodes.extend(parse_podcast_episode(post) for post in posts)
+        if len(posts) < page_size:
+            break
+        page += 1
+    logger.info("Found %d podcast episodes in %d through %s", len(episodes), through.year, through)
+    return episodes
+
+
+def render_yearly_podcast_episodes(episodes: list[PodcastEpisode]) -> str:
+    """Render the year in podcasts as one paragraph of linked episode titles.
+
+    :param episodes:
+        Episodes in reverse publication order.
+
+    :return:
+        HTML paragraph with links to the posts. Earlier titles beginning with
+        "Podcast #" use the same "Episode #" label as newer posts.
+    """
+    links = []
+    for episode in episodes:
+        title = re.sub(r"^podcast(?= #)", "Episode", episode.title, flags=re.IGNORECASE)
+        links.append(f'<a href="{html.escape(episode.url)}">{html.escape(title)}</a>')
+    return "<p>" + ", ".join(links) + "</p>"
 
 
 def render_podcast_episodes(episodes: list[PodcastEpisode], images: dict[str, str]) -> str:

@@ -298,6 +298,16 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
+    # Migrations 136–138 validate each reviewed deployment before writing.
+    for chain_id, address, protocol in (
+        (56, "0x02a5ca3a749855d1002a78813e679584a96646d0", "Euler"),
+        (56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d", "Euler"),
+        (8453, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
+        (10, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
+        (143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2", "Curvance"),
+        (8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e", "Euler"),
+    ):
+        rows[VaultSpec(chain_id, address)] = {"Protocol": protocol, "_flags": {VaultFlag.deposit}, "_notes": "old"}
     for tranche in THREEJANE_TRANCHES:
         rows[tranche] = {"Protocol": "3Jane", "_detection_data": detection(tranche, ERC4626Feature.threejane_like), "_strategy_tags": None}
     rows[MARTINGALE_HYPERCORE] = {"Protocol": "Hyperliquid", "_detection_data": detection(MARTINGALE_HYPERCORE, ERC4626Feature.hypercore_native), "_strategy_tags": {StrategyTag.perpetual_futures}}

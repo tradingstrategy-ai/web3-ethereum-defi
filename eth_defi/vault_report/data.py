@@ -54,7 +54,7 @@ from eth_defi.cloudflare_r2 import create_r2_client
 from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.research.vault_metrics import MAX_VALID_NAV, USDollarAmount, _get_chain_slug, _get_trading_strategy_vault_link
 from eth_defi.vault.flag import VaultFlag
-from eth_defi.vault_report.sections import OTHER_PROTOCOL, REPORT_CHAIN_LABELS, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
+from eth_defi.vault_report.sections import ANNUAL_MIN_HISTORY, CAPPED_ANNUALISED_RETURN, OTHER_PROTOCOL, REPORT_CHAIN_LABELS, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
 
 logger = logging.getLogger(__name__)
 
@@ -268,6 +268,9 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     - ``one_month_cagr_best``: net annualised one-month return when fee data
       is known, otherwise gross
     - ``three_months_cagr_best``: the same for the annualised three-month return
+    - ``one_year_cagr_best``: net or gross CAGR over the one-year window,
+      annualised over the actual observation span for younger vaults with at
+      least six months of prices
     - ``three_months_sharpe_best``: net Sharpe, falling back to gross
     - ``is_perp_dex``: perpetual DEX native trading vault
     - ``three_months_max_drawdown``: maximum drawdown of the three-month period
@@ -318,20 +321,31 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     df["one_month_cagr_best"] = _pick_net(df, "one_month_cagr")
     df["three_months_cagr_best"] = _pick_net(df, "three_months_cagr")
     df["three_months_sharpe_best"] = _pick_net(df, "three_months_sharpe")
-    # The export already calculates the 365-day period, including fee-adjusted returns.
-    # Older exports can lack it. Keep those rows eligible for the monthly report.
-    if "period_results" in df:
-        annual = df["period_results"].map(lambda periods: find_period(periods, "1Y") if isinstance(periods, list) else {})
-    else:
-        annual = pd.Series(None, index=df.index, dtype=object)
+    periods = df.get("period_results", pd.Series(None, index=df.index, dtype=object))
+    annual = pd.DataFrame(
+        [find_period(row, "1Y") if isinstance(row, list) else {} for row in periods],
+        index=df.index,
+        columns=["samples_start_at", "samples_end_at", "cagr_gross", "cagr_net", "returns_gross", "returns_net", "sharpe", "volatility"],
+    )
+    sample_start = pd.to_datetime(annual["samples_start_at"], format="ISO8601", utc=True)
+    sample_end = pd.to_datetime(annual["samples_end_at"], format="ISO8601", utc=True)
+    duration = sample_end - sample_start
+    df["one_year_history_days"] = duration / pd.Timedelta(days=1)
+    qualified = duration.ge(ANNUAL_MIN_HISTORY)
+    years = duration.where(qualified) / pd.Timedelta(days=365.25)
+    # The export deliberately leaves CAGR blank for incomplete periods but
+    # publishes realised returns over their actual sample span, including fees.
+    for mode in ("gross", "net"):
+        realised = pd.to_numeric(annual[f"returns_{mode}"])
+        annualised = (1 + realised.where(realised.ge(-1))).pow(1 / years).sub(1).clip(upper=CAPPED_ANNUALISED_RETURN)
+        cagr = pd.to_numeric(annual[f"cagr_{mode}"]).fillna(annualised).where(qualified)
+        df["one_year_cagr_net" if mode == "net" else "one_year_cagr"] = cagr
     for column, key in (
-        ("one_year_cagr", "cagr_gross"),
-        ("one_year_cagr_net", "cagr_net"),
         ("one_year_returns", "returns_gross"),
         ("one_year_sharpe_best", "sharpe"),
         ("one_year_volatility", "volatility"),
     ):
-        df[column] = pd.to_numeric(annual.map(lambda period, metric=key: period.get(metric) if isinstance(period, dict) else None, na_action="ignore"))
+        df[column] = pd.to_numeric(annual[key]).where(qualified)
     df["one_year_cagr_best"] = _pick_net(df, "one_year_cagr")
     lifetime_gross = pd.to_numeric(df.get("lifetime_return", pd.Series(index=df.index, dtype=float)), errors="coerce")
     lifetime_net = pd.to_numeric(df.get("lifetime_return_net", pd.Series(index=df.index, dtype=float)), errors="coerce")
