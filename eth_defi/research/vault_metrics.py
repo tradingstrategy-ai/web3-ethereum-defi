@@ -2105,16 +2105,17 @@ def _pear_net_values(prices: np.ndarray, fees: FeeData, minimum_withdrawal_fee: 
         return None
     if fees.performance is None or fees.withdraw is None:
         return None
-    if not isinstance(minimum_withdrawal_fee, (int, float, Decimal)):
+    if isinstance(minimum_withdrawal_fee, bool) or not isinstance(minimum_withdrawal_fee, (int, float, Decimal)):
         return None
     if isinstance(minimum_withdrawal_fee, Decimal) and not minimum_withdrawal_fee.is_finite():
         return None
-    if not math.isfinite(minimum_withdrawal_fee) or minimum_withdrawal_fee < 0:
+    minimum_fee = float(minimum_withdrawal_fee)
+    if not math.isfinite(minimum_fee) or minimum_fee < 0:
         return None
 
     proceeds = PEAR_EXAMPLE_DEPOSIT * (prices / prices[0])
     performance = np.maximum(proceeds - PEAR_EXAMPLE_DEPOSIT, 0) * fees.performance
-    withdrawal = np.maximum(proceeds * fees.withdraw, float(minimum_withdrawal_fee))
+    withdrawal = np.maximum(proceeds * fees.withdraw, minimum_fee)
     values = np.maximum(proceeds - performance - withdrawal, 0)
     # A window starting at the first observation includes the full exit cost.
     # Later windows compare two possible payouts for the same shares.
@@ -2271,13 +2272,12 @@ def _calculate_period_metrics_from_arrays(
     # Do not turn unknown fees into zero fees. ``calculate_net_profit()``
     # deliberately accepts ``None`` for legacy callers, but an exported net
     # return is only meaningful when the investor-facing fee model is known.
-    net_performance_known = gross_fee_data.fee_mode is not None and net_fee_data.can_calculate_investor_net_performance()
     returns_net = None
     if inputs.net_values is not None:
         opening_value = float(inputs.net_values[first])
         if opening_value > 0:
             returns_net = float(inputs.net_values[-1]) / opening_value - 1
-    elif net_performance_known:
+    elif gross_fee_data.fee_mode is not None and net_fee_data.can_calculate_investor_net_performance():
         # The USD view charges fees on the native-denomination price, so a
         # performance fee is never charged on ETH/BTC market appreciation.
         native_prices = inputs.native_fee_prices
@@ -4007,7 +4007,9 @@ def _calculate_vault_record_from_arrays(
         three_months_cagr_net = three_months_pm.cagr_net
         three_months_volatility = three_months_pm.volatility
         three_months_sharpe = three_months_pm.sharpe
-        three_months_sharpe_net = three_months_pm.sharpe if three_months_return_net is not None else None
+        # Preserve the legacy Sharpe field only for the generic fee model.
+        # Pear's endpoint valuations do not adjust the daily returns used for Sharpe.
+        three_months_sharpe_net = three_months_pm.sharpe if net_fee_data.can_calculate_investor_net_performance() else None
         three_months_start = three_months_pm.samples_start_at
         three_months_end = three_months_pm.samples_end_at
         three_months_samples = three_months_pm.raw_samples
@@ -4062,11 +4064,6 @@ def _calculate_vault_record_from_arrays(
         one_month_end = None
         one_month_samples = None
 
-    if protocol == "Pear" and (net_values is None or (one_month_cagr is not None and one_month_cagr_net is None)):
-        # The protocol page uses the net mode to label its monthly average.
-        # Keep the actual mode in gross_fees if the average could use a gross fallback.
-        net_fee_data.fee_mode = None
-
     fee_label = create_fee_label(fee_data)
 
     # First and last rows with a usable share price. Block numbers are read
@@ -4074,6 +4071,11 @@ def _calculate_vault_record_from_arrays(
     if nav_stale and ERC4626Feature.buoy_like in detection.features:
         one_month_returns = one_month_returns_net = one_month_cagr = one_month_cagr_net = None
         one_month_start = one_month_end = one_month_samples = None
+
+    if protocol == "Pear" and (net_values is None or (one_month_cagr is not None and one_month_cagr_net is None)):
+        # The protocol page uses the net mode to label its monthly average.
+        # Keep the actual mode in gross_fees if the average could use a gross fallback.
+        net_fee_data.fee_mode = None
 
     last_updated_at = lifetime_end_date
     last_updated_block = observation_vault.sorted_value("block_number", valid_rows[-1])

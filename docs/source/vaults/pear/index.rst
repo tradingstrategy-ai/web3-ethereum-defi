@@ -27,19 +27,17 @@ and block. The raw price file identifies API observations as ``pear_api``
 and onchain head observations as ``latest``. Scheduled scans read NAV onchain.
 
 Curator assignments and vault descriptions come from the reviewed mandates.
+
+Fees and period returns
+~~~~~~~~~~~~~~~~~~~~~~~
+
 The adapter reads the performance and withdrawal rates onchain. The public
 vault terms specify zero entry and management fees. Pear's performance fee
 crystallises at withdrawal settlement based on the investor's deposit cost.
 Vault JSON identifies this as ``fee_mode: externalised`` and
 ``high_water_mark: investor_level``. See
 :py:class:`~eth_defi.vault.fee.HighWaterMark` for how Lagoon's shared
-high-water mark differs. The export publishes the configured rates in
-``gross_fees``. The net schedule retains ``externalised`` in ``net_fees.fee_mode``
-when the estimate is available. If only a gross monthly APY is available,
-the export leaves the net mode unset to prevent the protocol page from
-labelling the gross figure as fees-inclusive.
-The net performance and withdrawal rates are null because applying those
-charges requires the investor's deposit cost and redemption amount.
+high-water mark differs.
 
 All periods follow one investor who deposits 10,000 USDC at the first
 available share price and holds the same shares. The first observation
@@ -63,13 +61,27 @@ larger of the percentage of gross proceeds and the minimum fee.
 The estimate requires a HyperEVM USDC vault with zero deposit and management
 fees, known performance and withdrawal rates and a known minimum charge.
 A zero opening value leaves the period's net return undefined. The usual
-history requirements apply to annualised figures.
+history requirements apply to annualised figures. Sharpe ratios use daily
+share-price returns, so the export leaves ``three_months_sharpe_net`` unset.
 
-Vault JSON also includes the
-HyperCore trading account in ``other_data.pear.hypercore_address`` and the
+Vault JSON fields
+~~~~~~~~~~~~~~~~~
+
+The export publishes the configured rates in ``gross_fees``.
+The net schedule retains ``externalised`` in ``net_fees.fee_mode`` unless
+the estimate is unavailable or only a gross monthly APY is available.
+This prevents the protocol page from labelling a gross APY as fees-inclusive.
+The net performance and withdrawal rates are null because applying those
+charges requires the investor's deposit cost and redemption amount.
+
+Vault JSON also includes the HyperCore trading account in
+``other_data.pear.hypercore_address`` and the
 comptroller's minimum withdrawal charge in
 ``other_data.pear.minimum_withdrawal_fee``, measured in denomination tokens.
 The minimum can apply even if the percentage rate is zero.
+
+References
+~~~~~~~~~~
 
 - `Vault app <https://vaults.pear.garden/>`__
 - `Protocol documentation <https://docs.pear.garden/vaults>`__

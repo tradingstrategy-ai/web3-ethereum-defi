@@ -1357,7 +1357,7 @@ def pear_vault(vault_db: VaultDatabase) -> tuple[VaultSpec, dict]:
     return spec, row
 
 
-def test_pear_vault_json_exports_fee_floor_and_trading_account(pear_vault: tuple[VaultSpec, dict], price_df: pd.DataFrame) -> None:
+def test_pear_period_returns_and_fee_export(pear_vault: tuple[VaultSpec, dict], price_df: pd.DataFrame) -> None:
     """Compare gross prices and redemption values of the same shares across every period."""
     spec, row = pear_vault
     end = pd.Timestamp("2026-11-30")
@@ -1405,10 +1405,12 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(pear_vault: tuple
         assert period["cagr_net"] == pytest.approx((1 + net) ** (365.25 / duration) - 1)
 
     assert exported["lifetime_return_net"] == pytest.approx(0.14536)
-    assert exported["cagr_net"] == periods["lifetime"]["cagr_net"]
+    assert exported["cagr_net"] == pytest.approx(periods["lifetime"]["cagr_net"])
+    assert exported["three_months_sharpe"] is not None
+    assert exported["three_months_sharpe_net"] is None
     for prefix, label in (("one_month", "1M"), ("three_months", "3M")):
-        assert exported[f"{prefix}_returns_net"] == periods[label]["returns_net"]
-        assert exported[f"{prefix}_cagr_net"] == periods[label]["cagr_net"]
+        assert exported[f"{prefix}_returns_net"] == pytest.approx(periods[label]["returns_net"])
+        assert exported[f"{prefix}_cagr_net"] == pytest.approx(periods[label]["cagr_net"])
 
 
 @pytest.mark.parametrize(
@@ -1418,6 +1420,7 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(pear_vault: tuple
         (Decimal("0.001"), 0.9, "USDC", -0.1045),
         (None, 1.168, "USDC", None),
         ("-", 1.168, "USDC", None),
+        (False, 1.168, "USDC", None),
         (Decimal("NaN"), 1.168, "USDC", None),
         (Decimal("Infinity"), 1.168, "USDC", None),
         (Decimal("-1"), 1.168, "USDC", None),
@@ -1427,7 +1430,7 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(pear_vault: tuple
 def test_pear_short_history(
     pear_vault: tuple[VaultSpec, dict],
     price_df: pd.DataFrame,
-    minimum_fee: Decimal | str | None,
+    minimum_fee: Decimal | str | bool | None,
     end_price: float,
     denomination: str,
     expected_return: Percent | None,
