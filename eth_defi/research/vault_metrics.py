@@ -104,6 +104,9 @@ FeeInput: TypeAlias = Percent | Decimal | Literal["-"] | None
 
 Period: TypeAlias = Literal["1W", "1M", "3M", "6M", "1Y", "lifetime"]
 
+#: USDC deposited in the Pear lifetime example, matching the website's return example.
+PEAR_LIFETIME_EXAMPLE_DEPOSIT = 10_000.0
+
 USDollarAmount: TypeAlias = float
 
 #: Vaults with TVL above this are considered broken smart contracts
@@ -1946,6 +1949,10 @@ class _PeriodInputs:
     #: USD-per-underlying exchange rates aligned with ``observation_ns``.
     exchange_rates: np.ndarray | None = None
 
+    #: Pear's minimum withdrawal charge in USDC. Enables a lifetime estimate
+    #: for a single deposit at the first observed share price.
+    pear_withdrawal_fee_floor: float | None = None
+
 
 def _datetime_index_to_ns(index: pd.Index) -> np.ndarray:
     """Convert a timestamp index to ``int64`` nanoseconds.
@@ -2230,7 +2237,17 @@ def _calculate_period_metrics_from_arrays(
     # return is only meaningful when the investor-facing fee model is known.
     net_performance_known = gross_fee_data.fee_mode is not None and net_fee_data.can_calculate_investor_net_performance()
     returns_net = None
-    if net_performance_known:
+    if period == "lifetime" and inputs.pear_withdrawal_fee_floor is not None:
+        assert gross_fee_data.performance is not None and gross_fee_data.withdraw is not None
+        # A single launch deposit has a known cost basis at full redemption.
+        # Pear assesses both exit charges against gross proceeds, with the
+        # performance fee limited to gains above the original deposit.
+        deposit = PEAR_LIFETIME_EXAMPLE_DEPOSIT
+        gross_proceeds = deposit * (1 + returns_gross)
+        performance_charge = max(gross_proceeds - deposit, 0) * gross_fee_data.performance
+        withdrawal_charge = max(gross_proceeds * gross_fee_data.withdraw, inputs.pear_withdrawal_fee_floor)
+        returns_net = max(gross_proceeds - performance_charge - withdrawal_charge, 0) / deposit - 1
+    elif net_performance_known:
         # The USD view charges fees on the native-denomination price, so a
         # performance fee is never charged on ETH/BTC market appreciation.
         native_prices = inputs.native_fee_prices
@@ -3699,8 +3716,12 @@ def _calculate_vault_record_from_arrays(
     if protocol == "Neutral Trade":
         other_data["neutral_trade"] = vault_metadata.get("_neutral_trade")
 
+    pear_withdrawal_fee_floor = None
     if protocol == "Pear" and (pear_data := vault_metadata.get("_pear")) is not None:
         other_data["pear"] = pear_data
+        minimum_withdrawal_fee = pear_data.get("minimum_withdrawal_fee")
+        if gross_fee_data.fee_mode == VaultFeeMode.externalised and gross_fee_data.management == gross_fee_data.deposit == 0 and gross_fee_data.performance is not None and gross_fee_data.withdraw is not None and isinstance(minimum_withdrawal_fee, (int, float, Decimal)) and math.isfinite(minimum_withdrawal_fee) and minimum_withdrawal_fee >= 0:
+            pear_withdrawal_fee_floor = float(minimum_withdrawal_fee)
 
     if protocol == "Derive":
         # Native vault accounting is USD even when the accepted deposit
@@ -3839,6 +3860,7 @@ def _calculate_vault_record_from_arrays(
         tvl=observation_vault.columns["total_assets"],
         utilisation_ns=utilisation_ns,
         utilisation=utilisation_daily,
+        pear_withdrawal_fee_floor=pear_withdrawal_fee_floor,
     )
     period_results = _calculate_period_results_from_arrays(
         gross_fee_data=gross_fee_data,
@@ -3939,9 +3961,11 @@ def _calculate_vault_record_from_arrays(
     # Legacy: Lifetime metrics
     if lifetime_pm and lifetime_pm.error_reason is None:
         lifetime_return = lifetime_pm.returns_gross
-        lifetime_return_net = lifetime_pm.returns_net if known_fee else None
+        lifetime_return_net = lifetime_pm.returns_net
         cagr = lifetime_pm.cagr_gross
-        cagr_net = lifetime_pm.cagr_net if known_fee else None
+        cagr_net = lifetime_pm.cagr_net
+        if pear_withdrawal_fee_floor is not None and lifetime_return_net is not None:
+            other_data["pear"] = other_data["pear"] | {"lifetime_example_deposit": PEAR_LIFETIME_EXAMPLE_DEPOSIT}
     else:
         # Unavailable metrics must not become a claim of zero performance.
         lifetime_return = lifetime_return_net = cagr = cagr_net = None

@@ -1327,14 +1327,32 @@ def test_lagoon_vault_json_preserves_settled_fee_adjusted_returns(
     assert exported["lifetime_return_net"] == pytest.approx((1 + exported["lifetime_return"]) * 0.99 * 0.98 - 1)
 
 
-def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
+@pytest.mark.parametrize(
+    ("minimum_withdrawal_fee", "end_price", "expected_net_return"),
+    [
+        (Decimal("0.001"), 1.168, 0.14536),
+        (Decimal("80"), 1.168, 0.1432),
+        (Decimal("0.001"), 0.9, -0.1045),
+        (None, 1.168, None),
+    ],
+)
+def test_pear_vault_json_exports_fee_floor_and_trading_account(
+    vault_db: VaultDatabase,
+    price_df: pd.DataFrame,
+    minimum_withdrawal_fee: Decimal | None,
+    end_price: float,
+    expected_net_return: float | None,
+) -> None:
     """Publish Pear's fee model and the rationale for its technical risk rating.
 
-    A cached fee record needs the current classification. Preserve the gross
-    returns and suppress investor figures until the exit calculation exists.
+    A cached fee record needs the current classification. Use one deposit at
+    the first price and charge both exit fees at full redemption.
 
     :param vault_db: Source catalogue row for the synthetic Pear vault.
     :param price_df: Share prices and TVL for the source catalogue row.
+    :param minimum_withdrawal_fee: Fixed charge in USDC, if known.
+    :param end_price: Final observed share price in USDC.
+    :param expected_net_return: Expected lifetime return after fees.
     """
     source = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
     spec = VaultSpec.parse_string("999-0x65c9f4665c7d9ce96f53aafc67796dcad46f4096")
@@ -1345,7 +1363,7 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
         _risk=None,
         _notes=None,
         _detection_data=replace(row["_detection_data"], chain=spec.chain_id, address=spec.vault_address, features={ERC4626Feature.pear_like}),
-        _fees=FeeData(fee_mode=None, management=0, performance=0.20, deposit=0, withdraw=0),
+        _fees=FeeData(fee_mode=None, management=0, performance=0.10, deposit=0, withdraw=0.005),
         _high_water_mark=HighWaterMark.investor_level,
         _deposit_permission="unsupported_protocol",
         _deposit_manager={
@@ -1354,20 +1372,21 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
             "deposit_unsupported_reason": "pear_unverified_contract_source",
             "redemption_unsupported_reason": "pear_unverified_contract_source",
         },
-        _pear={"hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500", "minimum_withdrawal_fee": Decimal("0.001")},
+        _pear={"hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500", "minimum_withdrawal_fee": minimum_withdrawal_fee},
     )
     prices = price_df.loc[price_df["id"] == source.as_string_id()].assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
+    prices["share_price"] = 1.0
+    prices.loc[prices.index == prices.index.max(), "share_price"] = end_price
     exported = export_lifetime_row(calculate_lifetime_metrics(prices, {spec: row}).iloc[0])
 
-    assert exported["other_data"]["pear"] == {
-        "hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500",
-        "minimum_withdrawal_fee": 0.001,
-    }
+    pear = exported["other_data"]["pear"]
+    assert pear["hypercore_address"] == "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500"
+    assert pear["minimum_withdrawal_fee"] == (float(minimum_withdrawal_fee) if minimum_withdrawal_fee is not None else None)
     assert exported["fee_mode"] == "externalised"
     assert exported["fee_internalised"] is False
     assert exported["high_water_mark"] == "investor_level"
-    assert exported["withdraw_fee"] == 0.0
-    assert exported["gross_fees"]["performance"] == pytest.approx(0.20)
+    assert exported["withdraw_fee"] == pytest.approx(0.005)
+    assert exported["gross_fees"]["performance"] == pytest.approx(0.10)
     assert exported["gross_fees"]["fee_mode"] == "externalised"
     assert exported["net_fees"] == {"fee_mode": "externalised", "management": 0.0, "performance": None, "deposit": 0.0, "withdraw": None, "protocol": None}
     assert exported["risk"] == "Dangerous"
@@ -1375,10 +1394,19 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
     assert exported["deposit_permission"] == "unsupported_protocol"
     assert exported["deposit_manager"]["can_deposit"] is False
     assert exported["deposit_manager"]["deposit_unsupported_reason"] == "pear_unverified_contract_source"
-    assert exported["lifetime_return_net"] is None
-    assert exported["cagr_net"] is None
-    assert any(period["returns_gross"] is not None for period in exported["period_results"])
-    assert all(period["returns_net"] is None for period in exported["period_results"])
+    periods = exported["period_results"]
+    lifetime = next(period for period in periods if period["period"] == "lifetime")
+    assert lifetime["returns_gross"] == pytest.approx(end_price - 1)
+    assert all(period["returns_net"] is None for period in periods if period["period"] != "lifetime")
+    if expected_net_return is None:
+        assert "lifetime_example_deposit" not in pear
+        assert exported["lifetime_return_net"] is lifetime["returns_net"] is None
+        assert exported["cagr_net"] is lifetime["cagr_net"] is None
+    else:
+        assert pear["lifetime_example_deposit"] == 10_000
+        assert exported["lifetime_return_net"] == lifetime["returns_net"] == pytest.approx(expected_net_return)
+        years = (prices.index.max() - prices.index.min()) / pd.Timedelta(days=365.25)
+        assert exported["cagr_net"] == lifetime["cagr_net"] == pytest.approx((1 + expected_net_return) ** (1 / years) - 1)
 
 
 def test_apply_morpho_not_in_api_check_blacklists_vault():

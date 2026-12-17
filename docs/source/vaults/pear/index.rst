@@ -37,7 +37,12 @@ high-water mark differs. The export publishes the configured rates in
 ``gross_fees`` and retains ``externalised`` in ``net_fees.fee_mode``.
 The net performance and withdrawal rates are null because applying those
 charges requires the investor's deposit cost and redemption amount.
-The generic return calculator leaves Pear's investor net returns unset.
+The lifetime estimate assumes a single 10,000 USDC deposit at the earliest
+available share price and full redemption at the latest observed share price.
+It uses the published fee rates, charges the performance fee on positive
+gains and applies the larger of the proportional withdrawal fee and its
+minimum. Other periods have no net return estimate. The export records the
+assumed deposit in ``other_data.pear.lifetime_example_deposit``.
 
 Vault JSON also includes the
 HyperCore trading account in ``other_data.pear.hypercore_address`` and the
