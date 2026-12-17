@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Chart the weekly number of curators with at least $10,000 in stablecoin vault TVL (2026-12-17, [#1902](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1902)).
+
 - fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
 
 - feat: Add AlphaPrimer DeFi Autopilot vault protocol support on Arbitrum with fee reading, deposits and redemptions, descriptions and strategy tags (2026-12-15, [#1900](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1900)).

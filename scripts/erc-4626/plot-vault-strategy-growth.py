@@ -1,4 +1,4 @@
-"""Generate seven standalone charts for reviewing the growth of vault strategies.
+"""Generate standalone charts for reviewing the growth of vault strategies and curators.
 
 Refreshes the production JSON, cleaned hourly and daily prices and vault
 registry using the monthly report's trusted private R2 configuration.
@@ -10,7 +10,8 @@ The TVL series uses the website's weekly aggregation and latest known
 balances, including tokenised funds and untagged vaults in the overview.
 Innovation growth counts all recorded deployments across denominations,
 even when they never had a price or a positive balance. Current tags
-and flags apply retrospectively to both series.
+and flags apply retrospectively. Curator counts use the same snapshot's
+attributions and combine each curator's stablecoin TVL across chains.
 
 Run from the repository root with the production R2 credentials configured::
 
@@ -51,6 +52,7 @@ NON_USD_CURRENCIES = ("eur", "gbp", "jpy", "cad", "chf", "aud", "try", "sgd", "b
 BLACKLISTED_RISK_SCORE = 999
 MAX_AGE = datetime.timedelta(days=3)
 WEEK_COUNT = 105
+MIN_CURATOR_TVL_USD = 10_000
 USD_PER_BILLION = 1e9
 USD_PER_MILLION = 1e6
 STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick, StrategyTag.podcast_available}
@@ -58,6 +60,7 @@ STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick
 CHARTS = {
     "vault-strategy-types-growth": {
         "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "Distinct strategies in funded stablecoin vaults"),
+        "Curators": ("vault-curators", "Number of vault curators", f"${MIN_CURATOR_TVL_USD:,}+ in stablecoin TVL per curator"),
         "TVL (USD)": ("vault-economic-growth", "Economic growth", "Stablecoin TVL in vaults and tokenised funds"),
         "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Total vaults deployed across all assets"),
     },
@@ -262,6 +265,10 @@ def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[s
     present = tagged_tvl.loc[:, observed.index].gt(0).T.groupby(observed.to_numpy(), sort=True).any().T
     all_strategies = summarise_cohort(tvl)
     all_strategies.insert(0, "Distinct strategy types", present.sum(axis=1))
+    # Group by the export's curator slug across chains before applying the
+    # threshold. Pandas drops vaults without an identified curator.
+    curator_tvl = tvl.T.groupby(vaults["curator_slug"].replace("", None)).sum()
+    all_strategies["Curators"] = curator_tvl.ge(MIN_CURATOR_TVL_USD).sum(axis=0)
 
     rwa_ids = tags[tags.isin(RWA_STRATEGY_TAGS)].index
     perp_ids = vaults.index[vaults["is_perp_dex"]]
@@ -322,7 +329,7 @@ def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
     metric = values.name
     filename, title, subtitle = CHARTS[name][metric]
     output_path = output_dir / f"{filename}.png"
-    colour = theme.series_colours[("Distinct strategy types", "TVL (USD)", "Deployed vaults").index(metric)]
+    colour = theme.series_colours[("Distinct strategy types", "TVL (USD)", "Deployed vaults", "Curators").index(metric)]
     fig = go.Figure()
     apply_theme(fig, theme, PANEL_WIDTH, 510)
     # Dollar labels need more space to the right of the final point than counts.
