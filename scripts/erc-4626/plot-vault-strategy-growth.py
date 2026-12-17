@@ -57,17 +57,17 @@ STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick
 # Each image needs its own context when shared outside the PR.
 CHARTS = {
     "vault-strategy-types-growth": {
-        "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "We count a strategy type once per week if at least one funded stablecoin vault uses it."),
-        "TVL (USD)": ("vault-economic-growth", "Economic growth", "We track the combined value of stablecoin vaults and tokenised funds in US dollars each week."),
-        "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "The running total counts vaults deployed across all assets, even those that never received deposits."),
+        "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "Distinct strategies in funded stablecoin vaults"),
+        "TVL (USD)": ("vault-economic-growth", "Economic growth", "Stablecoin TVL in vaults and tokenised funds"),
+        "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Total vaults deployed across all assets"),
     },
     "rwa-growth": {
-        "TVL (USD)": ("rwa-economic-growth", "The growth of RWA", "We track the weekly value of stablecoin vaults that invest in real-world assets."),
-        "Deployed vaults": ("rwa-innovation-growth", "The growth of RWA", "The running total counts all vaults deployed to invest in real-world assets."),
+        "TVL (USD)": ("rwa-economic-growth", "The growth of RWA", "Stablecoin TVL in real-world asset vaults"),
+        "Deployed vaults": ("rwa-innovation-growth", "The growth of RWA", "Total real-world asset vaults deployed"),
     },
     "trading-growth": {
-        "TVL (USD)": ("trading-economic-growth", "The growth of trading", "We track the weekly value of stablecoin vaults that trade perpetual futures on decentralised exchanges."),
-        "Deployed vaults": ("trading-innovation-growth", "The growth of trading", "The running total counts vaults deployed to trade perpetual futures on decentralised exchanges."),
+        "TVL (USD)": ("trading-economic-growth", "The growth of trading", "Stablecoin TVL in perpetual futures DEX vaults"),
+        "Deployed vaults": ("trading-innovation-growth", "The growth of trading", "Total perpetual futures DEX vaults deployed"),
     },
 }
 
@@ -312,7 +312,7 @@ def annotate_endpoints(fig: go.Figure, values: pd.Series, plotted: pd.Series) ->
 
 
 def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
-    """Render a single metric with relative week numbers, units and endpoint labels.
+    """Render a single weekly metric with elapsed months, units and endpoint labels.
 
     :param values: Weekly USD balances or counts, indexed by Sunday and named by metric.
     :param name: Group key selecting the chart caption.
@@ -340,13 +340,13 @@ def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
     annotate_endpoints(fig, values, plotted)
     fig.update_yaxes(side="left", rangemode="tozero", nticks=6, **axis)
     first, last = values.index[[0, -1]]
-    # Label half-year intervals from the start of the 105-week window.
-    ticks = range(0, len(values), 26)
+    # Each 13-week quarter spans three months in the two-year window.
+    ticks = values.index[::13]
     fig.update_xaxes(
         range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)],
         tickmode="array",
-        tickvals=values.index[ticks],
-        ticktext=[f"Week {i + 1}" for i in ticks],
+        tickvals=ticks,
+        ticktext=[f"Month {quarter * 3}" for quarter in range(len(ticks))],
     )
     render_figure_png(fig, output_path, scale=CHART_SCALE)
     compose_chart_panel(output_path, theme, title, subtitle, "", "tradingstrategy.ai/vaults", output_path)
