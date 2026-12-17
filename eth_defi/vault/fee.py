@@ -393,7 +393,10 @@ class FeeData:
     already reflects management and performance fees. Only its separate
     entry and exit fees affect that calculation.
 
-    An unknown rate is ``None``. Use ``0.0`` for a fee known to be zero.
+    Use ``0.0`` for a known zero rate and ``None`` for an unknown rate.
+    In ``net_fees``, ``None`` also covers rates that depend on the position.
+    Pear's performance charge depends on the investor's cost basis and
+    its withdrawal charge has a fixed minimum.
     """
 
     #: How the vault accounts for fees in this schedule.
@@ -459,11 +462,14 @@ class FeeData:
             performance fee needs the investor's cost basis. Percentage rates
             alone cannot determine that return.
         :return: For internalised fees, a new schedule with only the entry
-            and exit rates retained. For Pear, a copy with an unknown net mode
-            to suppress percentage-only estimates. Otherwise, the original schedule.
+            and exit rates retained. For Pear, a copy with the fee mode
+            retained and the investor-specific rates unset. Otherwise, the
+            original schedule.
         """
         if vault_protocol_name == "Pear":
-            return replace(self, fee_mode=None)
+            # Keep the known accounting mode for display. Only gross_fees
+            # carries the advertised rates for charges that need investor inputs.
+            return replace(self, performance=None, withdraw=None)
         if self.internalised:
             return FeeData(
                 fee_mode=self.fee_mode,

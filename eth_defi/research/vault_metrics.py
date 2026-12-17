@@ -35,13 +35,14 @@ from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_AD
 from eth_defi.erc_4626.vault_protocol.arcus.tags import get_strategy_tags as get_arcus_strategy_tags
 from eth_defi.erc_4626.vault_protocol.infinit.cleaning import apply_period_gap_exclusions, mask_infinit_gap_returns, mask_infinit_source_gaps
 from eth_defi.erc_4626.vault_protocol.morpho.flag_analytics import MorphoFlagAnalytics, analyze_morpho_flags
+from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.tori.disclosures import append_tori_disclosure
 from eth_defi.feed.stablecoin_rate import DenominationTokenRate, StablecoinRateFeeder
 from eth_defi.perp_dex.export import PERP_DEX_ROW_COLUMNS, build_perp_dex_other_data
 from eth_defi.research.k_ratio import MINIMUM_K_RATIO_OBSERVATIONS, calculate_k_ratio
 from eth_defi.research.value_table import format_grouped_series_as_multi_column_grid
 from eth_defi.research.wrangle_vault_prices import forward_fill_vault, sanitise_share_price_observations
-from eth_defi.token import is_stablecoin_like, normalise_token_symbol
+from eth_defi.token import USDC_NATIVE_TOKEN, is_stablecoin_like, normalise_token_symbol
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VaultSpec, WithdrawalPeriod
 from eth_defi.vault.curator import get_curator_name, identify_curator, is_protocol_curator
 from eth_defi.vault.deposit_redeem import VaultDepositPermission
@@ -103,6 +104,9 @@ Percent: TypeAlias = float
 FeeInput: TypeAlias = Percent | Decimal | Literal["-"] | None
 
 Period: TypeAlias = Literal["1W", "1M", "3M", "6M", "1Y", "lifetime"]
+
+#: USDC deposited at the first observed share price for all Pear return periods.
+PEAR_EXAMPLE_DEPOSIT = 10_000.0
 
 USDollarAmount: TypeAlias = float
 
@@ -1946,6 +1950,9 @@ class _PeriodInputs:
     #: USD-per-underlying exchange rates aligned with ``observation_ns``.
     exchange_rates: np.ndarray | None = None
 
+    #: Net value of a single investment, aligned with the share-price observations.
+    net_values: np.ndarray | None = None
+
 
 def _datetime_index_to_ns(index: pd.Index) -> np.ndarray:
     """Convert a timestamp index to ``int64`` nanoseconds.
@@ -2077,6 +2084,43 @@ def _period_inputs_from_series(
         native_fee_prices=_series_to_float_array(native_fee_share_price) if native_fee_share_price is not None else None,
         exchange_rates=_series_to_float_array(exchange_rate) if exchange_rate is not None else None,
     )
+
+
+def _pear_net_values(prices: np.ndarray, fees: FeeData, minimum_withdrawal_fee: Decimal | float | None) -> np.ndarray | None:
+    """Estimate the redemption value of a single 10,000 USDC deposit in Pear.
+
+    A holder keeps the original cost basis across every lookback. Pear charges
+    performance fees on gains and withdrawal fees on gross proceeds. See
+    :class:`~eth_defi.erc_4626.vault_protocol.pear.vault.PearVault`.
+
+    :param prices: Chronological share prices in USDC.
+    :param fees: Latest configured rates before fee-mode adjustments.
+    :param minimum_withdrawal_fee: Minimum charge in USDC for a full redemption.
+    :return: Initial deposit followed by net proceeds in USDC, or ``None``
+        when the initial price or fee terms cannot support the estimate.
+    """
+    if len(prices) < 2 or prices[0] <= 0:
+        return None
+    if fees.fee_mode != VaultFeeMode.externalised or fees.management != 0 or fees.deposit != 0:
+        return None
+    if fees.performance is None or fees.withdraw is None:
+        return None
+    if isinstance(minimum_withdrawal_fee, bool) or not isinstance(minimum_withdrawal_fee, (int, float, Decimal)):
+        return None
+    if isinstance(minimum_withdrawal_fee, Decimal) and not minimum_withdrawal_fee.is_finite():
+        return None
+    minimum_fee = float(minimum_withdrawal_fee)
+    if not math.isfinite(minimum_fee) or minimum_fee < 0:
+        return None
+
+    proceeds = PEAR_EXAMPLE_DEPOSIT * (prices / prices[0])
+    performance = np.maximum(proceeds - PEAR_EXAMPLE_DEPOSIT, 0) * fees.performance
+    withdrawal = np.maximum(proceeds * fees.withdraw, minimum_fee)
+    values = np.maximum(proceeds - performance - withdrawal, 0)
+    # A window starting at the first observation includes the full exit cost.
+    # Later windows compare two possible payouts for the same shares.
+    values[0] = PEAR_EXAMPLE_DEPOSIT
+    return values
 
 
 def _calculate_period_metrics_from_arrays(
@@ -2228,9 +2272,12 @@ def _calculate_period_metrics_from_arrays(
     # Do not turn unknown fees into zero fees. ``calculate_net_profit()``
     # deliberately accepts ``None`` for legacy callers, but an exported net
     # return is only meaningful when the investor-facing fee model is known.
-    net_performance_known = gross_fee_data.fee_mode is not None and net_fee_data.can_calculate_investor_net_performance()
     returns_net = None
-    if net_performance_known:
+    if inputs.net_values is not None:
+        opening_value = float(inputs.net_values[first])
+        if opening_value > 0:
+            returns_net = float(inputs.net_values[-1]) / opening_value - 1
+    elif gross_fee_data.fee_mode is not None and net_fee_data.can_calculate_investor_net_performance():
         # The USD view charges fees on the native-denomination price, so a
         # performance fee is never charged on ETH/BTC market appreciation.
         native_prices = inputs.native_fee_prices
@@ -3381,6 +3428,9 @@ def _calculate_vault_record_from_arrays(
         # Older catalogues store scalar rates. Lagoon records can use either
         # withdrawal column name, with "Withdrawal fee" taking precedence.
         withdrawal_fallback = vault_metadata.get("Withdraw fee", 0) if is_lagoon else 0
+        if protocol == "Pear":
+            # A missing percentage cannot be inferred from the fixed withdrawal minimum.
+            withdrawal_fallback = vault_metadata.get("Withdraw fee")
         fee_data = FeeData(
             # Reviewed Buoy fee shares are already reflected in published
             # prices, including when old metadata has only scalar fee columns.
@@ -3699,9 +3749,6 @@ def _calculate_vault_record_from_arrays(
     if protocol == "Neutral Trade":
         other_data["neutral_trade"] = vault_metadata.get("_neutral_trade")
 
-    if protocol == "Pear" and (pear_data := vault_metadata.get("_pear")) is not None:
-        other_data["pear"] = pear_data
-
     if protocol == "Derive":
         # Native vault accounting is USD even when the accepted deposit
         # asset is ETH, BTC or another token. Keep the source asset separate
@@ -3759,11 +3806,6 @@ def _calculate_vault_record_from_arrays(
         address=denomination_token_address,
         symbol=normalised_denomination,
     )
-
-    # Do we know enough to calculate an investor-facing net return?
-    # This uses the fee-mode-adjusted fees, because internalised management
-    # and performance fees are already reflected in the share price.
-    known_fee = net_fee_data.can_calculate_investor_net_performance()
 
     # From here on, work on the time-ordered rows with a timestamp, prepared
     # by _select_vault_arrays().
@@ -3825,6 +3867,16 @@ def _calculate_vault_record_from_arrays(
         if utilisation_present.any():
             utilisation_ns, utilisation_daily = _resample_daily_last_forward_filled(timestamp_ns[utilisation_present], utilisation_values[utilisation_present])
 
+    net_values = None
+    if protocol == "Pear" and (pear_data := vault_metadata.get("_pear")) is not None:
+        other_data["pear"] = pear_data
+        # Older catalogues may only have the denomination symbol.
+        is_usdc = denomination_token_address.lower() == USDC_NATIVE_TOKEN[PEAR_CHAIN_ID].lower() if denomination_token_address else denomination == "USDC"
+        if chain_id == PEAR_CHAIN_ID and is_usdc:
+            net_values = _pear_net_values(observation_prices, gross_fee_data, pear_data.get("minimum_withdrawal_fee"))
+            if net_values is not None:
+                other_data["pear"] = pear_data | {"example_deposit": PEAR_EXAMPLE_DEPOSIT}
+
     period_inputs = _PeriodInputs(
         observation_ns=observation_ns,
         observation_times=observation_times,
@@ -3839,6 +3891,7 @@ def _calculate_vault_record_from_arrays(
         tvl=observation_vault.columns["total_assets"],
         utilisation_ns=utilisation_ns,
         utilisation=utilisation_daily,
+        net_values=net_values,
     )
     period_results = _calculate_period_results_from_arrays(
         gross_fee_data=gross_fee_data,
@@ -3939,9 +3992,9 @@ def _calculate_vault_record_from_arrays(
     # Legacy: Lifetime metrics
     if lifetime_pm and lifetime_pm.error_reason is None:
         lifetime_return = lifetime_pm.returns_gross
-        lifetime_return_net = lifetime_pm.returns_net if known_fee else None
+        lifetime_return_net = lifetime_pm.returns_net
         cagr = lifetime_pm.cagr_gross
-        cagr_net = lifetime_pm.cagr_net if known_fee else None
+        cagr_net = lifetime_pm.cagr_net
     else:
         # Unavailable metrics must not become a claim of zero performance.
         lifetime_return = lifetime_return_net = cagr = cagr_net = None
@@ -3949,12 +4002,14 @@ def _calculate_vault_record_from_arrays(
     # Legacy: three months metrics
     if three_months_pm and three_months_pm.error_reason is None:
         three_month_returns = three_months_pm.returns_gross
-        three_months_return_net = three_months_pm.returns_net if known_fee else None
+        three_months_return_net = three_months_pm.returns_net
         three_months_cagr = three_months_pm.cagr_gross
-        three_months_cagr_net = three_months_pm.cagr_net if known_fee else None
+        three_months_cagr_net = three_months_pm.cagr_net
         three_months_volatility = three_months_pm.volatility
         three_months_sharpe = three_months_pm.sharpe
-        three_months_sharpe_net = three_months_pm.sharpe if known_fee else None
+        # Preserve the legacy Sharpe field only for the generic fee model.
+        # Pear's endpoint valuations do not adjust the daily returns used for Sharpe.
+        three_months_sharpe_net = three_months_pm.sharpe if net_fee_data.can_calculate_investor_net_performance() else None
         three_months_start = three_months_pm.samples_start_at
         three_months_end = three_months_pm.samples_end_at
         three_months_samples = three_months_pm.raw_samples
@@ -3997,9 +4052,9 @@ def _calculate_vault_record_from_arrays(
     # Legacy: One month metrics
     if one_month_pm and one_month_pm.error_reason is None:
         one_month_returns = one_month_pm.returns_gross
-        one_month_returns_net = one_month_pm.returns_net if known_fee else None
+        one_month_returns_net = one_month_pm.returns_net
         one_month_cagr = one_month_pm.cagr_gross
-        one_month_cagr_net = one_month_pm.cagr_net if known_fee else None
+        one_month_cagr_net = one_month_pm.cagr_net
         one_month_start = one_month_pm.samples_start_at
         one_month_end = one_month_pm.samples_end_at
         one_month_samples = one_month_pm.raw_samples
@@ -4016,6 +4071,11 @@ def _calculate_vault_record_from_arrays(
     if nav_stale and ERC4626Feature.buoy_like in detection.features:
         one_month_returns = one_month_returns_net = one_month_cagr = one_month_cagr_net = None
         one_month_start = one_month_end = one_month_samples = None
+
+    if protocol == "Pear" and (net_values is None or (one_month_cagr is not None and one_month_cagr_net is None)):
+        # The protocol page uses the net mode to label its monthly average.
+        # Keep the actual mode in gross_fees if the average could use a gross fallback.
+        net_fee_data.fee_mode = None
 
     last_updated_at = lifetime_end_date
     last_updated_block = observation_vault.sorted_value("block_number", valid_rows[-1])

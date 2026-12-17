@@ -58,6 +58,8 @@ from eth_defi.research.vault_metrics import (
     resample_returns,
 )
 from eth_defi.research.wrangle_vault_prices import forward_fill_vault, materialise_daily_crypto_prices, process_raw_vault_scan_data
+from eth_defi.token import USDC_NATIVE_TOKEN
+from eth_defi.types import Percent
 from eth_defi.vault.base import VaultSpec, WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
 from eth_defi.vault.flag import CHAIN_SCOPED_VAULT_NOTES, NOT_IN_MORPHO_API, PROTOCOL_FLAGS_AND_NOTES, PROTOCOL_NOTES, SUMMER_FI_ILLIQUID, VAULT_FLAGS_AND_NOTES, VAULT_NOTES, VaultFlag
@@ -1327,25 +1329,21 @@ def test_lagoon_vault_json_preserves_settled_fee_adjusted_returns(
     assert exported["lifetime_return_net"] == pytest.approx((1 + exported["lifetime_return"]) * 0.99 * 0.98 - 1)
 
 
-def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
-    """Publish Pear's fee model and the rationale for its technical risk rating.
-
-    A cached fee record needs the current classification. Preserve the gross
-    returns and suppress investor figures until the exit calculation exists.
-
-    :param vault_db: Source catalogue row for the synthetic Pear vault.
-    :param price_df: Share prices and TVL for the source catalogue row.
-    """
+@pytest.fixture
+def pear_vault(vault_db: VaultDatabase) -> tuple[VaultSpec, dict]:
+    """Build a Pear catalogue entry with a cached fee schedule predating fee modes."""
     source = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
     spec = VaultSpec.parse_string("999-0x65c9f4665c7d9ce96f53aafc67796dcad46f4096")
     row = dict(vault_db.rows[source])
     row.update(
         Address=spec.vault_address,
         Protocol="Pear",
+        Denomination="USDC",
+        _denomination_token={"address": USDC_NATIVE_TOKEN[999], "decimals": 6},
         _risk=None,
         _notes=None,
         _detection_data=replace(row["_detection_data"], chain=spec.chain_id, address=spec.vault_address, features={ERC4626Feature.pear_like}),
-        _fees=FeeData(fee_mode=None, management=0, performance=0.20, deposit=0, withdraw=0),
+        _fees=FeeData(fee_mode=None, management=0, performance=0.10, deposit=0, withdraw=0.005),
         _high_water_mark=HighWaterMark.investor_level,
         _deposit_permission="unsupported_protocol",
         _deposit_manager={
@@ -1356,28 +1354,141 @@ def test_pear_vault_json_exports_fee_floor_and_trading_account(vault_db: VaultDa
         },
         _pear={"hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500", "minimum_withdrawal_fee": Decimal("0.001")},
     )
-    prices = price_df.loc[price_df["id"] == source.as_string_id()].assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
+    return spec, row
+
+
+def test_pear_period_returns_and_fee_export(pear_vault: tuple[VaultSpec, dict], price_df: pd.DataFrame) -> None:
+    """Compare gross prices and redemption values of the same shares across every period."""
+    spec, row = pear_vault
+    end = pd.Timestamp("2026-11-30")
+    days = [400, 365, 180, 90, 30, 7, 0]
+    prices = pd.concat([price_df.iloc[:1]] * len(days)).assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
+    prices.index = end - pd.to_timedelta(days, unit="D")
+    prices["share_price"] = [1.25, 1.0, 1.25, 1.5, 1.375, 1.46, 1.46]
     exported = export_lifetime_row(calculate_lifetime_metrics(prices, {spec: row}).iloc[0])
 
     assert exported["other_data"]["pear"] == {
         "hypercore_address": "0x2e9d9f8bc560c3eafa336d774c14c196a6af6500",
         "minimum_withdrawal_fee": 0.001,
+        "example_deposit": 10_000,
     }
     assert exported["fee_mode"] == "externalised"
     assert exported["fee_internalised"] is False
     assert exported["high_water_mark"] == "investor_level"
-    assert exported["withdraw_fee"] == 0.0
-    assert exported["gross_fees"]["performance"] == pytest.approx(0.20)
+    assert exported["withdraw_fee"] == pytest.approx(0.005)
+    assert exported["gross_fees"]["performance"] == pytest.approx(0.10)
     assert exported["gross_fees"]["fee_mode"] == "externalised"
-    assert exported["net_fees"]["fee_mode"] is None
+    assert exported["net_fees"] == {"fee_mode": "externalised", "management": 0.0, "performance": None, "deposit": 0.0, "withdraw": None, "protocol": None}
     assert exported["risk"] == "Dangerous"
     assert "https://github.com/orgs/pear-protocol/repositories" in exported["notes"]
     assert exported["deposit_permission"] == "unsupported_protocol"
     assert exported["deposit_manager"]["can_deposit"] is False
     assert exported["deposit_manager"]["deposit_unsupported_reason"] == "pear_unverified_contract_source"
-    assert exported["lifetime_return_net"] is None
-    assert any(period["returns_gross"] is not None for period in exported["period_results"])
-    assert all(period["returns_net"] is None for period in exported["period_results"])
+    # The deposit buys 8,000 shares. At 1.46 the payout is 11,680 less
+    # 168 performance fee and 58.40 withdrawal fee. A flat week costs nothing extra.
+    periods = {period["period"]: period for period in exported["period_results"]}
+    openings = {
+        "lifetime": (400, 1.25, 10_000),
+        "1Y": (365, 1.0, 7_960),
+        "6M": (180, 1.25, 9_950),
+        "3M": (90, 1.5, 11_740),
+        "1M": (30, 1.375, 10_845),
+        "1W": (7, 1.46, 11_453.60),
+    }
+    for label, (duration, start_price, opening_value) in openings.items():
+        period = periods[label]
+        gross = 1.46 / start_price - 1
+        net = 11_453.60 / opening_value - 1
+        assert period["returns_gross"] == pytest.approx(gross)
+        assert period["returns_net"] == pytest.approx(net)
+        assert period["cagr_gross"] == pytest.approx((1 + gross) ** (365.25 / duration) - 1)
+        assert period["cagr_net"] == pytest.approx((1 + net) ** (365.25 / duration) - 1)
+
+    assert exported["lifetime_return_net"] == pytest.approx(0.14536)
+    assert exported["cagr_net"] == pytest.approx(periods["lifetime"]["cagr_net"])
+    assert exported["three_months_sharpe"] is not None
+    assert exported["three_months_sharpe_net"] is None
+    for prefix, label in (("one_month", "1M"), ("three_months", "3M")):
+        assert exported[f"{prefix}_returns_net"] == pytest.approx(periods[label]["returns_net"])
+        assert exported[f"{prefix}_cagr_net"] == pytest.approx(periods[label]["cagr_net"])
+
+
+@pytest.mark.parametrize(
+    ("minimum_fee", "end_price", "denomination", "expected_return"),
+    [
+        (Decimal("80"), 1.168, "USDC", 0.1432),
+        (Decimal("0.001"), 0.9, "USDC", -0.1045),
+        (None, 1.168, "USDC", None),
+        ("-", 1.168, "USDC", None),
+        (False, 1.168, "USDC", None),
+        (Decimal("NaN"), 1.168, "USDC", None),
+        (Decimal("Infinity"), 1.168, "USDC", None),
+        (Decimal("-1"), 1.168, "USDC", None),
+        (Decimal("0.001"), 1.168, "HYPE", None),
+    ],
+)
+def test_pear_short_history(
+    pear_vault: tuple[VaultSpec, dict],
+    price_df: pd.DataFrame,
+    minimum_fee: Decimal | str | bool | None,
+    end_price: float,
+    denomination: str,
+    expected_return: Percent | None,
+) -> None:
+    """Use the initial deposit for truncated windows and withhold premature annualisation."""
+    spec, row = pear_vault
+    row["_pear"]["minimum_withdrawal_fee"] = minimum_fee
+    row["Denomination"] = denomination
+    row.pop("_denomination_token")
+    prices = pd.concat([price_df.iloc[:1]] * 2).assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
+    prices.index = pd.to_datetime(["2026-11-01", "2026-11-06"])
+    prices["share_price"] = [1.0, end_price]
+    exported = export_lifetime_row(calculate_lifetime_metrics(prices, {spec: row}).iloc[0])
+    assert exported["gross_fees"]["fee_mode"] == "externalised"
+    assert exported["net_fees"]["fee_mode"] == ("externalised" if expected_return is not None else None)
+    for period in exported["period_results"]:
+        assert period["returns_gross"] == pytest.approx(end_price - 1)
+        if expected_return is None:
+            assert period["returns_net"] is None
+        else:
+            assert period["returns_net"] == pytest.approx(expected_return)
+        assert period["cagr_net"] is None
+
+
+@pytest.mark.parametrize(
+    ("withdrawal_rate", "management_rate", "expected_lifetime"),
+    [(0.005, 0, 0.14536), (None, 0, None), (0.005, 0.01, None)],
+)
+def test_pear_legacy_fees_and_zero_opening_value(
+    pear_vault: tuple[VaultSpec, dict],
+    price_df: pd.DataFrame,
+    withdrawal_rate: Percent | None,
+    management_rate: Percent,
+    expected_lifetime: Percent | None,
+) -> None:
+    """Read legacy rates and guard a window where the minimum consumes the opening payout."""
+    spec, row = pear_vault
+    for key in ("_fees", "Withdrawal fee", "Withdraw fee"):
+        row.pop(key, None)
+    row.update({"Mgmt fee": management_rate, "Perf fee": 0.1, "Deposit fee": 0})
+    if withdrawal_rate is not None:
+        row["Withdraw fee"] = withdrawal_rate
+    row["_pear"]["minimum_withdrawal_fee"] = Decimal("50")
+    prices = pd.concat([price_df.iloc[:1]] * 3).assign(id=spec.as_string_id(), chain=spec.chain_id, address=spec.vault_address)
+    prices.index = pd.to_datetime(["2026-01-01", "2026-03-01", "2026-03-31"])
+    prices["share_price"] = [1.0, 0.005, 1.168]
+    exported = export_lifetime_row(calculate_lifetime_metrics(prices, {spec: row}).iloc[0])
+
+    assert exported["one_month_returns"] == pytest.approx(232.6)
+    assert exported["one_month_cagr"] is not None
+    assert exported["one_month_returns_net"] is None
+    assert exported["one_month_cagr_net"] is None
+    assert exported["gross_fees"]["fee_mode"] == "externalised"
+    assert exported["net_fees"]["fee_mode"] is None
+    if expected_lifetime is None:
+        assert exported["lifetime_return_net"] is None
+    else:
+        assert exported["lifetime_return_net"] == pytest.approx(expected_lifetime)
 
 
 def test_apply_morpho_not_in_api_check_blacklists_vault():
