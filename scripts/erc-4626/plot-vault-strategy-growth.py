@@ -59,18 +59,18 @@ STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick
 # Each image needs its own context when shared outside the PR.
 CHARTS = {
     "vault-strategy-types-growth": {
-        "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "Distinct strategies in funded stablecoin vaults"),
+        "Distinct strategy types": ("vault-strategy-types", "Strategy types utilised by vaults", "Distinct strategies in funded stablecoin vaults"),
         "Curators": ("vault-curators", "Number of vault curators", f"${MIN_CURATOR_TVL_USD:,}+ in stablecoin TVL per curator"),
         "TVL (USD)": ("vault-economic-growth", "Economic growth", "Stablecoin TVL in vaults and tokenised funds"),
         "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Total vaults deployed across all assets"),
     },
     "rwa-growth": {
-        "TVL (USD)": ("rwa-economic-growth", "The growth of RWA", "Stablecoin TVL in real-world asset vaults"),
-        "Deployed vaults": ("rwa-innovation-growth", "The growth of RWA", "Total real-world asset vaults deployed"),
+        "TVL (USD)": ("rwa-economic-growth", "RWA vault total TVL", "Stablecoin TVL in real-world asset vaults"),
+        "Deployed vaults": ("rwa-innovation-growth", "RWA vault count", "Total real-world asset vaults deployed"),
     },
     "trading-growth": {
-        "TVL (USD)": ("trading-economic-growth", "The growth of trading", "Stablecoin TVL in perpetual futures DEX vaults"),
-        "Deployed vaults": ("trading-innovation-growth", "The growth of trading", "Total perpetual futures DEX vaults deployed"),
+        "TVL (USD)": ("trading-economic-growth", "Perpetual futures DEX vault TVL", "Stablecoin TVL in perpetual futures DEX vaults"),
+        "Deployed vaults": ("trading-innovation-growth", "Actively trading vault count", "All perpetual futures DEX vault deployments, including inactive vaults"),
     },
 }
 
