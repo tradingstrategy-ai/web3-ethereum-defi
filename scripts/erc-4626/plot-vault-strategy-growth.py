@@ -8,7 +8,7 @@ the production scanner so it can deserialise the registry.
 The charts use 105 completed weeks, giving observations 104 weeks apart.
 The TVL series uses the website's weekly aggregation and latest known
 balances, including tokenised funds and untagged vaults in the overview.
-Innovation growth counts all recorded deployments across denominations,
+Deployment counts include all recorded vaults across denominations,
 even when they never had a price or a positive balance. Current tags
 and flags apply retrospectively. Curator counts use the same snapshot's
 attributions and combine each curator's stablecoin TVL across chains.
@@ -62,7 +62,7 @@ CHARTS = {
         "Distinct strategy types": ("vault-strategy-types", "Strategy types utilised by vaults", "Distinct strategies in funded stablecoin vaults"),
         "Curators": ("vault-curators", "Number of vault curators", f"${MIN_CURATOR_TVL_USD:,}+ in stablecoin TVL per curator"),
         "TVL (USD)": ("vault-economic-growth", "Economic growth", "Stablecoin TVL in vaults and tokenised funds"),
-        "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Total vaults deployed across all assets"),
+        "Deployed vaults": ("vault-innovation-growth", "Vaults deployed", "Total vaults deployed across all assets"),
     },
     "rwa-growth": {
         "TVL (USD)": ("rwa-economic-growth", "RWA vault total TVL", "Stablecoin TVL in real-world asset vaults"),
