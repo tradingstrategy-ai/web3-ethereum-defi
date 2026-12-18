@@ -1,4 +1,4 @@
-"""Generate seven standalone charts for reviewing the growth of vault strategies.
+"""Generate standalone charts for reviewing the growth of vault strategies and curators.
 
 Refreshes the production JSON, cleaned hourly and daily prices and vault
 registry using the monthly report's trusted private R2 configuration.
@@ -8,9 +8,10 @@ the production scanner so it can deserialise the registry.
 The charts use 105 completed weeks, giving observations 104 weeks apart.
 The TVL series uses the website's weekly aggregation and latest known
 balances, including tokenised funds and untagged vaults in the overview.
-Innovation growth counts all recorded deployments across denominations,
+Deployment counts include all recorded vaults across denominations,
 even when they never had a price or a positive balance. Current tags
-and flags apply retrospectively to both series.
+and flags apply retrospectively. Curator counts use the same snapshot's
+attributions and combine each curator's stablecoin TVL across chains.
 
 Run from the repository root with the production R2 credentials configured::
 
@@ -51,29 +52,26 @@ NON_USD_CURRENCIES = ("eur", "gbp", "jpy", "cad", "chf", "aud", "try", "sgd", "b
 BLACKLISTED_RISK_SCORE = 999
 MAX_AGE = datetime.timedelta(days=3)
 WEEK_COUNT = 105
+MIN_CURATOR_TVL_USD = 10_000
 USD_PER_BILLION = 1e9
 USD_PER_MILLION = 1e6
 STRATEGY_TYPES = set(StrategyTag) - {StrategyTag.unknown, StrategyTag.staff_pick, StrategyTag.podcast_available}
 # Each image needs its own context when shared outside the PR.
 CHARTS = {
     "vault-strategy-types-growth": {
-        "Distinct strategy types": ("vault-strategy-types", "The growth of vault strategy types over time", "Distinct strategy types in funded stablecoin vaults"),
-        "TVL (USD)": ("vault-economic-growth", "Economic growth", "Weekly stablecoin TVL in vaults and tokenised funds (USD)"),
-        "Deployed vaults": ("vault-innovation-growth", "Innovation growth", "Cumulative vault deployments across all denominations, including empty vaults"),
+        "Distinct strategy types": ("vault-strategy-types", "Strategy types utilised by vaults", "Distinct strategies in funded stablecoin vaults"),
+        "Curators": ("vault-curators", "Number of vault curators", f"${MIN_CURATOR_TVL_USD:,}+ in stablecoin TVL per curator"),
+        "TVL (USD)": ("vault-economic-growth", "Economic growth", "Stablecoin TVL in vaults and tokenised funds"),
+        "Deployed vaults": ("vault-innovation-growth", "Vaults deployed", "Total vaults deployed across all assets"),
     },
     "rwa-growth": {
-        "TVL (USD)": ("rwa-economic-growth", "The growth of RWA", "Economic growth · weekly stablecoin TVL in real-world asset vaults (USD)"),
-        "Deployed vaults": ("rwa-innovation-growth", "The growth of RWA", "Innovation growth · cumulative real-world asset vault deployments across all denominations"),
+        "TVL (USD)": ("rwa-economic-growth", "RWA vault total TVL", "Stablecoin TVL in real-world asset vaults"),
+        "Deployed vaults": ("rwa-innovation-growth", "RWA vault count", "Total real-world asset vaults deployed"),
     },
     "trading-growth": {
-        "TVL (USD)": ("trading-economic-growth", "The growth of trading", "Economic growth · weekly stablecoin TVL in perpetual futures DEX vaults (USD)"),
-        "Deployed vaults": ("trading-innovation-growth", "The growth of trading", "Innovation growth · cumulative perpetual futures DEX vault deployments across all denominations"),
+        "TVL (USD)": ("trading-economic-growth", "Perpetual futures DEX vault TVL", "Stablecoin TVL in perpetual futures DEX vaults"),
+        "Deployed vaults": ("trading-innovation-growth", "Actively trading vault count", "All perpetual futures DEX vault deployments, including inactive vaults"),
     },
-}
-CHART_LINKS = {
-    "vault-strategy-types-growth": "tradingstrategy.ai/vaults/historical-tvl-asset-type",
-    "rwa-growth": "tradingstrategy.ai/vaults/strategies/rwa",
-    "trading-growth": "tradingstrategy.ai/vaults/strategies/perpetual-futures",
 }
 
 
@@ -267,6 +265,10 @@ def build_growth_series(vaults: pd.DataFrame, tvl: pd.DataFrame) -> tuple[dict[s
     present = tagged_tvl.loc[:, observed.index].gt(0).T.groupby(observed.to_numpy(), sort=True).any().T
     all_strategies = summarise_cohort(tvl)
     all_strategies.insert(0, "Distinct strategy types", present.sum(axis=1))
+    # Group by the export's curator slug across chains before applying the
+    # threshold. Pandas drops vaults without an identified curator.
+    curator_tvl = tvl.T.groupby(vaults["curator_slug"].replace("", None)).sum()
+    all_strategies["Curators"] = curator_tvl.ge(MIN_CURATOR_TVL_USD).sum(axis=0)
 
     rwa_ids = tags[tags.isin(RWA_STRATEGY_TAGS)].index
     perp_ids = vaults.index[vaults["is_perp_dex"]]
@@ -317,20 +319,21 @@ def annotate_endpoints(fig: go.Figure, values: pd.Series, plotted: pd.Series) ->
 
 
 def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
-    """Render a single weekly metric with its own dates, units and endpoint labels.
+    """Render a weekly metric with month and year labels at calendar quarters.
 
     :param values: Weekly USD balances or counts, indexed by Sunday and named by metric.
-    :param name: Group key selecting the chart caption and source link.
+    :param name: Group key selecting the chart caption.
     :param output_dir: Destination for the standalone branded PNG.
     """
     theme = DARK_THEME
     metric = values.name
     filename, title, subtitle = CHARTS[name][metric]
     output_path = output_dir / f"{filename}.png"
-    colour = theme.series_colours[("Distinct strategy types", "TVL (USD)", "Deployed vaults").index(metric)]
+    colour = theme.series_colours[("Distinct strategy types", "TVL (USD)", "Deployed vaults", "Curators").index(metric)]
     fig = go.Figure()
     apply_theme(fig, theme, PANEL_WIDTH, 510)
-    fig.update_layout(showlegend=False, margin={"l": 100, "r": 155, "t": 28, "b": 60})
+    # Dollar labels need more space to the right of the final point than counts.
+    fig.update_layout(showlegend=False, margin={"l": 100, "r": 155 if metric == "TVL (USD)" else 110, "t": 28, "b": 60})
     axis = {"tickformat": ",d"}
     plotted = values
     if metric == "TVL (USD)":
@@ -344,9 +347,15 @@ def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
     annotate_endpoints(fig, values, plotted)
     fig.update_yaxes(side="left", rangemode="tozero", nticks=6, **axis)
     first, last = values.index[[0, -1]]
-    fig.update_xaxes(range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)], tickformat="%b %Y", dtick="M4", tick0=first.replace(day=1))
+    fig.update_xaxes(
+        range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)],
+        # Anchor the three-month spacing to the final observation's month.
+        tick0=last.to_period("M").start_time,
+        dtick="M3",
+        tickformat="%b %Y",
+    )
     render_figure_png(fig, output_path, scale=CHART_SCALE)
-    compose_chart_panel(output_path, theme, title, subtitle, f"Week ending {last:%Y-%m-%d}", CHART_LINKS[name], output_path)
+    compose_chart_panel(output_path, theme, title, subtitle, "", "tradingstrategy.ai/vaults", output_path)
 
 
 def summarise_coverage(vaults: pd.DataFrame, rates: pd.Series, tvl: pd.DataFrame) -> dict:
