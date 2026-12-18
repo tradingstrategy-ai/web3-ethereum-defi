@@ -349,7 +349,8 @@ def render_growth_chart(values: pd.Series, name: str, output_dir: Path) -> None:
     first, last = values.index[[0, -1]]
     fig.update_xaxes(
         range=[first - pd.Timedelta(weeks=2), last + pd.Timedelta(days=5)],
-        tick0=first.to_period("Q").start_time,
+        # Anchor the three-month spacing to the final observation's month.
+        tick0=last.to_period("M").start_time,
         dtick="M3",
         tickformat="%b %Y",
     )
