@@ -40,7 +40,7 @@ from eth_defi.vault_protocols.repairs import vault_onboarding
 MIGRATION_NAME = "133-pallas-vault-metadata.py"
 
 #: Migration that publishes the Basis & Funding descriptions and strategy tags.
-METADATA_MIGRATION_NAME = "141-pallas-basis-funding-metadata.py"
+METADATA_MIGRATION_NAME = "143-pallas-basis-funding-metadata.py"
 
 #: Reviewed strategy tags of Pallas Basis & Funding on Arbitrum, as exported.
 #: The source mapping's basis trade alias resolves to carry trade.
