@@ -91,6 +91,12 @@ metadata: 100 basis points becomes `0.01`. The live simulated price assumes
 pending fees have been settled; historical samples reflect settlements when
 they occur.
 
+Derive charges no separate fixed deposit or withdrawal fee, so the catalogue
+exports zero for both. The protocol's share of each fee mint comes out of
+the configured fees. A curator's settlement quote can differ from the
+vault's mark-to-market share price within its slippage limit, so an individual
+shareholder's realised return can differ from the share-price return.
+
 Curator-managed [deposit and withdrawal requests](https://docs.derive.xyz/vaults/deposits-withdrawals)
 are subject to settlement and cooldown; a request is not a completed flow.
 `whitelist_only` controls which accounts can deposit. The `closed` flag is

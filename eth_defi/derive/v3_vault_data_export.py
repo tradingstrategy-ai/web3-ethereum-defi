@@ -18,7 +18,7 @@ import pandas as pd
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.derive.tags import get_strategy_tags
-from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID, DERIVE_V3_FIXED_ENTRY_EXIT_FEE, make_derive_v3_vault_address
 from eth_defi.derive.v3_vault_metrics import DeriveV3VaultDatabase
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
@@ -94,8 +94,8 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
         fee_mode=VaultFeeMode.internalised_minting,
         management=management_fee,
         performance=performance_fee,
-        deposit=None,
-        withdraw=None,
+        deposit=DERIVE_V3_FIXED_ENTRY_EXIT_FEE,
+        withdraw=DERIVE_V3_FIXED_ENTRY_EXIT_FEE,
     )
     deposit_symbol = _value_or_none(record.get("deposit_symbol"))
     deposit_decimals = _value_or_none(record.get("deposit_decimals"))
@@ -132,8 +132,8 @@ def create_derive_v3_vault_row(record: dict) -> tuple[VaultSpec, VaultRow]:  # n
         "First seen": first_seen,
         "Mgmt fee": management_fee,
         "Perf fee": performance_fee,
-        "Deposit fee": None,
-        "Withdraw fee": None,
+        "Deposit fee": fees.deposit,
+        "Withdraw fee": fees.withdraw,
         "Features": "",
         "_detection_data": detection,
         # A synthetic USD unit gives the shared rate feeder a fixed 1:1 USD

@@ -55,6 +55,9 @@ TREASURY_SERIES_ID = "DGS3MO"
 #: with ``.`` for days without a quote
 TREASURY_CSV_URL = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={TREASURY_SERIES_ID}"
 
+#: Latest vintage of the same St. Louis Fed series through ALFRED.
+TREASURY_ALFRED_CSV_URL = f"https://alfred.stlouisfed.org/graph/alfredgraph.csv?id={TREASURY_SERIES_ID}"
+
 #: Coinbase Exchange public candles endpoint
 COINBASE_CANDLES_URL = "https://api.exchange.coinbase.com/products/{product}/candles"
 
@@ -90,9 +93,11 @@ def fetch_treasury_bill_yields(cache_dir: Path, max_age: datetime.timedelta = da
 
     Downloads the FRED :py:data:`TREASURY_SERIES_ID` CSV at most once per
     ``max_age``; the series updates once per US business day, so a day old
-    copy is current enough. On a download failure the older cached copy is
-    used, and a parse failure returns ``None``, which leaves the T-bill out
-    of the charts instead of stopping the report.
+    copy is current enough. If FRED cannot serve the CSV, the
+    `ALFRED archive <https://alfred.stlouisfed.org/series?seid=DGS3MO>`__
+    supplies the latest vintage of the same series. If both downloads fail,
+    use the older cached copy. A parse failure returns ``None``, leaving the
+    T-bill out of the charts.
 
     :param cache_dir:
         Download cache directory.
@@ -105,10 +110,13 @@ def fetch_treasury_bill_yields(cache_dir: Path, max_age: datetime.timedelta = da
         ``None`` when no data is available.
     """
     path = cache_dir / f"fred-{TREASURY_SERIES_ID.lower()}.csv"
-    try:
-        fetch_file(TREASURY_CSV_URL, path, max_age=max_age, timeout=60)
-    except RuntimeError as e:
-        logger.warning("Could not download US Treasury bill rates, using cached data if available: %s", e)
+    for url in (TREASURY_CSV_URL, TREASURY_ALFRED_CSV_URL):
+        try:
+            fetch_file(url, path, max_age=max_age, timeout=60)
+        except RuntimeError as e:
+            logger.warning("Could not refresh US Treasury bill rates: %s", e)
+        else:
+            break
 
     if not path.exists():
         return None
@@ -116,7 +124,11 @@ def fetch_treasury_bill_yields(cache_dir: Path, max_age: datetime.timedelta = da
     try:
         # The date column is read by position, because its header has changed between FRED export versions
         df = pd.read_csv(io.StringIO(path.read_text()), na_values=["."])
-        rates = df.set_index(pd.to_datetime(df.iloc[:, 0]))[TREASURY_SERIES_ID].dropna() / 100
+        # ALFRED appends the vintage date, as in DGS3MO_20261218.
+        columns = df.columns[df.columns.str.fullmatch(rf"{TREASURY_SERIES_ID}(?:_\d{{8}})?")]
+        if len(columns) != 1:
+            raise ValueError(f"Expected one yield column for {TREASURY_SERIES_ID}")
+        rates = df.set_index(pd.to_datetime(df.iloc[:, 0]))[columns[0]].dropna() / 100
     except (ValueError, KeyError, IndexError) as e:
         # A missing series column means FRED changed the export format or series
         logger.warning("Could not parse US Treasury bill rates in %s: %s", path, e)
