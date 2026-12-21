@@ -2,6 +2,7 @@
 
 import datetime
 import pickle
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.vault import scan_all_chains
 from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.rpc_scan_state import load_rpc_scan_state, save_reader_publication_journal, save_rpc_scan_state
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -64,7 +66,19 @@ def test_pending_metadata_resumes_candidates_without_event_scan(tmp_path: Path, 
     }
     database.write(path)
     pending_path = tmp_path / "rpc-pending-metadata-1.json"
-    save_rpc_scan_state(pending_path, {address: {"next_attempt_at": first_seen.isoformat(), "features": [], "force_slow_metadata_refresh": address == addresses[0]} for address in addresses})
+    save_rpc_scan_state(
+        pending_path,
+        {
+            address: {
+                "next_attempt_at": first_seen.isoformat(),
+                "features": [],
+                "force_slow_metadata_refresh": address == addresses[0],
+                "classifier_version": lead_scan_core.create_chain_classifier_signature(1),
+                "metadata_version": lead_scan_core.lead_discovery_state.VAULT_METADATA_REFRESH_VERSION,
+            }
+            for address in addresses
+        },
+    )
     save_rpc_scan_state(tmp_path / "rpc-metadata-1.json", {addresses[0]: {"features": []}})
     seen = []
 
@@ -93,8 +107,12 @@ def test_pending_metadata_resumes_candidates_without_event_scan(tmp_path: Path, 
     assert seen == addresses
 
 
-@pytest.mark.parametrize(("missing_row", "force_classification_refresh"), [(True, False), (False, True), (False, False)], ids=["restored-missing-row", "classification-repair", "fresh-existing-row"])
-def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_row: bool, force_classification_refresh: bool) -> None:
+@pytest.mark.parametrize(
+    ("missing_row", "force_classification_refresh", "queued_features"),
+    [(True, False, None), (False, True, None), (False, False, None), (False, False, ["euler_like"]), (False, False, [])],
+    ids=["restored-missing-row", "classification-repair", "fresh-existing-row", "changed-adapter", "preserve-retry"],
+)
+def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, missing_row: bool, force_classification_refresh: bool, queued_features: list[str] | None) -> None:
     """Metadata scheduling honours catalogue restores and explicit repairs.
 
     An operator may restore the metadata pickle without restoring its optional
@@ -108,6 +126,7 @@ def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repa
     :param monkeypatch: Replaces network reads and pins the observation time.
     :param missing_row: Simulate a restored catalogue without the observed row.
     :param force_classification_refresh: Explicit library-level classification repair.
+    :param queued_features: Legacy queued features, or None for an empty queue.
     :return: None; checks worker selection, persisted metadata and event progress.
     """
     now = datetime.datetime(2026, 9, 30)
@@ -121,7 +140,28 @@ def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repa
     database.write(path)
     monkeypatch.setattr(lead_scan_core, "native_datetime_utc_now", lambda: now)
     metadata_path = tmp_path / "rpc-metadata-1.json"
-    save_rpc_scan_state(metadata_path, {detection.address: {"checked_at": now.isoformat(), "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(), "status": "ok", "features": [], "classifier_version": lead_scan_core.create_vault_classifier_signature()}})
+    pending_path = tmp_path / "rpc-pending-metadata-1.json"
+    if queued_features is not None:
+        # An interrupted forced refresh should keep its slow-field request.
+        # Only a change of protocol justifies restarting the retry budget.
+        queued = {"features": queued_features, "next_attempt_at": (now + datetime.timedelta(hours=6)).isoformat(), "failure_count": 2, "force_slow_metadata_refresh": True}
+        save_rpc_scan_state(pending_path, {detection.address: queued, "0x" + "2" * 40: queued})
+    save_rpc_scan_state(
+        metadata_path,
+        {
+            detection.address: {
+                "checked_at": now.isoformat(),
+                "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(),
+                "status": "ok",
+                "features": [],
+                # Metadata remains usable after a new classifier confirms the
+                # same features, adapter and extraction rules.
+                "classifier_version": "previous-classifier",
+                "metadata_version": lead_scan_core.lead_discovery_state.VAULT_METADATA_REFRESH_VERSION,
+                "adapter": lead_scan_core.get_metadata_adapter_identity(set()),
+            }
+        },
+    )
 
     report = LeadScanReport(start_block=124, end_block=125, leads={detection.address: lead}, detections={detection.address: detection})
 
@@ -159,18 +199,92 @@ def test_metadata_schedule_rebuilds_missing_rows_and_honours_classification_repa
         """
         seen.append((candidate.address, block))
         assert kwargs["slow_metadata_cache"].get("_minimum_deposit") == (None if missing_row else Decimal(50))
-        assert kwargs["force_slow_metadata_refresh"] is force_classification_refresh
+        assert kwargs["force_slow_metadata_refresh"] is (force_classification_refresh or bool(queued_features))
+        assert candidate.features == set()
+        assert load_rpc_scan_state(pending_path)[candidate.address]["features"] == []
         return {"Name": "Recovered", "First seen": now, "_detection_data": candidate}
 
     monkeypatch.setattr(lead_scan_core, "fetch_vault_scan_record_in_worker", fetch_candidate)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, block_number=125), provider=object())
     lead_scan_core.scan_leads("https://rpc.example", path, max_workers=1, web3=web3, printer=lambda message: None, force_classification_refresh=force_classification_refresh)
-    refreshed = missing_row or force_classification_refresh
+    refreshed = missing_row or force_classification_refresh or bool(queued_features)
     assert seen == ([(detection.address, 125)] if refreshed else [])
     restored = VaultDatabase.read(path)
     assert restored.rows[detection.get_spec()]["Name"] == ("Recovered" if refreshed else "Existing")
     assert restored.last_scanned_block[1] == 125
-    assert not load_rpc_scan_state(tmp_path / "rpc-pending-metadata-1.json")
+    pending = load_rpc_scan_state(pending_path)
+    if queued_features == []:
+        assert pending == {detection.address: queued | {"metadata_version": lead_scan_core.lead_discovery_state.VAULT_METADATA_REFRESH_VERSION, "classifier_version": lead_scan_core.create_chain_classifier_signature(1)}}
+    else:
+        assert not pending
+
+
+def test_early_reclassification_preserves_metadata_deadline_and_updates_onyx_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the original day-seven refresh even after a day-six discovery.
+
+    Onyx handler permissions are already known at discovery time. They must
+    change immediately even though the expensive metadata reads can wait.
+
+    :param tmp_path: Isolated catalogue, receipt and scheduling sidecars.
+    :param monkeypatch: Supply event reports and metadata without live RPC.
+    :return: None. Only the day-seven tick should invoke a metadata worker.
+    """
+    start = datetime.datetime.fromisoformat("2026-12-01")
+    now = start + datetime.timedelta(days=6)
+    deadline = start + datetime.timedelta(days=7)
+    address = HexAddress("0x" + "4" * 40)
+    features = {ERC4626Feature.enzyme_onyx_like}
+    old = ERC4262VaultDetection(chain=8453, address=address, first_seen_at_block=1, first_seen_at=start, features=features, updated_at=start, deposit_count=10, redeem_count=0, current_deposit_permission=VaultDepositPermission.permissionless.value)
+    lead = PotentialVaultMatch(chain=8453, address=address, first_seen_at_block=1, first_seen_at=start, deposit_count=10)
+    path = tmp_path / "metadata.pickle"
+    database = VaultDatabase()
+    database.update_leads_and_rows(8453, 100, {address: lead}, {old.get_spec(): {"Name": "Onyx", "_detection_data": old, "_deposit_permission": "permissionless", "_whitelist_notes": "Old policy"}})
+    database.write(path)
+    observation = {
+        "status": "ok",
+        "features": ["enzyme_onyx_like"],
+        "adapter": lead_scan_core.get_metadata_adapter_identity(features),
+        "metadata_version": lead_scan_core.lead_discovery_state.VAULT_METADATA_REFRESH_VERSION,
+        "classifier_version": "previous-classifier",
+        "checked_at": start.isoformat(),
+        "next_attempt_at": deadline.isoformat(),
+    }
+    save_rpc_scan_state(tmp_path / "rpc-metadata-8453.json", {address: observation})
+    web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=8453, block_number=200), provider=object())
+    reads = []
+
+    def scan_events(first: int, last: int, *, greylist: frozenset[HexAddress]) -> LeadScanReport:
+        """Return the latest Onyx policy supplied by chain-level discovery."""
+        assert not greylist
+        fresh = replace(old, updated_at=now, current_deposit_permission=VaultDepositPermission.whitelisted.value)
+        return LeadScanReport(start_block=first, end_block=last, leads={address: lead}, detections={address: fresh})
+
+    def fetch_metadata(_factory: object, detection: ERC4262VaultDetection, block: int, **_kwargs: object) -> dict:
+        """Record the time and block of the expensive refresh."""
+        reads.append((now, block))
+        return {"Name": "Onyx", "First seen": start, "_detection_data": detection}
+
+    for module in (lead_scan_core, scan_all_chains):
+        monkeypatch.setattr(module, "native_datetime_utc_now", lambda: now)
+    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *_args, **_kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "build_chain_configs", lambda: [scan_all_chains.ChainConfig(name="Base", env_var="JSON_RPC_BASE", scan_vaults=True)])
+    monkeypatch.setattr(lead_scan_core, "HypersyncVaultDiscover", lambda *_args, **_kwargs: SimpleNamespace(cached_features={}, seed_existing_leads=lambda _leads: None, scan_vaults=scan_events))
+    monkeypatch.setattr(lead_scan_core, "configure_hypersync_from_env", lambda *_args, **_kwargs: SimpleNamespace(hypersync_client=object(), hypersync_url=None))
+    monkeypatch.setattr(lead_scan_core, "get_provider_name", lambda _provider: "test")
+    monkeypatch.setattr(lead_scan_core, "prepare_metadata_batch", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(lead_scan_core, "display_vaults_table", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(lead_scan_core, "fetch_vault_scan_record_in_worker", fetch_metadata)
+    for now, head, cached in ((now, 200, False), (deadline - datetime.timedelta(seconds=1), 250, True), (deadline, 300, False)):
+        web3.eth.block_number = head
+        success, metrics = scan_all_chains.scan_vaults_for_chain("https://rpc.example", max_workers=1, vault_db_path=path)
+        assert success, metrics
+        assert metrics["lead_discovery_cache_hit"] is cached
+        if now < deadline:
+            row = VaultDatabase.read(path).rows[old.get_spec()]
+            assert row["_deposit_permission"] == "whitelisted"
+            assert "require prior" in row["_whitelist_notes"]
+            assert reads == []
+    assert reads == [(deadline, 300)]
 
 
 def test_address_scoped_repair_bypasses_not_due_admission_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -469,7 +583,7 @@ def test_pending_preparation_transport_failure_keeps_catalogue_and_queue(tmp_pat
     database.update_leads_and_rows(1, 123, {address: lead}, {detection.get_spec(): {"Name": "previous", "_detection_data": detection}})
     database.write(path)
     pending_path = tmp_path / "rpc-pending-metadata-1.json"
-    pending = {address: {"next_attempt_at": first_seen.isoformat(), "features": []}}
+    pending = {address: {"next_attempt_at": first_seen.isoformat(), "features": [], "classifier_version": lead_scan_core.create_chain_classifier_signature(1), "metadata_version": lead_scan_core.lead_discovery_state.VAULT_METADATA_REFRESH_VERSION}}
     save_rpc_scan_state(pending_path, pending)
     attempted = []
 

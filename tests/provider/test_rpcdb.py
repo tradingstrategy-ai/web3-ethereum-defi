@@ -132,6 +132,14 @@ def test_fallback_provider_accepts_endpointless_custom_provider() -> None:
     assert fallback.rpc_provider_domains[id(provider)] == "unknown"
 
 
+def test_invalid_active_provider_index_reports_configuration() -> None:
+    """Expose the invalid selection when a fallback cannot dispatch a request."""
+    provider = FallbackProvider([HTTPProvider("https://rpc.example", exception_retry_configuration=None)])
+    provider.currently_active_provider = 1
+    with pytest.raises(IndexError, match="index 1 is out of range for configured providers 1"):
+        provider.get_active_provider()
+
+
 @pytest.mark.parametrize("labelled", [False, True])
 def test_fallback_provider_tracks_physical_attempt_domains(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
     """A recovered fallback records failed and successful physical attempts."""
@@ -172,6 +180,37 @@ def test_fallback_provider_tracks_physical_attempt_domains(monkeypatch: pytest.M
     assert calls[("fallback.example", "eth_blockNumber")] == 1
     assert errors[("primary.example", "ConnectionError", "primary unavailable")] == 1
     assert provider.api_call_counts[1]["eth_blockNumber"] == 1
+
+
+def test_metadata_rpc_profile_counts_physical_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep only selector attribution when one provider attempt fails."""
+
+    endpoint = HTTPProvider("https://rpc.example/private-key", exception_retry_configuration=None)
+    stats = RPCRequestStats(operation="metadata", metadata_adapter="EulerVault")
+    provider = FallbackProvider([endpoint], retries=1, sleep=0, rpc_request_stats=stats)
+    attempts = 0
+
+    def request(method: str, _params: list) -> dict:
+        """Fail the first read at the same endpoint, then recover."""
+        nonlocal attempts
+        if method == "eth_chainId":
+            return {"jsonrpc": "2.0", "id": 1, "result": "0x1"}
+        attempts += 1
+        if attempts == 1:
+            message = "endpoint unavailable"
+            raise requests.ConnectionError(message)
+        return {"jsonrpc": "2.0", "id": 1, "result": "0x"}
+
+    monkeypatch.setattr(endpoint, "make_request", request)
+
+    provider.make_request("eth_call", [{"data": "0xAABBCCDD" + "ff" * 32}, "latest"])
+
+    merged = RPCRequestStats()
+    merged.merge(pickle.loads(pickle.dumps(stats)))  # noqa: S301 - round-trip this test's own counters
+    assert merged.metadata_calls == {("EulerVault", "eth_call", "0xaabbccdd"): 2}
+    assert merged.calls == {("rpc.example", "eth_call"): 2}
+    assert merged.operation_calls == {("metadata", "rpc.example", "eth_call"): 2}
+    assert merged.metadata_calls.total() == merged.calls.total()
 
 
 def test_fallback_provider_records_json_rpc_error_once(monkeypatch: pytest.MonkeyPatch) -> None:

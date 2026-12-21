@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21).
+
 - feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
 
 - feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 143 to publish the text and strategy tags (2026-12-21, [#1908](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908)).

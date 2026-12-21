@@ -128,6 +128,9 @@ Environment variables:
     - MAX_WORKERS: Number of parallel workers (default: "50")
     - MULTICALL_BATCH_SIZE: Regular encoded subcalls per request (default: "100");
       set "40" to roll back payload size, including classification and token warmup.
+    - PROFILE_VAULT_METADATA_RPC: Set to "true" with LOG_LEVEL=info to log direct
+      metadata attempts by adapter, JSON-RPC method and four-byte selector.
+      The profile includes failures and retries without logging call arguments.
     - FREQUENCY: "1h" or "1d" (default: "1h")
     - LOG_LEVEL: Logging level (default: "warning")
     - TEST_CHAINS: Comma-separated list of chain names to scan (default: all chains)

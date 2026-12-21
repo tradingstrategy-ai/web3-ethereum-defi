@@ -86,6 +86,25 @@ def test_blue_link_opens_address_specific_enzyme_page(chain_id: int, network: st
     assert vault.get_link() == f"https://app.enzyme.finance/vault/{Web3.to_checksum_address(VAULT)}?network={network}"
 
 
+def test_blue_snapshot_supply_is_bound_to_source_block() -> None:
+    """Keep historical supply reads independent of a pinned metadata snapshot."""
+    vault = EnzymeBlueVault.__new__(EnzymeBlueVault)
+    vault.share_token = SimpleNamespace(decimals=6)
+    blocks = []
+
+    def fetch_supply(block_identifier: int) -> int:
+        """Return the raw outstanding shares at the older source block."""
+        blocks.append(block_identifier)
+        return 2_500_000
+
+    vault.vault_contract = SimpleNamespace(functions=SimpleNamespace(totalSupply=lambda: SimpleNamespace(call=fetch_supply)))
+    vault._rpc_metadata_snapshot = {"block": 100, "totalSupply": encode(["uint256"], [3_250_000])}
+
+    assert vault.fetch_total_supply(100) == Decimal("3.25")
+    assert vault.fetch_total_supply(99) == Decimal("2.50")
+    assert blocks == [99]
+
+
 def test_blue_vault_exposes_cached_manager_identifier() -> None:
     """Expose cached public contact details as the manager information."""
 

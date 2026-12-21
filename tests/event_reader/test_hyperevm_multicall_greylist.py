@@ -34,6 +34,7 @@ from eth_defi.event_reader.multicall_batcher import (
     plan_multicall_batches,
 )
 from eth_defi.hyperliquid.constants import HYPEREVM_MULTICALL_GREYLIST
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCOperationRecorder, RPCRequestStats
 from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure
 
@@ -159,7 +160,38 @@ def test_retry_resumes_after_successful_fragment(recording_reader: Callable) -> 
     assert [[data[-1] for _address, data in batch] for batch, _block in requests] == [[0, 1, 2], [3, 4, 5], [3], [4], [4], [5]]
 
 
-@pytest.mark.parametrize("gas_message", ["out of gas", "BasicOutOfGas"])
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_ethereum_code_three_gas_rejection(recording_reader: Callable, *, exhausted: bool) -> None:
+    """Recover the unread suffix after the observed aggregate rejection.
+
+    The fallback provider exposes the code 3 error payload in
+    :class:`ExtraValueError`. Model both another rejection after a
+    successful fragment and persistent rejection through all retry rounds.
+    """
+
+    def fail(_batch: tuple, attempt: int) -> None:
+        """Return the production provider error at the chosen boundaries."""
+        if exhausted or attempt in {1, 3}:
+            raise ExtraValueError({"code": 3, "message": "revert: OutOfGas(Basic)"})
+
+    reader, requests, stats = recording_reader(chain=1, batch_size=100, fail=fail)
+    calls = calls_for([REGULAR] * 100)
+    if exhausted:
+        with pytest.raises(MulticallRetryExhausted):
+            next(reader.process_calls(BLOCK, calls))
+        expected_sizes = [100, 33, 16, 8, 4, 2]
+    else:
+        results = list(reader.process_calls(BLOCK, calls))
+        assert [result.call for result in results] == calls
+        assert [int.from_bytes(result.result, "big") for result in results] == list(range(100))
+        assert [batch[0][1][-1] for batch, _block in requests] == [0, 0, 33, 33, 49, 65, 81, 97]
+        expected_sizes = [100, 33, 33, 16, 16, 16, 16, 3]
+    assert [len(batch) for batch, _block in requests] == expected_sizes
+    assert all(block == hex(BLOCK) for _batch, block in requests)
+    assert stats.calls["rpc.example", "eth_call"] == len(expected_sizes)
+
+
+@pytest.mark.parametrize("gas_message", ["out of gas", "BasicOutOfGas", "revert: OutOfGas(Basic)"])
 def test_greylist_gas_failure_is_unavailable_without_replaying_regular(recording_reader: Callable, gas_message: str) -> None:
     """A sole provider's gas rejection does not warrant repeated one-call probes."""
 

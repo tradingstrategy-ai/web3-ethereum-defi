@@ -165,7 +165,7 @@ from eth_defi.vault.publication_state import read_publication_state, write_publi
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
 from eth_defi.vault.rpc_batch import fetch_batched_tvl_probes
 from eth_defi.vault.rpc_batch import fetch_current_vault_tvl_usd as fetch_current_vault_tvl_usd
-from eth_defi.vault.rpc_scan_state import calculate_remaining_state_budget, classify_rpc_scan_failure, fetch_reader_publication_progress, is_contract_read_failure, is_probe_due, load_rpc_scan_state, record_chain_backoff, record_probe_result, save_rpc_scan_state
+from eth_defi.vault.rpc_scan_state import calculate_remaining_state_budget, classify_rpc_scan_failure, fetch_reader_publication_progress, is_contract_read_failure, is_pending_metadata_current, is_probe_due, load_rpc_scan_state, record_chain_backoff, record_probe_result, save_rpc_scan_state
 from eth_defi.vault.scan_timing import ScanTimings
 from eth_defi.vault.scanner_lock import ScannerDaemonRunning, acquire_scanner_lifecycle_guard
 from eth_defi.vault.settlement_data import (
@@ -762,7 +762,7 @@ def scan_vaults_for_chain(
         matching_chains = [entry for entry in enabled_chains if get_chain_id_by_name(entry[0]) == chain_id]
         if matching_chains:
             enabled_chains = matching_chains
-        signature, signature_configuration = create_lead_discovery_signature(enabled_chains)
+        signature, signature_configuration = create_lead_discovery_signature(enabled_chains, chain_id=chain_id)
         state_path = get_lead_discovery_state_path(vault_db_path.parent, chain_id)
 
         # Factory-backed YieldBasis products need a narrow validation pass
@@ -808,6 +808,14 @@ def scan_vaults_for_chain(
                 )
                 if cache_miss_reason is None and existing_db.last_scanned_block[chain_id] != state.completed_block:
                     cache_miss_reason = "metadata cursor differs from discovery receipt (restored or interrupted state)"
+
+        if cache_miss_reason is None:
+            pending_path = vault_db_path.parent / f"rpc-pending-metadata-{chain_id}.json"
+            pending = load_rpc_scan_state(pending_path)
+            # Re-enter incremental discovery before retrying a candidate whose
+            # queued features were produced by a different scanner version.
+            if any(not is_pending_metadata_current(entry, signature_configuration["vault_classifier_signature"], signature_configuration["vault_metadata_refresh_version"]) for entry in pending.values()):
+                cache_miss_reason = "pending metadata needs current classification provenance"
 
         if cache_miss_reason is None:
             assert existing_db is not None
@@ -882,6 +890,7 @@ def scan_vaults_for_chain(
                 signature_configuration=signature_configuration,
                 completed_at=native_datetime_utc_now(),
                 completed_block=report.end_block,
+                next_metadata_refresh_at=report.next_metadata_refresh_at,
             ),
             state_path,
         )
@@ -911,6 +920,15 @@ def scan_vaults_for_chain(
             "traceback": traceback.format_exc(),
             "error_category": category,
         }
+    finally:
+        if stats.metadata_calls:
+            # Both discovery and pending recovery merge worker counters into
+            # this phase. Emit the breakdown even if the phase later fails.
+            # Preparation and shared Multicalls keep their separate operation
+            # totals and are excluded from this direct-read profile.
+            attempts = sum(count for (operation, _, _), count in stats.operation_calls.items() if operation == "metadata")
+            profile = " ".join(f"{adapter}/{method}/{selector}={count}" for (adapter, method, selector), count in stats.metadata_calls.most_common())
+            logger.info("Vault metadata RPC profile chain=%s attempts=%d attributed=%d %s", chain_id, attempts, stats.metadata_calls.total(), profile)
 
 
 def scan_prices_for_chain(

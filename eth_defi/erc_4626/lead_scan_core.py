@@ -20,10 +20,13 @@ from web3 import Web3
 
 from eth_defi.chain import get_chain_name
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.erc_4626.classification import create_vault_classifier_signature
+from eth_defi.enzyme.onyx_vault import EnzymeVault
+from eth_defi.erc_4626 import lead_discovery_state
+from eth_defi.erc_4626.classification import get_vault_class
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.discovery_base import LeadScanReport
 from eth_defi.erc_4626.hypersync_discovery import HypersyncVaultDiscover
+from eth_defi.erc_4626.lead_discovery_state import create_chain_classifier_signature
 from eth_defi.erc_4626.scan import ACTIVITY_STATUS_MIN_NAV, fetch_vault_scan_record_in_worker
 from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE
 from eth_defi.hypersync.hypersync_timestamp import get_hypersync_block_height
@@ -32,8 +35,9 @@ from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_mu
 from eth_defi.provider.named import get_provider_name
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.token import TokenDiskCache
+from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.rpc_batch import prepare_metadata_batch
-from eth_defi.vault.rpc_scan_state import is_metadata_due, load_rpc_scan_state, record_metadata_failure, save_rpc_scan_state
+from eth_defi.vault.rpc_scan_state import is_metadata_due, is_pending_metadata_current, load_rpc_scan_state, record_metadata_failure, save_rpc_scan_state
 from eth_defi.vault.vaultdb import VaultDatabase
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,22 @@ MASS_BROKEN_RECLASSIFICATION_MIN_VAULTS = 10
 #: Share of previously working, freshly reclassified vaults that must turn
 #: ``broken`` before :py:func:`check_mass_broken_reclassification` aborts.
 MASS_BROKEN_RECLASSIFICATION_FRACTION = 0.2
+
+
+def get_metadata_adapter_identity(features: set[ERC4626Feature]) -> str | None:
+    """Identify the adapter that interprets the metadata inputs.
+
+    An unchanged feature set can still dispatch to a replacement class. Store
+    the fully qualified identity alongside the metadata behaviour version so a
+    fresh observation can survive reclassification only when both still match.
+
+    :param features: The complete feature set from a valid classification.
+    :return: Qualified Python class name, or None for an unsupported candidate.
+    """
+    adapter = get_vault_class(features)
+    if adapter is None:
+        return None
+    return f"{adapter.__module__}.{adapter.__qualname__}"
 
 
 def check_mass_broken_reclassification(chain_id: int, previous_entries: dict[str, dict], fresh_entries: dict[str, dict]) -> None:
@@ -271,7 +291,7 @@ def scan_leads(
     classification_path = vault_db_file.parent / f"rpc-classification-{chain_id}.json"
     classification_entries = load_rpc_scan_state(classification_path)
     now = native_datetime_utc_now()
-    classifier_version = create_vault_classifier_signature()
+    classifier_version = create_chain_classifier_signature(chain_id)
     changed_classifiers = sum(entry.get("classifier_version") != classifier_version for entry in classification_entries.values())
     if changed_classifiers or force_classification_refresh:
         logger.info("Classification invalidation on chain %d: version-changed=%d, forced=%s, current signature=%s", chain_id, changed_classifiers, force_classification_refresh, classifier_version)
@@ -295,7 +315,7 @@ def scan_leads(
             else:
                 # Legacy classification expires at its original weekly boundary.
                 # Do not extend an unversioned old observation during migration.
-                if detection.updated_at is None or now - detection.updated_at >= datetime.timedelta(days=7):
+                if classifier_version != lead_discovery_state.LEGACY_VAULT_CLASSIFIER_SIGNATURE or detection.updated_at is None or now - detection.updated_at >= datetime.timedelta(days=7):
                     continue
                 features, checked_at = detection.features, detection.updated_at
             vault_discover.cached_features[address] = (features, checked_at)
@@ -363,24 +383,70 @@ def scan_leads(
     pending = load_rpc_scan_state(pending_path)
     metadata_path = vault_db_file.parent / f"rpc-metadata-{chain_id}.json"
     metadata_entries = load_rpc_scan_state(metadata_path)
+    metadata_version = lead_discovery_state.VAULT_METADATA_REFRESH_VERSION
     # Sidecars are scheduling hints, not proof that metadata still exists.
     # Restoring an older catalogue can leave newer successful observations
     # behind; rebuild missing rows immediately so a stale hint cannot withhold
     # their price readers until the next weekly metadata deadline.
-    vault_detections = [d for d in vault_detections if d.get_spec() not in existing_db.rows or force_metadata_refresh or (d.address.lower() in pending and now >= datetime.datetime.fromisoformat(pending[d.address.lower()]["next_attempt_at"])) or (d.address.lower() not in pending and is_metadata_due(metadata_entries.get(d.address.lower()), sorted(feature.name for feature in d.features), classifier_version, now))]
+    due_detections = []
+    current_addresses = set()
+    for detection in vault_detections:
+        address = detection.address.lower()
+        current_addresses.add(address)
+        features = sorted(feature.name for feature in detection.features)
+        queued = pending.get(address)
+        if queued is not None:
+            # Discovery has now confirmed the feature list. Keep the existing
+            # retry count, deadline and repair request when only the scanner
+            # version changed. A different protocol warrants a fresh attempt.
+            if queued["features"] != features:
+                queued = pending[address] = {
+                    "features": features,
+                    "next_attempt_at": now.isoformat(),
+                    "force_slow_metadata_refresh": current_state and queued.get("force_slow_metadata_refresh", False),
+                }
+            queued.update(classifier_version=classifier_version, metadata_version=metadata_version)
+            if ERC4626Feature.enzyme_onyx_like in detection.features:
+                # Even a deferred retry needs the most recent handler policy.
+                queued["current_deposit_permission"] = detection.current_deposit_permission
+        if detection.get_spec() not in existing_db.rows or force_metadata_refresh:
+            due_detections.append(detection)
+        elif queued is not None:
+            if now >= datetime.datetime.fromisoformat(queued["next_attempt_at"]):
+                due_detections.append(detection)
+        elif is_metadata_due(metadata_entries.get(address), features, classifier_version, now, metadata_version=metadata_version, adapter=get_metadata_adapter_identity(detection.features)):
+            due_detections.append(detection)
+
+    # An obsolete hint may refer to a removed lead or an excluded contract.
+    # The complete discovery report establishes its absence.
+    for address in pending.keys() - current_addresses:
+        if not is_pending_metadata_current(pending[address], classifier_version, metadata_version):
+            pending.pop(address)
+    vault_detections = due_detections
     # Refresh cheap cumulative activity/classification on every discovered row,
     # independently of the expensive metadata deadline.
     for detection in report.detections.values():
         previous = existing_db.rows.get(detection.get_spec())
         if previous is not None:
             previous["_detection_data"] = detection
+            # Onyx discovery checks the active deposit handlers on every pass.
+            # Refresh both dependent fields even when the NAV and fee inputs
+            # are still fresh. An inconclusive read must clear the old note.
+            if ERC4626Feature.enzyme_onyx_like in detection.features and get_vault_class(detection.features) is EnzymeVault:
+                permission = VaultDepositPermission(detection.current_deposit_permission or VaultDepositPermission.unknown)
+                previous["_deposit_permission"] = permission.value
+                previous["_whitelist_notes"] = EnzymeVault.get_permission_notes(permission)
 
     for detection in vault_detections:
         address = detection.address.lower()
         entry = pending.get(address, {})
-        pending[address] = {**entry, "next_attempt_at": now.isoformat(), "features": sorted(feature.name for feature in detection.features)}
+        pending[address] = {**entry, "next_attempt_at": now.isoformat(), "features": sorted(feature.name for feature in detection.features), "classifier_version": classifier_version, "metadata_version": metadata_version}
         if current_state and force_metadata_refresh:
             pending[address]["force_slow_metadata_refresh"] = True
+        # A first attempt can fail before the catalogue has a row. Persist
+        # its policy before dispatch so a retry has the same adapter inputs.
+        if ERC4626Feature.enzyme_onyx_like in detection.features:
+            pending[address]["current_deposit_permission"] = detection.current_deposit_permission
     # Publish the retry queue before any raw-input or adapter RPC. If a batch
     # fails, the cache-hit path can resume these exact candidates without asking
     # Hypersync to rediscover the already committed event range.
@@ -410,7 +476,7 @@ def scan_leads(
         address = detection.address.lower()
         broken = str(row.get("Name", "")).startswith("<broken")
         if broken:
-            record_metadata_failure(pending, metadata_entries, address, sorted(feature.name for feature in detection.features), classifier_version, now, row.get("_rpc_failure_category", "internal"))
+            record_metadata_failure(pending, metadata_entries, address, sorted(feature.name for feature in detection.features), classifier_version, now, row.get("_rpc_failure_category", "internal"), metadata_version=metadata_version, adapter=get_metadata_adapter_identity(detection.features))
             previous = existing_db.rows.get(detection.get_spec())
             if previous is not None:
                 row = {**previous, "_detection_data": detection}
@@ -467,6 +533,15 @@ def scan_leads(
     data_dict = {r["_detection_data"].get_spec(): r for r in rows}
     report.rows = data_dict
 
+    # A classification update can run just before the weekly metadata refresh.
+    # Starting a fresh seven-day discovery timeout here would hide that deadline.
+    # Include retained and newly written observations, but ignore removed leads
+    # and queued retries, which the scheduler services even on a cache hit.
+    report.next_metadata_refresh_at = min(
+        (datetime.datetime.fromisoformat(metadata_entries[address]["next_attempt_at"]) for address in current_addresses - pending.keys() if address in metadata_entries),
+        default=None,
+    )
+
     if rows:
         display_vaults_table(df, max_entries=max_display_entries)
 
@@ -511,7 +586,8 @@ def _record_metadata_success(row: dict[str, Any], previous: dict[str, Any], pend
     # be promoted into fresh economics. Conversely, an explicitly failed lending
     # read may preserve a prior verified field with a stale marker. Ordinary
     # None values (non-lending/low-TVL vaults) intentionally clear old economics.
-    same_protocol = prior.get("features") == features and prior.get("status") != "unavailable"
+    adapter = get_metadata_adapter_identity(detection.features)
+    same_protocol = prior.get("features") == features and prior.get("adapter", adapter) == adapter and prior.get("status") != "unavailable"
     entry = {
         "checked_at": now.isoformat(),
         "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(),
@@ -519,6 +595,8 @@ def _record_metadata_success(row: dict[str, Any], previous: dict[str, Any], pend
         "status": "ok",
         "features": features,
         "classifier_version": classifier_version,
+        "metadata_version": lead_discovery_state.VAULT_METADATA_REFRESH_VERSION,
+        "adapter": adapter,
     }
     if same_protocol and row.get("_buoy_metadata_available") is False:
         for key in ("_description", "_short_description", "_manager_name"):
@@ -555,6 +633,8 @@ def resume_pending_vault_metadata(web3: Web3, json_rpc_urls: str, vault_db_file:
     path = vault_db_file.parent / f"rpc-pending-metadata-{chain_id}.json"
     pending = load_rpc_scan_state(path)
     now = native_datetime_utc_now()
+    classifier_version = create_chain_classifier_signature(chain_id)
+    metadata_version = lead_discovery_state.VAULT_METADATA_REFRESH_VERSION
     due = {address: entry for address, entry in pending.items() if now >= datetime.datetime.fromisoformat(entry["next_attempt_at"])}
     if not due:
         return len(pending)
@@ -570,7 +650,11 @@ def resume_pending_vault_metadata(web3: Web3, json_rpc_urls: str, vault_db_file:
             logger.warning("Discarding orphaned metadata sidecar after state restore: %s-%s", chain_id, address)
             pending.pop(address, None)
             continue
-        detections.append(ERC4262VaultDetection(chain=chain_id, address=lead.address, first_seen_at_block=lead.first_seen_at_block, first_seen_at=lead.first_seen_at, features={ERC4626Feature[name] for name in entry["features"]}, updated_at=now, deposit_count=lead.deposit_count, redeem_count=lead.withdrawal_count))
+        if not is_pending_metadata_current(entry, classifier_version, metadata_version):
+            # The scheduler will ask discovery to reclassify this candidate.
+            # Standalone callers also leave it queued and avoid stale reads.
+            continue
+        detections.append(ERC4262VaultDetection(chain=chain_id, address=lead.address, first_seen_at_block=lead.first_seen_at_block, first_seen_at=lead.first_seen_at, features={ERC4626Feature[name] for name in entry["features"]}, updated_at=now, deposit_count=lead.deposit_count, redeem_count=lead.withdrawal_count, current_deposit_permission=entry.get("current_deposit_permission")))
     save_rpc_scan_state(path, pending)
     if not detections:
         return len(pending)
@@ -584,7 +668,6 @@ def resume_pending_vault_metadata(web3: Web3, json_rpc_urls: str, vault_db_file:
         token_cache.close()
     metadata_path = vault_db_file.parent / f"rpc-metadata-{chain_id}.json"
     metadata_entries = load_rpc_scan_state(metadata_path)
-    classifier_version = create_vault_classifier_signature()
     rows = Parallel(n_jobs=max_workers, backend="threading", return_as="generator")(
         delayed(fetch_vault_scan_record_in_worker)(
             factory,
@@ -601,7 +684,7 @@ def resume_pending_vault_metadata(web3: Web3, json_rpc_urls: str, vault_db_file:
         address = row["_detection_data"].address.lower()
         if str(row.get("Name", "")).startswith("<broken"):
             detection = row["_detection_data"]
-            record_metadata_failure(pending, metadata_entries, address, sorted(feature.name for feature in detection.features), classifier_version, now, row.get("_rpc_failure_category", "internal"))
+            record_metadata_failure(pending, metadata_entries, address, sorted(feature.name for feature in detection.features), classifier_version, now, row.get("_rpc_failure_category", "internal"), metadata_version=metadata_version, adapter=get_metadata_adapter_identity(detection.features))
         else:
             detection = row["_detection_data"]
             _record_metadata_success(row, database.rows.get(detection.get_spec(), {}), pending, metadata_entries, block, classifier_version, now)

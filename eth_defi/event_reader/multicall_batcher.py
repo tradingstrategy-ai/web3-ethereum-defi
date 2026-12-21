@@ -219,16 +219,20 @@ def is_historical_state_unavailable_error(error: str | Exception) -> bool:
 def is_multicall_gas_error(error: BaseException) -> bool:
     """Recognise the documented provider gas symptoms through transport wrappers.
 
-    Only gas rejection warrants the isolated lane's reduced retry budget and
-    optional unavailable result. Timeouts, rate limits and consensus failures
-    retain normal transport recovery even when the target reads HyperCore.
+    Providers can report an out-of-gas aggregate as JSON-RPC code 3, which
+    they also use for ordinary execution reverts. Recognise the message so a
+    rejected aggregate can be retried with smaller fragments at the same
+    block. Only gas rejection warrants the isolated lane's smaller budget.
 
     :param error: Transport exception or wrapper carrying the provider cause.
-    :return: Whether the provider reports gas rejection, including Alchemy's
-        ``BasicOutOfGas`` spelling. This does not identify the responsible target.
+    :return: Whether the provider reports gas rejection, including the
+        compact spellings ``BasicOutOfGas`` and ``OutOfGas(Basic)``. The
+        provider reports failure of the aggregate as a whole.
     """
     message = str(error.__cause__ or error).lower()
-    return "out of gas" in message or "basicoutofgas" in message
+    # Inspect the underlying provider error. The wrapper can contain the
+    # full request and may describe why a previous attempt failed.
+    return any(spelling in message for spelling in ("out of gas", "basicoutofgas", "outofgas(basic)"))
 
 
 class MulticallStateProblem(Exception):
@@ -1840,6 +1844,7 @@ class MultiprocessMulticallReader:
         reduced_size = max(batch_size // 3, 1)
         if not greylisted:
             self.last_switch = self.calls
+        retries_attempted = 0
         for attempt in range(normal_retries):
             # Generic transport failures still receive the established bounded
             # backoff. Isolated deterministic gas rejections rotate immediately;
@@ -1859,6 +1864,7 @@ class MultiprocessMulticallReader:
                 if not (consensus_host and pin_fallback_provider_by_host(fallback, consensus_host)):
                     fallback.switch_provider(log_level=logging.WARNING, randomise=not greylisted, cause="Retry failed physical Multicall batch")
             logger.warning("Retrying Multicall lane=%s chain=%d block=%s attempt=%d/%d remaining_subcalls=%d limit=%d provider=%s", "greylist" if greylisted else "regular", chain_id, block_identifier, attempt + 1, retry_limit, len(remaining), reduced_size, get_provider_name(provider))
+            retries_attempted += 1
             try:
                 recovered = fetch_with_archive_rotation(reduced_size, remaining)
                 # Returning is the success exit. Previously the fallback loop
@@ -1872,6 +1878,18 @@ class MultiprocessMulticallReader:
                 remaining = remaining[len(error.completed_results) :]
                 last_error = error
                 reduced_size = max(reduced_size // 2, 1)
+        # A regular batch failure still aborts the caller's publication. Report
+        # the unread suffix without logging the calldata or endpoint URLs.
+        logger.log(
+            logging.WARNING if greylisted else logging.ERROR,
+            "Multicall retries exhausted: chain=%d block=%s original_size=%d remaining_subcalls=%d retries=%d provider=%s",
+            chain_id,
+            block_identifier,
+            len(encoded_calls),
+            len(remaining),
+            retries_attempted,
+            get_provider_name(provider),
+        )
         raise MulticallRetryExhausted("Multicall physical-batch retries exhausted", status_code=last_error.status_code) from last_error
 
     def process_calls(

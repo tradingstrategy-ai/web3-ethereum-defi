@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+import os
 import threading
 from collections.abc import Callable
 from decimal import Decimal
@@ -14,7 +15,7 @@ from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Mismatche
 from web3.types import BlockIdentifier
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.erc_4626.classification import create_vault_instance
+from eth_defi.erc_4626.classification import create_vault_instance, get_vault_class
 from eth_defi.erc_4626.core import get_vault_protocol_name, is_lending_protocol, uses_hyperevm_latest_nav
 from eth_defi.erc_4626.discovery_base import ERC4262VaultDetection
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
@@ -686,6 +687,10 @@ def fetch_vault_scan_record_in_worker(
     use the literal latest tag. Other current HyperEVM reads refresh the
     safe head to stay inside its short execution window.
 
+    ``PROFILE_VAULT_METADATA_RPC=true`` attributes physical attempts to the
+    selected adapter and method selector in the detached worker counters.
+    The phase merges the profile even when an adapter raises.
+
     :param web3factory: Phase-owned factory with optional request accounting.
     :param detection: Classified vault candidate.
     :param block_number: Numeric source block, preserved for historical callers.
@@ -714,15 +719,19 @@ def fetch_vault_scan_record_in_worker(
     # attribute the next candidate's reads to an already completed operation.
     rpc_request_stats = getattr(web3factory, "rpc_request_stats", None)
     metadata_stats = RPCRequestStats(operation="metadata") if rpc_request_stats is not None else None
+    if metadata_stats is not None and os.environ.get("PROFILE_VAULT_METADATA_RPC", "false").lower() == "true":
+        # Select the same class as the factory before the first read so a
+        # failed constructor's requests also belong to the intended adapter.
+        adapter = get_vault_class(detection.features)
+        metadata_stats.metadata_adapter = adapter.__name__ if adapter is not None else "unknown"
     set_rpc_request_stats = getattr(web3, "set_rpc_request_stats", None)
     if callable(set_rpc_request_stats):
         set_rpc_request_stats(metadata_stats)
 
-    token_cache = getattr(_metadata_worker_cache, "token_cache", None)
-    if token_cache is None:
-        token_cache = _metadata_worker_cache.token_cache = TokenDiskCache()
-
     try:
+        token_cache = getattr(_metadata_worker_cache, "token_cache", None)
+        if token_cache is None:
+            token_cache = _metadata_worker_cache.token_cache = TokenDiskCache()
         source_block: BlockIdentifier = block_number
         if current_state and uses_hyperevm_latest_nav(detection.chain, detection.address, detection.features):
             # Use the same HyperCore valuation rule as the point-in-time price pass.

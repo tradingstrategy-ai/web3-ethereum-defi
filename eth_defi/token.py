@@ -663,9 +663,18 @@ def fetch_erc20_details(
         return TokenDetails(erc_20, name="Hyperliquid", symbol="HYPE", decimals=18)
 
     key = TokenDetails.generate_cache_key(chain_id, token_address)
+    # The Arbitrum bridge token reports USDC onchain. Keep its established
+    # display symbol on both direct reads and hits from Multicall warmup.
+    bridged_usdc = chain_id == 42161 and token_address.lower() == BRIDGED_USDC_TOKEN[42161]
 
     if cache is not None:
         cached = cache.get(key)
+        if raise_on_error and cached is not None and "chain_id" in cached:
+            # Older bulk reads stored failed decimals() as zero and capped
+            # large values at 99. Strict adapters need an authoritative scale
+            # for valuation. Direct reads cache genuine boundary values below.
+            if cached.get("decimals") in (None, 0, 99) or not cached.get("symbol") or not cached.get("name") or cached.get("supply") is None:
+                cached = None
         if cached is not None and not cached.get("symbol"):
             # A missing symbol can be a temporary RPC/contract-read failure.
             # Bound negative reuse so token metadata can recover without wiping
@@ -677,7 +686,7 @@ def fetch_erc20_details(
             return TokenDetails(
                 erc_20,
                 cached["name"],
-                cached["symbol"],
+                "USDC.e" if bridged_usdc else cached["symbol"],
                 cached["supply"],
                 cached["decimals"],
                 extra_data={"cached": True},
@@ -695,10 +704,7 @@ def fetch_erc20_details(
 
     try:
         try:
-            if chain_id == 42161 and token_address.lower() == "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8":
-                # Legacy USDC on Arbitrum.
-                # The contract still returns the old symbol, but Arbiscan and others show USDC.e,
-                # and because this is widespread we do this hack override here.
+            if bridged_usdc:
                 symbol = "USDC.e"
             else:
                 raw_resp = erc_20.functions.symbol().call()
@@ -1095,6 +1101,8 @@ class TokenDiskCache(PersistentKeyValueStore):
         block_identifier: BlockIdentifier = "latest",
         checkpoint: int = 32,
         batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
+        *,
+        require_complete: bool = False,
     ) -> TokenCacheWarmupResult:
         """Populate the shared token cache with bounded concurrent Multicalls.
 
@@ -1110,6 +1118,9 @@ class TokenDiskCache(PersistentKeyValueStore):
         :param block_identifier: Source block for uncached metadata reads.
         :param batch_size: Regular encoded-subcall limit, including cold-cache reads.
         :param checkpoint: Number of entries between cache syncs.
+        :param require_complete: Leave incomplete token reads uncached so the
+            vault adapter can apply its usual direct-read error policy. Other
+            callers retain the existing negative-cache behaviour.
         :return: Token and encoded-subcall counts as a TokenCacheWarmupResult.
         """
 
@@ -1149,6 +1160,13 @@ class TokenDiskCache(PersistentKeyValueStore):
         tokens_read = 0
 
         for address, result_per_address in results_per_address.items():
+            if require_complete:
+                # The permissive decoder substitutes zero for failed decimals
+                # and caps large values. Neither is evidence of a token's unit.
+                if any(name not in result_per_address or not result_per_address[name].success or not result_per_address[name].result for name in ("symbol", "name", "decimals", "totalSupply")):
+                    continue
+                if any(len(result_per_address[name].result) != 32 for name in ("decimals", "totalSupply")) or convert_int256_bytes_to_int(result_per_address["decimals"].result) > 99:
+                    continue
             cache_entry = self.create_cache_entry(result_per_address)
             key = TokenDetails.generate_cache_key(chain_id, address)
             cache_entry["chain_id"] = chain_id
