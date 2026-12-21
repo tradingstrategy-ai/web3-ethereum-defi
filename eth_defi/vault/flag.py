@@ -740,6 +740,9 @@ SUBVAULT = "This vault is likely not intended to be directly exposed to the end 
 #: User-reported illiquidity of the reviewed K3 Capital Cluster vault.
 K3_CAPITAL_CLUSTER_ILLIQUID = "This vault is illiquid."
 
+#: User-reported illiquidity of the ABRC vault on Sonic.
+ABRC_ILLIQUID = "This vault has been flagged as illiquid."
+
 PEAPODS_ILLIQUID = "Peapods vault is illiquid"
 
 #: User-reported illiquidity of the Peapods USDC market 73 on Base.
@@ -938,6 +941,14 @@ Depositors [continued to withdraw](https://basescan.org/tx/0xbe953ec0980a7db4c05
 #:
 #: Make sure address is lowercased
 VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
+    # ABRC, Euler on Sonic (146).
+    # Added 2026-12-21 at the user's request to mark the vault as illiquid
+    # and exclude it from investable rankings. The report did not include
+    # a measurement of the USDC available for withdrawals.
+    # https://tradingstrategy.ai/vaults/abrc-3
+    # https://sonicscan.org/address/0x94e84f3a18a9f318a2915058d4f49c3565bc935e
+    # https://app.euler.finance/earn/0x94E84f3a18A9f318A2915058d4f49C3565BC935e?network=146
+    "0x94e84f3a18a9f318a2915058d4f49c3565bc935e": (VaultFlag.illiquid, ABRC_ILLIQUID),
     # ArcadiaV2 USD Coin Debt (Arcadia Finance, Base and Optimism, darcV2USDC).
     # Added 2026-12-17 following the manual annual newsletter chart review.
     # Arcadia lists this same address on Base and Optimism as LendingPool USDC. Its

@@ -826,6 +826,11 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
             ((VaultSpec(8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"), "Euler", "466,557 USDC"),),
             {VaultFlag.deposit, VaultFlag.review_needed},
         ),
+        (
+            "141-abrc-sonic-illiquid.py",
+            ((VaultSpec(146, "0x94e84f3a18a9f318a2915058d4f49c3565bc935e"), "Euler", "This vault has been flagged as illiquid."),),
+            {VaultFlag.deposit},
+        ),
     ],
 )
 def test_illiquid_vault_metadata_refresh(tmp_path: Path, name: str, targets: tuple[tuple[VaultSpec, str, str], ...], previous_flags: set[VaultFlag]) -> None:
