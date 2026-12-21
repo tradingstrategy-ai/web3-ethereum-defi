@@ -33,7 +33,9 @@ from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT, PALLAS_VAULT_LINKS
 from eth_defi.types import Percent
+from eth_defi.vault.base import normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.fee import HighWaterMark
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 
 #: Pallas stores management and performance fees in basis points.
 PALLAS_FEE_BPS_DENOMINATOR = 10_000
@@ -186,6 +188,27 @@ class PallasVault(ERC4626Vault):
             Performance fee as a fraction.
         """
         return fetch_pallas_fee(self.web3, self.vault_address, PALLAS_PERFORMANCE_FEE_SELECTOR, block_identifier)
+
+    @property
+    def description(self) -> str | None:
+        """Return the researched strategy description for a reviewed vault.
+
+        Pallas publishes no machine-readable vault descriptions, so the copy is
+        maintained in :py:mod:`eth_defi.vault.handwritten_metadata`.
+
+        :return: Normalised Markdown, or ``None`` for a vault without reviewed copy.
+        """
+        copy = get_handwritten_vault_metadata(self.chain_id, self.vault_address)
+        return normalise_vault_description(copy.description) if copy else None
+
+    @property
+    def short_description(self) -> str | None:
+        """Return the researched one-sentence summary for a reviewed vault.
+
+        :return: Plain single-line summary, or ``None`` for a vault without reviewed copy.
+        """
+        copy = get_handwritten_vault_metadata(self.chain_id, self.vault_address)
+        return normalise_vault_short_description(copy.short_description) if copy else None
 
     def get_link(self, referral: str | None = None) -> str:
         """Return the strategy-specific Pallas app page when the vault is reviewed.

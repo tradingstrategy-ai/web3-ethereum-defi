@@ -1123,6 +1123,55 @@ PEAR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata
 }
 
 
+#: Pallas Basis & Funding on Arbitrum, reviewed in December 2026.
+#:
+#: Sources read on 2026-12-21: the vault page, the strategy thesis dated
+#: 23 October 2026, the homepage, the documentation version of 20 October 2026
+#: and the @pallas_vault X posts since September 2026. The posts are
+#: promotional videos; their only concrete claim, a gross weekly return during a
+#: bitcoin fall, is not used because a social post does not establish a track
+#: record. The thesis figures are a daily simulation including GRVT, which the
+#: documentation lists as not yet integrated. The homepage allows a spot leg;
+#: the thesis lists perpetual futures only. The Safe threshold was read onchain.
+#: https://tradingstrategy.ai/vaults/pallas-basis-funding
+#: https://app.pallas.fund/vault/basis-funding
+#: https://app.pallas.fund/thesis/basis-funding
+#: https://pallas.fund/docs/
+PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (42161, HexAddress("0xc1d4534bf9520c4a8383b6103cb35113cfdfa3c1")): HandwrittenVaultMetadata(
+        name="Pallas Basis & Funding",
+        short_description="The vault's algorithm buys an asset on one trading venue and sells it on another, currently Hyperliquid and Lighter, to earn from gaps in their prices and funding payments.",
+        description=(
+            "#### Vault's trading strategy\n\n"
+            "The vault seeks to earn from price differences between trading venues while following a [market-neutral strategy](https://tradingstrategy.ai/glossary/market-neutral-strategy), one designed so that its profit does not depend on whether markets rise or fall. "
+            "For each asset, it buys where the asset is cheaper and sells where it is dearer. "
+            "Each position pairs a [perpetual future](https://tradingstrategy.ai/glossary/perpetual-future) with either another perpetual future or the [asset itself](https://pallas.fund/).\n\n"
+            "The vault gains when the price gap between its two positions moves in its favour. "
+            "It also receives and pays [funding](https://tradingstrategy.ai/glossary/funding-rate), periodic payments between long and short traders that each venue sets separately. "
+            "**Net funding can be a cost** when the vault pays more than it receives.\n\n"
+            "#### Venues and markets\n\n"
+            "The vault currently trades on [Hyperliquid](https://hyperliquid.xyz/), including the HIP-3 markets that third parties run there, and on [Lighter](https://lighter.xyz/). "
+            "Pallas's [venue list](https://pallas.fund/docs/#venues) names GRVT as the next venue, followed by Aster, Binance and OKX. "
+            "The [strategy thesis](https://app.pallas.fund/thesis/basis-funding) covers perpetual futures on cryptoassets, commodities and US shares.\n\n"
+            "#### How trading decisions are made\n\n"
+            "An algorithm makes the trading decisions, and [Pallas's team develops and runs it](https://pallas.fund/docs/). "
+            "In the published simulation, the algorithm holds about 11 positions and switches an asset to a new pair of venues only when the new pair is expected to earn at least 25% more after costs. "
+            "It applies three times [leverage](https://tradingstrategy.ai/glossary/leverage), trading with borrowed funds, to each side, and uses [limit orders](https://tradingstrategy.ai/glossary/limit-order) that wait to be filled.\n\n"
+            "The simulation picks venues once a day, while the [vault page](https://app.pallas.fund/vault/basis-funding) describes the live strategy as [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading). "
+            "Pallas does not publish the live vault's leverage, trading frequency or position limits.\n\n"
+            "#### Risks\n\n"
+            "The two sides of a position cancel out price moves **only while both stay open**. "
+            "In the simulation, the largest losses came when a venue forced one side closed during a sudden price swing, a [liquidation](https://tradingstrategy.ai/glossary/liquidation). "
+            "On 10 October 2025, the largest liquidation day in crypto history, this cost the simulated book about seven weeks of earnings.\n\n"
+            "The vault passes deposits to an account that trades on the venues. "
+            "[Two of five signers](https://arbiscan.io/address/0x2D7DB275F78b52bcf2dAcBaB5F0F61696FcE6730#readProxyContract) can approve this account's transactions, and Pallas does not identify them. "
+            "To pay a withdrawal, Pallas may need to close positions or bring money back from the venues, so a [withdrawal can take one hour to five days](https://pallas.fund/docs/#redemption)."
+        ),
+        link="https://tradingstrategy.ai/vaults/pallas-basis-funding",
+    ),
+}
+
+
 #: Vault strategies documented by Sigma Labs after the original Lagoon curator review.
 SIGMA_LABS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (1, HexAddress("0x8595f5ee036e1f7c4f3ca66327ba5f38c21cb7fb")): HandwrittenVaultMetadata(
@@ -1324,6 +1373,7 @@ _HANDWRITTEN_CATALOGUES = (
     ALPHAPRIMER_VAULT_METADATA,
     ROCKAWAYX_LIMINAL_VAULT_METADATA,
     PEAR_VAULT_METADATA,
+    PALLAS_VAULT_METADATA,
 )
 
 

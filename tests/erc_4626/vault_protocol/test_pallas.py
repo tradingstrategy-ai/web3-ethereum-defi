@@ -27,8 +27,9 @@ from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import HYPERLIQUID_MIDNIGHT_BLOCK
-from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.protocol_metadata import build_metadata_json
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -37,6 +38,9 @@ from eth_defi.vault_protocols.repairs import vault_onboarding
 
 #: Migration that reclassifies the stored Pallas Arbitrum rows.
 MIGRATION_NAME = "133-pallas-vault-metadata.py"
+
+#: Migration that publishes the Basis & Funding descriptions.
+DESCRIPTION_MIGRATION_NAME = "141-pallas-basis-funding-description.py"
 
 JSON_RPC_HYPERLIQUID = os.environ.get("JSON_RPC_HYPERLIQUID")
 
@@ -136,6 +140,9 @@ def test_pallas_basis_trading_hip_3(web3: Web3) -> None:
     assert vault.erc_7540 is False
     assert vault.get_deposit_manager_capability() is None
     assert vault.get_link() == "https://app.pallas.fund/vault/basis-trading-hip-3"
+    # Handwritten copy is address-scoped; this vault has none yet.
+    assert vault.description is None
+    assert vault.short_description is None
 
 
 def test_pallas_hardcoded_leads_are_enabled_for_default_discovery() -> None:
@@ -308,3 +315,66 @@ def test_pallas_migration_fails_without_fees(tmp_path: Path, monkeypatch: pytest
     assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original
     assert context.metadata().rows[VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)]["Protocol"] == "<unknown ERC-7575>"
     assert context.metadata().rows[VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT)]["_high_water_mark"] is None
+
+
+def test_pallas_description_migration_publishes_copy(tmp_path: Path) -> None:
+    """Publish the Basis & Funding copy as the scanner would, and nothing else.
+
+    The stored row must end up with exactly the normalised text that the
+    Pallas adapter supplies on a metadata refresh, so a later scan does not
+    rewrite it. Other fields and rows stay untouched and a rerun changes
+    nothing.
+
+    :param tmp_path:
+        Disposable pipeline data directory.
+    :return:
+        ``None``. Assertions validate the preview, the persisted row and the rerun.
+    """
+    basis_funding = VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    hip_3 = VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT)
+    stored = {"Name": "Pallas Basis & Funding", "Protocol": "Pallas", "NAV": 225_794, "_description": None, "_short_description": None}
+    VaultDatabase(rows={basis_funding: dict(stored), hip_3: {"Name": "Pallas Vault Share", "Protocol": "Pallas", "_description": None}}).write(tmp_path / "vault-metadata-db.pickle")
+    script = next(spec for spec in discover_migrations() if spec.name == DESCRIPTION_MIGRATION_NAME)
+    migrate = runpy.run_path(str(script.path))["migrate"]
+
+    original = (tmp_path / "vault-metadata-db.pickle").read_bytes()
+    preview = MigrationContext(tmp_path, True, script_name=DESCRIPTION_MIGRATION_NAME)
+    migrate(preview)
+    assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original
+    assert preview.other_data["missing_specs"] == []
+    assert preview.other_data["changed_fields"] == 2
+
+    migrate(MigrationContext(tmp_path, False, script_name=DESCRIPTION_MIGRATION_NAME))
+    persisted = VaultDatabase.read(tmp_path / "vault-metadata-db.pickle")
+    row = persisted.rows[basis_funding]
+    metadata = get_handwritten_vault_metadata(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    assert row["_description"] == normalise_vault_description(metadata.description)
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert row["_short_description"] == normalise_vault_short_description(metadata.short_description)
+    assert "\n" not in row["_short_description"]
+    assert {key: value for key, value in row.items() if key not in {"_description", "_short_description"}} == {"Name": "Pallas Basis & Funding", "Protocol": "Pallas", "NAV": 225_794}
+    assert persisted.rows[hip_3] == {"Name": "Pallas Vault Share", "Protocol": "Pallas", "_description": None}
+
+    rerun = MigrationContext(tmp_path, False, script_name=DESCRIPTION_MIGRATION_NAME)
+    migrate(rerun)
+    assert rerun.other_data["changed_fields"] == 0
+
+
+def test_pallas_description_migration_requires_pallas_row(tmp_path: Path) -> None:
+    """Refuse to describe a row that migration 133 has not reclassified yet.
+
+    :param tmp_path:
+        Disposable pipeline data directory.
+    :return:
+        ``None``. Assertions validate the failure and the unchanged file.
+    """
+    spec = VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    VaultDatabase(rows={spec: {"Name": "Pallas Basis & Funding", "Protocol": "<unknown ERC-7575>"}}).write(tmp_path / "vault-metadata-db.pickle")
+    original = (tmp_path / "vault-metadata-db.pickle").read_bytes()
+    script = next(spec for spec in discover_migrations() if spec.name == DESCRIPTION_MIGRATION_NAME)
+    migrate = runpy.run_path(str(script.path))["migrate"]
+
+    with pytest.raises(ValueError, match="run migration 133 first"):
+        migrate(MigrationContext(tmp_path, False, script_name=DESCRIPTION_MIGRATION_NAME))
+
+    assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original
