@@ -149,6 +149,11 @@ precedence over the general-audience wording above where the two differ.
   Do not discuss multisig signers, key holders or other administrative
   arrangements, and do not list facts the manager has not published, unless
   the user requests them. Keep such findings in research notes.
+- Do not list stablecoin depeg as a risk. Every vault denominated in a
+  stablecoin carries it equally, so it says nothing about this vault. Mention
+  a peg only when the strategy itself takes peg exposure beyond holding its
+  deposit stablecoin, for example by trading the peg or holding a different
+  stablecoin.
 
 ## Describe each vault in small protocols
 

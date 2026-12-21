@@ -1168,7 +1168,7 @@ PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetada
             "Leg risk is the main exposure: the hedge holds **only while both legs stay open**. "
             "With isolated margin on each venue, an intraday price wick can force a [liquidation](https://tradingstrategy.ai/glossary/liquidation) of one leg while the offsetting gain sits on the other venue, which realises a loss and leaves the remaining leg unhedged. "
             "In the published simulation's stress test, the [drawdown](https://tradingstrategy.ai/glossary/drawdown) during the October 2025 liquidation cascade came from such forced closures, not from market direction.\n\n"
-            "Further exposures are smart-contract, stablecoin [depeg](https://tradingstrategy.ai/glossary/depeg), venue and market-liquidity risk, since margin is held on the trading venues. "
+            "Further exposures are smart-contract, venue and market-liquidity risk, since margin is held on the trading venues. "
             "Redemptions are [processed asynchronously](https://pallas.fund/docs/#redemption) as capital is released from venue margin."
         ),
         link="https://tradingstrategy.ai/vaults/pallas-basis-funding",
