@@ -46,7 +46,7 @@ from eth_defi.perp_dex.adapter import embed_perp_capability_registry, load_perp_
 from eth_defi.perp_dex.parquet import PERP_DEX_NATIVE_CHAIN_IDS, build_registered_perp_vault_index, finalise_perp_metric_columns
 from eth_defi.solana import SOLANA_CHAIN_ID, decode_solana_vault_address, is_solana_vault_address
 from eth_defi.types import Percent
-from eth_defi.vault.base import VaultSpec, verify_parquet_file
+from eth_defi.vault.base import VaultSpec, vault_price_parquet_options, verify_parquet_file
 from eth_defi.vault.denomination import (
     DenominationFamily,
     classify_denomination,
@@ -2889,7 +2889,7 @@ def generate_cleaned_vault_datasets(  # noqa: PLR0914,PLR0917 - stable cleaner o
         table = table.replace_schema_metadata(stamp_parquet_schema_metadata(table.schema).metadata)
         logger(f"Vault cleaning stage Arrow conversion: {len(enhanced_prices_df):,} rows in {time.perf_counter() - arrow_started_at:.2f}s")
         write_started_at = time.perf_counter()
-        pq.write_table(table, temp_path, compression="zstd")
+        pq.write_table(table, temp_path, **vault_price_parquet_options(table.schema))
         logger(f"Vault cleaning stage Parquet write: {len(enhanced_prices_df):,} rows in {time.perf_counter() - write_started_at:.2f}s")
         verify_started_at = time.perf_counter()
         verify_parquet_file(
@@ -3086,7 +3086,7 @@ def replace_cleaned_price_rows(
     retained_rows = 0
     selected_row_offset = 0
     try:
-        with pq.ParquetWriter(temp_path, output_schema, compression="zstd") as writer:
+        with pq.ParquetWriter(temp_path, output_schema, **vault_price_parquet_options(output_schema)) as writer:
             for batch in existing_reader.iter_batches(batch_size=100_000):
                 table = pa.Table.from_batches([batch]).replace_schema_metadata(output_schema.metadata)
                 retained = table.filter(pc.invert(pc.is_in(pc.utf8_lower(table["id"]), value_set=value_set)))

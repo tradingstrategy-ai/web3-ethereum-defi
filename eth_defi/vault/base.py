@@ -32,7 +32,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING, ClassVar, Iterable, Tuple, TypedDict
+from typing import TYPE_CHECKING, Any, ClassVar, Iterable, Tuple, TypedDict
 
 from eth_typing import BlockIdentifier, BlockNumber, HexAddress
 from web3 import Web3
@@ -60,6 +60,49 @@ if TYPE_CHECKING:
     import pyarrow
 
     from eth_defi.vault.withdrawal_capacity import WithdrawalCapacityLimit
+
+
+def vault_price_parquet_options(schema: "pyarrow.Schema", compression: str = "zstd") -> dict[str, Any]:
+    """Choose lossless Parquet encodings for hourly vault price files.
+
+    Nearby timestamps and block numbers compress well as deltas. Splitting
+    the bytes of wide floating-point columns preserves every bit. Keep
+    dictionary encoding for fields that do not use a specialised encoding.
+
+    :param schema: Final Arrow schema, including any legacy fields.
+    :param compression: Caller-selected Parquet codec.
+    :return: Keyword arguments for the PyArrow writer.
+    """
+    if compression.lower() != "zstd":
+        return {"compression": compression}
+
+    import pyarrow as pa  # noqa: PLC0415 - PyArrow is an optional dependency.
+
+    delta_columns = {"block_number", "timestamp", "written_at", "permission_observed_at", "capacity_observed_at", "perp_metrics_observed_at"}
+    split_columns = {"share_price", "raw_share_price", "returns_1h", "total_assets", "total_supply", "account_pnl"}
+    encodings = {}
+    for column in schema:
+        if column.name in delta_columns:
+            if pa.types.is_timestamp(column.type) or column.type in {pa.int32(), pa.uint32(), pa.int64(), pa.uint64()}:
+                encodings[column.name] = "DELTA_BINARY_PACKED"
+        elif column.name in split_columns:
+            if column.type in {pa.float32(), pa.float64()}:
+                encodings[column.name] = "BYTE_STREAM_SPLIT"
+        elif column.name == "permission_observation_id":
+            if column.type in {pa.string(), pa.large_string()}:
+                encodings[column.name] = "DELTA_BYTE_ARRAY"
+        else:
+            continue
+        if column.name not in encodings and not pa.types.is_null(column.type):
+            logger.warning("Using ordinary Parquet encoding for vault price column %s with type %s", column.name, column.type)
+
+    return {
+        "compression": compression,
+        "compression_level": 9,
+        "use_dictionary": [column.name for column in schema if column.name not in encodings and not pa.types.is_boolean(column.type)],
+        "column_encoding": encodings,
+    }
+
 
 BlockRange = Tuple[BlockNumber, BlockNumber]
 
@@ -1192,7 +1235,7 @@ class VaultHistoricalRead:
         )
         try:
             os.close(temp_fd)
-            pq.write_table(table, temp_path, compression=compression)
+            pq.write_table(table, temp_path, **vault_price_parquet_options(table.schema, compression))
             verify_parquet_file(
                 temp_path,
                 expected_rows=len(table),

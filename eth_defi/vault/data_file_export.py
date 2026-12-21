@@ -8,19 +8,21 @@ limited to explicitly generated sample files.
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pyarrow as pa
+import zstandard
 from botocore.exceptions import BotoCoreError, ClientError
 from tqdm_loggable.auto import tqdm
 
-from eth_defi.cloudflare_r2 import copy_r2_object_daily_backup, create_r2_client, upload_file_to_r2
+from eth_defi.cloudflare_r2 import R2OperationError, calculate_bytes_digest, copy_r2_object_daily_backup, create_r2_client, fetch_r2_object_head, upload_file_to_r2
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.constants import resolve_core3_database_path
 from eth_defi.currency_api.constants import CURRENCY_API_DATABASE
 from eth_defi.currency_api.parquet import materialise_exchange_rate_parquet
 from eth_defi.research.metrics_freshness import CRYPTO_METRICS_STATE_FILENAME, VAULT_METRICS_STATE_FILENAME
-from eth_defi.vault.backup import write_json_atomic
+from eth_defi.vault.backup import ARCHIVE_COMPRESSION_LEVEL, write_json_atomic
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME
 from eth_defi.vault.duckdb_backup import DuckDBBackupError, backup_databases, database_registry
 from eth_defi.vault.settlement_data import (
@@ -32,6 +34,58 @@ logger = logging.getLogger(__name__)
 
 EXCHANGE_RATE_DATABASE_FILENAME = "exchange-rates.duckdb"
 EXCHANGE_RATE_PARQUET_FILENAME = "exchange-rates.parquet"
+COMPRESSED_PICKLE_FILENAMES = {"vault-metadata-db.pickle", "vault-reader-state-1h.pickle"}
+
+
+def _publish_pickle_pair(client: Any, bucket: str, raw_key: str, *, flat_source: str | None = None) -> None:
+    """Keep a compressed companion to a published pickle in private R2.
+
+    The dated original is created once. Its companion always derives from
+    those same bytes, even after the flat source has moved to a newer scan.
+    Conditional writes prevent simultaneous exporters from replacing a dated
+    snapshot or a companion just published by another exporter.
+
+    :param client: Private R2 client.
+    :param bucket: Private bucket.
+    :param raw_key: Existing flat or dated uncompressed key.
+    :param flat_source: Published flat key used to seed a missing daily pair.
+    """
+    archive_key = raw_key + ".zst"
+    archive = fetch_r2_object_head(client, bucket, archive_key)
+    original = fetch_r2_object_head(client, bucket, raw_key)
+    if original is None:
+        if flat_source is None:
+            raise ValueError(f"Missing published pickle {raw_key}")
+        if archive is None:
+            response = client.get_object(Bucket=bucket, Key=flat_source)
+            with response["Body"] as body:
+                data = body.read()
+        else:
+            response = client.get_object(Bucket=bucket, Key=archive_key, IfMatch=archive["ETag"])
+            metadata = response["Metadata"]
+            with response["Body"] as body:
+                data = zstandard.ZstdDecompressor().decompress(body.read(), max_output_size=int(metadata["source_size"]))
+            if calculate_bytes_digest(data).as_metadata() != metadata:
+                raise ValueError(f"Invalid compressed pickle {archive_key}")
+        digest = calculate_bytes_digest(data)
+        client.put_object(Bucket=bucket, Key=raw_key, Body=data, Metadata=digest.as_metadata(), IfNoneMatch="*")
+        if archive is not None:
+            return
+    else:
+        if archive and (flat_source is not None or (original.get("Metadata", {}).get("source_sha256") and archive.get("Metadata") == original["Metadata"])):
+            return
+        response = client.get_object(Bucket=bucket, Key=raw_key, IfMatch=original["ETag"])
+        with response["Body"] as body:
+            data = body.read()
+        digest = calculate_bytes_digest(data)
+        if archive and archive.get("Metadata") == digest.as_metadata():
+            return
+
+    compressed = zstandard.ZstdCompressor(level=ARCHIVE_COMPRESSION_LEVEL).compress(data)
+    if zstandard.ZstdDecompressor().decompress(compressed) != data:
+        raise ValueError(f"Decoded pickle differs from {raw_key}")
+    condition = {"IfMatch": archive["ETag"]} if archive else {"IfNoneMatch": "*"}
+    client.put_object(Bucket=bucket, Key=archive_key, Body=compressed, Metadata=digest.as_metadata(), **condition)
 
 
 def resolve_exchange_rate_database_path(base_path: Path | None = None) -> Path:
@@ -327,16 +381,31 @@ def main(
         key_prefix=upload_prefix,
     )
 
-    if os.environ.get("R2_DAILY_BACKUP", "true").lower() != "false":
+    daily_backups = os.environ.get("R2_DAILY_BACKUP", "true").lower() != "false"
+    pickle_paths = [path for path in paths if path.name in COMPRESSED_PICKLE_FILENAMES and path.exists()]
+    if daily_backups or pickle_paths:
         s3_client = create_r2_client(
             endpoint_url=endpoint_url,
             access_key_id=access_key_id,
             secret_access_key=secret_access_key,
         )
+        today = native_datetime_utc_now().date()
+        for path in pickle_paths:
+            source_key = f"{upload_prefix}{path.name}"
+            publications = [(source_key, None)]
+            if daily_backups:
+                publications.append((f"daily/{today.isoformat()}/{source_key}", source_key))
+            for key, flat_source in publications:
+                try:
+                    _publish_pickle_pair(s3_client, bucket_name, key, flat_source=flat_source)
+                except (ClientError, BotoCoreError, R2OperationError, OSError, ValueError, KeyError, zstandard.ZstdError):
+                    logger.exception("Private pickle companion failed for %s", key)
+
+    if daily_backups:
         backup_created = 0
         backup_skipped = 0
         for file_path in paths:
-            if not file_path.exists():
+            if file_path.name in COMPRESSED_PICKLE_FILENAMES or not file_path.exists():
                 continue
             source_key = f"{upload_prefix}{file_path.name}"
             if copy_r2_object_daily_backup(s3_client, bucket_name, source_key):

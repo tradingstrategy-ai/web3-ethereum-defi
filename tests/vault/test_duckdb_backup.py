@@ -12,9 +12,11 @@ from unittest.mock import patch
 
 import duckdb
 import pytest
+import zstandard
 from botocore.exceptions import ClientError
 
 from eth_defi.vault import duckdb_backup
+from eth_defi.vault.backup import verify_archive_contents
 from eth_defi.vault.duckdb_backup import DuckDBBackup, backup_databases, create_private_backup_client, database_registry, reserve_backup_window
 
 
@@ -259,6 +261,57 @@ def test_failed_copy_resumes_without_reupload(tmp_path: Path) -> None:
     client.clock += datetime.timedelta(days=2)
     assert backup_databases(client, "private", registry, now=client.clock) == {"test": "uploaded"}
     assert len(client.transfers) == 2
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_compressed_hyperliquid_backup_retries_raw_publication(tmp_path: Path, *, changed: bool) -> None:
+    """Recover a pending compressed snapshot, keeping the flat object readable."""
+    path = tmp_path / "hyperliquid-vaults-hf.duckdb"
+    make_database(path)
+    client = FakeR2()
+    registry = [DuckDBBackup(path.stem, path)]
+    state_key = f"duckdb-backups/{path.stem}/state.json"
+    normal_upload = client.upload_file
+
+    def fail_flat(filename: str, bucket: str, key: str, **kwargs: Any) -> None:
+        if key == path.name:
+            raise ClientError({"Error": {"Code": "InternalError"}}, "PutObject")
+        normal_upload(filename, bucket, key, **kwargs)
+
+    with patch.object(client, "upload_file", side_effect=fail_flat), pytest.raises(RuntimeError, match=path.stem):
+        backup_databases(client, "private", registry, now=client.clock)
+    first = json.loads(client.objects.pop(state_key)[0])
+    assert first["compatibility_copy_pending"]
+    assert client.transfers == [first["snapshot_key"]]
+    assert first["snapshot_key"].endswith(".duckdb.zst")
+    assert path.name not in client.objects
+
+    if changed:
+        with duckdb.connect(str(path)) as connection:
+            connection.execute("INSERT INTO values_table VALUES (43)")
+    client.clock += datetime.timedelta(days=2)
+    assert backup_databases(client, "private", registry, now=client.clock) == {path.stem: "uploaded"}
+    final = json.loads(client.objects[state_key][0])
+    assert final["compatibility_copy_pending"] is False
+    assert (final["snapshot_key"] != first["snapshot_key"]) is changed
+    assert len(client.transfers) == (3 if changed else 2)
+
+    archive = client.objects[final["snapshot_key"]][0]
+    with zstandard.open(io.BytesIO(archive), "rb") as decoded:
+        verify_archive_contents(decoded, final["sha256"], final["size"])
+    restored = zstandard.ZstdDecompressor().decompress(archive, max_output_size=final["size"])
+    assert restored == client.objects[path.name][0]
+    restored_path = tmp_path / "restored.duckdb"
+    restored_path.write_bytes(restored)
+    with duckdb.connect(str(restored_path), read_only=True) as connection:
+        assert connection.execute("SELECT value FROM values_table ORDER BY value").fetchall() == ([(42,), (43,)] if changed else [(42,)])
+    if changed:
+        with zstandard.open(io.BytesIO(client.objects[first["snapshot_key"]][0]), "rb") as decoded, pytest.raises(ValueError, match="SHA-256"):
+            verify_archive_contents(decoded, final["sha256"], final["size"])
+    del client.objects[state_key]
+    client.clock += datetime.timedelta(days=2)
+    assert backup_databases(client, "private", registry, now=client.clock) == {path.stem: "unchanged"}
+    assert len(client.transfers) == (3 if changed else 2)
 
 
 def test_registry_path_override_preserves_logical_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

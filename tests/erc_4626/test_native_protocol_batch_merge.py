@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from eth_defi.apex.constants import APEX_CHAIN_ID
@@ -93,7 +94,13 @@ def test_hypercore_batch_exports_permissions_and_restores_missing_catalogue(tmp_
 
     steps = post_processing.merge_native_protocols(merge_hypercore=True, uncleaned_parquet_path=parquet_path, hyperliquid_db_path=daily_path, hyperliquid_hf_db_path=hf_path, vault_db_path=metadata_path)
     assert steps["hypercore-price-merge"]
-    permissions = pd.read_parquet(tmp_path / PERMISSION_FILENAME).set_index("observation_id")
+    permission_path = tmp_path / PERMISSION_FILENAME
+    assert pq.read_metadata(permission_path).row_group(0).column(0).compression == "ZSTD"
+    raw_group = pq.read_metadata(parquet_path).row_group(0)
+    encodings = {raw_group.column(i).path_in_schema: raw_group.column(i).encodings for i in range(raw_group.num_columns)}
+    assert "DELTA_BINARY_PACKED" in encodings["timestamp"]
+    assert "BYTE_STREAM_SPLIT" in encodings["share_price"]
+    permissions = pd.read_parquet(permission_path).set_index("observation_id")
     assert set(permissions.index) == {"open", "closed", "unknown"}
     assert permissions.loc["closed", "permission_observed_at"] == receipt
     assert pd.isna(permissions.loc["unknown", "allow_deposits"])

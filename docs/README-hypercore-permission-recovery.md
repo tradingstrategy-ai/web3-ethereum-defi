@@ -135,17 +135,48 @@ at another eligible window. All loops and byte copies report progress; checkpoin
 operations have 30-second heartbeats.
 
 The private layout is `duckdb-backups/<logical-name>/<attempt-id>.duckdb`, with
-state and immutable receipts below the same logical prefix. Compatibility flat
-copies happen inside the same gate, never the daily copy loop. Non-DuckDB files
-keep their existing cadence. Normal price uploads run before backups so a locked
-database cannot suppress uploading current prices; backup failures are reported
-independently at the end and remaining databases are still attempted.
+state and immutable receipts below the same logical prefix. New
+`hyperliquid-vaults-hf` snapshots use `.duckdb.zst`. The receipt's `sha256`
+and `size` describe the original file. Its `stored_sha256` and `stored_size`
+describe the uploaded object. The flat `hyperliquid-vaults-hf.duckdb` key
+receives the original checkpoint bytes in the same backup window.
+
+Private exports publish compressed companions for `vault-metadata-db.pickle`
+and `vault-reader-state-1h.pickle` at both flat and dated keys. Both formats are
+available during the reader upgrade. An upgraded consumer can use the
+companion when its `source_sha256` and `source_size` match the expected original,
+then verify the decompressed bytes. Use the original pickle if its companion
+is missing or stale. Normal price uploads run before the backup jobs.
 
 A non-empty `UPLOAD_PREFIX` requires an explicit stable
 `DUCKDB_BACKUP_NAMESPACE`. Its scheduling/snapshot keys live below
 `duckdb-backups/<namespace>/`. Staging and production must use different logical
 namespaces. Changing the export prefix with the same namespace does not reset the
 48-hour gate; compatibility flat copies still honour the current export prefix.
+
+### Restore a private backup
+
+1. Download the object named by the receipt, or select the dated pickle key.
+   Keep the archive and restore into a temporary file on the same filesystem as
+   the intended destination. For a Zstandard archive, use
+   `zstd --decompress --output <temporary-file> -- <archive>`. For a legacy raw
+   backup, copy the original bytes into the temporary file.
+2. Compare the temporary file's byte count and SHA-256 with the original
+   receipt fields or with the archive's `source_size` and `source_sha256`
+   object metadata. For older raw copies without a digest, check the downloaded
+   length against the object size. Open a restored DuckDB file read-only and
+   check the tables needed by the recovery.
+3. Before replacing live state, stop the scanner and other writers and follow
+   the production locking procedure. Preserve the old database together with
+   its `.wal` in the recovery directory so the restored database cannot replay
+   the previous file's log. Atomically rename the verified temporary file into
+   place before restarting the owners.
+   [Production runbook](../.claude/docs/migration-scripts.md#production-runbook)
+
+Before reverting to a scanner that only understands legacy DuckDB snapshots,
+check that the Hyperliquid high-frequency receipt has no pending compressed
+snapshot. Let the current scanner finish its flat upload at the next eligible
+backup window or recover the raw flat file from the verified archive first.
 
 ## Production maintenance order
 

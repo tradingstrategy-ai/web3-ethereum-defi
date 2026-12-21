@@ -54,7 +54,7 @@ from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details
 from eth_defi.utils import chunked
-from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, verify_parquet_file
+from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
 from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
 from eth_defi.vault.rpc_scan_state import save_reader_publication_journal
@@ -1482,7 +1482,7 @@ def scan_historical_prices_to_parquet(
     try:
         # Initialize ParquetWriter with the unified schema
         timings.finish("read_and_prepare_raw")
-        writer = pq.ParquetWriter(temp_fname, writer_schema, compression=compression)
+        writer = pq.ParquetWriter(temp_fname, writer_schema, **vault_price_parquet_options(writer_schema, compression))
         if existing_table is not None:
             writer.write_table(existing_table)
         timings.finish("copy_retained")
