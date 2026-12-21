@@ -5,6 +5,11 @@ from pathlib import Path
 #: Synthetic dataset partition for Derive v3 native vaults. Not an EVM chain.
 DERIVE_V3_CHAIN_ID = 9993
 
+#: Derive charges no separate fixed deposit or withdrawal fee.
+#: Settlement prices can differ from mark-to-market within the vault's slippage limit.
+#: See https://docs.derive.xyz/vaults/fees and https://docs.derive.xyz/vaults/deposits-withdrawals.
+DERIVE_V3_FIXED_ENTRY_EXIT_FEE = 0.0
+
 #: Default mainnet DuckDB path. The all-chain scanner honours ``PIPELINE_DATA_DIR``.
 DERIVE_V3_MAINNET_DATABASE = Path.home() / ".tradingstrategy" / "vaults" / "derive-v3-mainnet-vaults.duckdb"
 
