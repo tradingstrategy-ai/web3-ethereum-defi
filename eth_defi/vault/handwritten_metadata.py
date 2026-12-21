@@ -1132,7 +1132,11 @@ PEAR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata
 #: bitcoin fall, is not used because a social post does not establish a track
 #: record. The thesis figures are a daily simulation including GRVT, which the
 #: documentation lists as not yet integrated. The homepage allows a spot leg;
-#: the thesis lists perpetual futures only. The Safe threshold was read onchain.
+#: the thesis and the documentation's live venue rows list perpetual futures
+#: only. The documentation's venue roadmap (GRVT, Aster, Binance, OKX) is left
+#: out of the public copy. The documentation also supports the statement that
+#: the Pallas team develops and runs the algorithm; it is linked once, at the
+#: withdrawal period. The Safe threshold was read onchain.
 #: https://tradingstrategy.ai/vaults/pallas-basis-funding
 #: https://app.pallas.fund/vault/basis-funding
 #: https://app.pallas.fund/thesis/basis-funding
@@ -1144,28 +1148,29 @@ PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetada
         description=(
             "#### Vault's trading strategy\n\n"
             "The vault seeks to earn from price differences between trading venues while following a [market-neutral strategy](https://tradingstrategy.ai/glossary/market-neutral-strategy), one designed so that its profit does not depend on whether markets rise or fall. "
-            "For each asset, it buys where the asset is cheaper and sells where it is dearer. "
-            "Each position pairs a [perpetual future](https://tradingstrategy.ai/glossary/perpetual-future) with either another perpetual future or the [asset itself](https://pallas.fund/).\n\n"
+            "For each asset, it buys where the asset is cheaper and sells where it is more expensive. "
+            "Each position pairs a perpetual future with either another perpetual future or the [asset itself](https://pallas.fund/).\n\n"
             "The vault gains when the price gap between its two positions moves in its favour. "
-            "It also receives and pays [funding](https://tradingstrategy.ai/glossary/funding-rate), periodic payments between long and short traders that each venue sets separately. "
+            "It also receives and pays [funding](https://tradingstrategy.ai/glossary/funding-rate), periodic payments between buyers and sellers of perpetual futures that each venue sets separately. "
             "**Net funding can be a cost** when the vault pays more than it receives.\n\n"
             "#### Venues and markets\n\n"
-            "The vault currently trades on [Hyperliquid](https://hyperliquid.xyz/), including the HIP-3 markets that third parties run there, and on [Lighter](https://lighter.xyz/). "
-            "Pallas's [venue list](https://pallas.fund/docs/#venues) names GRVT as the next venue, followed by Aster, Binance and OKX. "
-            "The [strategy thesis](https://app.pallas.fund/thesis/basis-funding) covers perpetual futures on cryptoassets, commodities and US shares.\n\n"
+            "The vault currently trades perpetual futures on [Hyperliquid](https://hyperliquid.xyz/), including the HIP-3 markets that third parties run there, and on [Lighter](https://lighter.xyz/). "
+            "No venue is named for buying an asset directly. "
+            "The [strategy thesis](https://app.pallas.fund/thesis/basis-funding) covers futures on cryptoassets, commodities and US shares.\n\n"
             "#### How trading decisions are made\n\n"
-            "An algorithm makes the trading decisions, and [Pallas's team develops and runs it](https://pallas.fund/docs/). "
-            "In the published simulation, the algorithm holds about 11 positions and switches an asset to a new pair of venues only when the new pair is expected to earn at least 25% more after costs. "
+            "An algorithm makes the trading decisions, and Pallas's team develops and runs it. "
+            "In the simulation published with the thesis, the algorithm holds about 11 positions and switches an asset to a new pair of venues only when the new pair is expected to earn at least 25% more after costs. "
             "It applies three times [leverage](https://tradingstrategy.ai/glossary/leverage), trading with borrowed funds, to each side, and uses [limit orders](https://tradingstrategy.ai/glossary/limit-order) that wait to be filled.\n\n"
-            "The simulation picks venues once a day, while the [vault page](https://app.pallas.fund/vault/basis-funding) describes the live strategy as [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading). "
-            "Pallas does not publish the live vault's leverage, trading frequency or position limits.\n\n"
+            "The simulation picks venues once a day and includes GRVT, a venue where the vault does not trade yet. "
+            "The live strategy is presented as [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading), in which software places many orders in quick succession, but its [public description](https://app.pallas.fund/vault/basis-funding) gives no actual pace. "
+            "The live vault's leverage and position limits are not published either.\n\n"
             "#### Risks\n\n"
             "The two sides of a position cancel out price moves **only while both stay open**. "
             "In the simulation, the largest losses came when a venue forced one side closed during a sudden price swing, a [liquidation](https://tradingstrategy.ai/glossary/liquidation). "
-            "On 10 October 2025, the largest liquidation day in crypto history, this cost the simulated book about seven weeks of earnings.\n\n"
+            "On 10 October 2025, the largest liquidation day in crypto history, this cost the simulated portfolio about seven weeks of earnings.\n\n"
             "The vault passes deposits to an account that trades on the venues. "
-            "[Two of five signers](https://arbiscan.io/address/0x2D7DB275F78b52bcf2dAcBaB5F0F61696FcE6730#readProxyContract) can approve this account's transactions, and Pallas does not identify them. "
-            "To pay a withdrawal, Pallas may need to close positions or bring money back from the venues, so a [withdrawal can take one hour to five days](https://pallas.fund/docs/#redemption)."
+            "[Two of five signers](https://arbiscan.io/address/0x2D7DB275F78b52bcf2dAcBaB5F0F61696FcE6730#readProxyContract) can approve this account's transactions, and their identities are not published. "
+            "A [withdrawal takes between one hour and five days](https://pallas.fund/docs/#redemption), depending on how much money is available to pay it."
         ),
         link="https://tradingstrategy.ai/vaults/pallas-basis-funding",
     ),
