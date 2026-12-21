@@ -126,10 +126,17 @@ precedence over the general-audience wording above where the two differ.
   wording such as “buys and sells”, “price gaps” or “periodic payments”.
 - Do not state what the strategy's name already implies. “For each asset, it
   buys where the asset is cheaper and sells where it is more expensive” only
-  restates arbitrage. Describe the logic behind the trade instead: why the
-  mispricing or premium exists and persists, how positions are constructed and
-  hedged, what selects, sizes and rotates them, how orders are executed, and
-  which component of the return each of these captures.
+  restates arbitrage. Describe the vault's own logic instead: how positions
+  are constructed and hedged, what selects, sizes and rotates them, how orders
+  are executed, and which component of the return each of these captures.
+- Stay within the scope of the vault. Do not explain how trading venues,
+  instruments or markets work in general, or why a market inefficiency
+  exists. Omit background such as “each venue prices funding for its own
+  trader base, with its own oracle, fee schedule and liquidity, so the same
+  underlying carries a different funding rate and perpetual price on each
+  venue”. That describes perpetual futures venues, not this vault. Name the
+  mechanism with its trading term, link the glossary page where one exists,
+  and continue with what the vault does with it.
 - Refer to outside results, such as a published simulation, backtest or
   performance report, by name and link, and describe what they show about the
   strategy overall. Do not copy their figures and amounts: returns, ratios,
