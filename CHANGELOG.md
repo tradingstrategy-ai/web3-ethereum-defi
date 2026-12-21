@@ -12,6 +12,8 @@
 
 - feat: Chart curators with at least $10,000 in stablecoin vault TVL, top-quartile vault returns by protocol and vault deployments alongside US mutual fund and ETF launches. Flag ABRC on Sonic and ASY on Avalanche as illiquid in migration 150 (2026-12-24, [#1902](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1902)).
 
+- fix: Report the keeper's execution price for a filled GMX order when the indexer falls back to `orderById`, which carries no `executionPrice`, and treat the indexer's `"0"` placeholder as missing instead of as a fill price of zero; the receipt is read once and shared with the fee enrichment, and the mark price is still used but flagged as `price_is_estimate` when no receipt can be read (2026-12-21, [#1903](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1903)).
+
 - fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
 
 - feat: Add AlphaPrimer DeFi Autopilot vault protocol support on Arbitrum with fee reading, deposits and redemptions, descriptions and strategy tags (2026-12-15, [#1900](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1900)).
