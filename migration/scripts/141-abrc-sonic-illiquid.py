@@ -5,7 +5,7 @@ Purpose: Exclude ABRC from investable rankings and publish the liquidity note.
 Scope: Only _flags and _notes for the ABRC Euler vault on Sonic.
 Branch: mark-abrc-3-vault-illiquid
 PR title: notes: mark ABRC on Sonic as illiquid
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/compare/master...mark-abrc-3-vault-illiquid
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1906
 Preserves: Other flags, metadata, prices, leads, reader state and timestamp caches.
 Expected: One validated vault row and at most two changed fields. Safe to retry.
 
