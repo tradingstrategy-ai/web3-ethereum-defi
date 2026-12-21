@@ -6,7 +6,7 @@ Purpose: Derive v3 charges no separate fixed deposit or withdrawal fee. Earlier
 Scope: Native Derive v3 mainnet catalogue rows with internalised fee schedules.
 Branch: fix/orderx-derive-vault-fee-data
 PR title: fix: report Derive v3 fixed entry and exit fees
-PR: Pending.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1907
 Preserves: Configured management and performance fees, any explicit transaction
     rates, unrelated metadata, historical prices and scanner state.
 Expected: Missing transaction rates become zero in both fee representations.
