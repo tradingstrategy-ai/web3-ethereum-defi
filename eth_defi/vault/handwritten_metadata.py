@@ -1130,13 +1130,15 @@ PEAR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata
 #: and the @pallas_vault X posts since September 2026. The posts are
 #: promotional videos; their only concrete claim, a gross weekly return during a
 #: bitcoin fall, is not used because a social post does not establish a track
-#: record. The thesis figures are a daily simulation including GRVT, which the
-#: documentation lists as not yet integrated. The homepage allows a spot leg;
-#: the thesis and the documentation's live venue rows list perpetual futures
-#: only. The documentation's venue roadmap (GRVT, Aster, Binance, OKX) is left
-#: out of the public copy. The documentation also supports the statement that
-#: the Pallas team develops and runs the algorithm; it is linked once, at the
-#: withdrawal period. The Safe threshold was read onchain.
+#: record. The thesis is a daily simulation that includes GRVT, which the
+#: documentation lists as not yet integrated. Its figures (returns, position
+#: count, rotation threshold, leverage per leg, stress-test loss) are left out
+#: of the public copy because they change when the thesis is updated. The
+#: homepage allows a spot leg; the thesis and the documentation's live venue
+#: rows list perpetual futures only. Left out on the maintainer's instruction:
+#: the two-of-five signer threshold of the trading Safe, read onchain, and
+#: facts Pallas does not publish, such as live leverage and position limits.
+#: The documentation's venue roadmap is also left out.
 #: https://tradingstrategy.ai/vaults/pallas-basis-funding
 #: https://app.pallas.fund/vault/basis-funding
 #: https://app.pallas.fund/thesis/basis-funding
@@ -1144,33 +1146,32 @@ PEAR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata
 PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (42161, HexAddress("0xc1d4534bf9520c4a8383b6103cb35113cfdfa3c1")): HandwrittenVaultMetadata(
         name="Pallas Basis & Funding",
-        short_description="The vault's algorithm buys an asset on one trading venue and sells it on another, currently Hyperliquid and Lighter, to earn from gaps in their prices and funding payments.",
+        short_description="Algorithmic, delta-neutral cross-venue basis and funding arbitrage in perpetual futures on Hyperliquid and Lighter",
         description=(
             "#### Vault's trading strategy\n\n"
-            "The vault seeks to earn from price differences between trading venues while following a [market-neutral strategy](https://tradingstrategy.ai/glossary/market-neutral-strategy), one designed so that its profit does not depend on whether markets rise or fall. "
-            "For each asset, it buys where the asset is cheaper and sells where it is more expensive. "
-            "Each position pairs a perpetual future with either another perpetual future or the [asset itself](https://pallas.fund/).\n\n"
-            "The vault gains when the price gap between its two positions moves in its favour. "
-            "It also receives and pays [funding](https://tradingstrategy.ai/glossary/funding-rate), periodic payments between buyers and sellers of perpetual futures that each venue sets separately. "
-            "**Net funding can be a cost** when the vault pays more than it receives.\n\n"
+            "Delta-neutral cross-venue basis and [funding](https://tradingstrategy.ai/glossary/funding-rate) arbitrage in perpetual futures, as set out in the [strategy thesis](https://app.pallas.fund/thesis/basis-funding). "
+            "The edge is structural: each venue prices funding for its own trader base, with its own [oracle](https://tradingstrategy.ai/glossary/oracle), fee schedule and [liquidity](https://tradingstrategy.ai/glossary/liquidity), so the same underlying carries a different funding rate and perpetual price on each venue. "
+            "Each position is a long perpetual on the cheap venue against an equal short on the rich venue, which keeps net exposure [delta neutral](https://tradingstrategy.ai/glossary/delta-neutral).\n\n"
+            "Returns have two components: the funding differential between the legs, and spread P&L as the cross-venue basis converges. "
+            "In the published simulation, the funding differential is the gross return source, which makes the position a [carry trade](https://tradingstrategy.ai/glossary/carry-trade), and price convergence, fees and forced closures are netted against it. "
+            "**Net funding can turn negative** when the paid leg outweighs the received leg, and spot-versus-perpetual pairing is [also within the mandate](https://pallas.fund/).\n\n"
             "#### Venues and markets\n\n"
-            "The vault currently trades perpetual futures on [Hyperliquid](https://hyperliquid.xyz/), including the HIP-3 markets that third parties run there, and on [Lighter](https://lighter.xyz/). "
-            "No venue is named for buying an asset directly. "
-            "The [strategy thesis](https://app.pallas.fund/thesis/basis-funding) covers futures on cryptoassets, commodities and US shares.\n\n"
+            "Perpetual futures on [Hyperliquid](https://hyperliquid.xyz/), including HIP-3 markets deployed by third-party builders, and on [Lighter](https://lighter.xyz/). "
+            "The universe spans cryptoassets, commodities and US equities. "
+            "On HIP-3 markets, funding is a parameter set by each deployer rather than a market price, so the same underlying pays a different carry on each deployer; on real-world assets, cross-venue price gaps open while the underlying market is closed.\n\n"
             "#### How trading decisions are made\n\n"
-            "An algorithm makes the trading decisions, and Pallas's team develops and runs it. "
-            "In the simulation published with the thesis, the algorithm holds about 11 positions and switches an asset to a new pair of venues only when the new pair is expected to earn at least 25% more after costs. "
-            "It applies three times [leverage](https://tradingstrategy.ai/glossary/leverage), trading with borrowed funds, to each side, and uses [limit orders](https://tradingstrategy.ai/glossary/limit-order) that wait to be filled.\n\n"
-            "The simulation picks venues once a day and includes GRVT, a venue where the vault does not trade yet. "
-            "The live strategy is presented as [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading), in which software places many orders in quick succession, but its [public description](https://app.pallas.fund/vault/basis-funding) gives no actual pace. "
-            "The live vault's leverage and position limits are not published either.\n\n"
+            "Signal generation and execution are fully algorithmic, with the algorithm developed and operated by Pallas's team. "
+            "For each underlying, every venue pair is ranked by expected funding differential and price convergence net of costs, and only the best pair is held. "
+            "Rotation to a challenger pair requires a minimum improvement over the incumbent after costs, which keeps [turnover](https://tradingstrategy.ai/glossary/turnover) and fees low.\n\n"
+            "Execution is passive: [limit orders](https://tradingstrategy.ai/glossary/limit-order) are posted and left to fill rather than crossing the spread, because aggressive execution consumes the edge. "
+            "Position size is capped by each market's daily volume, which bounds strategy capacity, and [leverage](https://tradingstrategy.ai/glossary/leverage) is applied per leg in isolated margin. "
+            "Pair selection in the published simulation is daily, while live execution is labelled [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading) in the vault's [own listing](https://app.pallas.fund/vault/basis-funding).\n\n"
             "#### Risks\n\n"
-            "The two sides of a position cancel out price moves **only while both stay open**. "
-            "In the simulation, the largest losses came when a venue forced one side closed during a sudden price swing, a [liquidation](https://tradingstrategy.ai/glossary/liquidation). "
-            "On 10 October 2025, the largest liquidation day in crypto history, this cost the simulated portfolio about seven weeks of earnings.\n\n"
-            "The vault passes deposits to an account that trades on the venues. "
-            "[Two of five signers](https://arbiscan.io/address/0x2D7DB275F78b52bcf2dAcBaB5F0F61696FcE6730#readProxyContract) can approve this account's transactions, and their identities are not published. "
-            "A [withdrawal takes between one hour and five days](https://pallas.fund/docs/#redemption), depending on how much money is available to pay it."
+            "Leg risk is the main exposure: the hedge holds **only while both legs stay open**. "
+            "With isolated margin on each venue, an intraday price wick can force a [liquidation](https://tradingstrategy.ai/glossary/liquidation) of one leg while the offsetting gain sits on the other venue, which realises a loss and leaves the remaining leg unhedged. "
+            "In the published simulation's stress test, the [drawdown](https://tradingstrategy.ai/glossary/drawdown) during the October 2025 liquidation cascade came from such forced closures, not from market direction.\n\n"
+            "Further exposures are smart-contract, stablecoin [depeg](https://tradingstrategy.ai/glossary/depeg), venue and market-liquidity risk, since margin is held on the trading venues. "
+            "Redemptions are [processed asynchronously](https://pallas.fund/docs/#redemption) as capital is released from venue margin."
         ),
         link="https://tradingstrategy.ai/vaults/pallas-basis-funding",
     ),
