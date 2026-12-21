@@ -32,10 +32,12 @@ from web3.types import BlockIdentifier
 from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT, PALLAS_VAULT_LINKS
+from eth_defi.erc_4626.vault_protocol.pallas.tags import get_strategy_tags as get_pallas_strategy_tags
 from eth_defi.types import Percent
 from eth_defi.vault.base import normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.fee import HighWaterMark
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.strategy_tag import StrategyTag
 
 #: Pallas stores management and performance fees in basis points.
 PALLAS_FEE_BPS_DENOMINATOR = 10_000
@@ -209,6 +211,13 @@ class PallasVault(ERC4626Vault):
         """
         copy = get_handwritten_vault_metadata(self.chain_id, self.vault_address)
         return normalise_vault_short_description(copy.short_description) if copy else None
+
+    def get_strategy_tags(self) -> set[StrategyTag] | None:
+        """Return the reviewed strategy tags for this deployment.
+
+        :return: A fresh set of tags, or ``None`` for a vault without a reviewed classification.
+        """
+        return get_pallas_strategy_tags(self.chain_id, self.vault_address)
 
     def get_link(self, referral: str | None = None) -> str:
         """Return the strategy-specific Pallas app page when the vault is reviewed.
