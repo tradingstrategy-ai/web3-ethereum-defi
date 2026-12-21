@@ -20,10 +20,22 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: trade execution. The same tag set is used for Vectis UltraX Arb in
     #: eth_defi/erc_4626/vault_protocol/accountable/tags.py, another
     #: cross-venue perpetual funding and basis strategy.
-    #: Tags deliberately left out: carry trade, because the homepage's spot
-    #: and perpetual pairing has no live spot venue; the leverage tiers and
-    #: rebalance cadence, because three times leverage per side and daily venue
-    #: selection come from a simulation and not from observed positions; high
+    #: Added by maintainer request on 21 December 2026:
+    #: - Carry trade, through its basis trade alias. The vault is named Basis
+    #:   & Funding, the thesis calls the strategy's earnings carry, and the
+    #:   homepage pairs spot with a perpetual future as well as two perpetual
+    #:   futures. No live spot venue is named.
+    #: - Leveraged portfolio and its 3x tier. The thesis simulation runs three
+    #:   times leverage on each side. The homepage example splits a deposit
+    #:   equally between the long and the short venue, so gross exposure is
+    #:   about 300% of equity. This is the simulated design and has not been
+    #:   measured from live position snapshots, as the tags' definitions
+    #:   normally require; Pallas does not publish the live vault's leverage.
+    #: - Long/short portfolio. The simulated book holds about 11 assets, each
+    #:   long on one venue and short on another. The enum normally omits this
+    #:   tag for carry trades; it is kept here on the maintainer's instruction.
+    #: Tags deliberately left out: rebalance cadence, because daily venue
+    #: selection comes from the simulation and not from observed trading; high
     #: frequency, because the vault page's "HFT" label is a template shared
     #: with another vault and gives no trading pace; discretionary trading,
     #: because no source shows a person choosing or approving positions.
@@ -36,9 +48,13 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     (42161, "0xc1d4534bf9520c4a8383b6103cb35113cfdfa3c1"): {
         StrategyTag.algorithmic_trading,
         StrategyTag.arbitrage,
+        StrategyTag.basis_trade,
         StrategyTag.delta_neutral,
         StrategyTag.funding_rate_arbitrage,
+        StrategyTag.leveraged_portfolio,
+        StrategyTag.long_short_portfolio,
         StrategyTag.perpetual_futures,
+        StrategyTag.portfolio_3x,
     },
 }
 

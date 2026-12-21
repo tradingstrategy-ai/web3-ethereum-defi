@@ -42,13 +42,18 @@ MIGRATION_NAME = "133-pallas-vault-metadata.py"
 #: Migration that publishes the Basis & Funding descriptions and strategy tags.
 METADATA_MIGRATION_NAME = "141-pallas-basis-funding-metadata.py"
 
-#: Reviewed strategy tags of Pallas Basis & Funding on Arbitrum.
+#: Reviewed strategy tags of Pallas Basis & Funding on Arbitrum, as exported.
+#: The source mapping's basis trade alias resolves to carry trade.
 BASIS_FUNDING_STRATEGY_TAGS = {
     StrategyTag.algorithmic_trading,
     StrategyTag.arbitrage,
+    StrategyTag.carry_trade,
     StrategyTag.delta_neutral,
     StrategyTag.funding_rate_arbitrage,
+    StrategyTag.leveraged_portfolio,
+    StrategyTag.long_short_portfolio,
     StrategyTag.perpetual_futures,
+    StrategyTag.portfolio_3x,
 }
 
 JSON_RPC_HYPERLIQUID = os.environ.get("JSON_RPC_HYPERLIQUID")

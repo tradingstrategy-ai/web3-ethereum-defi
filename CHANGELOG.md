@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral arbitrage of prices and funding rates between perpetual futures venues, and add migration 141 to publish the text and strategy tags (2026-12-21).
+- feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 141 to publish the text and strategy tags (2026-12-21).
 
 - fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
 
