@@ -10,7 +10,7 @@ Scope: One exact deployment, Pallas Basis & Funding on Arbitrum. Only
     copy and tags through the Pallas adapter.
 Branch: pallas-basis-funding-description
 PR title: feat: describe and classify the Pallas Basis & Funding vault
-PR: Not opened yet; update before merge.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908
 Preserves: Every other field of the row, other Pallas vaults, unrelated rows,
     price history, leads, reader state and caches.
 Expected: One row with up to three changed fields. Migration 133 must have
