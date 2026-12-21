@@ -17,12 +17,23 @@ Assume the reader wants to understand the investment or business but does not
 know its specialist vocabulary. Lead with what it does, how it uses money and
 where returns come from. Use familiar words, concrete verbs and short paragraphs.
 
-- Write complete sentences with an explicit subject, including in short
-  descriptions and the opening of long descriptions. Do not use fragments
-  such as “Uses algorithmic trend signals”. Write “The vault strategy uses
-  algorithmic trend signals” instead. A heading or nearby vault name does not
-  replace the sentence's subject.
-- Write a short description as one useful sentence about the product or strategy.
+- In vault short and long descriptions, do not make the vault, the strategy,
+  the manager or a source the subject of an action. Avoid “The vault buys…”,
+  “It applies…”, “The strategy uses…” and “The thesis says…”. Name the
+  strategy with a noun phrase, then describe its mechanics in the passive
+  voice or with the market itself as the subject. Write “Funding arbitrage on
+  Hyperliquid and Lighter”, “Positions are sized by each market's daily
+  volume” and “Each venue prices funding separately”. See
+  [Write vault descriptions in trading terms](#write-vault-descriptions-in-trading-terms).
+- Protocol, curator and stablecoin descriptions keep complete sentences with
+  an explicit subject. Do not use fragments such as “Uses algorithmic trend
+  signals” there.
+- Write a vault's short description as one noun phrase that names the
+  strategy, its instruments and its venues, for example “Algorithmic
+  cross-venue funding arbitrage in perpetual futures on Hyperliquid and
+  Lighter”. It is a label, so it has no verb with the vault as subject and no
+  trailing full stop. Write other short descriptions as one useful sentence
+  about the product.
 - Make the short description specific whenever the available sources provide
   concrete details. Name the business types funded, their location and what
   the money pays for when these facts distinguish the product or organisation.
@@ -37,6 +48,9 @@ where returns come from. Use familiar words, concrete verbs and short paragraphs
 - Start every non-empty full vault description with `#### Vault's trading strategy`.
   Explain the current trading strategy and how it generates returns first,
   before risks, withdrawal conditions or other background.
+- When the manager publishes a strategy thesis, white paper or equivalent
+  strategy document, link it in this first section, preferably in the opening
+  sentence. Do not leave it for a later section.
 - Explain how trading decisions are made: whether they are discretionary,
   algorithmic or a combination; the rules or inputs used; who makes or approves
   decisions; and how often positions are reviewed, traded or rebalanced.
@@ -52,7 +66,7 @@ where returns come from. Use familiar words, concrete verbs and short paragraphs
   the specific vault. If a venue is undisclosed, state that gap explicitly
   beside the affected instrument instead of guessing or implying full coverage.
 - Follow the field's output format. Individual vault summaries are one plain
-  sentence of single-line text. Full vault descriptions, protocol descriptions
+  noun phrase of single-line text. Full vault descriptions, protocol descriptions
   and source-linked notes are Markdown: split them into paragraphs of two or
   three sentences, use bold for key words or short phrases a reader must not miss, link
   sources inline and add `####` subheadings when the text covers several
@@ -61,15 +75,18 @@ where returns come from. Use familiar words, concrete verbs and short paragraphs
   rather than whole sentences or paragraphs. Emphasise an entire sentence only
   when its full wording is essential to understanding a material warning.
   Keep source links visually selective too, as described below.
-- Explain necessary financial and technical terms in a few familiar words on
-  first use, especially when describing vaults and strategies. For example,
-  “collateral, assets pledged to secure a loan” and “liquidation, a forced sale
-  to repay lenders”. Explain named products and tokens too; do not assume a
-  reader knows Pendle, principal tokens or USDat.
+- In protocol, curator and stablecoin descriptions, explain necessary
+  financial and technical terms in a few familiar words on first use. For
+  example, “collateral, assets pledged to secure a loan” and “liquidation, a
+  forced sale to repay lenders”. Vault descriptions use the standard trading
+  term without a lay paraphrase and rely on the glossary link for the
+  definition. In all text, explain named products and tokens; do not assume a
+  reader knows Pendle, principal tokens, HIP-3 markets or USDat.
 - Link the first useful mention of a specialist term to its frontend
   [glossary](https://tradingstrategy.ai/glossary) page using
-  `https://tradingstrategy.ai/glossary/<slug>`. Keep the brief explanation in
-  the description: readers should not need to follow a link to understand it.
+  `https://tradingstrategy.ai/glossary/<slug>`. Outside vault descriptions,
+  keep the brief explanation in the text: readers should not need to follow a
+  link to understand it.
   Reuse existing terms; add missing definitions to the documentation repository's
   `source/glossary.rst` and publish them before linking newly introduced pages.
   Check the actual frontend slug rather than guessing an abbreviation or using
@@ -96,6 +113,47 @@ where returns come from. Use familiar words, concrete verbs and short paragraphs
   mechanism, and avoid strings of unexplained acronyms.
 - Use British English, spell “onchain” without a hyphen, and use sentence case
   for headings.
+
+## Write vault descriptions in trading terms
+
+These rules apply to every vault short and long description. They take
+precedence over the general-audience wording above where the two differ.
+
+- Use the technical trading terms a professional would use to name the
+  strategy and its mechanics: funding arbitrage, cross-venue, basis, carry,
+  delta neutral, long and short legs, spread, convergence, isolated margin,
+  passive execution, turnover, drawdown. Do not replace them with lay
+  wording such as “buys and sells”, “price gaps” or “periodic payments”.
+- Do not state what the strategy's name already implies. “For each asset, it
+  buys where the asset is cheaper and sells where it is more expensive” only
+  restates arbitrage. Describe the vault's own logic instead: how positions
+  are constructed and hedged, what selects, sizes and rotates them, how orders
+  are executed, and which component of the return each of these captures.
+- Stay within the scope of the vault. Do not explain how trading venues,
+  instruments or markets work in general, or why a market inefficiency
+  exists. Omit background such as “each venue prices funding for its own
+  trader base, with its own oracle, fee schedule and liquidity, so the same
+  underlying carries a different funding rate and perpetual price on each
+  venue”. That describes perpetual futures venues, not this vault. Name the
+  mechanism with its trading term, link the glossary page where one exists,
+  and continue with what the vault does with it.
+- Refer to outside results, such as a published simulation, backtest or
+  performance report, by name and link, and describe what they show about the
+  strategy overall. Do not copy their figures and amounts: returns, ratios,
+  position counts, thresholds, leverage multiples, drawdowns and loss sizes
+  change when the source is updated. Write “rotation to a new venue pair
+  requires a minimum improvement after costs” rather than quoting the
+  threshold. Dates of events may stay.
+- In a risks section, describe the risks that follow from the documented
+  strategy, such as leg risk, liquidation, funding reversal and venue exposure.
+  Do not discuss multisig signers, key holders or other administrative
+  arrangements, and do not list facts the manager has not published, unless
+  the user requests them. Keep such findings in research notes.
+- Do not list stablecoin depeg as a risk. Every vault denominated in a
+  stablecoin carries it equally, so it says nothing about this vault. Mention
+  a peg only when the strategy itself takes peg exposure beyond holding its
+  deposit stablecoin, for example by trading the peg or holding a different
+  stablecoin.
 
 ## Describe each vault in small protocols
 
@@ -219,7 +277,10 @@ A short note does not need to become a full product profile.
   Include material losses, defaults, closures or strategy changes where they
   help assess the current product. Give dates and the period covered by performance
   figures; distinguish live results from backtests and company history from
-  the history of a particular vault.
+  the history of a particular vault. In vault descriptions, do not copy
+  figures from simulations, backtests or other outside results; refer to them
+  as described under
+  [Write vault descriptions in trading terms](#write-vault-descriptions-in-trading-terms).
 - **Fees, funding and business model:** where applicable, explain how the
   operator earns money, who provides capital, who receives payments and who
   bears losses. For vaults, include fee details only when they add material
@@ -290,7 +351,7 @@ sentences into blocks of linked text. Link a whole sentence only when it is
 short and the full wording is needed to make the source connection clear.
 For example:
 
-> The vault's [investment mandate](https://api.nest.credit/v1/vaults/nest-axi-vault) describes planned financing for payment businesses.
+> Planned financing for payment businesses is set out in the [investment mandate](https://api.nest.credit/v1/vaults/nest-axi-vault).
 
 Direct linking does not make an unverified claim a verified fact. Retain
 necessary qualifications in the sentence, such as “targets”, “aims to”

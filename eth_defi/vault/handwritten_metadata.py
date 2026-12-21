@@ -1123,6 +1123,59 @@ PEAR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata
 }
 
 
+#: Pallas Basis & Funding on Arbitrum, reviewed in December 2026.
+#:
+#: Sources read on 2026-12-21: the vault page, the strategy thesis dated
+#: 23 October 2026, the homepage, the documentation version of 20 October 2026
+#: and the @pallas_vault X posts since September 2026. The posts are
+#: promotional videos; their only concrete claim, a gross weekly return during a
+#: bitcoin fall, is not used because a social post does not establish a track
+#: record. The thesis is a daily simulation that includes GRVT, which the
+#: documentation lists as not yet integrated. Its figures (returns, position
+#: count, rotation threshold, leverage per leg, stress-test loss) are left out
+#: of the public copy because they change when the thesis is updated. The
+#: homepage allows a spot leg; the thesis and the documentation's live venue
+#: rows list perpetual futures only. Left out on the maintainer's instruction:
+#: the two-of-five signer threshold of the trading Safe, read onchain, and
+#: facts Pallas does not publish, such as live leverage and position limits.
+#: The documentation's venue roadmap is also left out.
+#: https://tradingstrategy.ai/vaults/pallas-basis-funding
+#: https://app.pallas.fund/vault/basis-funding
+#: https://app.pallas.fund/thesis/basis-funding
+#: https://pallas.fund/docs/
+PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (42161, HexAddress("0xc1d4534bf9520c4a8383b6103cb35113cfdfa3c1")): HandwrittenVaultMetadata(
+        name="Pallas Basis & Funding",
+        short_description="Algorithmic, delta-neutral cross-venue basis and funding arbitrage in perpetual futures on Hyperliquid and Lighter",
+        description=(
+            "#### Vault's trading strategy\n\n"
+            "Delta-neutral cross-venue basis and [funding](https://tradingstrategy.ai/glossary/funding-rate) arbitrage in perpetual futures, as set out in the [strategy thesis](https://app.pallas.fund/thesis/basis-funding). "
+            "Each position is a long perpetual on the venue where the underlying is cheap against an equal short on the venue where it is rich, which keeps net exposure [delta neutral](https://tradingstrategy.ai/glossary/delta-neutral). "
+            "Returns have two components: the funding differential between the legs, and spread P&L as the cross-venue basis converges.\n\n"
+            "In the published simulation, the funding differential is the gross return source, which makes the position a [carry trade](https://tradingstrategy.ai/glossary/carry-trade), and price convergence, fees and forced closures are netted against it. "
+            "**Net funding can turn negative** when the paid leg outweighs the received leg, and spot-versus-perpetual pairing is [also within the mandate](https://pallas.fund/).\n\n"
+            "#### Venues and markets\n\n"
+            "Perpetual futures on [Hyperliquid](https://hyperliquid.xyz/), including HIP-3 markets deployed by third-party builders, and on [Lighter](https://lighter.xyz/). "
+            "The universe spans cryptoassets, commodities and US equities.\n\n"
+            "#### How trading decisions are made\n\n"
+            "Signal generation and execution are fully algorithmic, with the algorithm developed and operated by Pallas's team. "
+            "For each underlying, every venue pair is ranked by expected funding differential and price convergence net of costs, and only the best pair is held. "
+            "Rotation to a challenger pair requires a minimum improvement over the incumbent after costs, which keeps [turnover](https://tradingstrategy.ai/glossary/turnover) and fees low.\n\n"
+            "Execution is passive: [limit orders](https://tradingstrategy.ai/glossary/limit-order) are posted and left to fill rather than crossing the spread, because aggressive execution consumes the edge. "
+            "Position size is capped by each market's daily volume, which bounds strategy capacity, and [leverage](https://tradingstrategy.ai/glossary/leverage) is applied per leg in isolated margin. "
+            "Pair selection in the published simulation is daily, while live execution is labelled [high-frequency trading](https://tradingstrategy.ai/glossary/high-frequency-trading) in the vault's [own listing](https://app.pallas.fund/vault/basis-funding).\n\n"
+            "#### Risks\n\n"
+            "Leg risk is the main exposure: the hedge holds **only while both legs stay open**. "
+            "With isolated margin on each venue, an intraday price wick can force a [liquidation](https://tradingstrategy.ai/glossary/liquidation) of one leg while the offsetting gain sits on the other venue, which realises a loss and leaves the remaining leg unhedged. "
+            "In the published simulation's stress test, the [drawdown](https://tradingstrategy.ai/glossary/drawdown) during the October 2025 liquidation cascade came from such forced closures, not from market direction.\n\n"
+            "Further exposures are smart-contract, venue and market-liquidity risk, since margin is held on the trading venues. "
+            "Redemptions are [processed asynchronously](https://pallas.fund/docs/#redemption) as capital is released from venue margin."
+        ),
+        link="https://tradingstrategy.ai/vaults/pallas-basis-funding",
+    ),
+}
+
+
 #: Vault strategies documented by Sigma Labs after the original Lagoon curator review.
 SIGMA_LABS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (1, HexAddress("0x8595f5ee036e1f7c4f3ca66327ba5f38c21cb7fb")): HandwrittenVaultMetadata(
@@ -1324,6 +1377,7 @@ _HANDWRITTEN_CATALOGUES = (
     ALPHAPRIMER_VAULT_METADATA,
     ROCKAWAYX_LIMINAL_VAULT_METADATA,
     PEAR_VAULT_METADATA,
+    PALLAS_VAULT_METADATA,
 )
 
 

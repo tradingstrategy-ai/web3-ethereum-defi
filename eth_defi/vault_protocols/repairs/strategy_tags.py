@@ -46,6 +46,7 @@ from eth_defi.erc_4626.vault_protocol.liquid_royalty.tags import STRATEGY_TAGS a
 from eth_defi.erc_4626.vault_protocol.morpho.tags import get_strategy_tags as get_morpho_strategy_tags
 from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_MARKETS_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.nova_markets.tags import STRATEGY_TAGS as NOVA_MARKETS_STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.pallas.tags import get_strategy_tags as get_pallas_strategy_tags
 from eth_defi.erc_4626.vault_protocol.panoptic.tags import STRATEGY_TAGS as PANOPTIC_STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.pear.tags import get_pear_strategy_tags
 from eth_defi.erc_4626.vault_protocol.plutus.tags import STRATEGY_TAGS as PLUTUS_STRATEGY_TAGS
@@ -149,6 +150,7 @@ EVM_ADAPTER_FEATURE_PRIORITY: tuple[ERC4626Feature, ...] = (
     ERC4626Feature.d2_like,
     ERC4626Feature.untangled_like,
     ERC4626Feature.threejane_like,
+    ERC4626Feature.pallas_like,
     ERC4626Feature.atoma_like,
     ERC4626Feature.cap_like,
     ERC4626Feature.foxify_like,
@@ -464,6 +466,13 @@ def resolve_strategy_tags(spec: VaultSpec, row: VaultRow) -> tuple[set[StrategyT
         if adapter_tags is None and curator_tags is None:
             return None
         return (adapter_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
+
+    if evm_feature == ERC4626Feature.pallas_like:
+        pallas_tags = get_pallas_strategy_tags(spec.chain_id, spec.vault_address)
+        # Only reviewed deployments are mapped. Preserve tags on other Pallas rows.
+        if pallas_tags is None and curator_tags is None:
+            return None
+        return (pallas_tags or set()) | (curator_tags or set()), f"{protocol_name} chain-aware tag resolver"
 
     if evm_feature == ERC4626Feature.pear_like:
         pear_tags = get_pear_strategy_tags(spec.chain_id, spec.vault_address)

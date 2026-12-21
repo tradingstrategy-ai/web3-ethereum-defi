@@ -27,8 +27,9 @@ from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import HYPERLIQUID_MIDNIGHT_BLOCK
-from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.protocol_metadata import build_metadata_json
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -37,6 +38,23 @@ from eth_defi.vault_protocols.repairs import vault_onboarding
 
 #: Migration that reclassifies the stored Pallas Arbitrum rows.
 MIGRATION_NAME = "133-pallas-vault-metadata.py"
+
+#: Migration that publishes the Basis & Funding descriptions and strategy tags.
+METADATA_MIGRATION_NAME = "143-pallas-basis-funding-metadata.py"
+
+#: Reviewed strategy tags of Pallas Basis & Funding on Arbitrum, as exported.
+#: The source mapping's basis trade alias resolves to carry trade.
+BASIS_FUNDING_STRATEGY_TAGS = {
+    StrategyTag.algorithmic_trading,
+    StrategyTag.arbitrage,
+    StrategyTag.carry_trade,
+    StrategyTag.delta_neutral,
+    StrategyTag.funding_rate_arbitrage,
+    StrategyTag.leveraged_portfolio,
+    StrategyTag.long_short_portfolio,
+    StrategyTag.perpetual_futures,
+    StrategyTag.portfolio_3x,
+}
 
 JSON_RPC_HYPERLIQUID = os.environ.get("JSON_RPC_HYPERLIQUID")
 
@@ -136,6 +154,9 @@ def test_pallas_basis_trading_hip_3(web3: Web3) -> None:
     assert vault.erc_7540 is False
     assert vault.get_deposit_manager_capability() is None
     assert vault.get_link() == "https://app.pallas.fund/vault/basis-trading-hip-3"
+    # Handwritten copy is address-scoped; this vault has none yet.
+    assert vault.description is None
+    assert vault.short_description is None
 
 
 def test_pallas_hardcoded_leads_are_enabled_for_default_discovery() -> None:
@@ -308,3 +329,110 @@ def test_pallas_migration_fails_without_fees(tmp_path: Path, monkeypatch: pytest
     assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original
     assert context.metadata().rows[VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)]["Protocol"] == "<unknown ERC-7575>"
     assert context.metadata().rows[VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT)]["_high_water_mark"] is None
+
+
+def _pallas_basis_funding_detection(features: set[ERC4626Feature]) -> ERC4262VaultDetection:
+    """Build the stored detection record of the Basis & Funding row.
+
+    :param features: Classifier features saved on the row.
+    :return: Detection record as persisted in the metadata pickle.
+    """
+    return ERC4262VaultDetection(
+        chain=ARBITRUM_CHAIN_ID,
+        address=PALLAS_BASIS_FUNDING_VAULT,
+        features=features,
+        first_seen_at_block=515_742_013,
+        first_seen_at=datetime.datetime(2026, 10, 17, 17, 55, 28),
+        updated_at=datetime.datetime(2026, 12, 15),
+        deposit_count=42,
+        redeem_count=3,
+    )
+
+
+def test_pallas_strategy_tags() -> None:
+    """Classify only the reviewed Basis & Funding deployment.
+
+    The other Pallas vaults and a same-address contract on another chain have
+    no reviewed classification and must report missing tags.
+
+    :return:
+        ``None``. Assertions validate the adapter's tag lookup.
+    """
+    for spec, expected in (
+        (VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT), BASIS_FUNDING_STRATEGY_TAGS),
+        (VaultSpec(ARBITRUM_CHAIN_ID, Web3.to_checksum_address(PALLAS_BASIS_FUNDING_VAULT)), BASIS_FUNDING_STRATEGY_TAGS),
+        (VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT), None),
+        (VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_ALPHA_FACTOR_VAULT), None),
+        (VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT), None),
+    ):
+        vault = object.__new__(PallasVault)
+        vault.spec = spec
+        assert vault.get_strategy_tags() == expected
+
+
+def test_pallas_metadata_migration_publishes_copy_and_tags(tmp_path: Path) -> None:
+    """Publish the Basis & Funding copy and tags as the scanner would, and nothing else.
+
+    The stored row must end up with exactly the normalised text and the tags
+    that the Pallas adapter supplies on a metadata refresh, so a later scan
+    does not rewrite them. Other fields and rows stay untouched, including
+    the saved tags of an unreviewed Pallas vault, and a rerun changes nothing.
+
+    :param tmp_path:
+        Disposable pipeline data directory.
+    :return:
+        ``None``. Assertions validate the preview, the persisted row and the rerun.
+    """
+    basis_funding = VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    hip_3 = VaultSpec(HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT)
+    detection = _pallas_basis_funding_detection({ERC4626Feature.pallas_like})
+    stored = {"Name": "Pallas Basis & Funding", "Protocol": "Pallas", "NAV": 225_794, "_detection_data": detection, "_description": None, "_short_description": None, "_strategy_tags": None}
+    hip_3_row = {"Name": "Pallas Vault Share", "Protocol": "Pallas", "_description": None, "_strategy_tags": {StrategyTag.arbitrage}}
+    VaultDatabase(rows={basis_funding: dict(stored), hip_3: dict(hip_3_row)}).write(tmp_path / "vault-metadata-db.pickle")
+    script = next(spec for spec in discover_migrations() if spec.name == METADATA_MIGRATION_NAME)
+    migrate = runpy.run_path(str(script.path))["migrate"]
+
+    original = (tmp_path / "vault-metadata-db.pickle").read_bytes()
+    preview = MigrationContext(tmp_path, True, script_name=METADATA_MIGRATION_NAME)
+    migrate(preview)
+    assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original
+    assert preview.other_data["missing_specs"] == []
+    assert preview.other_data["changed_fields"] == 3
+
+    migrate(MigrationContext(tmp_path, False, script_name=METADATA_MIGRATION_NAME))
+    persisted = VaultDatabase.read(tmp_path / "vault-metadata-db.pickle")
+    row = persisted.rows[basis_funding]
+    metadata = get_handwritten_vault_metadata(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    assert row["_description"] == normalise_vault_description(metadata.description)
+    assert row["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert row["_short_description"] == normalise_vault_short_description(metadata.short_description)
+    assert "\n" not in row["_short_description"]
+    assert row["_strategy_tags"] == BASIS_FUNDING_STRATEGY_TAGS
+    changed = {"_description", "_short_description", "_strategy_tags"}
+    assert {key: value for key, value in row.items() if key not in changed} == {key: value for key, value in stored.items() if key not in changed}
+    assert persisted.rows[hip_3] == hip_3_row
+
+    rerun = MigrationContext(tmp_path, False, script_name=METADATA_MIGRATION_NAME)
+    migrate(rerun)
+    assert rerun.other_data["changed_fields"] == 0
+
+
+def test_pallas_metadata_migration_requires_pallas_row(tmp_path: Path) -> None:
+    """Refuse to update a row that migration 133 has not reclassified yet.
+
+    :param tmp_path:
+        Disposable pipeline data directory.
+    :return:
+        ``None``. Assertions validate the failure and the unchanged file.
+    """
+    spec = VaultSpec(ARBITRUM_CHAIN_ID, PALLAS_BASIS_FUNDING_VAULT)
+    detection = _pallas_basis_funding_detection({ERC4626Feature.erc_7575_like})
+    VaultDatabase(rows={spec: {"Name": "Pallas Basis & Funding", "Protocol": "<unknown ERC-7575>", "_detection_data": detection}}).write(tmp_path / "vault-metadata-db.pickle")
+    original = (tmp_path / "vault-metadata-db.pickle").read_bytes()
+    script = next(spec for spec in discover_migrations() if spec.name == METADATA_MIGRATION_NAME)
+    migrate = runpy.run_path(str(script.path))["migrate"]
+
+    with pytest.raises(ValueError, match="run migration 133 first"):
+        migrate(MigrationContext(tmp_path, False, script_name=METADATA_MIGRATION_NAME))
+
+    assert (tmp_path / "vault-metadata-db.pickle").read_bytes() == original

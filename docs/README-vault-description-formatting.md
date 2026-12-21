@@ -18,7 +18,8 @@ for an example with subheadings, bold text and inline links.
 Short descriptions are shown verbatim in listings and tables. Leave them empty
 when no useful, supported summary is available; a closure label or an explanation
 that information is missing is not a summary. Non-empty summaries must be
-one plain sentence of single-line text: no Markdown, newline characters,
+one plain sentence or, for handwritten vault summaries, one noun phrase
+naming the strategy, as single-line text: no Markdown, newline characters,
 carriage returns or literal `\n` / `\r` escapes. When a description or a
 provider-supplied summary is automatically copied into `short_description`,
 retain only its first sentence and ending punctuation.
