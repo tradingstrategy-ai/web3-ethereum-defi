@@ -452,7 +452,7 @@ def export_permission_history(database_paths: list[Path], destination: Path, *, 
         timestamp_fields = {"permission_observed_at", "written_at", "evidence_available_at", "capacity_observed_at", "effective_from", "effective_to"}
         field_types = {"is_closed": pa.bool_(), "allow_deposits": pa.bool_(), "leader_fraction": pa.float64(), "max_deposit": pa.float64()}
         schema = pa.schema([(name, pa.timestamp("us") if name in timestamp_fields else field_types.get(name, pa.string())) for name in PermissionObservation.__dataclass_fields__])
-        pq.write_table(pa.Table.from_pandas(unique, schema=schema, preserve_index=False), temporary)
+        pq.write_table(pa.Table.from_pandas(unique, schema=schema, preserve_index=False), temporary, compression="zstd", compression_level=9)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)

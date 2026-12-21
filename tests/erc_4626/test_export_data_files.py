@@ -1,8 +1,14 @@
 """Test data file export wiring."""
 
+import datetime
+import io
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
+import zstandard
+from botocore.exceptions import ClientError
 
 from eth_defi.currency_api.database import CurrencyRateDatabase
 from eth_defi.vault import data_file_export
@@ -19,7 +25,68 @@ def scheduled_backups(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         return {entry.name: "uploaded" for entry in registry}
 
     monkeypatch.setattr(data_file_export, "backup_databases", fake_backup_databases)
+    monkeypatch.setattr(data_file_export, "_publish_pickle_pair", lambda *args, **kwargs: None)
     return calls
+
+
+def test_pickle_exports_resume_from_the_original_daily_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the original readable when compression fails and the flat file changes."""
+    path = tmp_path / "vault-reader-state-1h.pickle"
+    monkeypatch.setenv("R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME", "private")
+    monkeypatch.setenv("R2_DAILY_BACKUP", "true")
+    monkeypatch.setenv("UPLOAD_PREFIX", "test-")
+    monkeypatch.setattr(data_file_export, "get_pipeline_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(data_file_export, "get_data_file_paths", lambda *args, **kwargs: [path])
+    monkeypatch.setattr(data_file_export, "database_registry", lambda *args: [])
+    monkeypatch.setattr(data_file_export, "backup_databases", lambda *args, **kwargs: {})
+    monkeypatch.setattr(data_file_export, "native_datetime_utc_now", lambda: datetime.datetime(2026, 12, 21))
+    client = Mock()
+    monkeypatch.setattr(data_file_export, "create_r2_client", lambda **kwargs: client)
+    objects = {}
+    source_key = "test-" + path.name
+    dated_key = "daily/2026-12-21/" + source_key
+    fail_daily_archive = True
+
+    def put_object(Key: str, Body: bytes, Metadata: dict[str, str], **kwargs: Any) -> None:
+        if Key == dated_key + ".zst" and fail_daily_archive:
+            raise ClientError({"Error": {"Code": "InternalError"}}, "PutObject")
+        if kwargs.get("IfNoneMatch") == "*":
+            assert Key not in objects
+        if "IfMatch" in kwargs:
+            assert kwargs["IfMatch"] == objects[Key][1]["ETag"]
+        objects[Key] = (Body, {"ETag": str(id(Body)), "Metadata": Metadata, "ContentLength": len(Body)})
+
+    def get_object(Key: str, IfMatch: str | None = None, **kwargs: Any) -> dict:
+        body, head = objects[Key]
+        assert IfMatch is None or IfMatch == head["ETag"]
+        return {**head, "Body": io.BytesIO(body)}
+
+    def publish_original(file_path: Path, object_name: str, **kwargs: Any) -> bool:
+        data = file_path.read_bytes()
+        put_object(object_name, data, data_file_export.calculate_bytes_digest(data).as_metadata())
+        return True
+
+    client.get_object.side_effect = get_object
+    client.put_object.side_effect = put_object
+    monkeypatch.setattr(data_file_export, "fetch_r2_object_head", lambda client, bucket, key: objects[key][1] if key in objects else None)
+    monkeypatch.setattr(data_file_export, "upload_file_to_r2", publish_original)
+    first, second = b"first" * 100, b"second" * 100
+    path.write_bytes(first)
+    data_file_export.main(exchange_rate_parquet_path=tmp_path / "unused.parquet")
+    assert objects[dated_key][0] == first
+    assert dated_key + ".zst" not in objects
+
+    fail_daily_archive = False
+    path.write_bytes(second)
+    data_file_export.main(exchange_rate_parquet_path=tmp_path / "unused.parquet")
+    assert objects[source_key][0] == second
+    assert objects[dated_key][0] == first
+    assert zstandard.decompress(objects[source_key + ".zst"][0]) == second
+    assert zstandard.decompress(objects[dated_key + ".zst"][0]) == first
+
+    del objects[dated_key]
+    data_file_export.main(exchange_rate_parquet_path=tmp_path / "unused.parquet")
+    assert objects[dated_key][0] == first
 
 
 def write_export_test_file(path: Path) -> None:

@@ -14,13 +14,53 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from shutil import copyfileobj
+from typing import BinaryIO
 
 import duckdb
+import zstandard
 from tqdm_loggable.auto import tqdm
 
 from eth_defi.compat import native_datetime_utc_now
 
 logger = logging.getLogger(__name__)
+
+ARCHIVE_COMPRESSION_LEVEL = 9
+
+
+def verify_archive_contents(stream: BinaryIO, sha256: str, size: int) -> None:
+    """Verify decoded archive bytes without materialising a database in memory.
+
+    :param stream: Decompressed binary stream, owned by the caller.
+    :param sha256: Expected digest of the original file.
+    :param size: Expected original size in bytes.
+    :raises ValueError: The archive does not reproduce the original file.
+    """
+    digest = hashlib.sha256()
+    decoded_size = 0
+    while chunk := stream.read(8 * 1024 * 1024):
+        decoded_size += len(chunk)
+        if decoded_size > size:
+            break
+        digest.update(chunk)
+    if decoded_size != size or digest.hexdigest() != sha256:
+        msg = "Decoded backup size or SHA-256 differs from the original"
+        raise ValueError(msg)
+
+
+def compress_backup_file(source: Path, destination: Path, sha256: str) -> None:
+    """Write and verify a streaming Zstandard archive of an immutable file.
+
+    :param source: Original file held stable by the caller.
+    :param destination: Caller-owned temporary archive.
+    :param sha256: Expected digest of the original file.
+    :raises ValueError: The archive does not reproduce the original file.
+    """
+    with observe_database_operation(f"Compressing {source.name}"):
+        with source.open("rb") as incoming, zstandard.open(destination, "wb", cctx=zstandard.ZstdCompressor(level=ARCHIVE_COMPRESSION_LEVEL)) as outgoing:
+            copyfileobj(incoming, outgoing, length=8 * 1024 * 1024)
+        with zstandard.open(destination, "rb") as decoded:
+            verify_archive_contents(decoded, sha256, source.stat().st_size)
 
 
 def file_sha256(path: Path) -> str:

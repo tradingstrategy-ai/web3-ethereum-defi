@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import zstandard
 from boto3.exceptions import S3UploadFailedError
 from botocore.exceptions import BotoCoreError, ClientError
 from tqdm_loggable.auto import tqdm
@@ -27,7 +28,7 @@ from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.constants import resolve_core3_database_path
 from eth_defi.feed.database import resolve_feed_database_path
 from eth_defi.provider.rpcdb import resolve_rpc_tracking_database_path
-from eth_defi.vault.backup import copy_database_file, file_sha256, observe_database_operation
+from eth_defi.vault.backup import compress_backup_file, copy_database_file, file_sha256, observe_database_operation
 
 logger = logging.getLogger(__name__)
 MINIMUM_BACKUP_INTERVAL = datetime.timedelta(days=2)
@@ -162,15 +163,20 @@ def _fetch_state(client: Any, bucket: str, key: str, *, recover_from_objects: bo
         latest = None
         state = {}
         latest_receipt = None
-        latest_receipt_time = None
+        latest_receipt_order = None
         for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
             for item in page.get("Contents", []):
                 modified = item["LastModified"].replace(tzinfo=None)
                 if latest is None or modified > latest:
                     latest = modified
-                if item["Key"].endswith("-result.json") and (latest_receipt_time is None or modified > latest_receipt_time):
-                    latest_receipt = item["Key"]
-                    latest_receipt_time = modified
+                object_key = item["Key"]
+                if object_key.endswith("-result.json"):
+                    # The pending and final receipts can have the same server
+                    # timestamp. Prefer the completed write in that case.
+                    order = (modified, not object_key.endswith("-uploaded-result.json"))
+                    if latest_receipt_order is None or order > latest_receipt_order:
+                        latest_receipt = object_key
+                        latest_receipt_order = order
         if latest_receipt:
             response = client.get_object(Bucket=bucket, Key=latest_receipt)
             try:
@@ -240,6 +246,50 @@ def _claim_attempt(client: Any, bucket: str, prefix: str, previous: dict, etag: 
     return state
 
 
+def _upload_snapshot(client: Any, bucket: str, key: str, path: Path, metadata: dict[str, str]) -> None:
+    """Upload a private backup file and check the stored size and metadata.
+
+    :param client: Private R2 client.
+    :param bucket: Private bucket.
+    :param key: Immutable snapshot key or raw compatibility key.
+    :param path: Immutable local file being uploaded.
+    :param metadata: Expected object metadata including the stored digest.
+    """
+    size = path.stat().st_size
+    with tqdm(total=size, unit="B", unit_scale=True, desc=f"Backing up {path.name}") as bar:
+        client.upload_file(str(path), bucket, key, ExtraArgs={"Metadata": metadata}, Callback=bar.update)
+    head = client.head_object(Bucket=bucket, Key=key)
+    if head["ContentLength"] != size or any(head.get("Metadata", {}).get(name) != value for name, value in metadata.items()):
+        raise ValueError(f"R2 snapshot verification failed for {key}")
+
+
+def _publish_compatibility_snapshot(client: Any, bucket: str, flat_key: str, snapshot: Path, state: dict) -> None:
+    """Publish a directly readable DuckDB file from a verified checkpoint.
+
+    Raw archives can be copied within R2. Compressed archives use the local
+    checkpoint, which the caller has matched to the original digest.
+
+    :param client: Private R2 client.
+    :param bucket: Private bucket.
+    :param flat_key: Existing compatibility key.
+    :param snapshot: Immutable local checkpoint.
+    :param state: Receipt referencing its immutable archive.
+    """
+    key = state["snapshot_key"]
+    head = client.head_object(Bucket=bucket, Key=key)
+    metadata = head.get("Metadata", {})
+    if key.endswith(".duckdb.zst"):
+        if metadata.get("source_sha256") != state["sha256"] or metadata.get("source_size") != str(snapshot.stat().st_size) or metadata.get("sha256") != state["stored_sha256"] or head["ContentLength"] != state["stored_size"]:
+            msg = "Pending compressed snapshot metadata differs"
+            raise ValueError(msg)
+        _upload_snapshot(client, bucket, flat_key, snapshot, {"sha256": state["sha256"]})
+    else:
+        if metadata.get("sha256") != state["sha256"]:
+            msg = "Pending immutable snapshot checksum differs"
+            raise ValueError(msg)
+        client.copy(Bucket=bucket, Key=flat_key, CopySource={"Bucket": bucket, "Key": key}, ExtraArgs={"CopySourceIfMatch": head["ETag"]})
+
+
 def backup_databases(client: Any, bucket: str, registry: list[DuckDBBackup], now: datetime.datetime | None = None, maintenance_id: str | None = None) -> dict[str, str]:  # noqa: PLR0914
     """Back up due, exclusively opened databases once per two days at most.
 
@@ -304,35 +354,33 @@ def backup_databases(client: Any, bucket: str, registry: list[DuckDBBackup], now
                     finally:
                         connection.close()
                     digest = file_sha256(snapshot)
+                    flat_key = os.environ.get("UPLOAD_PREFIX", "") + entry.path.name
                     if digest == state.get("sha256") and state.get("snapshot_key"):
                         if state.get("compatibility_copy_pending"):
-                            key = state["snapshot_key"]
-                            head = client.head_object(Bucket=bucket, Key=key)
-                            if head.get("Metadata", {}).get("sha256") != digest:
-                                msg = "Pending immutable snapshot checksum differs"
-                                raise ValueError(msg)
-                            client.copy(Bucket=bucket, Key=os.environ.get("UPLOAD_PREFIX", "") + entry.path.name, CopySource={"Bucket": bucket, "Key": key}, ExtraArgs={"CopySourceIfMatch": head["ETag"]})
+                            _publish_compatibility_snapshot(client, bucket, flat_key, snapshot, state)
                             claim.update(status="uploaded", compatibility_copy_pending=False)
                         else:
                             claim["status"] = "unchanged"
                     else:
                         key = prefix + claim["attempt_id"] + ".duckdb"
-                        with tqdm(total=snapshot.stat().st_size, unit="B", unit_scale=True, desc=f"Backing up {entry.name}") as bar:
-                            client.upload_file(str(snapshot), bucket, key, ExtraArgs={"Metadata": {"sha256": digest}}, Callback=bar.update)
-                        head = client.head_object(Bucket=bucket, Key=key)
-                        if head["ContentLength"] != snapshot.stat().st_size or head.get("Metadata", {}).get("sha256") != digest:
-                            msg = "R2 snapshot verification failed"
-                            raise ValueError(msg)
+                        archive = snapshot
+                        metadata = {"sha256": digest}
+                        if entry.name == "hyperliquid-vaults-hf":
+                            key += ".zst"
+                            archive = snapshot.with_name(snapshot.name + ".zst")
+                            compress_backup_file(snapshot, archive, digest)
+                            metadata = {"sha256": file_sha256(archive), "source_sha256": digest, "source_size": str(snapshot.stat().st_size)}
+                        _upload_snapshot(client, bucket, key, archive, metadata)
                         # Persist upload progress before the compatibility copy so
                         # a failed copy never causes a redundant snapshot upload.
-                        claim.update(status="snapshot_uploaded", snapshot_key=key, sha256=digest, size=snapshot.stat().st_size, compatibility_copy_pending=True)
+                        claim.update(status="snapshot_uploaded", snapshot_key=key, sha256=digest, size=snapshot.stat().st_size, stored_sha256=metadata["sha256"], stored_size=archive.stat().st_size, compatibility_copy_pending=True)
+                        client.put_object(Bucket=bucket, Key=prefix + "attempts/" + claim["attempt_id"] + "-uploaded-result.json", Body=json.dumps(claim).encode(), ContentType="application/json", IfNoneMatch="*")
                         response = client.put_object(Bucket=bucket, Key=prefix + "state.json", Body=json.dumps(claim).encode(), ContentType="application/json", IfMatch=claim_etag)
                         claim_etag = response["ETag"]
-                        client.put_object(Bucket=bucket, Key=prefix + "attempts/" + claim["attempt_id"] + "-uploaded-result.json", Body=json.dumps(claim).encode(), ContentType="application/json", IfNoneMatch="*")
-                        client.copy(Bucket=bucket, Key=os.environ.get("UPLOAD_PREFIX", "") + entry.path.name, CopySource={"Bucket": bucket, "Key": key}, ExtraArgs={"CopySourceIfMatch": head["ETag"]})
+                        _publish_compatibility_snapshot(client, bucket, flat_key, snapshot, claim)
                         claim.update(status="uploaded", compatibility_copy_pending=False)
                     results[entry.name] = claim["status"]
-            except (duckdb.Error, OSError, ClientError, BotoCoreError, S3UploadFailedError, ValueError, KeyError, TypeError) as exc:
+            except (duckdb.Error, OSError, ClientError, BotoCoreError, S3UploadFailedError, ValueError, KeyError, TypeError, zstandard.ZstdError) as exc:
                 claim.update(status="failed", error_type=type(exc).__name__)
                 results[entry.name] = "failed"
                 logger.warning("DuckDB backup failed for %s; next attempt after 48 hours: %s", entry.name, exc)
