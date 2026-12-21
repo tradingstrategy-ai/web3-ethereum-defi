@@ -1,6 +1,6 @@
 # 1.2
 
-- feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21).
+- feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
 
 - feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
 

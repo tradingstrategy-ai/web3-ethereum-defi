@@ -7,7 +7,7 @@ Scope: Metadata RPC scheduling sidecars. Match the exact legacy classifier,
     a version 7 discovery receipt, and the features of the stored row.
 Branch: reduce-json-rpc-calls-web3-ethereum-defi
 PR title: feat: reduce vault scanner RPC calls and recover rejected Ethereum batches
-PR: Pending.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910
 Preserves: Metadata values, check times, retry deadlines, pending work, leads,
     prices, reader state and timestamp caches.
 Expected: Add adapter identity and version to matching observations. Leave
