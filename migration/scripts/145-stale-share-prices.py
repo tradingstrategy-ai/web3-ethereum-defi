@@ -5,7 +5,7 @@ Purpose: Exclude two stale valuations from investable rankings.
 Scope: Only _flags and _notes for Ethereum eTHIRD and Mantle MI4.
 Branch: notes/ember-third-eye-and-vault-pricing
 PR title: notes: blacklist stale Ember Third Eye and MI4 prices and correct mWIN returns
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1911
 Preserves: Other flags, metadata, raw prices, leads, reader state and timestamp caches.
 Expected: Two reviewed deployments and at most four changed fields. Safe to retry.
 
