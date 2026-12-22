@@ -503,6 +503,41 @@ def test_performance_filter_keeps_young_vaults(vault_db: VaultDatabase, price_df
     assert metrics.iloc[0]["cagr"] is None
 
 
+def test_mwin_export_starts_after_oracle_reset(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
+    """Keep the first comparable mWIN price even if the next mint occurs later.
+
+    :param vault_db: Supplies the scanner metadata fields.
+    :param price_df: Supplies the raw accounting columns.
+    :return: None after checking the cleaned observations and exported returns.
+    """
+    spec = VaultSpec(1, "0x4e72025984424e52838cf8953e2863eff036b67a")
+    metadata = dict(next(iter(vault_db.rows.values())))
+    metadata.update(Name="Midas Wellington Income Opportunities", Address=spec.vault_address, Protocol="Midas", Denomination="USDC", _strategy_tags=None)
+    metadata["_detection_data"] = replace(metadata["_detection_data"], chain=1, address=spec.vault_address, features={ERC4626Feature.midas_like})
+    rows = {spec: metadata}
+    # Production samples either side of the 29 July oracle change. Supply
+    # changed before the reset, so the usual inactive-period filter is insufficient.
+    times = pd.to_datetime(["2026-06-11 10:35:47", "2026-07-28 14:17:35", "2026-08-04 16:51:23", "2026-08-05 00:53:11", "2026-08-05 09:55:11", "2026-12-16 01:03:59"])
+    source = pd.concat([price_df.iloc[:1]] * len(times), ignore_index=True)
+    source["timestamp"] = times
+    source["chain"] = spec.chain_id
+    source["address"] = spec.vault_address
+    source["id"] = spec.as_string_id()
+    source["share_price"] = [1.0, 1.00175916, 130329.53068702, 130329.53068702, 130390.39729105, 132147.27653458]
+    source["block_number"] = [25293655, 25631864, 25682864, 25685264, 25687964, 26639471]
+    source["total_supply"] = [100.0, 7.706079, 8.706079, 8.706079, 9.779778, 60.003273]
+    source["total_assets"] = source["share_price"] * source["total_supply"]
+    cleaned = process_raw_vault_scan_data(rows, source)
+    assert cleaned.index.equals(times[2:])
+    daily = calculate_hourly_returns_for_all_vaults(cleaned)
+    metrics = calculate_lifetime_metrics(daily, rows, price_observations=cleaned[["id", "share_price", "total_assets", "block_number"]]).iloc[0]
+    exported = export_lifetime_row(metrics)
+    assert exported["first_updated_at"] == "2026-08-04T16:51:23"
+    assert exported["lifetime_return"] == pytest.approx(0.013947306017124017)
+    assert exported["cagr"] == pytest.approx(0.0386693488884724)
+    assert vault_metrics.get_period_metrics(metrics["period_results"], "6M").cagr_gross is None
+
+
 @pytest.mark.parametrize("crypto_bundle", [False, True])
 def test_arcus_export_uses_real_prices_before_daily_aggregation(vault_db: VaultDatabase, price_df: pd.DataFrame, *, crypto_bundle: bool) -> None:
     """Preserve the GME launch loss through both metric export paths.
@@ -2096,6 +2131,7 @@ def test_native_vaults_export_unresolved_deposit_minimums(price_df: pd.DataFrame
     ("bad_flag", "expected_note"),
     [
         (VaultFlag.unofficial, "Vault has bad scan flags: unofficial"),
+        (VaultFlag.stale_share_price, "Vault has bad scan flags: stale_share_price"),
         (VaultFlag.morpho_issues, "Vault has bad scan flags: morpho_issues"),
     ],
 )

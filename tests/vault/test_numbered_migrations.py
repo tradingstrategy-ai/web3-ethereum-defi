@@ -298,7 +298,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
-    # Migrations 136–138 validate each reviewed deployment before writing.
+    # Migrations 136 to 138 and 145 validate each reviewed deployment before writing.
     for chain_id, address, protocol in (
         (56, "0x02a5ca3a749855d1002a78813e679584a96646d0", "Euler"),
         (56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d", "Euler"),
@@ -306,8 +306,12 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (10, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
         (143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2", "Curvance"),
         (8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e", "Euler"),
+        (5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a", "Securitize"),
     ):
         rows[VaultSpec(chain_id, address)] = {"Protocol": protocol, "_flags": {VaultFlag.deposit}, "_notes": "old"}
+    # Migration 116 also needs Third Eye's original Ember classification.
+    third_eye = VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4")
+    rows[third_eye] = {"Protocol": "Ember", "_detection_data": detection(third_eye, ERC4626Feature.ember_like)}
     for tranche in THREEJANE_TRANCHES:
         rows[tranche] = {"Protocol": "3Jane", "_detection_data": detection(tranche, ERC4626Feature.threejane_like), "_strategy_tags": None}
     rows[MARTINGALE_HYPERCORE] = {"Protocol": "Hyperliquid", "_detection_data": detection(MARTINGALE_HYPERCORE, ERC4626Feature.hypercore_native), "_strategy_tags": {StrategyTag.perpetual_futures}}
@@ -853,6 +857,43 @@ def test_illiquid_vault_metadata_refresh(tmp_path: Path, name: str, targets: tup
         assert evidence in updated[spec]["_notes"]
         assert updated[spec] == rows[spec] | {"_flags": {VaultFlag.deposit, VaultFlag.illiquid}, "_notes": updated[spec]["_notes"]}
     assert updated[other_chain] == rows[other_chain]
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
+
+
+def test_stale_price_metadata_refresh(tmp_path: Path) -> None:
+    """Persist both warnings without overwriting existing flags or other deployments.
+
+    :param tmp_path: Isolated migration inventory and metadata database.
+    :return: None after preview, apply and retry.
+    """
+    ember = VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4")
+    mi4 = VaultSpec(5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a")
+    other = VaultSpec(8453, ember.vault_address)
+    rows = {
+        ember: {"Protocol": "Ember", "_flags": {VaultFlag.deposit}, "_notes": None},
+        mi4: {"Protocol": "Securitize", "_flags": {VaultFlag.tokenised_fund}, "_notes": "Old note"},
+        other: {"Protocol": "Ember", "_flags": set(), "_notes": None},
+    }
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "vault-metadata-db.pickle"
+    VaultDatabase(rows=rows).write(path)
+    original = path.read_bytes()
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    migration = next(spec for spec in runner.discover_migrations() if spec.name == "145-stale-share-prices.py")
+    (scripts_dir / migration.name).write_bytes(migration.source)
+
+    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    assert path.read_bytes() == original
+    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
+    updated = VaultDatabase.read(path).rows
+    assert updated[ember]["_flags"] == {VaultFlag.deposit, VaultFlag.stale_share_price}
+    assert "4 September 2026" in updated[ember]["_notes"]
+    assert updated[mi4]["_flags"] == {VaultFlag.tokenised_fund, VaultFlag.stale_share_price}
+    assert "$131.10248201" in updated[mi4]["_notes"]
+    assert "Mantle Guard / Securitize" in updated[mi4]["_notes"]
+    assert updated[other] == rows[other]
     assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
 
 

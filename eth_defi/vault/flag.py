@@ -44,7 +44,7 @@ from eth_typing import HexAddress
 from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_NOTES_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SSFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_NOTES
 from eth_defi.tokenised_fund.ondo.constants import ONDO_PRODUCT_NOTES, ONDO_TOKENISED_FUND_ADDRESSES
-from eth_defi.tokenised_fund.securitize.description import SECURITIZE_PRODUCT_NOTES, SECURITIZE_TOKENISED_FUND_ADDRESSES
+from eth_defi.tokenised_fund.securitize.description import MI4_MANTLE, SECURITIZE_PRODUCT_NOTES, SECURITIZE_TOKENISED_FUND_ADDRESSES
 from eth_defi.tokenised_fund.spiko.constants import EUTBL_TOKEN_ADDRESS, USTBL_TOKEN_ADDRESS
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_NOTES, MORINI_CAPITAL_VAULT_METADATA, format_handwritten_vault_note
 
@@ -146,6 +146,19 @@ class VaultFlag(str, enum.Enum):
     #: Share price is unrealistically high (> $1M), likely a broken contract
     abnormal_share_price = "abnormal_share_price"
 
+    #: The last independently verified valuation is too old to measure returns.
+    #: A successful scan can read the same stored rate indefinitely. Even an
+    #: oracle with a recent publication timestamp can repeat an old valuation.
+    #: Ranking these vaults would turn missing performance into zero returns
+    #: and understate volatility and drawdowns.
+    #:
+    #: Apply manually after checking the underlying rate or oracle history.
+    #: Flat prices alone are normal for some funds. This flag makes no claim
+    #: about solvency or the availability of withdrawals. Review the missing
+    #: interval and confirm fresh valuations before lifting the blacklist.
+    #: See docs/protocol-research/stale-share-prices-2026-12-22.md.
+    stale_share_price = "stale_share_price"
+
     #: Vault reported an incorrect share price because of misleading accounting
     misleading_valuation = "misleading_valuation"
 
@@ -226,6 +239,7 @@ BAD_FLAGS = {
     VaultFlag.unofficial,
     VaultFlag.abnormal_price_on_low_tvl,
     VaultFlag.abnormal_share_price,
+    VaultFlag.stale_share_price,
     VaultFlag.misleading_valuation,
     VaultFlag.abnormal_volatility,
     VaultFlag.subvault,
@@ -454,7 +468,9 @@ the collateral valuation establishes when a lender can exit in full.
 #: Unlike :py:data:`VAULT_FLAGS_AND_NOTES`, entries here do not make the vault
 #: "flagged" through :py:func:`is_flagged_vault`.
 VAULT_NOTES: dict[str, str] = {
-    **SECURITIZE_PRODUCT_NOTES,
+    # get_notes() checks this table first. MI4's flagged entry below includes
+    # its original fund description so that the warning remains visible.
+    **{address: note for address, note in SECURITIZE_PRODUCT_NOTES.items() if address != MI4_MANTLE.token},
     **ONDO_PRODUCT_NOTES,
     "0x09864f52b035ae22ee739dfa5c748fa080d07bd8": ODA_FACT_JLTXX_NOTE,
     "0x1fecf3d9d4fee7f2c02917a66028a48c6706c179": WISDOMTREE_WTGXX_NOTE,
@@ -930,6 +946,12 @@ ALPHAGROWTH_BASE_RWA_ILLIQUID = """Borrowers used most of the pool’s USDC from
 
 Depositors [continued to withdraw](https://basescan.org/tx/0xbe953ec0980a7db4c05bc8bddc16de5ffc3b78956f7f4ecdc7cadd407972f8b5), but anyone seeking more than the available cash had to wait for repayments or new deposits. A [466,557 USDC repayment](https://basescan.org/tx/0x73112bea42c0a9e449aa5211701f2ef7cde048d9df3bbd2fa4415f01623c7115) on 14 December restored cash to almost the full value of the pool."""
 
+#: Ember Third Eye's onchain exchange rate stopped updating.
+EMBER_THIRD_EYE_STALE_SHARE_PRICE = "The [last onchain share price update](https://etherscan.io/tx/0x10b4d540ae9ccfc482267d2297340255b474d8c7c7230bf941a66ffb9410a96e) was on **4 September 2026**. Returns since then are unknown."
+
+#: Keep the fund's terms alongside the warning about the price feed.
+MI4_STALE_SHARE_PRICE = "The [RedStone price feed](https://explorer.mantle.xyz/address/0x24c8964338deb5204b096039147b8e8c3aea42cc#readContract) repeated **$131.10248201 per share** from 20 October to 21 December 2026. Returns for this period are unknown.\n\n" + MI4_MANTLE.notes
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -938,6 +960,37 @@ Depositors [continued to withdraw](https://basescan.org/tx/0xbe953ec0980a7db4c05
 #:
 #: Make sure address is lowercased
 VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
+    # Ember Third Eye (eTHIRD), managed by Third Eye on Ember, Ethereum.
+    # Added 2026-12-22 after investigating the flat annual performance chart.
+    # Incident: docs/protocol-research/stale-share-prices-2026-12-22.md#ember-third-eye
+    # The last VaultRateUpdated event was in block 25,907,393 on 4 September.
+    # At block 26,684,415 on 22 December, rate().lastUpdatedAt still pointed
+    # to that event. Changes in share supply confirm the scanner could read
+    # new state while the rate stayed at about 1.05647567 USDC per share.
+    # All three pause indicators were false. Use stale_share_price because
+    # this rate cannot measure returns. Check for resumed rate updates and
+    # reconcile the gap before including this deployment in rankings again.
+    # https://tradingstrategy.ai/vaults/ember-third-eye
+    # https://trade.bluefin.io/ember/eTHIRD
+    # https://etherscan.io/address/0xf3190a3ecc109f88e7947b849b281918c798a0c4#readProxyContract
+    # https://etherscan.io/tx/0x10b4d540ae9ccfc482267d2297340255b474d8c7c7230bf941a66ffb9410a96e
+    "0xf3190a3ecc109f88e7947b849b281918c798a0c4": (VaultFlag.stale_share_price, EMBER_THIRD_EYE_STALE_SHARE_PRICE),
+    # Mantle Index Four (MI4), managed by Mantle Guard via Securitize on Mantle.
+    # Added 2026-12-22 after tracing the annual chart's flat price to RedStone.
+    # Incident: docs/protocol-research/stale-share-prices-2026-12-22.md#mantle-index-four
+    # MI4_MANTLE_FUNDAMENTAL moved from $128.66449093 to $131.10248201
+    # on 20 October. All 62 daily reads from 21 October to 21 December
+    # repeated the latter answer while latestRoundData().updatedAt advanced.
+    # The fund holds volatile assets. New publication times alone cannot
+    # establish a fresh net asset value. Use stale_share_price and retain
+    # tokenised_fund. No closure or withdrawal suspension was confirmed.
+    # Check resumed valuations against fund reporting before reinstatement.
+    # https://tradingstrategy.ai/vaults/mantle-index-four
+    # https://mantleguard.com/
+    # https://explorer.mantle.xyz/address/0x671642ac281c760e34251d51bc9eef27026f3b7a
+    # https://explorer.mantle.xyz/address/0x24c8964338deb5204b096039147b8e8c3aea42cc#readContract
+    # https://blockworks.com/api/investor-report/mantle-token-holder-report-q3-2026/pdf#page=9
+    MI4_MANTLE.token: (VaultFlag.stale_share_price, MI4_STALE_SHARE_PRICE),
     # ArcadiaV2 USD Coin Debt (Arcadia Finance, Base and Optimism, darcV2USDC).
     # Added 2026-12-17 following the manual annual newsletter chart review.
     # Arcadia lists this same address on Base and Optimism as LendingPool USDC. Its
