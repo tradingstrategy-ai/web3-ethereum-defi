@@ -26,6 +26,7 @@ from eth_defi.enzyme.offchain_metadata import create_enzyme_vault_link, load_enz
 from eth_defi.enzyme.onyx_flow import EnzymeVaultFlowManager
 from eth_defi.enzyme.tags import get_strategy_tags as lookup_strategy_tags
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.event_reader.conversion import convert_uint256_bytes_to_address
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.types import Percent
@@ -34,6 +35,9 @@ from eth_defi.vault.deposit_redeem import VaultDepositManager
 from eth_defi.vault.fee import FeeData, VaultFeeMode
 from eth_defi.vault.lower_case_dict import LowercaseDict
 from eth_defi.vault.strategy_tag import StrategyTag
+
+#: Size in bytes of a single ABI-encoded address or uint256.
+ABI_WORD_SIZE = 32
 
 MANAGEMENT_FEE_RATE_SCALE = Decimal(10**27)
 FEE_BPS_DENOMINATOR = Decimal(10_000)
@@ -127,9 +131,19 @@ class EnzymeBlueVault(VaultBase):
 
     @cached_property
     def comptroller_contract(self) -> Contract:
-        """Resolve and load the currently paired ComptrollerProxy."""
+        """Resolve the paired ComptrollerProxy at the metadata source block.
 
-        accessor = self.vault_contract.functions.getAccessor().call(block_identifier=self._get_block_identifier())
+        The scanner may have already fetched this association in a shared
+        Multicall. Only a valid address at this block can replace the ABI
+        read because an Enzyme fund can migrate to another comptroller.
+        """
+        block = self._get_block_identifier()
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        raw = snapshot.get("getAccessor") if snapshot.get("block") == block else None
+        if raw is not None and len(raw) == ABI_WORD_SIZE and not any(raw[:12]) and any(raw[12:]):
+            accessor = convert_uint256_bytes_to_address(raw)
+        else:
+            accessor = self.vault_contract.functions.getAccessor().call(block_identifier=block)
         return get_deployed_contract(self.web3, "enzyme/ComptrollerLib.json", accessor)
 
     @cached_property
@@ -210,9 +224,16 @@ class EnzymeBlueVault(VaultBase):
         return self.address
 
     def fetch_denomination_token_address(self) -> HexAddress:
-        """Read the current ComptrollerProxy denomination token."""
+        """Read the denomination from the comptroller paired at this block.
 
-        return HexAddress(self.comptroller_contract.functions.getDenominationAsset().call(block_identifier=self._get_block_identifier()))
+        :return: Checksummed ERC-20 address of the fund's denomination token.
+        """
+        block = self._get_block_identifier()
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        raw = snapshot.get("asset") if snapshot.get("block") == block else None
+        if raw is not None and len(raw) == ABI_WORD_SIZE and not any(raw[:12]) and any(raw[12:]):
+            return HexAddress(convert_uint256_bytes_to_address(raw))
+        return HexAddress(self.comptroller_contract.functions.getDenominationAsset().call(block_identifier=block))
 
     def fetch_denomination_token(self) -> TokenDetails:
         """Return the current Blue denominator token."""
@@ -220,9 +241,20 @@ class EnzymeBlueVault(VaultBase):
         return self.denomination_token
 
     def fetch_total_supply(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
-        """Read human-readable VaultProxy share supply."""
+        """Read VaultProxy share supply at the requested block.
 
-        raw_supply = self.vault_contract.functions.totalSupply().call(block_identifier=block_identifier)
+        The VaultProxy itself is the share token. A scanner snapshot can replace
+        its supply read only when there is an exact match to the requested block.
+
+        :param block_identifier: Source block number or Web3 block tag.
+        :return: Share supply in human-readable units.
+        """
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        raw = snapshot.get("totalSupply") if snapshot.get("block") == block_identifier else None
+        if raw is not None and len(raw) == ABI_WORD_SIZE:
+            raw_supply = int.from_bytes(raw, "big")
+        else:
+            raw_supply = self.vault_contract.functions.totalSupply().call(block_identifier=block_identifier)
         return Decimal(raw_supply) / Decimal(10**self.share_token.decimals)
 
     def fetch_total_assets(self, block_identifier: BlockIdentifier = "latest") -> Decimal:

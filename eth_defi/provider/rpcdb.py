@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,6 +34,9 @@ RPC_TRACKING_DATABASE_PATH_ENV = "RPC_TRACKING_DATABASE_PATH"
 
 #: Marker value used to preserve a completed zero-call scan iteration.
 ZERO_CALL_MARKER = "none"
+
+#: Only the four-byte method identifier is retained from a contract call.
+_CALL_SELECTOR = re.compile(r"0x[0-9a-fA-F]{8}")
 
 
 def resolve_rpc_tracking_database_path() -> Path:
@@ -114,10 +118,17 @@ class RPCRequestStats:
     #: Label applied to new physical attempts through this accumulator.
     operation: str = "unclassified"
 
+    #: Adapter selected by a metadata worker, or None when profiling is off.
+    metadata_adapter: str | None = None
+
+    #: Key: ``(adapter, api_call, selector)``; value: physical attempts.
+    #: Diagnostic subset of the regular counters, kept out of DuckDB.
+    metadata_calls: Counter[tuple[str, str, str]] = field(default_factory=Counter)
+
     #: Synchronises counter updates between worker threads.
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
-    def record_call(self, rpc_provider_domain: str, api_call: str, count: int = 1, *, operation: str | None = None) -> None:
+    def record_call(self, rpc_provider_domain: str, api_call: str, count: int = 1, *, operation: str | None = None, params: Any = None) -> None:
         """Record physical JSON-RPC request attempts.
 
         Provider instrumentation calls this for each attempt, including retry
@@ -134,6 +145,10 @@ class RPCRequestStats:
             Explicit attribution label from a bound recorder, or ``None`` to use
             this accumulator's phase label. The shared default label is never
             changed, so concurrent providers can use different labels safely.
+        :param params:
+            Original JSON-RPC arguments. An opted-in metadata worker extracts
+            only the four-byte method selector from an ``eth_call``. Other
+            methods and unparseable payloads use the ``unknown`` label.
         :return:
             None; both total and operation counters advance together.
         """
@@ -141,10 +156,18 @@ class RPCRequestStats:
         assert rpc_provider_domain, "RPC provider domain must not be empty"
         assert api_call, "JSON-RPC method must not be empty"
         assert count > 0, f"Count must be positive: {count}"
+        selector = "unknown"
+        if self.metadata_adapter is not None and api_call == "eth_call" and isinstance(params, (list, tuple)) and params and isinstance(params[0], dict):
+            calldata = params[0].get("data", params[0].get("input"))
+            # Never keep targets, arguments, state overrides or raw values.
+            if isinstance(calldata, str) and _CALL_SELECTOR.fullmatch(calldata[:10]):
+                selector = calldata[:10].lower()
         with self._lock:
             self.calls[rpc_provider_domain, str(api_call)] += count
             operation_label = self.operation if operation is None else operation
             self.operation_calls[operation_label, rpc_provider_domain, str(api_call)] += count
+            if self.metadata_adapter is not None:
+                self.metadata_calls[self.metadata_adapter, str(api_call), selector] += count
 
     def record_error(self, rpc_provider_domain: str, error_code: str, error_message: str, count: int = 1) -> None:
         """Record JSON-RPC request failures.
@@ -173,13 +196,18 @@ class RPCRequestStats:
         """
 
         assert isinstance(other, RPCRequestStats), f"Expected RPCRequestStats, got {type(other)}"
-        other_calls, other_errors = other.export()
+        # Snapshot every breakdown under one lock so requests arriving during
+        # a merge cannot appear in the profile without the matching total.
         with other._lock:
+            other_calls = other.calls.copy()
+            other_errors = other.errors.copy()
             operations = other.operation_calls.copy()
+            metadata = other.metadata_calls.copy()
         with self._lock:
             self.calls.update(other_calls)
             self.errors.update(other_errors)
             self.operation_calls.update(operations)
+            self.metadata_calls.update(metadata)
 
     def export(self) -> tuple[Counter[tuple[str, str]], Counter[tuple[str, str, str]]]:
         """Take a detached copy of both counter mappings.
@@ -202,11 +230,12 @@ class RPCRequestStats:
         Counter key layouts remain those documented on the corresponding fields.
 
         :return:
-            ``(calls_dict, errors_dict, operation_calls_dict, operation_label)``.
+            The physical counters, default operation label and optional
+            metadata profile. Older state tuples omit the profiling fields.
         """
 
         with self._lock:
-            return dict(self.calls), dict(self.errors), dict(self.operation_calls), self.operation
+            return dict(self.calls), dict(self.errors), dict(self.operation_calls), self.operation, self.metadata_adapter, dict(self.metadata_calls)
 
     def __setstate__(self, state: tuple[Any, ...]) -> None:
         """Restore counters and create a process-local thread lock.
@@ -215,8 +244,9 @@ class RPCRequestStats:
         operation fields default to an empty breakdown and an unclassified label.
 
         :param state:
-            ``(calls_dict, errors_dict, operation_calls_dict, operation_label)``
-            from :meth:`__getstate__`, or its legacy two-member prefix.
+            Physical counters, operation counters and label, then the adapter
+            and selector counters from :meth:`__getstate__`. Older workers
+            supply only the first two or four fields.
         :return:
             None; counter mappings and the lock are restored on this instance.
         """
@@ -226,6 +256,9 @@ class RPCRequestStats:
         self.errors = Counter(errors)
         self.operation_calls = Counter(state[2]) if len(state) > 2 else Counter()
         self.operation = state[3] if len(state) > 3 else "unclassified"
+        profile = state[4:]
+        self.metadata_adapter, metadata_calls = profile if profile else (None, {})
+        self.metadata_calls = Counter(metadata_calls)
         self._lock = threading.Lock()
 
 
@@ -248,7 +281,7 @@ class RPCOperationRecorder:
     #: Fixed attribution label; does not mutate the shared phase's default label.
     operation: str
 
-    def record_call(self, rpc_provider_domain: str, api_call: str, count: int = 1) -> None:
+    def record_call(self, rpc_provider_domain: str, api_call: str, count: int = 1, *, params: Any = None) -> None:
         """Count provider attempts using this recorder's explicit operation label.
 
         The fallback provider invokes the same interface on an accumulator or a
@@ -258,9 +291,10 @@ class RPCOperationRecorder:
         :param rpc_provider_domain: Provider hostname with an optional port.
         :param api_call: JSON-RPC method, such as ``eth_call``.
         :param count: Positive number of physical attempts, default one.
+        :param params: Optional request arguments for selector attribution.
         :return: None; the shared accumulator updates under its existing lock.
         """
-        self.stats.record_call(rpc_provider_domain, api_call, count, operation=self.operation)
+        self.stats.record_call(rpc_provider_domain, api_call, count, operation=self.operation, params=params)
 
     def record_error(self, rpc_provider_domain: str, error_code: str, error_message: str, count: int = 1) -> None:
         """Keep provider errors in the shared accumulator's existing breakdown.

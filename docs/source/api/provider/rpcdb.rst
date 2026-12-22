@@ -26,6 +26,10 @@ private to each worker. Isolated Multicall operations use an ``_greylist`` suffi
 including failed attempts and provider verification. These operation counts
 partition the physical totals and must not be added to them again.
 
+With ``PROFILE_VAULT_METADATA_RPC=true``, the all-chain scanner also logs
+direct metadata attempts by adapter, method and four-byte selector. The
+profile is a subset of the physical counters and stays out of DuckDB.
+
 The :py:mod:`eth_defi.provider.rpc_counter_maintenance` utility checkpoints,
 verifies and privately backs up all accounting tables before an optional
 transactional reset. Stable reset IDs and in-database receipts protect newer

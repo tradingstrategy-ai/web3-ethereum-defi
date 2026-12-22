@@ -277,11 +277,20 @@ class FallbackProvider(BaseNamedProvider):
 
         return self.rpc_provider_domains[id(provider)]
 
-    def _record_rpc_call(self, provider: NamedProvider, method: str) -> None:
-        """Record one physical request when accounting is enabled."""
+    def _record_rpc_call(self, provider: NamedProvider, method: str, params: Any = None) -> None:
+        """Record one attempt at the boundary that also sees retries.
+
+        Pass arguments to an opted-in metadata profile so it can count the
+        selector of the physical request. Verification calls have no selector.
+
+        :param provider: Physical endpoint selected for this attempt.
+        :param method: JSON-RPC method name.
+        :param params: Optional request arguments, never stored by the recorder.
+        :return: None. Both counters refer to the same physical attempt.
+        """
 
         if self.rpc_request_stats is not None:
-            self.rpc_request_stats.record_call(self._get_rpc_provider_domain(provider), method)
+            self.rpc_request_stats.record_call(self._get_rpc_provider_domain(provider), method, params=params)
 
     def _record_rpc_error(self, provider: NamedProvider, error: BaseException | dict[str, Any]) -> None:
         """Record one physical request failure when enabled."""
@@ -525,7 +534,7 @@ class FallbackProvider(BaseNamedProvider):
         try:
             return self.providers[self.currently_active_provider]
         except IndexError as e:
-            raise IndexProvider(f"Currently active provider index {self.currently_active_provider} is out of range for configured providers {len(self.providers)}") from e
+            raise IndexError(f"Currently active provider index {self.currently_active_provider} is out of range for configured providers {len(self.providers)}") from e
 
     def get_provider_context_for_log(self, provider: NamedProvider) -> dict[str, Any]:
         """Get provider diagnostics suitable for warning logs.
@@ -605,7 +614,7 @@ class FallbackProvider(BaseNamedProvider):
 
         for i in range(retries + 1):
             provider = self.get_active_provider()
-            self._record_rpc_call(provider, str(method))
+            self._record_rpc_call(provider, str(method), params)
             error_recorded = False
             try:
                 # Call the underlying provider

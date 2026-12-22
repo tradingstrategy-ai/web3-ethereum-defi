@@ -442,7 +442,18 @@ class EnzymeVault(VaultBase):
             the adapter has no conclusive handler snapshot.
         """
 
-        permission = getattr(self, "current_deposit_permission", VaultDepositPermission.unknown)
+        return self.get_permission_notes(getattr(self, "current_deposit_permission", VaultDepositPermission.unknown))
+
+    @staticmethod
+    def get_permission_notes(permission: VaultDepositPermission) -> str | None:
+        """Explain a handler snapshot without constructing another adapter.
+
+        Discovery already read the current handlers. Reusing the same wording
+        for retained metadata keeps the policy and its qualification together.
+
+        :param permission: Aggregate permission from the active Onyx handlers.
+        :return: Policy qualification, or None for an inconclusive observation.
+        """
         if permission is VaultDepositPermission.whitelisted:
             return "Current Enzyme Onyx deposit handlers require prior recipient or controller approval. This is an onchain access rule and does not by itself prove an offchain KYC process."
         if permission is VaultDepositPermission.permissionless:

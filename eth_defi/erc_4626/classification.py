@@ -1,7 +1,7 @@
 """ERC-4626 vault type classification.
 
 - Used in vault discovery to figure out what kind of vaults we have autodetected
-- Use multicall based apporach to probe contracts
+- Use Multicall to probe contracts
 """
 
 import datetime
@@ -188,6 +188,16 @@ KILOEX_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.kiloex_like} for address 
 #: Pallas has no public deployment registry, so the reviewed custom
 #: asynchronous HyperEVM and Arbitrum vaults are classified by address.
 PALLAS_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.pallas_like} for address in PALLAS_VAULT_ADDRESSES}
+
+#: Deployments whose classification and activity exemptions are chain-scoped.
+#: Their data enters the per-chain signature independently of shared probe rules.
+CHAIN_SCOPED_VAULT_FEATURES = {
+    (ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS): ERC4626Feature.alphaprimer_like,
+    **dict.fromkeys(PALLAS_VAULTS_BY_CHAIN, ERC4626Feature.pallas_like),
+}
+
+#: Cached membership for keeping the address-only compatibility lookup.
+_CHAIN_SCOPED_VAULT_ADDRESSES = frozenset(address for _, address in CHAIN_SCOPED_VAULT_FEATURES)
 
 #: Aave V3 ATokenVault deployments, identified by the Aave-specific
 #: ``ATOKEN()`` accessor. Addresses are chain-aware because several addresses
@@ -430,12 +440,17 @@ def is_hardcoded_vault(address: HexAddress | str, chain_id: int | None = None) -
     address on another chain must pass the usual activity checks.
 
     :param address: Vault contract address.
-    :param chain_id: EVM chain ID, required for the Ember exemptions.
+    :param chain_id: EVM chain ID, required for Ember's legacy addresses and
+        used to constrain the Pallas and AlphaPrimer deployment exemptions.
     :return: Whether the vault can bypass the minimum activity check.
     """
     address = address.lower()
     if address in EMBER_LEGACY_VAULTS:
         return chain_id == EMBER_LEGACY_VAULTS[address]
+    if chain_id is not None and address in _CHAIN_SCOPED_VAULT_ADDRESSES:
+        # A reviewed deployment allows readers to bypass the generic activity
+        # threshold only on its own chain, where the adapter can recognise it.
+        return (chain_id, address) in CHAIN_SCOPED_VAULT_FEATURES
     return address in HARDCODED_PROTOCOLS
 
 
@@ -460,7 +475,8 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
     if normalised_address == SHIFT_DEFI_VAULT_ADDRESS:
         return {ERC4626Feature.shift_defi_like} if chain_id == SHIFT_DEFI_CHAIN_ID else None
     if normalised_address == ALPHAPRIMER_VAULT_ADDRESS:
-        return {ERC4626Feature.alphaprimer_like} if chain_id == ALPHAPRIMER_CHAIN_ID else None
+        feature = CHAIN_SCOPED_VAULT_FEATURES.get((chain_id, normalised_address))
+        return {feature} if feature is not None else None
     if normalised_address == TORI_VAULT_ADDRESS:
         return {ERC4626Feature.tori_like} if chain_id == TORI_CHAIN_ID else None
     if normalised_address in NOVA_MARKETS_HARDCODED_PROTOCOLS:
@@ -496,10 +512,10 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
             return {ERC4626Feature.kiloex_like}
         if normalised_address in KILOEX_VAULT_ADDRESSES:
             return None
-        if (chain_id, normalised_address) in PALLAS_VAULTS_BY_CHAIN:
-            return {ERC4626Feature.pallas_like}
         if normalised_address in PALLAS_VAULT_ADDRESSES:
-            return None
+            # Keep Pallas's existing precedence among other address rules.
+            feature = CHAIN_SCOPED_VAULT_FEATURES.get((chain_id, normalised_address))
+            return {feature} if feature is not None else None
         if (chain_id, normalised_address) in MIDAS_PRODUCTS:
             return MIDAS_HARDCODED_PROTOCOLS[normalised_address]
         if normalised_address in MIDAS_HARDCODED_PROTOCOLS:
@@ -2036,7 +2052,9 @@ def _is_hypurrfi_name(name: str) -> bool:
     return bool(re.search(r"hy[^-]+-\s*\d+(?:\x00|$)", name, re.IGNORECASE))
 
 
-#: Bump when external classification dependencies or deployment data change.
+#: Bump when shared external classification dependencies or deployment data
+#: change. Pallas and AlphaPrimer registry values are versioned per chain by
+#: :py:func:`eth_defi.erc_4626.lead_discovery_state.create_chain_classifier_signature`.
 #:
 #: Version 2 adds the Pallas Arbitrum deployments from
 #: :py:mod:`eth_defi.erc_4626.vault_protocol.pallas.constants`.
@@ -2046,12 +2064,10 @@ VAULT_CLASSIFIER_VERSION = 2
 def create_vault_classifier_signature() -> str:
     """Version classification helpers, probe definitions and module data together.
 
-    Hashing the complete module covers helper and deployment-map edits. The
-    explicit version must also be bumped for external dependency/data changes.
-    Comments and formatting are included in this conservative hash too: any
-    change to this file invalidates cached classifications on the next scan.
-    Lead-scan core logs that invalidation as a measurement event, because a
-    catalogue refresh temporarily adds probes to the RPC reduction comparison.
+    This compatibility API includes comments and formatting. The live scanner
+    uses :py:func:`eth_defi.erc_4626.lead_discovery_state.create_chain_classifier_signature`
+    to exclude documentation and deployments on other chains. Both digests
+    include the explicit version for shared external dependency changes.
 
     :return: Stable classifier provenance for finite-lived sidecars.
     """
@@ -2147,6 +2163,23 @@ def probe_vaults(
             address_calls = results_per_address[address]
             address_calls[call_result.call.func_name] = call_result
 
+    except Exception:
+        # A failed pass cannot publish features, but count the fully served
+        # candidates to measure the replay a future checkpoint could avoid.
+        # Count served reverts as observations and exclude incomplete sets.
+        expected_methods = defaultdict(set)
+        for call in probe_calls:
+            expected_methods[call.address.lower()].add(call.func_name)
+        complete = sum(address_calls.keys() == expected_methods[address.lower()] for address, address_calls in results_per_address.items())
+        logger.warning(
+            "Vault feature probe interrupted chain=%d block=%s complete=%d candidates=%d counted_rpc_attempts=%s",
+            chain_id,
+            block_identifier,
+            complete,
+            len(input_addresses),
+            probe_stats.calls.total() if probe_stats is not None else "unavailable",
+        )
+        raise
     finally:
         if parent_stats is not None:
             parent_stats.merge(probe_stats)

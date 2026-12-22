@@ -153,7 +153,7 @@ def test_metadata_scan_reconciles_yield_basis_once(
     monkeypatch.setattr(scan_all_chains, "fetch_and_sync_yield_basis_vault_catalogue", fake_sync)
 
     if cache_hit:
-        signature, configuration = create_lead_discovery_signature([("Test", "JSON_RPC_TEST")])
+        signature, configuration = create_lead_discovery_signature([("Test", "JSON_RPC_TEST")], chain_id=1)
         save_lead_discovery_state(
             LeadDiscoveryState(1, signature, configuration, native_datetime_utc_now(), SCANNER_END_BLOCK),
             get_lead_discovery_state_path(tmp_path, 1),
@@ -208,7 +208,7 @@ def test_metadata_pre_scan_failure_preserves_existing_rows(tmp_path: Path, monke
     monkeypatch.setattr(scan_all_chains, "fetch_yield_basis_scan_preparation", fail_pre_scan)
     monkeypatch.setattr(scan_all_chains, "fetch_and_sync_yield_basis_vault_catalogue", lambda **_kwargs: pytest.fail("invalid preparation must not be reconciled"))
     monkeypatch.setattr(scan_all_chains, "scan_leads", lambda **_kwargs: pytest.fail("fresh lead cache must not run discovery"))
-    signature, configuration = create_lead_discovery_signature([("Test", "JSON_RPC_TEST")])
+    signature, configuration = create_lead_discovery_signature([("Test", "JSON_RPC_TEST")], chain_id=1)
     save_lead_discovery_state(
         LeadDiscoveryState(1, signature, configuration, native_datetime_utc_now(), SCANNER_END_BLOCK),
         get_lead_discovery_state_path(tmp_path, 1),

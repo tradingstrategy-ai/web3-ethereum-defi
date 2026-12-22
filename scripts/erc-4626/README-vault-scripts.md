@@ -1113,16 +1113,29 @@ notes in the public exports after a successful scanner cycle.
 
 Each EVM chain stores its successful lead and metadata refresh status in
 `$PIPELINE_DATA_DIR/lead-discovery-state-{chain_id}.json`. While its signature
-(lead detection code plus enabled EVM chains) and timestamp are valid, the
-scanner skips lead discovery and reuses `vault-metadata-db.pickle`; price scans
-continue normally. It still verifies the chain ID before selecting the cached
-metadata. A missing, malformed, expired or changed state triggers an
+and timestamp are valid, the scanner can skip lead discovery and reuse
+`vault-metadata-db.pickle` while price scans continue. The signature covers
+lead detection, the enabled chain configuration, classifier rules, reviewed
+deployments on this chain and the metadata version. Pending work with
+outdated or missing classification details also triggers discovery before
+the scanner chooses an adapter. It verifies the chain ID before selecting
+cached metadata. A missing, malformed, expired or changed state triggers an
 incremental event read from the saved cursor, followed by classification and
 metadata refreshes where their separate cache deadlines or code versions
 require them. Missing catalogue rows are rebuilt even if a metadata sidecar
 still marks them fresh. The cache can therefore delay
 a new lead by up to the configured timeout, but it never resets price Parquet
 or reader-state data.
+
+After reclassification, a fresh observation can keep its deadline when the
+features, adapter class and metadata version match. A failed observation
+also requires the original classifier signature. The discovery receipt
+expires at the earlier of the configured timeout and the first completed
+metadata observation due for refresh. The scanner checks pending retries
+on each cycle. [Migration 144](../../migration/scripts/144-vault-metadata-rpc-provenance.py)
+adds these details to verified legacy records without extending deadlines.
+Follow the [migration runbook](../../.claude/docs/migration-scripts.md#production-runbook)
+before deploying the scanner.
 
 Minimum deposits use a separate 30-day metadata tier in the existing vault
 catalogue. A live metadata rebuild reuses these fields until 30 days have
@@ -1154,6 +1167,17 @@ Native-asset metadata support remains a separate follow-up; do not interpret
 these unverified values as USD TVL.
 
 #### JSON-RPC usage accounting
+
+Set `PROFILE_VAULT_METADATA_RPC=true` and `LOG_LEVEL=info` on the all-chain
+scanner to log direct metadata attempts by adapter, method and four-byte
+selector. The profile includes retries. Shared Multicall inputs are reported
+as subcalls separately from physical requests. The profile is disabled by
+default and adds no DuckDB columns.
+
+The [manual recovery check](check-scanner-rpc-recovery.py) replays two
+Ethereum failures or compares metadata reads using a trusted catalogue copy.
+See the [fixed-block instructions and results](../../docs/claude-plans/2026-12-21-vault-scanner-rpc.md#implementation-and-measured-verification)
+for the required inputs and the scope of the before and after counts.
 
 The all-chain scanner, `scan-vaults.py`, and `scan-prices.py` store physical
 EVM JSON-RPC attempts in `~/.tradingstrategy/rpc-tracking.duckdb`. Override the

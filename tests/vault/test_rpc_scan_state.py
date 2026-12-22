@@ -211,6 +211,16 @@ def test_reader_publication_journal_recovers_only_committed_file(tmp_path: Path)
     assert fetch_reader_publication_progress(journal, output) == {}
 
 
+def test_missing_adapter_is_bound_to_the_original_classification() -> None:
+    """Keep the deadline for a verified empty record until the classifier changes."""
+    now = datetime.datetime.fromisoformat("2026-12-21")
+    entry = {"features": ["broken"], "status": "ok", "checked_at": now.isoformat(), "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(), "classifier_version": "legacy", "metadata_version": 7}
+    assert is_metadata_due(entry, ["broken"], "legacy", now, metadata_version=7, adapter=None)
+    entry["adapter"] = None
+    assert not is_metadata_due(entry, ["broken"], "legacy", now, metadata_version=7, adapter=None)
+    assert is_metadata_due(entry, ["broken"], "new", now, metadata_version=7, adapter=None)
+
+
 def test_metadata_reclassification_force_and_bounded_negatives() -> None:
     """Protocol changes bypass freshness; persistent negatives stop daily replay."""
     now = datetime.datetime(2026, 9, 30)

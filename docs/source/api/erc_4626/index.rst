@@ -39,6 +39,7 @@ More info
    eth_defi.erc_4626.estimate
    eth_defi.erc_4626.profit_and_loss
    eth_defi.erc_4626.discovery_base
+   eth_defi.erc_4626.lead_discovery_state
    eth_defi.erc_4626.lead_scan_core
    eth_defi.erc_4626.rpc_discovery
    eth_defi.erc_4626.settlement_events

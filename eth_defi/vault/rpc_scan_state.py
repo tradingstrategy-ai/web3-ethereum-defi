@@ -222,23 +222,52 @@ def fetch_reader_publication_progress(journal_path: Path, output_prices: Path) -
     return receipt["reader_states"]
 
 
-def is_metadata_due(entry: dict | None, features: list[str], classifier_version: str, now: datetime.datetime, force: bool = False) -> bool:
+def is_metadata_due(entry: dict | None, features: list[str], classifier_version: str, now: datetime.datetime, force: bool = False, *, metadata_version: int | None = None, adapter: str | None = None) -> bool:
     """Refresh metadata when protocol identity changes or a deadline arrives.
 
-    Missing provenance is refreshed once. Explicit operator refreshes bypass
-    the sidecar without altering the event discovery cursor.
+    With independent metadata provenance, a change to classifier rules can
+    require another feature probe while the previously read metadata remains
+    current. Reuse requires the same adapter, features and metadata version.
+    A negative observation is also tied to the classifier that produced it
+    so a newer classifier can recover a previously unsupported vault.
 
     :param entry: Last metadata observation or negative result.
     :param features: Current sorted classification feature names.
     :param classifier_version: Current classification implementation hash.
     :param now: Naive UTC scheduling time.
     :param force: Explicit operator refresh.
+    :param metadata_version: Current metadata behaviour version. Legacy callers
+        that omit it continue comparing classifier versions.
+    :param adapter: Fully qualified class name used for the current candidate.
     :return: Whether adapter metadata must be read.
     """
-    return force or not entry or entry.get("features") != features or entry.get("classifier_version") != classifier_version or now >= datetime.datetime.fromisoformat(entry.get("next_attempt_at", entry["checked_at"]))
+    if force or not entry or entry.get("features") != features or now >= datetime.datetime.fromisoformat(entry.get("next_attempt_at", entry["checked_at"])):
+        return True
+    if metadata_version is None:
+        return entry.get("classifier_version") != classifier_version
+    if entry.get("metadata_version") != metadata_version or "adapter" not in entry or entry["adapter"] != adapter:
+        return True
+    # Older scans also labelled the empty record of a broken classification
+    # as successful. A new classifier must get a chance to recover that row.
+    return (adapter is None or entry.get("status") != "ok") and entry.get("classifier_version") != classifier_version
 
 
-def record_metadata_failure(pending: dict, observations: dict, address: HexAddress, features: list[str], classifier_version: str, now: datetime.datetime, category: str) -> None:
+def is_pending_metadata_current(entry: dict, classifier_version: str, metadata_version: int) -> bool:
+    """Validate a queued adapter identity before issuing metadata RPCs.
+
+    The pending record's features are a scheduling hint produced by discovery.
+    An upgraded scanner must reclassify stale or unversioned hints before
+    handing them to the adapter factory.
+
+    :param entry: A pending metadata candidate.
+    :param classifier_version: Current chain-specific classifier key.
+    :param metadata_version: Current metadata behaviour version.
+    :return: Whether recovery can use the queued feature list.
+    """
+    return entry.get("classifier_version") == classifier_version and entry.get("metadata_version") == metadata_version
+
+
+def record_metadata_failure(pending: dict, observations: dict, address: HexAddress, features: list[str], classifier_version: str, now: datetime.datetime, category: str, *, metadata_version: int | None = None, adapter: str | None = None) -> None:
     """Bound candidate retries and move persistent negatives out of the queue.
 
     Unsupported versions and deterministic contract failures are checked weekly.
@@ -257,12 +286,14 @@ def record_metadata_failure(pending: dict, observations: dict, address: HexAddre
     :param classifier_version: Current feature implementation hash.
     :param now: Naive UTC failure time.
     :param category: Redacted failure category, never provider error text.
+    :param metadata_version: Version of metadata extraction for this attempt.
+    :param adapter: Selected adapter class name for this attempt.
     :return: None.
     """
     count = pending.get(address, {}).get("failure_count", 0) + 1
     if category != "transient" or count >= 3:
         pending.pop(address, None)
-        observations[address] = {"checked_at": now.isoformat(), "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(), "status": "unavailable", "category": category, "features": features, "classifier_version": classifier_version}
+        observations[address] = {"checked_at": now.isoformat(), "next_attempt_at": (now + datetime.timedelta(days=7)).isoformat(), "status": "unavailable", "category": category, "features": features, "classifier_version": classifier_version, "metadata_version": metadata_version, "adapter": adapter}
     else:
         pending[address] = {**pending.get(address, {}), "next_attempt_at": (now + datetime.timedelta(days=1)).isoformat(), "features": features, "failure_count": count, "category": category}
 

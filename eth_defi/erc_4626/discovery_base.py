@@ -664,6 +664,10 @@ class LeadScanReport:
     #: Catalogue candidates reused from finite-lived classification state.
     classification_cache_hits: int = 0
 
+    #: Earliest naive UTC refresh deadline among completed metadata observations.
+    #: Pending candidates have a separate queue checked on every scheduler tick.
+    next_metadata_refresh_at: datetime.datetime | None = None
+
 
 def _prepare_probe_leads(leads: dict[HexAddress, PotentialVaultMatch]) -> tuple[list[HexAddress], dict[str, PotentialVaultMatch], int]:
     """Prepare lead data for the shared feature-probe pass.
