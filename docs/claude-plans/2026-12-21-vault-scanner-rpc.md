@@ -318,9 +318,11 @@ ERC-20 token and supply reads and Enzyme Blue contract inputs. Euler EVK
 now uses shared ERC-4626 inputs. Polygon Enzyme Blue reuses the VaultProxy's
 comptroller and supply, then batches denomination reads against the paired
 comptroller at the same block. Both paths reuse the existing token warmup
-and preserve adapter-owned fees, permissions and liquidity logic. Incomplete
-token batches leave the cache empty so a failed decimals read cannot set
-the scale for a Blue valuation.
+and preserve adapter-owned fees, permissions and liquidity logic. A token
+with missing or malformed metadata is skipped during warmup so its adapter
+can read it directly. Before using a cached zero as the scale for a Blue
+valuation, the strict reader checks that it came from a successful decimals
+read. Older cache entries with an ambiguous zero are checked on demand.
 [Metadata batch preparation](../../eth_defi/vault/rpc_batch.py)
 
 Use a trusted local copy of the metadata catalogue to repeat the matched

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, TypeAlias, TypedDict, Union
 
 import cachetools
+from eth_abi.exceptions import DecodingError
 from web3.contract.contract import ContractFunction, ContractFunctions
 
 from eth_defi.compat import native_datetime_utc_now
@@ -614,6 +615,8 @@ def fetch_erc20_details(
     :param raise_on_error:
         Raise :py:class:`TokenDetailError` for missing ERC-20 metadata. Transport
         failures can also interrupt a read when this option is disabled.
+        A strict read rechecks cached decimal scales that could come from a
+        failed or capped lookup.
 
     :param contract_name:
         Contract ABI file to use.
@@ -669,11 +672,22 @@ def fetch_erc20_details(
 
     if cache is not None:
         cached = cache.get(key)
-        if raise_on_error and cached is not None and "chain_id" in cached:
-            # Older bulk reads stored failed decimals() as zero and capped
-            # large values at 99. Strict adapters need an authoritative scale
-            # for valuation. Direct reads cache genuine boundary values below.
-            if cached.get("decimals") in (None, 0, 99) or not cached.get("symbol") or not cached.get("name") or cached.get("supply") is None:
+        if raise_on_error and cached is not None:
+            # A failed decimals() call could leave a zero in either cache
+            # format. Older bulk entries have a chain_id, but direct entries
+            # also stored this fallback and cannot be identified by that field.
+            decimals = cached.get("decimals")
+            verified_scale = cached.get("decimals_verified") is True
+            unverified_zero = decimals == 0 and not verified_scale
+            # Bulk warmup used 99 as a cap and could cache missing metadata
+            # alongside a successful symbol. Preserve direct fallback for these
+            # entries. Verified scales include a token's genuine zero or 99.
+            bulk_entry = "chain_id" in cached
+            possibly_capped = bulk_entry and decimals == 99 and not verified_scale
+            incomplete_bulk = bulk_entry and (not cached.get("symbol") or not cached.get("name") or cached.get("supply") is None)
+            if decimals is None or unverified_zero or possibly_capped or incomplete_bulk:
+                # Read through the contract ABI. Keep the existing entry until
+                # a successful read can replace it for all cache consumers.
                 cached = None
         if cached is not None and not cached.get("symbol"):
             # A missing symbol can be a temporary RPC/contract-read failure.
@@ -768,12 +782,16 @@ def fetch_erc20_details(
         # https://etherscan.io/address/0x89d24a6b4ccb1b6faa2625fe562bdd9a23260359#readContract
         name = None
 
+    decimals_verified = True
     try:
         decimals = erc_20.functions.decimals().call()
     except _call_missing_exceptions as e:
         if raise_on_error:
             raise TokenDetailError(f"Token {token_address} missing decimals") from e
+        # Permissive callers keep their historical fallback. Record how it
+        # arose so a strict valuation does not interpret it as a real scale.
         decimals = 0
+        decimals_verified = False
 
     try:
         supply = erc_20.functions.totalSupply().call()
@@ -789,6 +807,7 @@ def fetch_erc20_details(
             "symbol": symbol,
             "supply": supply,
             "decimals": decimals,
+            "decimals_verified": decimals_verified,
             "checked_at": native_datetime_utc_now().isoformat(),
         }
     return token_details
@@ -1118,8 +1137,9 @@ class TokenDiskCache(PersistentKeyValueStore):
         :param block_identifier: Source block for uncached metadata reads.
         :param batch_size: Regular encoded-subcall limit, including cold-cache reads.
         :param checkpoint: Number of entries between cache syncs.
-        :param require_complete: Leave incomplete token reads uncached so the
-            vault adapter can apply its usual direct-read error policy. Other
+        :param require_complete: Skip tokens with missing or malformed
+            results so the vault adapter can apply its direct-read policy.
+            Record verified decimals, including a genuine zero scale. Other
             callers retain the existing negative-cache behaviour.
         :return: Token and encoded-subcall counts as a TokenCacheWarmupResult.
         """
@@ -1167,7 +1187,26 @@ class TokenDiskCache(PersistentKeyValueStore):
                     continue
                 if any(len(result_per_address[name].result) != 32 for name in ("decimals", "totalSupply")) or convert_int256_bytes_to_int(result_per_address["decimals"].result) > 99:
                     continue
-            cache_entry = self.create_cache_entry(result_per_address)
+            try:
+                cache_entry = self.create_cache_entry(result_per_address)
+            except (DecodingError, OverflowError) as error:
+                if not require_complete:
+                    raise
+                # Multicall reports whether the EVM call reverted. Its success
+                # flag does not validate the return data against the ERC-20 ABI.
+                # A truncated string or an invalid length affects one token
+                # only. Leave its adapter free to retry using the direct ABI.
+                logger.warning("Skipping malformed token metadata during warmup on chain %d for %s (%s)", chain_id, address, type(error).__name__)
+                continue
+            if require_complete:
+                # The string decoder maps invalid offsets and undecodable text
+                # to empty strings. Those results are incomplete too, even
+                # though the decoder returned without raising.
+                if not cache_entry["symbol"] or not cache_entry["name"]:
+                    continue
+                # The checks above confirmed a successful numeric response of
+                # the right width and ruled out the bulk decoder's cap.
+                cache_entry["decimals_verified"] = True
             key = TokenDetails.generate_cache_key(chain_id, address)
             cache_entry["chain_id"] = chain_id
             try:

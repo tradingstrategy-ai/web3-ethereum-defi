@@ -35,6 +35,12 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     asset = "0x" + "a" * 40
     chain_id = getattr(request, "param", 1)
     malformed_proxy = 2
+    multicall_outputs: dict[tuple[str, bytes], tuple[bool, bytes]] = {}
+    direct_outputs: dict[tuple[str, bytes], tuple[bool, bytes]] = {}
+    if chain_id == 137:
+        # A Blue denomination rejects the decimals subcall but returns six
+        # decimals when read directly by the adapter.
+        multicall_outputs["0x" + "c" * 40, Web3.keccak(text="decimals()")[:4]] = (False, b"")
 
     def contract_result(address: str, data: bytes) -> tuple[bool, bytes]:
         selector = data[:4]
@@ -76,16 +82,11 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
             if transaction["to"].lower() == MULTICALL_DEPLOY_ADDRESS.lower():
                 _, calls = eth_abi.decode(["bool", "(address,bytes)[]"], data[4:])
                 payload_sizes.append(len(calls))
-                outputs = [contract_result(address, payload) for address, payload in calls]
-                # The Blue denomination returns a symbol but rejects its
-                # decimals subcall. A direct read still returns six decimals.
-                if chain_id == 137:
-                    for index, (address, payload) in enumerate(calls):
-                        if address.lower() == "0x" + "c" * 40 and payload[:4] == Web3.keccak(text="decimals()")[:4]:
-                            outputs[index] = (False, b"")
+                outputs = [multicall_outputs.get((address.lower(), payload[:4])) or contract_result(address, payload) for address, payload in calls]
                 result = "0x" + eth_abi.encode(["uint256", "bytes32", "(bool,bytes)[]"], [20_000_000, bytes(32), outputs]).hex()
             else:
-                success, payload = contract_result(transaction["to"], data)
+                address = transaction["to"]
+                success, payload = direct_outputs.get((address.lower(), data[:4])) or contract_result(address, data)
                 if not success:
                     return {"jsonrpc": "2.0", "id": 1, "error": {"code": 3, "message": "execution reverted"}}
                 result = "0x" + payload.hex()
@@ -99,6 +100,8 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     stats = RPCRequestStats(operation="tvl_admission")
     factory = MultiProviderWeb3Factory("https://rpc.example", retries=0, skip_verification=True, expected_chain_id=chain_id, rpc_request_stats=stats)
     factory.recorded_payload_sizes = payload_sizes
+    factory.multicall_outputs = multicall_outputs
+    factory.direct_outputs = direct_outputs
     return factory, stats, methods
 
 
@@ -217,6 +220,91 @@ def test_bridged_usdc_keeps_its_symbol_after_warmup(recording_factory: tuple[Mul
         token = fetch_erc20_details(factory(), address, chain_id=42161, cache=cache)
         assert token.symbol == "USDC.e"
         assert methods.count("eth_call") == before
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "payload"),
+    [("name", b"\x00"), ("symbol", bytes(32)), ("name", (32).to_bytes(32, "big") + b"\xff" * 32)],
+    ids=["truncated-string", "invalid-offset", "invalid-length"],
+)
+def test_metadata_warmup_skips_malformed_token_strings(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+    field: str,
+    payload: bytes,
+) -> None:
+    """Keep good token observations and leave a bad response for a direct read.
+
+    :param recording_factory: Provider that decodes real aggregate calldata.
+    :param tmp_path: Isolated SQLite token cache directory.
+    :param field: Token string accessor returning malformed data in the batch.
+    :param payload: Successful subcall return data that cannot decode as a string.
+    """
+    factory, _, methods = recording_factory
+    malformed, healthy = (Web3.to_checksum_address(f"0x{value:040x}") for value in (1, 2))
+    # Multicall's success flag reports whether the EVM call reverted. Here both
+    # calls succeed, but only the healthy token supplies a decodable string.
+    factory.multicall_outputs[malformed.lower(), Web3.keccak(text=f"{field}()")[:4]] = (True, payload)
+    factory.multicall_outputs[healthy.lower(), Web3.keccak(text="decimals()")[:4]] = (True, eth_abi.encode(["uint8"], [0]))
+
+    cache = TokenDiskCache(tmp_path / "tokens.sqlite")
+    try:
+        cache.load_token_details_with_multicall(1, factory, [malformed, healthy], block_identifier=20_000_000, max_workers=1, require_complete=True)
+        assert TokenDetails.generate_cache_key(1, malformed) not in cache
+        web3 = factory()
+        before = methods.count("eth_call")
+        # A known zero still serves directly from the warmed cache.
+        assert fetch_erc20_details(web3, healthy, chain_id=1, cache=cache).decimals == 0
+        assert methods.count("eth_call") == before
+        # The same token has a valid direct response. Its failed warmup must
+        # not bring down other reads or suppress the adapter's own request.
+        details = fetch_erc20_details(web3, malformed, chain_id=1, cache=cache)
+        assert (details.name, details.symbol, details.decimals) == ("USDC", "USDC", 6)
+        assert methods.count("eth_call") == before + 4
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize(("legacy_entry", "decimals"), [(False, 6), (True, 6), (False, 0)], ids=["current-fallback", "legacy-fallback", "genuine-zero"])
+def test_strict_token_read_checks_permissive_zero_decimals(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+    legacy_entry: bool,
+    decimals: int,
+) -> None:
+    """Retry a permissive zero and reuse the scale once the token confirms it.
+
+    :param recording_factory: Provider that can switch from a revert to a value.
+    :param tmp_path: Isolated SQLite token cache directory.
+    :param legacy_entry: Drop the provenance field as in older direct entries.
+    :param decimals: Scale from a successful direct read, including genuine zero.
+    """
+    factory, _, methods = recording_factory
+    web3 = factory()
+    address = Web3.to_checksum_address("0x" + "a" * 40)
+    decimals_call = address.lower(), Web3.keccak(text="decimals()")[:4]
+    cache = TokenDiskCache(tmp_path / "tokens.sqlite")
+    try:
+        # A permissive adapter can still export the token name when decimals
+        # reverts. The zero held in its cache row is only a placeholder.
+        factory.direct_outputs[decimals_call] = (False, b"")
+        assert fetch_erc20_details(web3, address, chain_id=1, cache=cache, raise_on_error=False).decimals == 0
+        if legacy_entry:
+            key = TokenDetails.generate_cache_key(1, address)
+            entry = cache[key]
+            entry.pop("decimals_verified", None)
+            cache[key] = entry
+
+        before = methods.count("eth_call")
+        factory.direct_outputs[decimals_call] = (True, eth_abi.encode(["uint8"], [decimals]))
+        assert fetch_erc20_details(web3, address, chain_id=1, cache=cache).decimals == decimals
+        assert methods.count("eth_call") == before + 4
+        # In particular, a real zero-decimal token should cost no extra RPCs
+        # after a successful read has distinguished it from the placeholder.
+        assert fetch_erc20_details(web3, address, chain_id=1, cache=cache).decimals == decimals
+        assert methods.count("eth_call") == before + 4
     finally:
         cache.close()
 
