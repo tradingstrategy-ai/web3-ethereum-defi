@@ -52,12 +52,12 @@ from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.rpc_url import redact_rpc_urls
-from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details
+from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract
 from eth_defi.utils import chunked
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
 from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
-from eth_defi.vault.rpc_scan_state import save_reader_publication_journal
+from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure, is_contract_read_failure, save_reader_publication_journal
 from eth_defi.vault.scan_timing import ScanTimings
 from eth_defi.version_info import stamp_parquet_schema_metadata
 
@@ -106,6 +106,9 @@ class ParquetScanResult(TypedDict):
     chunks_done: int
     start_block: int
     end_block: int
+
+    #: Lower-case vault address to unavailable token role and contract address.
+    unavailable_price_tokens: dict[str, dict[str, str]]
 
     #: Addresses of raw histories whose existing rows were replaced.
     replaced_vault_addresses: set[str]
@@ -290,6 +293,7 @@ class VaultHistoricalReadMulticaller:
         allow_greylist_unavailable: bool = False,
         greylist: frozenset[HexAddress] = frozenset(),
         batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
+        allow_unavailable_price_tokens: bool = False,
     ) -> None:
         """Configure the multicall reader and its live-row retention state.
 
@@ -303,6 +307,9 @@ class VaultHistoricalReadMulticaller:
             a mismatch between unavailable reads and retained saved rows.
             Defaults to empty; chain-specific policy belongs to the entrypoint.
 
+        :param allow_unavailable_price_tokens:
+            Allow the live exporter to exclude readers without a usable
+            scale. The caller must protect their existing rows and states.
         :param allow_greylist_unavailable:
             Explicitly enable gas-failure deferral for an exporter preserving
             unavailable source rows. Public readers remain strict by default.
@@ -346,6 +353,8 @@ class VaultHistoricalReadMulticaller:
         self.rpc_request_stats = rpc_request_stats
         self.unavailable_observations = 0
         self.allow_greylist_unavailable = allow_greylist_unavailable
+        self.allow_unavailable_price_tokens = allow_unavailable_price_tokens
+        self.unavailable_price_tokens: dict[str, dict[str, str]] = {}
         self.greylist = frozenset(HexAddress(address.lower()) for address in greylist)
 
         if token_cache is None:
@@ -454,6 +463,51 @@ class VaultHistoricalReadMulticaller:
 
         return address
 
+    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> TokenDetails | None:
+        """Resolve the unit of a warmed token without requiring display metadata.
+
+        A vault may have an ERC-20 share or asset without a symbol. Its
+        numerical observations are usable if the unit is known. Missing
+        symbols follow the existing unknown USD conversion policy in
+        :attr:`~eth_defi.erc_4626.vault.VaultReaderState.exchange_rate`.
+
+        :param web3: Connection used for the contract and any direct retry.
+        :param chain_id: Chain namespace of the warmup.
+        :param address: ERC-20 address, excluding native asset markers.
+        :return: Token with a usable scale, or None for a confirmed bad
+            contract response. A successful retry repairs the shared cache.
+        :raises Web3Exception: Provider failures propagate to the scheduler.
+        """
+        key = TokenDetails.generate_cache_key(chain_id, address)
+        # Warmup must account for every requested address. A missing record
+        # indicates a broken batch or cache and cannot justify skipping a vault.
+        entry = self.token_cache[key]
+        contract = get_erc20_contract(web3, address)
+        decimals = entry.get("decimals")
+        verified = entry.get("decimals_verified")
+        # Old cache formats used 0 for failed reads and capped bulk values
+        # at 99. Ordinary positive legacy scales predate the verification flag.
+        legacy_scale = verified is None and type(decimals) is int and 0 < decimals < 99
+        if not legacy_scale and not (verified is True and type(decimals) is int and 0 <= decimals <= 99):
+            # A failed Multicall subcall may merely have run out of batch gas.
+            # Confirm directly before excluding a reader. Do not fetch symbol()
+            # first because that optional method can revert independently.
+            try:
+                decimals = contract.functions.decimals().call()
+            except (Web3Exception, ExtraValueError) as error:
+                if classify_rpc_scan_failure(error) == "transient" or not is_contract_read_failure(error):
+                    raise
+                return None
+            if not 0 <= decimals <= 99:
+                return None
+
+            # Preserve the observation time for the daily negative-symbol
+            # retry. Mark partial repairs as bulk entries so strict consumers
+            # still require complete metadata before trusting this record.
+            entry = {**entry, "chain_id": chain_id, "decimals": decimals, "decimals_verified": True}
+            self.token_cache[key] = entry
+        return TokenDetails.from_cache_entry(contract, chain_id, entry)
+
     def prepare_readers(
         self,
         vaults: list[VaultBase],
@@ -462,10 +516,17 @@ class VaultHistoricalReadMulticaller:
     ) -> dict[HexAddress, VaultHistoricalReader]:
         """Prepare the readers and tokens shared by the historical and latest passes.
 
+        In stateful mode every ERC-20 unit is checked before any numerical
+        reads, including on the first scan. Only the live exporter opts into
+        excluding a bad reader. Its previous state stays in the caller's
+        mapping for the publication journal and the next retry.
+
         :param vaults: Non-empty collection of vaults on the same chain.
         :param stateful: Enable adaptive reader state for the scan.
         :param saved_states: Previously committed reader data keyed by chain and address.
-        :return: Readers keyed by their vault address with token metadata hydrated.
+        :return: Eligible readers keyed by vault address.
+        :raises TokenDetailError: A required scale is unusable and publication
+            cannot proceed with partial coverage.
         """
         logger.info(
             "Preparing readers for %d vaults, using %d threads, stateful is %s",
@@ -522,10 +583,12 @@ class VaultHistoricalReadMulticaller:
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_share_token)(r) for r in readers.values())
         share_token_addresses = [a for a in token_addresses if a is not None]
 
-        addresses = denomination_token_addresses + share_token_addresses
+        # Many vaults share a denomination. Deduplicate before encoding
+        # any cold reads, including checksum variants of the same address.
+        addresses = list({address.lower(): address for address in denomination_token_addresses + share_token_addresses}.values())
 
         logger.info(
-            "Warmin up token cache for %d tokens, cache is %s",
+            "Warming up token cache for %d tokens, cache is %s",
             len(addresses),
             self.token_cache,
         )
@@ -537,39 +600,57 @@ class VaultHistoricalReadMulticaller:
             batch_size=self.batch_size,
         )
 
-        # Because of JSON-RPC eth_call asset() call in fetch_denomination_token()
-        # slowing down everything, we need to populate these
-        populated_tokens = 0
-        if saved_states:
-            for reader in readers.values():
-                if reader.reader_state is None:
+        self.unavailable_price_tokens.clear()
+        if not stateful:
+            return readers
+
+        # A first scan has no saved states but still needs verified units.
+        # Memoise successes and confirmed failures for this pass only. A
+        # shared broken asset then costs at most one direct RPC per scan.
+        tokens: dict[str, TokenDetails | None] = {}
+        prepared = {}
+        for address, reader in readers.items():
+            state = reader.reader_state
+            if state is None:
+                # Contextual readers may own their token resolution entirely.
+                prepared[address] = reader
+                continue
+            vault = reader.vault
+            hydrated = {}
+            for role, token_address in (("denomination_token", state.denomination_token_address), ("share_token", state.share_token_address)):
+                if token_address is None:
+                    # Synthetic USD and other adapter-defined units have no
+                    # contract. Leave their cached properties to the adapter.
                     continue
-                denomination_token_address = reader.reader_state.denomination_token_address
-                if denomination_token_address is not None:
-                    vault = reader.vault
-                    vault.__dict__["denomination_token"] = fetch_erc20_details(
-                        vault.web3,
-                        token_address=denomination_token_address,
-                        native_vault_asset=True,
-                        chain_id=vault.chain_id,
-                        cache=self.token_cache,
-                    )
-                    populated_tokens += 1
+                key = token_address.lower()
+                if role == "denomination_token" and chain_id == HYPEREVM_CHAIN_ID and key == NATIVE_ASSET_ADDRESS:
+                    token = fetch_erc20_details(vault.web3, token_address, chain_id=chain_id, cache=self.token_cache, native_vault_asset=True)
+                else:
+                    if key not in tokens:
+                        tokens[key] = self._fetch_price_token(vault.web3, chain_id, token_address)
+                    token = tokens[key]
 
-                share_token_address = reader.reader_state.share_token_address
-                if share_token_address is not None:
-                    vault = reader.vault
-                    vault.__dict__["share_token"] = fetch_erc20_details(
-                        vault.web3,
-                        token_address=share_token_address,
-                        chain_id=vault.chain_id,
-                        cache=self.token_cache,
-                    )
-                    populated_tokens += 1
+                # convertToAssets takes one whole share encoded as uint256.
+                # 10**78 already exceeds that type, including the legacy
+                # broken-share sentinel of 99 decimals.
+                if token is None or (role == "share_token" and token.decimals > 77):
+                    if not self.allow_unavailable_price_tokens or chain_id == MONAD_CHAIN_ID:
+                        raise TokenDetailError(f"Unusable {role} scale for {token_address} on chain {chain_id}, vault {address}")
+                    self.unavailable_price_tokens[address.lower()] = {"role": role, "token": key}
+                    logger.warning("Deferring vault %s on chain %d because %s %s has no usable scale", address, chain_id, role, token_address)
+                    break
+                hydrated[role] = token
+            else:
+                # Only expose both cached properties after all required
+                # scales are usable. The adapter can now avoid asset() RPCs.
+                vault.__dict__.update(hydrated)
+                prepared[address] = reader
 
-        logger.info("Populated cache warmed up denomination tokens for %d vaults", populated_tokens)
-
-        return readers
+        # A shared asset or faulty endpoint can break many readers at once.
+        # Fail before moving the chain cursor if most coverage would be lost.
+        if len(self.unavailable_price_tokens) > len(prepared):
+            raise TokenDetailError(f"Unusable token scales for {len(self.unavailable_price_tokens)} of {len(readers)} vaults on chain {chain_id}")
+        return prepared
 
     def generate_vault_historical_calls(
         self,
@@ -663,7 +744,10 @@ class VaultHistoricalReadMulticaller:
         include_latest: bool = False,
         latest_saved_blocks: dict[str, int] | None = None,
     ) -> Iterable[VaultHistoricalRead]:
-        """Create an iterable that extracts vault records from RPC.
+        """Prepare token units immediately and stream historical observations.
+
+        Preparation performs the current metadata reads before returning.
+        Numbered-block and latest price calls run as the iterator advances.
 
         Ordinary scans keep their first successful observation per vault even
         when its values are unchanged. Live scans additionally retain a real
@@ -692,7 +776,9 @@ class VaultHistoricalReadMulticaller:
         if not include_latest:
             vaults = [vault for vault in vaults if not _uses_latest_prices(vault)]
         if not vaults:
-            return
+            self.readers = {}
+            self.unavailable_price_tokens.clear()
+            return iter(())
 
         stateful = reader_func != read_multicall_historical
 
@@ -704,8 +790,34 @@ class VaultHistoricalReadMulticaller:
             saved_states=saved_states,
         )
 
-        # Expose for testing purposes
+        # Resolve eligibility before the Parquet writer builds its deletion
+        # mask, including when the generator will yield no observations.
+        # The expensive block-by-block reads remain lazy.
         self.readers = readers
+        return self._read_prepared(readers, vaults[0].chain_id, start_block, end_block, step, reader_func, latest_saved_blocks)
+
+    def _read_prepared(
+        self,
+        readers: dict[HexAddress, VaultHistoricalReader],
+        chain_id: int,
+        start_block: int,
+        end_block: int,
+        step: int,
+        reader_func: Callable,
+        latest_saved_blocks: dict[str, int] | None,
+    ) -> Iterator[VaultHistoricalRead]:
+        """Stream observations from readers whose token units are ready.
+
+        :param readers: Prepared readers owned by this scan.
+        :param chain_id: Chain shared by all readers.
+        :param start_block: Inclusive start of the historical grid.
+        :param end_block: Exclusive end of the historical grid.
+        :param step: Distance between samples in blocks.
+        :param reader_func: Stateful or stateless historical transport.
+        :param latest_saved_blocks: Last committed live blocks by address.
+        :return: Retained observations, updating adaptive state as consumed.
+        """
+        stateful = reader_func != read_multicall_historical
 
         # A live observation cannot satisfy any block in the archive grid.
         # Partition before generating calls, including on an explicit backfill.
@@ -726,8 +838,6 @@ class VaultHistoricalReadMulticaller:
         logger.info(
             f"Starting historical read loop, total calls {len(calls)} per block, {start_block:,} - {end_block:,} blocks, step is {step}",
         )
-
-        chain_id = vaults[0].chain_id
 
         active_vault_set = set()
         last_block_at = last_block_num = None
@@ -951,7 +1061,7 @@ class VaultHistoricalReadMulticaller:
 
         self.unavailable_observations += error_count
 
-        logger.info("Processed total %d results, total %d combined results, for %d vaults, skipped %d new rows, error count %d", total_results, total_combined_results, len(vaults), skipped_results, error_count)
+        logger.info("Processed total %d results, total %d combined results, for %d vaults, skipped %d new rows, error count %d", total_results, total_combined_results, len(readers), skipped_results, error_count)
 
     def export_reader_states(self) -> dict[VaultSpec, dict]:
         """Serialise reader progress without writing any pipeline file.
@@ -1029,6 +1139,7 @@ def scan_historical_prices_to_parquet(
     greylist: frozenset[HexAddress] = frozenset(),
     batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
     include_latest: bool = False,
+    allow_unavailable_price_tokens: bool = False,
 ) -> ParquetScanResult:
     """Scan vault prices and atomically update the shared raw Parquet file.
 
@@ -1038,6 +1149,12 @@ def scan_historical_prices_to_parquet(
     sparse value-change sampling. Monad scans start at the provider's readable
     historical-state boundary and preserve earlier committed rows.
 
+    :param allow_unavailable_price_tokens:
+        Opt in to reporting and preserving readers without usable token units
+        during a routine stateful scan with live freshness checks. Explicit
+        start blocks, Monad and loss of a majority of readers remain fatal.
+        Callers must report the affected addresses and block interval for
+        potential repair because the chain cursor can advance past them.
     :param include_latest: On live HyperEVM scans also append one observation per admitted current-state vault.
         Explicit historical repairs leave this disabled and preserve existing point-in-time rows.
     :param batch_size: Regular physical Multicall limit, including token warmup.
@@ -1150,6 +1267,9 @@ def scan_historical_prices_to_parquet(
 
     timings = ScanTimings()
     stateful = reader_states is not None
+    # Explicit range repairs must either cover their targets or fail before
+    # publication. Only the live pipeline owns degraded coverage reporting.
+    allow_unavailable_price_tokens = allow_unavailable_price_tokens and stateful and enforce_live_freshness and start_block is None
 
     assert isinstance(output_fname, Path)
     if start_block is not None:
@@ -1258,6 +1378,7 @@ def scan_historical_prices_to_parquet(
         # This atomic writer preserves unreplaced greylisted keys. Standalone
         # historical readers do not own that preservation step and stay strict.
         allow_greylist_unavailable=True,
+        allow_unavailable_price_tokens=allow_unavailable_price_tokens,
         greylist=greylist,
     )
 
@@ -1415,6 +1536,12 @@ def scan_historical_prices_to_parquet(
             mask = pc.and_(mask, False)
         if latest_mask is not None:
             mask = pc.and_(mask, pc.invert(latest_mask))
+        if reader.unavailable_price_tokens:
+            # The live source view normalises EVM casing while the original
+            # table retains the exact saved values. A deferred reader cannot
+            # replace any row, even an overlapping row newer than its cursor.
+            deferred = pc.is_in(source_table["address"], value_set=pa.array(sorted(reader.unavailable_price_tokens)))
+            mask = pc.and_(mask, pc.invert(deferred))
         if preserved_addresses:
             # Keep only the protected source rows slated for replacement. At
             # publication we retain keys not replaced by a complete successful
@@ -1700,6 +1827,7 @@ def scan_historical_prices_to_parquet(
         start_block=start_block,
         end_block=end_block,
         replaced_vault_addresses=replaced_vault_addresses,
+        unavailable_price_tokens=reader.unavailable_price_tokens,
         rows_written_by_vault=dict(rows_written_by_vault),
         price_rows_written_by_vault=dict(price_rows_written_by_vault),
         freshness_rows_written=reader.freshness_rows_written,

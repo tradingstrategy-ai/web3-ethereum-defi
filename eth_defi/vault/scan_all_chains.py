@@ -1565,6 +1565,9 @@ def scan_prices_for_chain(
             frequency=frequency,
             reader_states=scanned_reader_states,
             enforce_live_freshness=live_freshness,
+            # Manual address selection and bounded repairs require complete
+            # coverage even when they happen to request freshness checks.
+            allow_unavailable_price_tokens=live_freshness and vault_addresses is None and end_block is None,
             # Explicit range repairs must never stamp a current HyperCore NAV
             # onto a past block. Only a routine live price cycle requests both passes.
             include_latest=chain_id == HYPEREVM_CHAIN_ID and live_freshness and end_block is None,
@@ -1593,8 +1596,17 @@ def scan_prices_for_chain(
             publication_journal.unlink(missing_ok=True)
 
         changed_addresses = result.get("rows_written_by_vault", {}).keys() | result.get("replaced_vault_addresses", set()) | shift_defi_changes
+        # Include both construction failures and later scale failures in
+        # degraded coverage. Keep the token and role with this attempt's
+        # block range so a recovered contract can be repaired by address.
+        unavailable_tokens = result.get("unavailable_price_tokens", {})
+        if unavailable_tokens:
+            warning = f"Deferred {len(unavailable_tokens)} vaults with unusable token scales in blocks [{result['start_block']}, {result['end_block']})"
+            metrics["warning"] = f"{metrics['warning']}. {warning}" if metrics.get("warning") else warning
         return not result.get("audit_error"), {
             **metrics,
+            "reader_unavailable": sorted(set(metrics["reader_unavailable"]) | unavailable_tokens.keys()),
+            "unavailable_price_tokens": unavailable_tokens,
             "error": result.get("audit_error"),
             "error_category": "internal" if result.get("audit_error") else None,
             "rows_written": result["rows_written"] + scoped_rows_written,
