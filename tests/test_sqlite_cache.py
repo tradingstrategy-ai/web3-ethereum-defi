@@ -140,12 +140,19 @@ def test_explicit_cache_batch_commit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert dict(holder.execute("SELECT key, value FROM kv")) == expected
 
 
-def test_closed_cache_iterator_releases_reader_lock(tmp_path: Path) -> None:
-    """Allow a concurrent cache write after a consumer stops iteration early."""
+def test_closed_cache_iterator_releases_reader_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry cursor setup and release its lock when the consumer stops."""
     path = tmp_path / "cache.sqlite"
     with closing(PersistentKeyValueStore(path)) as cache, closing(PersistentKeyValueStore(path)) as neighbour:
         cache["first"] = "one"
         cache["second"] = "two"
+        neighbour.conn.execute("BEGIN EXCLUSIVE")
+
+        def release_writer(_delay: float) -> None:
+            """Release the first lock so the initial SELECT can retry."""
+            neighbour.conn.rollback()
+
+        monkeypatch.setattr(sqlite_cache.time, "sleep", release_writer)
         with closing(cache.iteritems()) as rows:
             key, value = next(rows)
             assert cache[key] == value

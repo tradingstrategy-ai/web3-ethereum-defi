@@ -8,7 +8,7 @@ import os
 import random
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
 from pathlib import Path
 from threading import get_ident
@@ -17,8 +17,8 @@ from typing import Any, TypeVar
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-#: Timeout in seconds for each SQLite attempt. Three attempts allow about
-#: six seconds of lock wait, plus the small delays between attempts.
+#: Timeout in seconds for each SQLite lock wait. Each retry of an automatic
+#: write can wait separately for the statement and its commit.
 _BUSY_TIMEOUT = 2.0
 _BUSY_RETRY_DELAYS = (0.05, 0.15)
 
@@ -171,7 +171,8 @@ class PersistentKeyValueStore(dict):
 
         A busy commit leaves SQLite's transaction open. If the commit cannot
         succeed within the wait budget, roll back and report that the batch
-        was discarded. Callers must replay the batch from the start.
+        was discarded. Callers must replay the batch from the start. Close
+        any write cursor opened directly on :attr:`conn` before committing.
         """
         connection = self.conn
         try:
@@ -180,22 +181,34 @@ class PersistentKeyValueStore(dict):
             self._rollback(connection)
             raise
 
+    def _iter_rows(self, sql: str) -> Generator[tuple, None, None]:
+        """Open a streaming query with retries before any rows are yielded.
+
+        :param sql: Cache query executed on the current thread's connection.
+        :return: Raw SQLite rows. Closing the iterator releases its cursor.
+        """
+        connection = self.conn
+        with closing(connection.cursor()) as cursor:
+            self._retry_busy("iterator setup", lambda: cursor.execute(sql), retry=not connection.in_transaction)
+            # Once the caller can see results, restarting the query could
+            # yield duplicate keys or different values from a later snapshot.
+            yield from cursor
+
     def iterkeys(self) -> Iterator[str]:
         """Stream keys and close the SQLite cursor when iteration ends."""
-        with closing(self.conn.execute("SELECT key FROM kv")) as cursor:
-            for row in cursor:
+        with closing(self._iter_rows("SELECT key FROM kv")) as rows:
+            for row in rows:
                 yield row[0]
 
     def itervalues(self) -> Iterator[str]:
         """Stream encoded values and close the cursor when iteration ends."""
-        with closing(self.conn.execute("SELECT value FROM kv")) as cursor:
-            for row in cursor:
+        with closing(self._iter_rows("SELECT value FROM kv")) as rows:
+            for row in rows:
                 yield row[0]
 
     def iteritems(self) -> Iterator[tuple[str, str]]:
         """Stream keys and encoded values, keeping the cursor open while consumed."""
-        with closing(self.conn.execute("SELECT key, value FROM kv")) as cursor:
-            yield from cursor
+        return self._iter_rows("SELECT key, value FROM kv")
 
     def keys(self) -> list[str]:
         return list(self.iterkeys())

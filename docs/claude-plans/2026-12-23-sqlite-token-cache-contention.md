@@ -67,19 +67,21 @@ bounds. The implementation uses the following refinements.
   transaction. Discard a connection if cleanup fails. An explicit commit
   retries only the commit. If the busy budget is exhausted the batch is
   rolled back and the exception identifies the discarded transaction.
-- Each SQLite attempt waits at most two seconds. Allow up to three
-  attempts with short random delays, giving roughly six seconds per
-  operation, excluding OS scheduling. Connection setup has a separate
-  budget. Preserve the SQLite error code and original cause on exhaustion.
+- Each SQLite lock wait allows up to two seconds and each operation
+  gets up to three attempts with short random delays. The write statement
+  and its commit may each wait, so an automatic write can take roughly
+  twelve seconds in the worst case, excluding OS scheduling. Connection
+  setup has a separate budget. Preserve the error code and original cause
+  on exhaustion.
 - Checking the schema also needs a read lock. The initialisation change
   keeps DDL off the warm path and makes a busy connection setup recoverable
   without storing a partially initialised connection.
 - Point queries close their cursors before returning. Streaming iterators
   use a cursor for their lifetime and close it on exhaustion or early
   close. Cache seeding and maintenance callers consume or materialise
-  their keys, while live scanner hot paths use point queries. Retain the
-  streaming contract and leave long iterator transactions out of automatic
-  replay. Test that stopping an iteration releases its cursor.
+  their keys, while live scanner hot paths use point queries. Retry the
+  initial SELECT and retain streaming semantics after the first row.
+  Test that stopping an iteration releases its cursor.
 - Cache write exhaustion remains visible. Historical reader preparation
   assumes successful warmup actually persisted the token scale, and
   reporting an unrecorded write as success would break that contract.
@@ -96,3 +98,11 @@ mappings. Both an empty database and a database with existing token metadata
 completed all 24 writes. In each run, 24 operations retried locally and every
 written key was visible from a fresh connection. This replay used temporary
 files and local SQLite without provider calls.
+
+## Independent PR review
+
+The clean review of [PR #1914](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1914)
+reproduced separate lock waits for a statement and its commit. The timeout
+description above includes both waits. The iterator now retries setup
+before any rows are visible, and the explicit commit documentation calls
+out the need to finish raw write cursors first.
