@@ -146,6 +146,7 @@ def test_closed_cache_iterator_releases_reader_lock(tmp_path: Path, monkeypatch:
     with closing(PersistentKeyValueStore(path)) as cache, closing(PersistentKeyValueStore(path)) as neighbour:
         cache["first"] = "one"
         cache["second"] = "two"
+        cache.conn.row_factory = sqlite3.Row
         neighbour.conn.execute("BEGIN EXCLUSIVE")
 
         def release_writer(_delay: float) -> None:
@@ -158,3 +159,4 @@ def test_closed_cache_iterator_releases_reader_lock(tmp_path: Path, monkeypatch:
             assert cache[key] == value
         neighbour["third"] = "three"
         assert cache["third"] == "three"
+        assert set(cache.items()) == {("first", "one"), ("second", "two"), ("third", "three")}

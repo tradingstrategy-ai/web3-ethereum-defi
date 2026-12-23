@@ -208,7 +208,9 @@ class PersistentKeyValueStore(dict):
 
     def iteritems(self) -> Iterator[tuple[str, str]]:
         """Stream keys and encoded values, keeping the cursor open while consumed."""
-        return self._iter_rows("SELECT key, value FROM kv")
+        with closing(self._iter_rows("SELECT key, value FROM kv")) as rows:
+            for row in rows:
+                yield row[0], row[1]
 
     def keys(self) -> list[str]:
         return list(self.iterkeys())
