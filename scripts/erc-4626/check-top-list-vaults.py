@@ -27,13 +27,13 @@ Environment variables:
 - ``VAULT_CHECK_AGENT``: ``claude``, ``codex`` or ``reuse``, default ``claude``
 - ``VAULT_CHECK_MODEL``, ``VAULT_CHECK_EFFORT``, ``VAULT_CHECK_DECISIONS``, ``VAULT_CHECK_OVERRIDES``,
   ``VAULT_CHECK_TIMEOUT``, ``MAX_WORKERS``: see ``generate-monthly-vault-report.py``
-- ``TOP_VAULTS_JSON``, ``VAULT_PRICES_PARQUET``, ``VAULT_PRO_API_KEY``, ``CACHE_DIR``: report inputs
+- ``CACHE_DIR``: cache for the same private R2 inputs the report uses
+- ``TOP_VAULTS_JSON``, ``VAULT_PRICES_PARQUET``: set both for explicit local inputs
 - ``OUTPUT_DIR``: where the check files are written, default the report bundle directory
 - ``JSON_RPC_{CHAIN}``: RPC URLs for the probed chains
 - ``LOG_LEVEL``: default ``info``
 """
 
-import logging
 import os
 from pathlib import Path
 
@@ -45,8 +45,6 @@ from eth_defi.vault_report.post import make_report_slug
 from eth_defi.vault_report.report import run_report_checks
 from eth_defi.vault_report.sections import ReportCriteria, filter_eligible_vaults, select_comparable_vaults
 from eth_defi.vault_report.vault_checks import VaultCheckSettings, show_flag_diff
-
-logger = logging.getLogger(__name__)
 
 
 def main() -> None:
@@ -60,12 +58,7 @@ def main() -> None:
     """
     setup_console_logging(default_log_level=os.environ.get("LOG_LEVEL", "info"))
     cache_dir = Path(os.environ.get("CACHE_DIR", "~/.cache/tradingstrategy/vault-report")).expanduser()
-    data = fetch_vault_report_data(
-        cache_dir=cache_dir / "downloads",
-        top_vaults_json_path=Path(os.environ["TOP_VAULTS_JSON"]) if os.environ.get("TOP_VAULTS_JSON") else None,
-        prices_path=Path(os.environ["VAULT_PRICES_PARQUET"]) if os.environ.get("VAULT_PRICES_PARQUET") else None,
-        api_key=os.environ.get("VAULT_PRO_API_KEY"),
-    )
+    data = fetch_vault_report_data(cache_dir / "downloads")
     output_dir = Path(os.environ["OUTPUT_DIR"]) if os.environ.get("OUTPUT_DIR") else cache_dir / "reports" / make_report_slug(data.data_end_at)
     output_dir.mkdir(parents=True, exist_ok=True)
 

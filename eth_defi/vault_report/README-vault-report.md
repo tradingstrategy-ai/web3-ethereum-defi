@@ -37,11 +37,7 @@ are reused. The script:
 2. Refreshes the ~250 MB `cleaned-vault-prices-1h.parquet` from the same bucket
    before generating any charts. Missing configuration or a failed refresh
    aborts the run; old cached data is never used as a fallback.
-3. Downloads the benchmarks: the 3-month US Treasury yield
-   ([FRED DGS3MO](https://fred.stlouisfed.org/series/DGS3MO)) and daily BTC and ETH
-   closes from Coinbase, the same sources as the website's vault pages, plus chain
-   logos from the website. All are optional: an outage leaves them out of the charts.
-4. Reads the most recent earlier published edition by report month with the Ghost Content API
+3. Reads the most recent earlier published edition by report month with the Ghost Content API
    (`GHOST_CONTENT_API_URL`, `GHOST_CONTENT_API_KEY`). The new post links back to it
    and copies its *About the report* and *Next steps* sections. *Partners* is
    rendered from `PARTNERS` in `post.py`.
@@ -49,7 +45,7 @@ are reused. The script:
    The same API reads the four latest [podcast](https://tradingstrategy.ai/podcast)
    episodes for monthly editions and the calendar year's podcasts for annual
    editions. See [Latest podcasts](#latest-podcasts).
-5. Optionally runs the [investability check](#investability-check), which
+4. Optionally runs the [investability check](#investability-check), which
    removes vaults that are not investable in practice from the rankings.
    Rankings, performance charts and TVL-change charts also exclude vaults
    with an active production withdrawal capacity warning, regardless of
@@ -57,6 +53,10 @@ are reused. The script:
    `withdrawal_capacity_limit.capacity_warning` decision, including measured,
    structural and look-through warnings. Missing or unknown decisions leave
    vaults available for editorial review. Market-wide TVL includes their balances.
+5. For charts, downloads the [3-month US Treasury yield](https://fred.stlouisfed.org/series/DGS3MO),
+   daily BTC and ETH closes from Coinbase and chain logos from the website.
+   Missing benchmarks and logos are omitted. `RENDER_CHARTS=false` skips these
+   downloads and the chart images. Table sparklines have their own setting.
 6. Writes a local bundle to `~/.cache/tradingstrategy/vault-report/reports/{slug}/`:
    `post.html`, a browser-viewable `preview.html`, `report.json`, `hero.png`,
    `hero-square.png`, `charts/*.png`, `tables/*.csv`, the podcast images in
@@ -80,14 +80,29 @@ ranking CAGR. Table sparklines use the same window and are generated from the
 cleaned prices. The annual edition omits the monthly New vaults section. Use
 the same period when running the standalone investability check.
 
+### Where to change the report
+
+- [sections.py](sections.py) defines eligibility and calculates metrics.
+- [rankings.py](rankings.py) selects the rows for tables and charts. The
+  investability check uses the same selectors with extra candidates so an
+  excluded vault can be replaced. Saved decisions depend on the order of
+  the lists and their rows.
+- [panels.py](panels.py) loads shared histories, groups the figures from
+  [charts.py](charts.py) and writes branded images.
+- [report.py](report.py) assembles the local bundle. Creating a Ghost draft
+  is a separate step. Edit the post templates in [post.py](post.py).
+
 ### Production data refresh
 
 Set `R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME` to the production private bucket.
 The credentials are `R2_DATA_ENDPOINT_URL`, `R2_DATA_ACCESS_KEY_ID` and
 `R2_DATA_SECRET_ACCESS_KEY`, each falling back to its `R2_VAULT_METADATA_*`
 equivalent, matching the scanner's private exporter. `UPLOAD_PREFIX` is the
-literal production object prefix, normally empty. A Pro API key is no longer
-needed by the script.
+literal production object prefix, normally empty. The newsletter and the
+standalone investability check share the same inputs and cache.
+
+When using a shared Poetry environment, run from the worktree root with
+`PYTHONPATH="$PWD"` so both commands load the worktree's code.
 
 Both inputs are cached for **one day from their download time**, under
 `{CACHE_DIR}/downloads/r2/{source digest}/`. The digest separates endpoints,
@@ -187,9 +202,9 @@ image tests check sizes and pixel alpha rather than whole-image hashes.
 
 ### Using local pipeline data
 
-Where the vault pipeline data directory is available, the script can read the
-input files from it instead of downloading them. **Set both paths together**;
-this explicit override bypasses the production freshness check. The directory is
+Both commands can read input files directly from the vault pipeline data
+directory. **Set both paths together** to bypass the production freshness
+check. The directory is
 `~/.tradingstrategy/vaults`, or `PIPELINE_DATA_DIR` when set; see
 `eth_defi.vault.vaultdb.get_pipeline_data_dir()`. The script only reads these files:
 
@@ -310,6 +325,12 @@ The annual edition lists every numbered episode published from 1 January
 through the edition's data date. It includes Ghost titles beginning with
 either *Episode #* or *Podcast #*. One comma-separated paragraph links each
 episode number and name to its blog post.
+
+### Centrifuge vaults
+
+The report counts one Centrifuge vault per share token on each chain in
+rankings and TVL totals. Centrifuge vaults that issue the same token can report
+the same fund assets. Blacklisted routes are removed before selecting a route.
 
 ### Unidentified protocols
 
@@ -525,7 +546,9 @@ and the JSONL stream written to the transcript. Read
 Without the check, the script logs a warning saying the top lists were
 not checked.
 
-To check the lists without rendering the report, or to probe a single vault:
+To check the lists without rendering the report, use the same local paths or
+private R2 configuration and `CACHE_DIR` as the report. The second command
+probes a single vault.
 
 ```shell
 source .local-test.env && VAULT_CHECK_AGENT=claude \
@@ -586,24 +609,24 @@ then commit it in a pull request of its own.
 
 ## Tests
 
-```shell
-source .local-test.env && poetry run pytest tests/vault_report
-```
-
-`tests/vault_report/test_vault_report.py` runs offline with synthetic data.
-`tests/vault_report/test_report_data.py` checks the daily production cache,
-source isolation and failed-refresh behaviour. To exercise the actual private
-bucket end-to-end without writing to Ghost:
+Run the offline newsletter suite with synthetic data.
 
 ```shell
-source .local-test.env && poetry run pytest tests/vault_report/test_vault_report_live.py::test_private_r2_vault_report_data
+source .local-test.env && poetry run pytest tests/vault_report/test_vault_report.py tests/vault_report/test_report_data.py
 ```
 
-This requires the private R2 configuration above and downloads both production
-inputs into a temporary directory. No credentials are printed.
-`tests/vault_report/test_vault_report_live.py` checks the real data sources (top
-vaults JSON, Pro prices, FRED, chain logos, the latest podcast episodes) and
-the Ghost APIs. Each test is
-skipped when its credentials are missing. The Admin API test uploads a 1×1
-pixel image, creates a draft and then deletes the draft. Ghost has no API to
-delete uploaded images, so the test image stays in the media library.
+The tests cover ranking, chart rendering, drafts and the daily production cache.
+Local fixtures exercise the Treasury archive fallback, paginated Coinbase
+candles and chain logo caching.
+
+The live tests require credentials. To read the private R2 inputs and Ghost
+Content API without writing to Ghost, run
+
+```shell
+source .local-test.env && poetry run pytest tests/vault_report/test_vault_report_live.py -k 'not test_ghost_admin_api_draft'
+```
+
+The R2 test downloads both production inputs into a temporary directory.
+The Content API tests read a previous report and the latest podcast episodes.
+The separate `test_ghost_admin_api_draft` test uploads a 64×64 pixel image,
+creates a draft and deletes the draft. The image stays in the media library.

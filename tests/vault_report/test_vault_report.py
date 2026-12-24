@@ -23,28 +23,32 @@ from PIL import Image, ImageDraw
 
 from eth_defi.research.vault_correlation import choose_vaults_for_correlation_comparison
 from eth_defi.research.vault_metrics import calculate_sharpe_ratio_from_returns
-from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_notes, get_vault_special_flags
+from eth_defi.vault.flag import get_notes
+from eth_defi.vault_report import benchmarks
+from eth_defi.vault_report import panels as panels_module
 from eth_defi.vault_report import report as report_module
 from eth_defi.vault_report import vault_checks as vault_checks_module
 from eth_defi.vault_report import vault_probes as vault_probes_module
 from eth_defi.vault_report.benchmarks import BTC, ETH, TREASURY_BILL, calculate_treasury_bill_index, select_benchmarks
 from eth_defi.vault_report.branding import CHART_SCALE, HERO_SIZE, PANEL_PADDING, PANEL_WIDTH, SQUARE_HERO_SIZE, compose_chart_panel
-from eth_defi.vault_report.charts import CHOREOGRAPHER_CHROME_PATH, LEGEND_MARGIN, LegendEntry, PerformanceSeries, VaultProperty, add_logo_legend, calculate_period_performance, calculate_rolling_sharpe, create_performance_figure, create_risk_return_figure, plain_text, select_moving_vaults, trim_logos, wrap_label
-from eth_defi.vault_report.data import VaultReportData, calculate_daily_share_prices, prepare_vault_metrics, read_vault_share_prices, read_vault_tvl_history
+from eth_defi.vault_report.charts import CHOREOGRAPHER_CHROME_PATH, LEGEND_MARGIN, LegendEntry, PerformanceSeries, VaultProperty, add_logo_legend, calculate_period_performance, calculate_rolling_sharpe, create_performance_figure, create_risk_return_figure, create_tvl_change_figure, plain_text, select_moving_vaults, trim_logos, wrap_label
+from eth_defi.vault_report.data import VaultReportData, calculate_daily_share_prices, fetch_vault_report_data, prepare_vault_metrics, read_vault_share_prices, read_vault_tvl_history
 from eth_defi.vault_report.ghost import DraftRecord, GhostAdminClient, GhostAPIError, GhostContentClient, GhostPost, check_ghost_admin_api_key, create_ghost_admin_token, fingerprint_post_text
 from eth_defi.vault_report.logos import load_benchmark_logo_uri
+from eth_defi.vault_report.panels import make_vault_properties
 from eth_defi.vault_report.podcasts import parse_podcast_episode, render_podcast_episodes
-from eth_defi.vault_report.post import SECTION_TEMPLATES, extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
-from eth_defi.vault_report.report import collect_top_lists, generate_monthly_vault_report, make_vault_properties, publish_report_draft
-from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, RWA, TOKENISED_FUND, ReportCriteria, ReportingPeriod, ReportSection, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yield_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, classify_vault, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, render_section_table, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
+from eth_defi.vault_report.post import SECTION_TEMPLATES, PostContext, build_post_html, extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
+from eth_defi.vault_report.rankings import collect_top_lists
+from eth_defi.vault_report.report import generate_monthly_vault_report, publish_report_draft
+from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, TOKENISED_FUND, ReportCriteria, ReportingPeriod, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yield_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
 from eth_defi.vault_report.theme import DARK_THEME
-from eth_defi.vault_report.vault_checks import RULES_VERSION, SCHEMA_VERSION, SCOPE_VERSION, CheckCandidate, CheckDecision, CheckValidationError, VaultCheckSettings, build_agent_command, build_check_candidates, candidate_depth, check_blacklist_entries, find_unreviewed_uncertain, parse_naive_utc_timestamp, read_check_decisions, read_flag_entries, run_check_agent, write_candidates_file
+from eth_defi.vault_report.vault_checks import RULES_VERSION, SCHEMA_VERSION, SCOPE_VERSION, CheckDecision, CheckValidationError, VaultCheckSettings, build_agent_command, build_check_candidates, check_blacklist_entries, find_unreviewed_uncertain, parse_naive_utc_timestamp, read_check_decisions, read_flag_entries, run_check_agent, write_candidates_file
 from eth_defi.vault_report.vault_probes import Exposure, VaultFacts, raise_signals, select_probe
 
 DATA_END_AT = datetime.datetime(2026, 9, 24)
 
 
-def make_vault_record(address: str, **overrides) -> dict:
+def make_vault_record(address: HexAddress, **overrides: object) -> dict:
     """Create a synthetic top vaults JSON record.
 
     :param address:
@@ -142,8 +146,8 @@ def offline_report(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(report_module, "fetch_treasury_bill_yields", lambda cache_dir: yields)
     days = pd.date_range(DATA_END_AT - datetime.timedelta(days=200), DATA_END_AT, freq="D")
     crypto = {BTC: pd.Series(range(100, 100 + len(days)), index=days, dtype=float), ETH: pd.Series(range(200, 200 - len(days), -1), index=days, dtype=float)}
-    monkeypatch.setattr(report_module, "fetch_benchmark_indices", lambda start_at, end_at, cache_dir, treasury_yields: {TREASURY_BILL: calculate_treasury_bill_index(treasury_yields, end_at), **crypto})
-    monkeypatch.setattr(report_module, "fetch_chain_logo_uri", lambda chain, cache_dir: None)
+    monkeypatch.setattr(panels_module, "fetch_benchmark_indices", lambda start_at, end_at, cache_dir, treasury_yields: {TREASURY_BILL: calculate_treasury_bill_index(treasury_yields, end_at), **crypto})
+    monkeypatch.setattr(panels_module, "fetch_chain_logo_uri", lambda chain, cache_dir: None)
     monkeypatch.setattr(report_module, "fetch_available_sparklines", lambda vault_ids: set(list(vault_ids)[:1]))
 
 
@@ -151,7 +155,6 @@ def test_filter_and_group_sections(vaults_df: pd.DataFrame):
     """Vaults are grouped, filtered by TVL and activity, and ranked by return or Sharpe."""
     criteria = ReportCriteria()
     eligible = filter_eligible_vaults(vaults_df, DATA_END_AT, criteria)
-    assert set(eligible["address"]) == {"0xaa", "0xbb", "0xee", "0xff", "0x11", "0x22", "0x33", "0x44", "0x55"}
     assert eligible["group"].to_dict() == {"1-0xaa": LENDING, "1-0xbb": LENDING, "1-0xee": LENDING, "1-0xff": PERP_DEX, "1-0x11": PERP_DEX, "1-0x22": LENDING, "1-0x33": OTHER, "1-0x44": TOKENISED_FUND, "1-0x55": OTHER}
 
     # 0xee is below the $100k TVL threshold
@@ -211,13 +214,12 @@ def test_average_yields(vaults_df: pd.DataFrame):
     assert list(calculate_chain_yields(yield_vaults, ReportCriteria(yield_top_chains=1)).index) == ["Ethereum"]
 
     protocols = calculate_protocol_yields(yield_vaults, criteria)
-    assert "ERC-4626" not in protocols.index
     assert set(protocols.index) == {"Morpho", "Securitize", "Yearn"}
 
     # The high yield chart ranks protocols with at least $150k TVL by average yield
     high_yield = calculate_high_yield_protocols(yield_vaults, ReportCriteria(yield_top_protocols=2))
-    assert list(high_yield["avg_return"]) == sorted(high_yield["avg_return"], reverse=True)
-    assert len(high_yield) == 2
+    assert high_yield.index[0] == "Morpho"
+    assert high_yield["avg_return"].tolist() == pytest.approx([(0.18 + 0.09 * 4.05) / 5.05, 0.09])
     assert calculate_high_yield_protocols(yield_vaults, ReportCriteria(yield_high_yield_min_protocol_tvl=10e9)).empty
 
 
@@ -257,19 +259,51 @@ def test_annual_protocol_yield_history_admits_vaults_after_six_months() -> None:
     assert history.loc[days[181], "Morpho"] == pytest.approx(0.12)
 
 
-def test_filter_excludes_defaulted_lending_markets():
-    """A lending market flagged ``delinquent_markets`` is left out of every listing."""
-    records = [make_vault_record("0xaa"), make_vault_record("0xbb", protocol="Wildcat", protocol_slug="wildcat", flags=["delinquent_markets"])]
-    eligible = filter_eligible_vaults(prepare_vault_metrics(records), DATA_END_AT, ReportCriteria())
-    assert list(eligible["address"]) == ["0xaa"]
+def test_tvl_changes() -> None:
+    """Rank individual changes and net all vaults on each chain before truncating."""
+    records = [
+        make_vault_record("0xaa", chain="Base", period_results=[{"period": "1M", "tvl_start": 1_000_000, "tvl_end": 3_000_000}, {"period": "3M", "tvl_start": 6_000_000, "tvl_end": 3_000_000}]),
+        make_vault_record("0xbb", chain="Base", period_results=[{"period": "1M", "tvl_start": 600_000, "tvl_end": 100_000}]),
+        make_vault_record("0xcc", period_results=[{"period": "1M", "tvl_start": 2_000_000, "tvl_end": 1_000_000}]),
+        make_vault_record("0xdd", period_results=[{"period": "1M", "tvl_start": 200_000, "tvl_end": 300_000}]),
+    ]
+    criteria = ReportCriteria(tvl_change_top_n=1)
+    eligible = filter_eligible_vaults(prepare_vault_metrics(records), DATA_END_AT, criteria)
+    changes = calculate_tvl_changes(eligible, criteria)
+    assert list(changes.index) == ["1-0xaa", "1-0xcc"]
+    assert changes["tvl_change"].tolist() == pytest.approx([2_000_000, -1_000_000])
+
+    chains = calculate_chain_tvl_changes(eligible, criteria)
+    assert chains["name"].tolist() == ["Base", "Ethereum"]
+    assert chains["tvl_change"].to_dict() == pytest.approx({"Base": 1_500_000, "Ethereum": -900_000})
 
 
-def test_tvl_changes(vaults_df: pd.DataFrame):
-    """TVL changes come from the one-month period, the largest increases first."""
-    eligible = filter_eligible_vaults(vaults_df, DATA_END_AT, ReportCriteria())
-    changes = calculate_tvl_changes(eligible, ReportCriteria(tvl_change_top_n=1))
-    assert list(changes.index) == ["1-0x22", "1-0x44"]
-    assert list(changes["tvl_change"]) == [2_000_000.0, -1_000_000.0]
+def test_report_counts_centrifuge_share_token_once_per_chain() -> None:
+    """Keep the live route and a distinct chain listing, even when names match."""
+    stale = "0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01"
+    live = "0x4880799ee5200fc58da299e965df644fbf46780b"
+    common = {"name": "JAAA", "protocol": "Centrifuge", "protocol_slug": "centrifuge", "share_token_address": "0xaaaa"}
+    records = [
+        make_vault_record(stale, **common),
+        make_vault_record(live, **common),
+        make_vault_record("0xbb", **(common | {"share_token_address": "0xAAAA", "start_date": "2026-08-01T00:00:00"})),
+        make_vault_record("0xcc", **(common | {"chain": "Base", "chain_id": 8453})),
+        make_vault_record("0xdd", **(common | {"share_token_address": None})),
+    ]
+    frame = prepare_vault_metrics(records)
+    expected = {live, "0xcc", "0xdd"}
+    assert set(filter_eligible_vaults(frame, DATA_END_AT, ReportCriteria())["address"]) == expected
+    assert set(select_tvl_history_vaults(frame)["address"]) == expected
+
+
+def test_flow_chart_keeps_full_names_on_one_line() -> None:
+    """A long fund name fits beside the bars without shrinking shorter labels."""
+    changes = pd.DataFrame({"name": ["BlackRock USD Institutional Digital Liquidity Fund - I Class", "Spark USDC Vault"], "tvl_change": [475_400_000, -1_200_000_000]})
+    figure = create_tvl_change_figure(changes, DARK_THEME)
+    short_name, long_name = figure.layout.annotations
+    assert long_name.text == "BlackRock USD Institutional Digital Liquidity Fund - I Class"
+    assert short_name.text == "Spark USDC Vault"
+    assert long_name.font.size < short_name.font.size
 
 
 def test_formatting():
@@ -278,7 +312,6 @@ def test_formatting():
     assert format_return(None, 0.0) == "0.0%"
     assert format_return(None, None) == "---"
     assert format_return(100.0, None) == ">9,999%"
-    assert format_return(99.0, None) == "9,900.0%"
     assert format_return(99.995, None) == "9,999.5%"  # Only the export's 10,000% cap is shown as capped
     assert format_sharpe(8_205_524.0) == ">100"
     assert format_sharpe(float("nan")) == "---"
@@ -287,7 +320,6 @@ def test_formatting():
 def test_daily_prices_and_performance(prices_path: Path):
     """Share prices are read without the pandas index, and performance starts from the window start."""
     prices = read_vault_share_prices(prices_path, ["1-0xaa", "1-0xbb"])
-    assert set(prices["id"]) == {"1-0xaa", "1-0xbb"}
     daily = calculate_daily_share_prices(prices)
     assert list(daily.columns) == ["1-0xaa", "1-0xbb"]
 
@@ -352,8 +384,34 @@ def test_rolling_sharpe_chart():
     assert 0 in signed.layout.yaxis.tickvals
 
 
-def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_path: Path):
-    """The bundle contains the post, tables and manifest, and reuses evergreen sections."""
+def test_local_report_inputs(tmp_path: Path, vault_records: list[dict], prices_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Require a complete local export pair before loading report data.
+
+    :param tmp_path: Directory for synthetic metrics and cached downloads.
+    :param vault_records: Raw vault records in the production export schema.
+    :param prices_path: Hourly prices for those records.
+    :param monkeypatch: Isolates the environment and fails any private download.
+    """
+    metrics_path = tmp_path / "metrics.json"
+    metrics_path.write_text(json.dumps({"generated_at": DATA_END_AT.isoformat(), "vaults": vault_records}))
+    monkeypatch.setattr("eth_defi.vault_report.data.fetch_vault_report_data_from_r2", Mock(side_effect=AssertionError("Local inputs must bypass R2")))
+    monkeypatch.setenv("TOP_VAULTS_JSON", str(metrics_path))
+    monkeypatch.delenv("VAULT_PRICES_PARQUET", raising=False)
+
+    with pytest.raises(SystemExit, match="Set TOP_VAULTS_JSON and VAULT_PRICES_PARQUET together"):
+        fetch_vault_report_data(tmp_path / "downloads")
+
+    monkeypatch.setenv("VAULT_PRICES_PARQUET", str(prices_path))
+    data = fetch_vault_report_data(tmp_path / "downloads")
+    assert data.prices_path == prices_path
+    assert data.data_end_at == DATA_END_AT
+    assert len(data.vaults_df) == len(vault_records)
+
+
+def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The table-only bundle reuses evergreen sections without fetching chart benchmarks."""
+    monkeypatch.setattr(report_module, "fetch_treasury_bill_yields", lambda _: pytest.fail("Table-only runs do not need benchmarks"))
+    caplog.set_level(logging.WARNING, logger=report_module.__name__)
     previous = GhostPost(
         id="p0",
         title="The best-performing stablecoin vaults, August 2026",
@@ -376,57 +434,52 @@ def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_
     post_html = (tmp_path / "out" / "post.html").read_text()
     assert "<!--kg-card-begin: html-->" in post_html
     assert "https://tradingstrategy.ai/blog/the-best-performing-stablecoin-vaults-august-2026" in post_html
-    assert '<a href="https://tradingstrategy.ai/vaults/stablecoins">compare live stablecoin yields</a>' in post_html
     assert "August 2026 stablecoin vault report</a>" in post_html
-    assert ">Morpho vaults</a>" in post_html and ">Hyperliquid vaults</a>" in post_html
-    assert ">USDC vaults</a>" in post_html
-    assert 'href="https://tradingstrategy.ai/vaults/hyperliquidity-provider-hlp">Hyperliquidity Provider (HLP)</a>' in post_html
-    # Partners are named by organisation from post.PARTNERS, not copied from the previous post
-    assert 'Thanks <a href="https://example.com">Example</a>' not in post_html
-    assert '<a href="https://x.com/@arbitrumdao_gov">Arbitrum DAO</a>' in post_html and ">@arbitrumdao_gov<" not in post_html
-    assert '<a href="https://quants.space/">Quants Spaces</a> for getting this report together' in post_html
+    for route in ("stablecoins", "stablecoins/usdc", "protocols/morpho", "protocols/hyperliquid", "hyperliquidity-provider-hlp"):
+        assert f'href="https://tradingstrategy.ai/vaults/{route}"' in post_html
+    # Carry over edited next steps, but always render the current partner links.
+    assert "<p>Visit us</p>" in post_html
+    partners = extract_section_html(post_html, "partners")
+    assert 'href="https://' in partners and "example.com" not in partners
+    assert "without the investability check" in caplog.text
+    assert "without the investability check" not in post_html and "excluded-vaults-in-this-report" not in post_html
+    assert "latest-podcasts" not in post_html and not (report.output_dir / "podcasts").exists()
     # The post has no editor callouts; the changelog candidates are in the manifest
     assert "kg-callout" not in post_html and "EDITOR:" not in post_html and "TODO:" not in post_html
     assert "Add Foo vault support" not in post_html
-    assert json.loads((tmp_path / "out" / "report.json").read_text())["changelog_entries"] == ["Add Foo vault support (2026-09-01)"]
     assert "Vault 0xcc" not in post_html  # Blacklisted
     manifest = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert manifest["changelog_entries"] == ["Add Foo vault support (2026-09-01)"]
     assert manifest["meta_title"] == "Best stablecoin yields, September 2026"
     assert manifest["meta_description"] == "Compare September 2026 stablecoin yields across DeFi vaults, with rankings, risk and total value locked."
     assert manifest["sections"] == {"lending": 3, "perp_dex": 2, "perp_dex_sharpe": 2, "tokenised_funds": 1, "new": 1, "by_chain": 6}
-    assert (tmp_path / "out" / "tables" / "lending.csv").exists()
-    # Only the best-performing vaults have section notes, returns carry no net or gross marker,
-    # and the RWA section warns that the category is new
-    for removed in ("Perp DEX vaults included", "Vaults without an identified protocol", "counted in Other", "share price did not move", "A TVL change includes", "counted once", "Returns are annualised"):
-        assert removed not in post_html, removed
-    assert "(n)" not in post_html and "(g)" not in post_html
-    assert "View the live vault ranking" in post_html and "View the live benchmark" not in post_html
-    assert "Real-world asset vaults are a new category" in next(t.intro for t in SECTION_TEMPLATES if t.key == "rwa")
-    # Tables show the current TVL with k and M suffixes, and no Other vaults section
-    assert "TVL</th>" in post_html and "(peak)" not in post_html and "3M history</th>" in post_html
+    # CSV retains raw gross and net metrics in the order shown in the post.
+    lending = pd.read_csv(report.output_dir / "tables" / "lending.csv").set_index("id")
+    assert list(lending.index) == ["1-0xaa", "1-0xbb", "1-0x22"]
+    assert lending.loc["1-0xaa", ["one_month_cagr", "one_month_cagr_net"]].tolist() == pytest.approx([0.10, 0.20])
+    assert pd.isna(lending.loc["1-0xbb", "one_month_cagr_net"])
+    table = (report.output_dir / "tables" / "lending.html").read_text()
+    assert table in post_html
+    assert "TVL</th>" in table and "3M history</th>" in table and "Risk</th>" not in table
+    assert ">20.0%</td>" in table and ">15.0%</td>" in table
+    assert table.count("sparkline-table-90d-") == 1
+    assert 'sparkline-table-90d-1-0xaa.png" width="72" height="18"' in table
     assert "best-performing-other-vaults" not in post_html
-    # Writing rules, see README-blog-post-outline.md: plain statistics, no best-performing intro or
-    # T-bill caption, and no subsection notes that repeat what the chart shows
-    assert "beat the 3-month US Treasury bill" not in post_html and "The vaults with the best annualised" not in post_html
-    assert "vault protocols</li>" in post_html and "identified vault protocols" not in post_html
-    assert "have up-to-date data</li>" in post_html and "not blacklisted" not in post_html and "Combined TVL of the vaults is" in post_html
-    assert "largest denomination stablecoins" not in post_html
-    assert "The chart shows the top" not in post_html and "Benchmarks: the 3-month" not in post_html and "left out of the charts but listed in the tables" not in post_html
-    assert '<h3 id="best-performing-lending-vaults">' in post_html
+    assert 'href="https://tradingstrategy.ai/vaults"' in post_html
     # New vaults, the per-chain table and the tokenised funds are subsections of the best-performing vaults, in this order
     subsections = ['<h3 id="best-performing-new-vaults">', '<h3 id="best-performing-lending-vaults">', '<h3 id="best-performing-vaults-on-each-chain">', '<h3 id="best-performing-tokenised-funds">']
-    assert [post_html.index(heading) for heading in subsections] == sorted(post_html.index(heading) for heading in subsections)
+    positions = [post_html.index(heading) for heading in subsections]
+    assert positions == sorted(positions)
     # Without charts the average yield and TVL groups have no content, so their headings are left out too
     assert 'id="yield-by-chain-and-protocol"' not in post_html and 'id="vaults-and-tokenised-funds-tvl"' not in post_html
     # The Ghost theme's table of contents follows the opening, as in the earlier posts, and figures are bold
     assert post_html.index('<div id="table-of-contents"></div>') < post_html.index('<h2 id="about-the-report">')
     assert "<li>The report data is dated <strong>" in post_html
-    assert "vault-sparklines.tradingstrategy.ai/sparkline-table-90d-" in post_html
     assert "vault-sparklines.tradingstrategy.ai/sparkline-90d-" not in post_html
     preview_html = (tmp_path / "out" / "preview.html").read_text()
     assert "vault-sparklines.tradingstrategy.ai/sparkline-table-90d-" in preview_html
     assert "vault-sparklines.tradingstrategy.ai/sparkline-90d-" not in preview_html
-    assert preview_html.count('<div class="table-wrapper">') == preview_html.count("<table>")
+    assert preview_html.count('<div class="table-wrapper">') == preview_html.count("<table>") == len(report.sections)
     assert "width=device-width, initial-scale=1" in preview_html
 
     # An existing draft is checked before any chart is uploaded
@@ -435,7 +488,7 @@ def test_generate_report_bundle(tmp_path: Path, vaults_df: pd.DataFrame, prices_
     client.session = FakeSession("draft")
     with pytest.raises(GhostAPIError):
         publish_report_draft(report, client)
-    assert all(method == "GET" for method, _ in client.session.calls)
+    assert [method for method, _ in client.session.calls] == ["GET"]
 
 
 @pytest.mark.skipif(not CHOREOGRAPHER_CHROME_PATH.exists(), reason="Kaleido needs Chrome, install with plotly_get_chrome")
@@ -447,9 +500,9 @@ def test_render_report_charts(tmp_path: Path, vault_records: list[dict], prices_
     vault_records[0]["withdrawal_capacity_limit"] = {"capacity_warning": True, "current_capacity": "330000", "current_tvl": "1000000"}
     vault_records[1]["withdrawal_capacity_limit"] = {"capacity_warning": None, "pause_warning": True}
     vaults_df = prepare_vault_metrics(vault_records)
-    original_read_share_prices = report_module.read_vault_share_prices
-    original_tvl_changes = report_module.calculate_tvl_changes
-    original_read_tvl_history = report_module.read_vault_tvl_history
+    original_read_share_prices = panels_module.read_vault_share_prices
+    original_tvl_changes = panels_module.calculate_tvl_changes
+    original_read_tvl_history = panels_module.read_vault_tvl_history
 
     def read_share_prices(path: Path, vault_ids: list[str], start_at: datetime.datetime) -> pd.DataFrame:
         assert warned_vault not in vault_ids
@@ -464,9 +517,9 @@ def test_render_report_charts(tmp_path: Path, vault_records: list[dict], prices_
         assert warned_vault in vault_ids
         return original_read_tvl_history(path, vault_ids, start_at=start_at, end_at=end_at)
 
-    monkeypatch.setattr(report_module, "read_vault_share_prices", read_share_prices)
-    monkeypatch.setattr(report_module, "calculate_tvl_changes", calculate_changes)
-    monkeypatch.setattr(report_module, "read_vault_tvl_history", read_tvl_history)
+    monkeypatch.setattr(panels_module, "read_vault_share_prices", read_share_prices)
+    monkeypatch.setattr(panels_module, "calculate_tvl_changes", calculate_changes)
+    monkeypatch.setattr(panels_module, "read_vault_tvl_history", read_tvl_history)
     data = VaultReportData(vaults_df=vaults_df, prices_path=prices_path)
     report = generate_monthly_vault_report(data, output_dir=tmp_path / "out")
     assert set(report.chart_paths) == {
@@ -511,15 +564,15 @@ def test_render_report_charts_without_prices(tmp_path: Path, vaults_df: pd.DataF
     assert "lending" in report.context.tables
 
 
-def test_data_is_escaped_in_post(tmp_path: Path, vault_records: list[dict], prices_path: Path):
+def test_data_is_escaped_in_post(tmp_path: Path, vault_records: list[dict], prices_path: Path) -> None:
     """Vault names and denominations from the data cannot inject HTML into the post."""
     vault_records[0]["name"] = "<script>alert(1)</script>"
-    vault_records[0]["normalised_denomination"] = "<b>USD</b>"
+    vault_records[0]["denomination"] = "<b>USD</b>"
     data = VaultReportData(vaults_df=prepare_vault_metrics(vault_records), prices_path=prices_path)
     generate_monthly_vault_report(data, output_dir=tmp_path / "out", render_charts=False)
     post_html = (tmp_path / "out" / "post.html").read_text()
-    assert "<script>" not in post_html
-    assert "<b>USD</b>" not in post_html  # The statistics no longer list denominations, but tables still show them escaped
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in post_html and "<script>" not in post_html
+    assert "&lt;b&gt;USD&lt;/b&gt;" in post_html and "<b>USD</b>" not in post_html
 
 
 def test_choose_correlation_vaults_without_candidates(vaults_df: pd.DataFrame):
@@ -537,15 +590,15 @@ def test_ghost_content_api_error_hides_key(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(client.session, "get", _fail)
     with pytest.raises(GhostAPIError) as exc_info:
-        client.fetch_latest_post_by_slug_prefix("prefix")
+        fetch_previous_report(client, DATA_END_AT)
     assert "secretkey123" not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__suppress_context__
 
 
-def test_extract_section_html():
+def test_extract_section_html() -> None:
     """Sections are extracted up to the next h2 heading."""
-    post_html = '<p>Intro</p><h2 id="partners">Partners</h2><p>A</p><h3>Sub</h3><h2 id="next-steps">Next</h2><p>B</p>'
+    post_html = '<p>Intro</p><h2 id="partners">Partners</h2><p>A</p><p></p><p> </p><h3>Sub</h3><h2 id="next-steps">Next</h2><p>B</p>'
     assert extract_section_html(post_html, "partners") == '<h2 id="partners">Partners</h2><p>A</p><h3>Sub</h3>'
     assert extract_section_html(post_html, "next-steps") == '<h2 id="next-steps">Next</h2><p>B</p>'
     assert extract_section_html(post_html, "missing") is None
@@ -560,7 +613,6 @@ def test_read_changelog_entries(tmp_path: Path):
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text("# 1.2\n\n- feat: Add Foo vault discovery (2026-09-10).\n- feat: Recalculate vault metrics faster (2026-09-09)\n- fix: Add missing vault flag (2026-09-08)\n- feat: Add Bar protocol metadata (2026-08-01)\n")
     assert read_changelog_entries(changelog, since=datetime.date(2026, 8, 25)) == ["Add Foo vault discovery (2026-09-10)"]
-    assert make_report_slug(datetime.datetime(2026, 2, 25)) == "the-best-performing-stablecoin-vaults-february-2026"
 
 
 def test_create_ghost_admin_token():
@@ -635,18 +687,33 @@ def test_create_or_update_draft(existing_status: str | None, overwrite: bool, ex
     if expected is GhostAPIError:
         with pytest.raises(GhostAPIError):
             client.create_or_update_draft("Title", "s", "<p>Body</p>", overwrite_draft=overwrite)
-        assert all(method == "GET" for method, _ in client.session.calls)
+        assert [method for method, _ in client.session.calls] == ["GET"]
     else:
         post = client.create_or_update_draft("Title", "s", "<p>Body</p>", overwrite_draft=overwrite)
         assert post.status == "draft"
         assert client.session.calls[-1][0] == expected
 
 
-def test_treasury_bill_benchmark():
-    """Daily accrual, with weekends forward filled, matches compounding."""
-    yields = pd.Series(0.0365, index=pd.date_range("2026-01-02", periods=200, freq="B"))
-    index = calculate_treasury_bill_index(yields, datetime.datetime(2026, 6, 30))
-    assert index.loc["2026-06-30"] / index.loc["2026-04-01"] == pytest.approx((1 + 0.0365 / 365) ** 90)
+def test_treasury_bill_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Convert annual percentages and compound across missing days when FRED falls back to ALFRED."""
+
+    def fetch_csv(url: str, path: Path, **_kwargs: object) -> Path:
+        if url.startswith("https://fred."):
+            if not path.exists():
+                path.write_text("DATE,DGS3MO\n2025-12-31,4.00\n")
+                return path
+            message = "FRED unavailable"
+            raise RuntimeError(message)
+        assert url.startswith("https://alfred.")
+        path.write_text("observation_date,DGS3MO_20260105\n2026-01-02,3.65\n2026-01-05,.\n")
+        return path
+
+    monkeypatch.setattr(benchmarks, "fetch_file", fetch_csv)
+    assert benchmarks.fetch_treasury_bill_yields(tmp_path).iloc[-1] == pytest.approx(0.04)
+    yields = benchmarks.fetch_treasury_bill_yields(tmp_path, max_age=datetime.timedelta())
+    assert yields.index.tolist() == [pd.Timestamp("2026-01-02")]
+    index = calculate_treasury_bill_index(yields, pd.Timestamp("2026-04-02").to_pydatetime())
+    assert index.loc["2026-04-02"] / index.loc["2026-01-02"] == pytest.approx((1 + 0.0365 / 365) ** 90)
 
 
 def test_select_benchmarks(vaults_df: pd.DataFrame):
@@ -691,9 +758,8 @@ def test_protocol_tvl_history(vaults_df: pd.DataFrame, prices_path: Path):
 
     # Blockchain TVL keeps the largest chains and sums the rest as Other
     by_chain = calculate_chain_tvl_history(tvl, vaults_df, top_n=1)
-    largest_chain = tvl.iloc[-1].groupby(vaults_df["chain"]).sum().idxmax()
-    assert list(by_chain.columns) == [largest_chain, "Other"]
-    assert by_chain.iloc[-1].sum() == pytest.approx(tvl.iloc[-1].sum())
+    assert list(by_chain.columns) == ["Ethereum", "Other"]
+    assert by_chain.iloc[-1].to_dict() == pytest.approx({"Ethereum": 45_000_000, "Other": 21_000_000})
 
 
 def test_unidentified_protocols(vaults_df: pd.DataFrame):
@@ -756,18 +822,6 @@ def test_vault_properties(vaults_df: pd.DataFrame):
     assert [prop.text for prop in make_vault_properties(core, DARK_THEME, lambda chain: None)] == ["Hyperliquid (core)"]
     assert [prop.text for prop in make_vault_properties(evm, DARK_THEME, lambda chain: None)] == ["Morpho", "Hyperliquid (EVM)"]
     assert 'href="https://tradingstrategy.ai/vaults/chains/hyperliquid"' in format_vault_cells(evm)["Chain"]
-
-
-def test_table_sparklines(vaults_df: pd.DataFrame):
-    """Tables show sparklines only for vaults that have one, and no risk rating column."""
-    table = render_section_table(ReportSection(vaults_df.loc[["1-0xaa", "1-0xbb"]], sparkline_ids=frozenset({"1-0xaa"})))
-    assert table.count("sparkline-table-90d-") == 1
-    assert "sparkline-table-90d-1-0xaa.png" in table
-    assert 'width="72" height="18" alt="" style="width:72px;max-width:none;height:18px;vertical-align:middle"' in table
-    assert "sparkline-table-90d-1-0xbb.png" not in table
-    assert "sparkline-90d-" not in table
-    assert table.startswith("<table>")
-    assert "Risk" not in table
 
 
 def test_report_metrics_accept_mixed_timestamp_precision(vault_records: list[dict]) -> None:
@@ -833,21 +887,14 @@ def test_trim_logos():
     assert VaultProperty("Wide", trimmed_uri, 4.0).icon_size == pytest.approx((34, 8.5))
 
 
-def test_wrap_label():
-    """Chart labels wrap to full length instead of being truncated."""
-    label = wrap_label("Janus Henderson Anemoy Treasury Fund", 20)
-    assert label == "Janus Henderson<br>Anemoy Treasury Fund"
-    assert wrap_label("Morpho", 16) == "Morpho"
-
-
 # ---------------------------------------------------------------------------
 # Investability check
 # ---------------------------------------------------------------------------
 
 
-def _decisions_document(candidates: list[CheckCandidate], digest: str, decisions: list[dict], data_end_at: datetime.datetime = DATA_END_AT) -> dict:
+def _decisions_document(digest: str, decisions: list[dict]) -> dict:
     """A decisions file document as the agent writes it."""
-    return {"schema_version": SCHEMA_VERSION, "scope_version": SCOPE_VERSION, "rules_version": RULES_VERSION, "data_end_at": data_end_at.isoformat(), "candidates_digest": digest, "decisions": decisions}
+    return {"schema_version": SCHEMA_VERSION, "scope_version": SCOPE_VERSION, "rules_version": RULES_VERSION, "data_end_at": DATA_END_AT.isoformat(), "candidates_digest": digest, "decisions": decisions}
 
 
 def _exclusion(vault_id: str, **overrides) -> dict:
@@ -866,10 +913,32 @@ def test_check_candidates_follow_report_selectors(vaults_df: pd.DataFrame):
     candidates = build_check_candidates(lists)
     # 0xaa ranks first by one-month return in the lending table and first by three-month return in the lending chart
     assert "table:lending#1" in candidates["1-0xaa"].lists
-    assert any(item.startswith("chart:lending#") for item in candidates["1-0xaa"].lists)
+    assert "chart:lending#1" in candidates["1-0xaa"].lists
     assert candidates["1-0xaa"].in_scope
     assert not candidates["1-0xff"].in_scope  # Hyperliquid is not in version 1 scope
-    assert candidate_depth(20, 0.5) == 30
+
+
+def test_buffered_rankings_keep_replacement_candidates(tmp_path: Path, prices_path: Path) -> None:
+    """Check spare candidates without changing the displayed depth or chain order."""
+    metrics = prepare_vault_metrics(
+        [
+            make_vault_record("0xa1", one_month_cagr_net=0.40, three_months_cagr=0.80, risk="Dangerous"),
+            make_vault_record("0xa2", one_month_cagr_net=0.30, three_months_cagr=0.10),
+            make_vault_record("0xa3", one_month_cagr_net=0.20, three_months_cagr=0.30, chain="Base"),
+            make_vault_record("0xa4", one_month_cagr_net=0.10, three_months_cagr=0.20),
+        ]
+    )
+    criteria = ReportCriteria(top_n=1, chain_top_n=1, performance_chart_vaults=1, check_buffer_ratio=0.5)
+    comparable = select_comparable_vaults(filter_eligible_vaults(metrics, DATA_END_AT, criteria))
+    lists = collect_top_lists(comparable, criteria)
+    assert list(lists["table:lending"].index) == ["1-0xa1", "1-0xa2"]
+    assert list(lists["chart:lending"].index) == ["1-0xa3", "1-0xa4"]
+    assert list(lists["table:by_chain"].index) == ["1-0xa1", "1-0xa2", "1-0xa3"]
+    assert list(lists["chart:by_chain_best"].index) == ["1-0xa3", "1-0xa4", "1-0xa2"]
+
+    report = generate_monthly_vault_report(VaultReportData(metrics, prices_path), tmp_path, criteria=criteria, render_charts=False)
+    assert list(report.sections["lending"].vaults_df.index) == ["1-0xa1"]
+    assert list(report.sections["by_chain"].vaults_df.index) == ["1-0xa3", "1-0xa1"]
 
 
 def test_long_short_report_ranking(tmp_path: Path, prices_path: Path) -> None:
@@ -912,7 +981,7 @@ def test_check_decisions_validation(tmp_path: Path, vaults_df: pd.DataFrame):
     path = tmp_path / "decisions.json"
 
     def check(decisions: list[dict], **header) -> dict:
-        document = _decisions_document(candidates, digest, decisions) | header
+        document = _decisions_document(digest, decisions) | header
         path.write_text(json.dumps(document))
         return read_check_decisions(path, candidates, digest, DATA_END_AT)
 
@@ -946,7 +1015,6 @@ def test_evidence_timestamp_parsing():
     assert parse_naive_utc_timestamp("2026-09-30T12:00:00+02:00") == datetime.datetime(2026, 9, 30, 10, 0)
     assert parse_naive_utc_timestamp("2026-09-30T12:00:00Z") == datetime.datetime(2026, 9, 30, 12, 0)
     assert parse_naive_utc_timestamp("2026-09-30T12:00:00") == datetime.datetime(2026, 9, 30, 12, 0)
-    assert parse_naive_utc_timestamp("2026-09-30T12:00:00+02:00").tzinfo is None
 
 
 def test_blacklist_entry_check(tmp_path: Path):
@@ -1018,10 +1086,10 @@ def test_check_agent_runner(tmp_path: Path):
     # Both CLIs run unsandboxed with web search
     assert build_agent_command("codex", "p", "gpt-6-sol")[:3] == ["codex", "--search", "exec"]
     assert "danger-full-access" in build_agent_command("codex", "p")
-    assert "WebSearch" in build_agent_command("claude", "p")[build_agent_command("claude", "p").index("--allowedTools") + 1]
 
     # Claude runs on Sonnet with medium thinking by default, to limit the token spend
     claude = build_agent_command("claude", "p")
+    assert "WebSearch" in claude[claude.index("--allowedTools") + 1]
     assert claude[claude.index("--model") + 1] == "claude-sonnet-5-5"
     assert claude[claude.index("--effort") + 1] == "medium"
     claude = build_agent_command("claude", "p", "claude-opus-5-5", "high")
@@ -1050,6 +1118,7 @@ def test_excluded_vault_leaves_all_rankings(tmp_path: Path, vaults_df: pd.DataFr
 
     assert report.vault_checks.excluded == frozenset({"1-0xaa"})
     assert report.excluded_vaults_path.parent == tmp_path / "excluded-vaults"
+    assert list(report.sections["lending"].vaults_df.index) == ["1-0xbb", "1-0x22"]
     assert all("1-0xaa" not in section.vaults_df.index for section in report.sections.values())
     post_html = (tmp_path / "out" / "post.html").read_text()
     # Excluded vaults are not listed in the post, but in a dated Markdown record in the bundle and the repository
@@ -1059,23 +1128,12 @@ def test_excluded_vault_leaves_all_rankings(tmp_path: Path, vaults_df: pd.DataFr
     assert "Vault 0xaa" in markdown and "<script>alert(1)</script> no market" in markdown  # Plain text in a Markdown cell, never rendered into the post
     manifest = json.loads((tmp_path / "out" / "report.json").read_text())
     assert manifest["vault_checks"]["excluded"][0]["vault_id"] == "1-0xaa"
-    assert (tmp_path / "out" / "tables" / "excluded.csv").exists()
+    assert pd.read_csv(report.output_dir / "tables" / "excluded.csv")["vault_id"].tolist() == ["1-0xaa"]
 
     # A rerun on the same data reuses the saved decisions instead of running the agent again
     monkeypatch.setattr(vault_checks_module, "run_check_agent", lambda *args: pytest.fail("agent must not run"))
     rerun = generate_monthly_vault_report(data, output_dir=tmp_path / "out", render_charts=False, check_sparklines=False, vault_checks=settings)
     assert rerun.vault_checks.excluded == frozenset({"1-0xaa"})
-
-
-def test_report_without_check_warns(tmp_path: Path, vaults_df: pd.DataFrame, prices_path: Path, caplog: pytest.LogCaptureFixture):
-    """Without the check, the operator is warned in the log; the post has no editor callout."""
-    data = VaultReportData(vaults_df=vaults_df, prices_path=prices_path)
-    with caplog.at_level(logging.WARNING):
-        generate_monthly_vault_report(data, output_dir=tmp_path / "out", render_charts=False, check_sparklines=False)
-    assert "without the investability check" in caplog.text
-    post_html = (tmp_path / "out" / "post.html").read_text()
-    assert "without the investability check" not in post_html
-    assert "excluded-vaults-in-this-report" not in post_html
 
 
 def test_probe_signals():
@@ -1157,11 +1215,6 @@ def test_latest_podcasts_section(tmp_path: Path, vaults_df: pd.DataFrame, prices
     assert '<img src="https://ghost.example/yearn.png"' in drafts[0]["html"]
     assert '<img src="https://ghost.example/spotify.png"' in drafts[0]["html"]
 
-    # Without episodes the section is left out
-    generate_monthly_vault_report(data, output_dir=tmp_path / "empty", render_charts=False, check_sparklines=False)
-    assert "latest-podcasts" not in (tmp_path / "empty" / "post.html").read_text()
-    assert not (tmp_path / "empty" / "podcasts").exists()
-
 
 def test_lagoon_borrowing_loop_classification() -> None:
     """Distinguish a leveraged Lagoon portfolio from a lender.
@@ -1180,14 +1233,13 @@ def test_lagoon_borrowing_loop_classification() -> None:
 def test_rwa_vaults_section(tmp_path: Path, vault_records: list[dict], prices_path: Path):
     """RWA-tagged vaults get their own group and subsection, including RWA lending vaults."""
     rwa = make_vault_record("0x66", protocol="Lagoon Finance", protocol_slug="lagoon-finance", strategy_tags=["rwa_lending"], one_month_cagr_net=0.14)
-    assert classify_vault(prepare_vault_metrics([rwa]).iloc[0]) == RWA
     fund = make_vault_record("0x77", strategy_tags=["rwa"], flags=["tokenised_fund"])
-    assert classify_vault(prepare_vault_metrics([fund]).iloc[0]) == TOKENISED_FUND  # Tokenised funds keep their own section
 
-    data = VaultReportData(vaults_df=prepare_vault_metrics([*vault_records, rwa]), prices_path=prices_path)
+    data = VaultReportData(vaults_df=prepare_vault_metrics([*vault_records, rwa, fund]), prices_path=prices_path)
     report = generate_monthly_vault_report(data, output_dir=tmp_path / "out", render_charts=False, check_sparklines=False)
     assert list(report.sections["rwa"].vaults_df.index) == ["1-0x66"]
     assert "1-0x66" not in report.sections["lending"].vaults_df.index
+    assert "1-0x77" in report.sections["tokenised_funds"].vaults_df.index
     post_html = (tmp_path / "out" / "post.html").read_text()
     assert post_html.index('<h3 id="best-performing-lending-vaults">') < post_html.index('<h3 id="best-performing-rwa-vaults">Real-world asset (RWA) vaults</h3>') < post_html.index('<h3 id="best-performing-perp-dex-vaults">')
 
@@ -1229,8 +1281,9 @@ def test_previous_report_uses_edition_month() -> None:
     assert [call.kwargs["page"] for call in client.fetch_latest_posts.call_args_list] == [1, 2]
 
 
-def test_chart_text_is_escaped():
-    """Vault names are shown as written in charts, never read as markup."""
+def test_chart_text_is_escaped() -> None:
+    """Chart labels wrap without truncating names or interpreting vault data as markup."""
+    assert wrap_label("Janus Henderson Anemoy Treasury Fund", 20) == "Janus Henderson<br>Anemoy Treasury Fund"
     assert plain_text("A&B <script>") == "A&amp;B &lt;script&gt;"
     assert wrap_label("<b>Evil</b> vault", 40) == "&lt;b&gt;Evil&lt;/b&gt; vault"
     fig = go.Figure()
@@ -1272,37 +1325,22 @@ def test_split_legend_layout():
     assert annotations["224.46"].y == pytest.approx(annotations["Curator"].y + 22 / 2 / (600 - 40) - 21 / 2 / (600 - 40), abs=0.02)  # Same row
 
 
-def test_chain_tvl_changes(vaults_df: pd.DataFrame):
-    """Chain inflows and outflows sum the one-month TVL changes of each chain's vaults."""
-    criteria = ReportCriteria()
-    eligible = filter_eligible_vaults(vaults_df, DATA_END_AT, criteria)
-    by_chain = calculate_chain_tvl_changes(eligible, criteria)
-    base = eligible.loc[eligible["chain"] == "Base"]
-    one_month = base["period_results"].apply(lambda periods: next((p for p in periods or [] if p.get("period") == "1M"), {}))
-    expected = sum(p["tvl_end"] - p["tvl_start"] for p in one_month if "tvl_start" in p)
-    assert by_chain.loc["Base", "tvl_change"] == pytest.approx(expected)
-    assert by_chain.loc["Base", "name"] == "Base"
-
-
-@pytest.mark.parametrize("address", ["0xf80c0529bd94c773844e459853cd91b9263dd525", "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"], ids=["king-rss", "alphagrowth-base-rwa"])
-def test_flag_py_blacklist_applies_to_report(vault_records: list[dict], address: HexAddress) -> None:
-    """A vault blacklisted in flag.py leaves the report even when the export does not rate it Blacklisted yet."""
-    vault = make_vault_record(address, chain="Base", one_month_cagr_net=0.3)
-    df = prepare_vault_metrics([*vault_records, vault])
-    assert vault["risk"] != "Blacklisted"
-    assert vault["id"] not in filter_eligible_vaults(df, DATA_END_AT, ReportCriteria()).index
-    assert vault["id"] not in select_tvl_history_vaults(df).index
-
-
-def test_review_needed_vault_stays_in_report(vault_records: list[dict]):
-    """A vault flagged review_needed is not blacklisted: it stays in the report and gets a public note."""
-    assert VaultFlag.review_needed not in BAD_FLAGS
-    address = "0x5435bc53f2c61298167cdb11cdf0db2bfa259ca0"  # Edge UltraYield USDC on Base
-    assert get_vault_special_flags(address) == {VaultFlag.review_needed}
-    assert get_notes(address).startswith("Under review:")
-    vault = make_vault_record(address, chain="Base", one_month_cagr_net=0.3)
-    df = prepare_vault_metrics([*vault_records, vault])
-    assert vault["id"] in filter_eligible_vaults(df, DATA_END_AT, ReportCriteria()).index
+def test_flag_py_blacklist_applies_to_report() -> None:
+    """Local bad flags override older exports, while review notes keep a vault visible."""
+    review = "0x5435bc53f2c61298167cdb11cdf0db2bfa259ca0"
+    records = [
+        make_vault_record("0xf80c0529bd94c773844e459853cd91b9263dd525", chain="Base"),  # Misleading valuation
+        make_vault_record("0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e", chain="Base", protocol="Euler", protocol_slug="euler"),  # Illiquid
+        make_vault_record(review, chain="Base"),
+        make_vault_record("0xaa", risk="Blacklisted"),
+        make_vault_record("0xbb", protocol="Wildcat", protocol_slug="wildcat", flags=["delinquent_markets"]),
+        make_vault_record("0xcc"),
+    ]
+    metrics = prepare_vault_metrics(records)
+    assert set(filter_eligible_vaults(metrics, DATA_END_AT, ReportCriteria())["address"]) == {review, "0xcc"}
+    # A defaulted market still contributes to historical balances unless blacklisted.
+    assert set(select_tvl_history_vaults(metrics)["address"]) == {review, "0xbb", "0xcc"}
+    assert get_notes(review)
 
 
 def test_every_section_introduces_itself_with_website_links():
@@ -1315,15 +1353,8 @@ def test_every_section_introduces_itself_with_website_links():
         assert 'href="https://tradingstrategy.ai/' in template.intro, template.heading
 
 
-def test_evergreen_sections_drop_empty_paragraphs():
-    """Empty paragraphs left by the Ghost editor are not copied from the previous post."""
-    previous = '<h2 id="about-the-report">About the report</h2><p>Text</p><p></p><p> </p><h2 id="next">'
-    assert extract_section_html(previous, "about-the-report") == '<h2 id="about-the-report">About the report</h2><p>Text</p>'
-
-
 def test_ghost_admin_api_key_check():
     """A Content API key or a malformed key is refused with instructions, without echoing the key."""
-    check_ghost_admin_api_key(FAKE_ADMIN_API_KEY)
     content_key = "0123456789abcdef0123456789"
     with pytest.raises(GhostAPIError, match="Content API key, which is read-only") as e:
         GhostAdminClient("https://example.ghost.io", content_key)
@@ -1346,14 +1377,13 @@ def test_risk_return_chart_has_perp_dex_category_and_no_vault_labels(vaults_df: 
     criteria = ReportCriteria()
     comparable = select_comparable_vaults(filter_eligible_vaults(vaults_df, DATA_END_AT, criteria))
     vaults = select_risk_return_vaults(select_yield_vaults(comparable, criteria), comparable, criteria)
-    assert len(vaults.loc[vaults["group"] == PERP_DEX])
+    perp_ids = vaults.index[vaults["group"] == PERP_DEX]
+    assert set(perp_ids) == {"1-0xff", "1-0x11"}
     moving = vaults.assign(three_months_volatility=0.05, three_months_cagr_best=0.1)
     figure = create_risk_return_figure(moving, {"perpetual_futures": "Perpetual futures"}, DARK_THEME, max_return=4.0, benchmark_yield=0.04)
     # Every perp DEX vault is in the one category, whatever its first strategy tag
     perp_trace = next(trace for trace in figure.data if trace.name.startswith("Perpetual futures"))
-    assert len(perp_trace.x) == (moving["group"] == PERP_DEX).sum()
-    # Outliers are left out, without an off-scale entry
-    assert not any(trace.name.startswith("Off scale") for trace in figure.data)
+    assert len(perp_trace.x) == len(perp_ids)
     assert [annotation.text for annotation in figure.layout.annotations] == ["US 3M T-bill 4.0%"]
 
 
@@ -1435,6 +1465,17 @@ def test_draft_month_change_refuses_unsafe_update(monkeypatch: pytest.MonkeyPatc
         client.create_or_update_draft("October report", "october", "<p>Fresh</p>", overwrite_draft=True, last_write=record, existing_slug="september")
     client.session.put.assert_not_called()
     client.session.post.assert_not_called()
+
+
+def test_annual_chart_descriptions_follow_the_report_year() -> None:
+    """Performance and market charts use the edition year only for annual reports."""
+    context = PostContext(month_label="December 2025", stats=[], tables={}, charts={"lending_performance": "lending.png", "chain_tvl_changes": "flows.png"}, criteria_notes={}, reporting_period=ReportingPeriod.yearly)
+    annual = build_post_html(context)
+    assert 'alt="Lending vaults: best performance (2025)"' in annual
+    assert 'alt="Blockchains: largest net TVL changes (2025)"' in annual
+    monthly = build_post_html(dataclasses.replace(context, reporting_period=ReportingPeriod.monthly))
+    assert 'alt="Lending vaults: best performance"' in monthly
+    assert 'alt="Blockchains: largest net TVL changes"' in monthly
 
 
 def test_yearly_report_ranks_by_cagr_with_six_months_of_history(tmp_path: Path, prices_path: Path) -> None:

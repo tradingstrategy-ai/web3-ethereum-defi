@@ -123,7 +123,7 @@ def fetch_chain_logo_uri(chain_name: str, cache_dir: Path, timeout: float = 20.0
     A network failure is logged as a warning, a chain without a logo only at
     info level, because many small chains have none.
 
-    :py:func:`eth_defi.vault_report.report.render_report_charts` memoises the
+    :py:func:`eth_defi.vault_report.panels.render_report_charts` memoises the
     result per chain for one run.
 
     :param chain_name:

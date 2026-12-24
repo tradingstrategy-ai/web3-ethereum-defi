@@ -32,7 +32,7 @@ from eth_defi.vault.vaultdb import VaultDatabase
 logger = logging.getLogger(__name__)
 
 #: Invalidate previous histories when the cleaner or its shared policy changes.
-CLEANER_VERSION = 1
+CLEANER_VERSION = 2
 
 NATIVE_FAMILIES = frozenset({DenominationFamily.eth, DenominationFamily.btc})
 STABLECOIN_FAMILY = frozenset({DenominationFamily.stablecoin})
