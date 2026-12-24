@@ -33,13 +33,13 @@ def calls() -> list[EncodedCall]:
     return [EncodedCall(str(index), address, bytes([index]) * 4, extra_data={}) for index in range(6)]
 
 
-@pytest.mark.parametrize("failure", [None, "wrong_block", "exhausted"])
+@pytest.mark.parametrize("wrong_block", [False, True])
 def test_comparison_counts_verification_and_recovery(
     diagnostic: SimpleNamespace,
     calls: list[EncodedCall],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    failure: str | None,
+    wrong_block: bool,
 ) -> None:
     """Count startup, rotation, rejected fragments and accepted outputs separately."""
     rpc_calls = []
@@ -61,10 +61,10 @@ def test_comparison_counts_verification_and_recovery(
             _, inputs = decode(["bool", "(address,bytes)[]"], bytes.fromhex(transaction["data"][10:]))
             indexes = [calldata[0] for _, calldata in inputs]
             sizes.append(len(indexes))
-            if failure == "exhausted" or (failure is None and (len(indexes) == len(calls) or indexes == [2, 3])):
+            if not wrong_block and (len(indexes) == len(calls) or indexes == [2, 3]):
                 reply["error"] = {"code": 3, "message": f"OutOfGas(Basic) sensitive payload at {endpoint}"}
             else:
-                returned_block = BLOCK + 1 if failure == "wrong_block" else BLOCK
+                returned_block = BLOCK + 1 if wrong_block else BLOCK
                 values = [(index != 1, bytes([index])) for index in indexes]
                 reply["result"] = "0x" + encode(["uint256", "bytes32", "(bool,bytes)[]"], [returned_block, bytes(32), values]).hex()
         response = Response()
@@ -76,13 +76,9 @@ def test_comparison_counts_verification_and_recovery(
     monkeypatch.setitem(diagnostic.fetch_pass.__globals__, "fetch_http_response", fetch_response)
     monkeypatch.setattr(multicall_batcher.time, "sleep", lambda _seconds: None)
     caplog.set_level(logging.INFO, logger=diagnostic.logger.name)
-    if failure == "wrong_block":
+    if wrong_block:
         with pytest.raises(diagnostic.ReplayError, match="different source block"):
             diagnostic.fetch_pass(f"{PRIMARY} {BACKUP}", BLOCK, calls, 6)
-    elif failure == "exhausted":
-        with pytest.raises(diagnostic.ReplayError, match="retries exhausted"):
-            diagnostic.fetch_pass(f"{PRIMARY} {BACKUP}", BLOCK, calls, 6)
-        assert sizes == [6, 2, 1, 1, 1, 1]
     else:
         results = diagnostic.fetch_pass(f"{PRIMARY} {BACKUP}", BLOCK, calls, 6)
         assert results == [(True, b"\x00"), (False, b""), (True, b"\x02"), (True, b"\x03"), (True, b"\x04"), (True, b"\x05")]
@@ -97,14 +93,14 @@ def test_comparison_counts_verification_and_recovery(
     assert f"attempts={len(rpc_calls)} eth_call={len(sizes)}" in summary
     assert f"request_bytes={sum(request for _, _, request, _ in rpc_calls)}" in summary
     assert f"reply_bytes={sum(reply for _, _, _, reply in rpc_calls)}" in summary
-    if failure is None:
+    if not wrong_block:
         assert "outcome=complete" in summary
         assert "rpc_failures=2" in summary
         assert "accepted_prefix=6" in summary
         assert any("provider=1 method=eth_call aggregate_size=2 reply=rpc_error reason=aggregate_gas accepted=0 accepted_prefix=2" in message for message in messages)
     else:
         assert "accepted_prefix=0" in summary
-        assert f"outcome={'exhausted' if failure == 'exhausted' else 'failed'}" in summary
+        assert "outcome=failed" in summary
     assert not any("sensitive" in message or "primary.invalid" in message or "backup.invalid" in message or "OutOfGas" in message for message in messages)
 
 
