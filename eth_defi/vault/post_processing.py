@@ -542,11 +542,11 @@ def _hypercore_revision_reason(previous: Any, revision: list, catalogue_path: Pa
     if len(previous) != len(revision) + 1 or not isinstance(previous[-1], dict):
         return "hypercore_side_receipt_missing"
     side = previous[-1]
-    if not permissions_path.is_file() or file_revision(permissions_path) != side.get("permissions"):
+    if (permissions := file_revision(permissions_path)) is None or permissions != side.get("permissions"):
         return "hypercore_permissions_changed"
-    if not catalogue_path.is_file():
+    if (catalogue_revision := file_revision(catalogue_path)) is None:
         return "hypercore_catalogue_changed"
-    if file_revision(catalogue_path) == side.get("catalogue"):
+    if catalogue_revision == side.get("catalogue"):
         return "revision_unchanged"
     # An EVM refresh replaces the catalogue without changing its native records.
     addresses = side.get("vaults")
@@ -1230,14 +1230,13 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
             logger.warning("Neutral Trade price merge deferred: %s", exc)
             steps["neutral-trade-price-merge"] = False
 
-    scope_chains = NATIVE_SCOPE_CHAIN_IDS
     if incremental:
         # An empty builder cannot retire previously published history. Keep
         # its revision pending even if another protocol can publish this tick.
         # Append-style archives (ApeX, Derive and Neutral Trade) can have
         # zero fresh observations, for example after directory revocation.
         for protocol in ("hypercore", "grvt", "hibachi"):
-            if enabled[protocol] and protocol in applied and scope_chains[protocol] not in replacements:
+            if enabled[protocol] and protocol in applied and NATIVE_SCOPE_CHAIN_IDS[protocol] not in replacements:
                 steps[f"{protocol}-price-merge"] = False
         for deployment in lighter_scopes or ():
             key = f"lighter/{deployment.slug}"
@@ -1266,7 +1265,7 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
             logger.info("Perp price attachment chain %s: %d rows in %.2f seconds", chain_id, attach_input_rows, time.perf_counter() - attach_started_at)
             attach_started_at = time.perf_counter()
 
-    published_scopes.update(protocol for protocol, chain_id in scope_chains.items() if enabled[protocol] and chain_id in replacements)
+    published_scopes.update(protocol for protocol, chain_id in NATIVE_SCOPE_CHAIN_IDS.items() if enabled[protocol] and chain_id in replacements)
     next_revisions = None
     if incremental:
         # The scanner's writer lock covers source discovery, reads and rename.
@@ -1297,7 +1296,7 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
         )
     except Exception:
         logger.exception("Native protocol batch price merge failed")
-        for protocol, chain_id in scope_chains.items():
+        for protocol, chain_id in NATIVE_SCOPE_CHAIN_IDS.items():
             if chain_id in replacements:
                 steps[f"{protocol}-price-merge"] = False
 
@@ -1851,7 +1850,7 @@ def _clean_incrementally(
     prior_snapshot = previous.get("snapshot")
     old_contract = prior_snapshot.get("contract") if isinstance(prior_snapshot, dict) else None
     if reason is None:
-        if not isinstance(old_contract, list) or len(old_contract) != len(policy) + 2 or not isinstance(prior_snapshot.get("vaults"), dict) or not isinstance(previous.get("inputs"), list) or not isinstance(previous.get("outputs"), list):
+        if not isinstance(old_contract, list) or len(old_contract) < 3 or not isinstance(prior_snapshot.get("vaults"), dict) or not isinstance(previous.get("inputs"), list) or not isinstance(previous.get("outputs"), list):
             reason = "state_unusable"
         elif not all(outputs):
             reason = "outputs_missing"
@@ -1867,8 +1866,10 @@ def _clean_incrementally(
         contract = None
         if reason is None:
             contract = cleaning_contract(raw_path)
-            if old_contract != contract:
+            if old_contract[-2] != contract[-2]:
                 reason = "schema_changed"
+            elif old_contract[-1] != contract[-1]:
+                reason = "registry_changed"
         check_seconds = time.perf_counter() - started_at
         timings.finish("checks")
         action = "full"
