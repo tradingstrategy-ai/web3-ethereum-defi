@@ -869,6 +869,19 @@ def migrate_metadata(tmp_path: Path) -> MetadataMigration:
     return apply
 
 
+def test_arc_morpho_tag_refresh(migrate_metadata: MetadataMigration) -> None:
+    """Persist RWA lending tags only for the two reviewed Arc deployments."""
+    bitwise = VaultSpec(5042, "0x7610094b846657dcf166d59e42973db52c7015f9")
+    dialectic = VaultSpec(5042, "0x6bdfe1165d5165808d02de05969c9a19e9b7cf30")
+    other = VaultSpec(1, bitwise.vault_address)
+    rows = {spec: {"Protocol": "Morpho", "_strategy_tags": {StrategyTag.lending}} for spec in (bitwise, dialectic, other)}
+    rows[bitwise]["_strategy_tags"].add(StrategyTag.podcast_available)
+    updated = migrate_metadata(rows, ["152-arc-morpho-strategy-tags.py"])
+    for spec in (bitwise, dialectic):
+        assert updated[spec]["_strategy_tags"] == rows[spec]["_strategy_tags"] | {StrategyTag.rwa, StrategyTag.rwa_lending}
+    assert updated[other] == rows[other]
+
+
 def test_threejane_multistrategy_refresh(migrate_metadata: MetadataMigration) -> None:
     """Upgrade the original lending tags on both tranches without losing other tags.
 

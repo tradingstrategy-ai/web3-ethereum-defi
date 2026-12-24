@@ -766,6 +766,14 @@ def test_identify_smokehouse_as_steakhouse_financial() -> None:
     assert slug == "steakhouse-financial"
 
 
+def test_identify_listed_arc_vault_without_cached_manager_name() -> None:
+    """Route the verified Arc deployment even when older scans lack manager metadata."""
+    address = "0x6bdfe1165d5165808d02de05969c9a19e9b7cf30"
+    assert identify_curator(5042, "USDC", "Vault", address, "morpho") == "dialectic"
+    assert identify_curator(1, "USDC", "Vault", address, "morpho") is None
+    assert identify_curator(5042, "USDC", "Arc Test 2", "0x0", "morpho") is None
+
+
 def test_identify_3f_steakhouse_usdc_by_address_override() -> None:
     """Attribute 3F's co-branded vault without changing Steakhouse's other vaults."""
 
