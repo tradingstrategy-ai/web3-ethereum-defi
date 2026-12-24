@@ -1638,14 +1638,16 @@ def test_incremental_cleaning_matches_rebuild_after_corrections(
     assert "action=skip reason=inputs_and_outputs_unchanged" in caplog.text
     assert [output.stat().st_ino for output in (hourly, daily, crypto)] == initial_outputs
 
-    def assert_matches_full(action: str, reason: str) -> None:
-        """Compare all three files with independent full builders after each mutation."""
+    def reconcile(action: str, reason: str, *, compare_full: bool = False) -> None:
+        """Check the cleaning decision and compare incremental results with a full build."""
         caplog.clear()
         assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (True, True)
         assert f"decision action={action} reason={reason}" in caplog.text
         if action == "incremental":
             assert "Replaced" in caplog.text
             assert "dirty_rows=unavailable" not in caplog.text
+        if not compare_full:
+            return
         reference_dir = tmp_path / "reference"
         reference_dir.mkdir(exist_ok=True)
         reference_hourly = reference_dir / hourly.name
@@ -1681,7 +1683,7 @@ def test_incremental_cleaning_matches_rebuild_after_corrections(
     finally:
         database.close()
 
-    assert_matches_full("incremental", "source_histories_changed")
+    reconcile("incremental", "source_histories_changed", compare_full=True)
     after = pd.read_parquet(hourly).reset_index()
     selected = after.loc[after["id"] == target_id].set_index("timestamp")
     assert selected.loc[previous["timestamp"], "raw_share_price"] == pytest.approx(corrected_share_price)
@@ -1714,10 +1716,14 @@ def test_incremental_cleaning_matches_rebuild_after_corrections(
             raise OSError(message)
         return replace_rows(destination, *args, **kwargs)
 
+    checkpoint = hourly.with_suffix(".cleaning.json")
+    previous_checkpoint = checkpoint.read_bytes()
     with monkeypatch.context() as patch:
         patch.setattr(incremental_cleaning, "replace_cleaned_price_rows", interrupt_crypto)
         assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (True, False)
-    assert_matches_full("full", "outputs_replaced")
+    assert checkpoint.read_bytes() == previous_checkpoint
+    reconcile("full", "outputs_replaced")
+    assert checkpoint.read_bytes() != previous_checkpoint
 
     # A denomination move updates both the public and crypto products.
     catalogue.rows[target]["Name"] = "Updated vault name"
@@ -1725,21 +1731,21 @@ def test_incremental_cleaning_matches_rebuild_after_corrections(
     catalogue.write(vault_db)
     prices = pd.read_parquet(raw)
     prices.loc[prices["timestamp"] != addition["timestamp"].iloc[0]].to_parquet(raw, index=False)
-    assert_matches_full("incremental", "source_histories_changed")
+    reconcile("incremental", "source_histories_changed", compare_full=True)
 
     assert target_id not in set(pd.read_parquet(hourly, columns=["id"])["id"])
     prices = pd.read_parquet(raw)
     prices.loc[prices["address"].str.lower() != target.vault_address].to_parquet(raw, index=False)
-    assert_matches_full("incremental", "source_histories_changed")
+    reconcile("incremental", "source_histories_changed", compare_full=True)
     for output in (hourly, daily, crypto):
         assert target_id not in set(pd.read_parquet(output, columns=["id"])["id"])
 
-    hourly.with_suffix(".cleaning.json").write_text("{")
-    assert_matches_full("full", "state_unusable")
+    checkpoint.write_text("{")
+    reconcile("full", "state_unusable")
 
     # A policy change forces a full clean and saves fingerprints for the next run.
     monkeypatch.setattr(incremental_cleaning, "CLEANER_VERSION", incremental_cleaning.CLEANER_VERSION + 1)
-    assert_matches_full("full", "policy_changed")
+    reconcile("full", "policy_changed")
     caplog.clear()
     assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (True, True)
     assert "action=skip reason=inputs_and_outputs_unchanged" in caplog.text

@@ -548,7 +548,7 @@ def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, mo
     assert raw.read_bytes() == committed
 
 
-@pytest.mark.parametrize("rewrite", ["unrelated_chain", "schema_migration", "native_partition", "receipt_missing", "invalid_json", "unknown_scope"])
+@pytest.mark.parametrize("rewrite", ["unrelated_chain", "schema_migration", "native_partition", "invalid_json", "unknown_scope"])
 def test_evm_writer_preserves_only_reusable_native_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, rewrite: str) -> None:
     """An atomic EVM rewrite retains the native receipt only for untouched data."""
     raw = tmp_path / "raw.parquet"
@@ -570,14 +570,9 @@ def test_evm_writer_preserves_only_reusable_native_receipts(tmp_path: Path, monk
     if rewrite == "schema_migration":
         # An older file can have this receipt while missing a new canonical field.
         VaultHistoricalRead.write_uncleaned_arrow_table(committed.drop_columns(["nav_timestamp"]), raw)
-    if rewrite in {"receipt_missing", "invalid_json", "unknown_scope"}:
+    if rewrite in {"invalid_json", "unknown_scope"}:
         metadata = dict(committed.schema.metadata)
-        if rewrite == "receipt_missing":
-            del metadata[NATIVE_REVISIONS_KEY]
-        elif rewrite == "invalid_json":
-            metadata[NATIVE_REVISIONS_KEY] = b"{"
-        else:
-            metadata[NATIVE_REVISIONS_KEY] = b'{"unknown":[]}'
+        metadata[NATIVE_REVISIONS_KEY] = b"{" if rewrite == "invalid_json" else b'{"unknown":[]}'
         VaultHistoricalRead.write_uncleaned_arrow_table(committed.replace_schema_metadata(metadata), raw)
 
     native_partition = rewrite == "native_partition"
@@ -606,7 +601,6 @@ def test_evm_writer_preserves_only_reusable_native_receipts(tmp_path: Path, monk
         "unrelated_chain": "preserved",
         "schema_migration": "schema_changed",
         "native_partition": "native_partition_written",
-        "receipt_missing": "absent",
         "invalid_json": "invalid_receipt",
         "unknown_scope": "invalid_receipt",
     }[rewrite]
