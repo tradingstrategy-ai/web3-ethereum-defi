@@ -26,9 +26,9 @@ from eth_defi.event_reader.multicall_batcher import MULTICALL_DEPLOY_ADDRESS
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory
 from eth_defi.provider.rpcdb import RPCRequestStats
-from eth_defi.token import BRIDGED_USDC_TOKEN, NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details
+from eth_defi.token import BRIDGED_USDC_TOKEN, MELLOW_NATIVE_ETH_VAULTS, NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details
 from eth_defi.vault import historical, rpc_batch, scan_all_chains
-from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
+from eth_defi.vault.base import VaultBase, VaultHistoricalRead, VaultSpec
 from eth_defi.vault.historical import VaultHistoricalReadMulticaller, scan_historical_prices_to_parquet
 from eth_defi.vault.monad_native import MONAD_NATIVE_RELEASE_FILE, MONAD_NATIVE_REPAIR_VAULTS, MONAD_UNVERIFIED_NATIVE_VAULT
 from eth_defi.vault.publication_state import write_publication_state
@@ -923,3 +923,132 @@ def test_monad_scheduler_preserves_held_and_backfilled_rows(
         assert all(stage_b[spec]["last_block"] == first + 1 for spec in MONAD_NATIVE_REPAIR_VAULTS)
         assert stage_b[MONAD_UNVERIFIED_NATIVE_VAULT] == states[MONAD_UNVERIFIED_NATIVE_VAULT]
         assert pq.read_table(raw_path, filters=[("address", "in", [spec.vault_address for spec in held]), ("block_number", "=", first)]).to_pylist() == before
+
+
+def test_mellow_native_eth_cold_and_restored_scan(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Value a reviewed Mellow vault and defer a vault sharing its native marker."""
+    factory, _, _ = recording_factory
+    web3 = factory()
+    reviewed = MELLOW_NATIVE_ETH_VAULTS[0]
+    unreviewed = "0x03d0e76fdae41cda3f478b0ee9db64c48c903c2e"
+    manager = "0xcd3c0f51798d1daa92fb192e57844ae6cee8a6c7"
+    oracle = "0x" + "1" * 40
+    fee_manager = "0x" + "2" * 40
+    first = 26_639_172
+    stamp = datetime.datetime(2026, 12, 24)
+    raw_supply = 4 * 10**18
+    report = eth_abi.encode(["(uint224,uint32,bool)"], [(8 * 10**17, 1_798_000_000, False)])
+
+    for address in (reviewed, unreviewed):
+        for signature, abi_type, value in (
+            ("getAssetCount()", "uint256", 1),
+            ("assetAt(uint256)", "address", NATIVE_ASSET_ADDRESS),
+            ("shareManager()", "address", manager),
+            ("oracle()", "address", oracle),
+            ("feeManager()", "address", fee_manager),
+        ):
+            factory.direct_outputs[address, Web3.keccak(text=signature)[:4]] = (True, eth_abi.encode([abi_type], [value]))
+    for signature, value in (("decimals()", 18), ("totalSupply()", raw_supply)):
+        key = manager, Web3.keccak(text=signature)[:4]
+        factory.direct_outputs[key] = factory.multicall_outputs[key] = (True, eth_abi.encode(["uint256"], [value]))
+    factory.direct_outputs[oracle, Web3.keccak(text="getReport(address)")[:4]] = (True, report)
+
+    def numbered(calls: dict, start_block: int, **_kwargs: object) -> tuple[multicall_batcher.CombinedEncodedCallResult]:
+        """Run the real Mellow decoder on a recorded block payload."""
+        observed_at = stamp + datetime.timedelta(hours=start_block - first)
+        results = []
+        for call, state in calls.items():
+            name = call.extra_data["function"]
+            assert call.extra_data["vault"].lower() == reviewed
+            if name == "oracle_get_report":
+                assert call.address.lower() == oracle
+                assert eth_abi.decode(["address"], call.data[4:]) == (NATIVE_ASSET_ADDRESS,)
+                output = report if start_block == first else eth_abi.encode(["(uint224,uint32,bool)"], [(5 * 10**17, 1_798_003_600, False)])
+            elif name == "share_manager_total_supply":
+                assert call.address.lower() == manager
+                output = raw_supply.to_bytes(32)
+            else:
+                output = (5_000).to_bytes(32)
+            results.append(multicall_batcher.EncodedCallResult(call, True, output, start_block, observed_at, state=state))
+        return (multicall_batcher.CombinedEncodedCallResult(start_block, observed_at, results),)
+
+    monkeypatch.setattr(historical, "read_multicall_historical_stateful", numbered)
+    monkeypatch.setattr(web3.eth, "get_block", lambda block: {"timestamp": int(stamp.replace(tzinfo=datetime.UTC).timestamp()) + (block - first) * 3600})
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        marker_key = TokenDetails.generate_cache_key(1, NATIVE_ASSET_ADDRESS)
+        cache[marker_key] = {"decimals": 6, "decimals_verified": True, "name": "Bad marker cache", "symbol": "USDC", "supply": 1}
+
+        def make_vault(address: str) -> VaultBase:
+            """Construct a fresh instance through the scanner's adapter factory."""
+            vault = create_vault_instance(web3, address, {ERC4626Feature.mellow_like}, token_cache=cache)
+            assert vault is not None
+            vault.first_seen_at_block = first
+            return vault
+
+        cold = make_vault(reviewed)
+        assert cold.fetch_nav(first) == Decimal(5)
+        assert cold.denomination_token.export()["symbol"] == "ETH"
+        assert cold.share_token.address.lower() == manager
+        assert make_vault(unreviewed).denomination_token is None
+        output_path = tmp_path / "prices.parquet"
+        options = dict(output_fname=output_path, web3=web3, web3factory=factory, token_cache=cache, max_workers=1, step=1, allow_unavailable_price_tokens=True, enforce_live_freshness=True)
+        initial = scan_historical_prices_to_parquet(**options, vaults=[make_vault(reviewed), make_vault(unreviewed)], reader_states={}, end_block=first + 1)
+        # Mellow persists token addresses and relies on the shared chain
+        # cursor. Model another Ethereum reader advancing it in the first run.
+        states = initial["reader_states"]
+        states[VaultSpec(1, "0x" + "7" * 40)] = {"last_block": first}
+        resumed = scan_historical_prices_to_parquet(**options, vaults=[make_vault(reviewed), make_vault(unreviewed)], reader_states=states, end_block=first + 2)
+
+        rows = pq.read_table(output_path).select(["address", "block_number", "share_price", "total_assets", "total_supply", "performance_fee"]).to_pylist()
+        assert [row["address"] for row in rows] == [reviewed, reviewed]
+        assert [row["block_number"] for row in rows] == [first, first + 1]
+        assert [row["share_price"] for row in rows] == pytest.approx([1.25, 2.0])
+        assert [row["total_assets"] for row in rows] == pytest.approx([5.0, 8.0])
+        assert [row["total_supply"] for row in rows] == pytest.approx([4.0, 4.0])
+        assert [row["performance_fee"] for row in rows] == pytest.approx([0.005, 0.005])
+        state = resumed["reader_states"][VaultSpec(1, reviewed)]
+        assert state["token_symbol"] == "ETH"
+        assert VaultReaderState(make_vault(reviewed)).exchange_rate == Decimal(3_000)
+        assert resumed["unavailable_price_tokens"] == {unreviewed: {"role": "denomination_token", "token": NATIVE_ASSET_ADDRESS}}
+        assert manager in factory.call_targets and NATIVE_ASSET_ADDRESS not in factory.call_targets
+        assert cache[marker_key]["decimals"] == 6
+
+        # The marker in the share role must follow ERC-20 validation, even for
+        # a reviewed deployment whose denomination uses the same address.
+        del cache[marker_key]
+        decimals = NATIVE_ASSET_ADDRESS, Web3.keccak(text="decimals()")[:4]
+        factory.direct_outputs[decimals] = factory.multicall_outputs[decimals] = (False, b"")
+        bad_state = {VaultSpec(1, reviewed): dict(state, share_token_address=Web3.to_checksum_address(NATIVE_ASSET_ADDRESS))}
+        multicaller = VaultHistoricalReadMulticaller(web3factory=factory, supported_quote_tokens=None, token_cache=cache, max_workers=1)
+        with pytest.raises(TokenDetailError, match="Unusable share_token scale"):
+            multicaller.prepare_readers([make_vault(reviewed)], stateful=True, saved_states=bad_state)
+        assert NATIVE_ASSET_ADDRESS in factory.call_targets
+
+
+@pytest.mark.parametrize("recording_factory", [42161], indirect=True)
+def test_mellow_native_eth_is_deferred_on_arbitrum(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+) -> None:
+    """Do not resolve the Ethereum deployment's marker on a different chain."""
+    factory, _, _ = recording_factory
+    web3 = factory()
+    address = MELLOW_NATIVE_ETH_VAULTS[0]
+    manager = "0xcd3c0f51798d1daa92fb192e57844ae6cee8a6c7"
+    factory.direct_outputs[address, Web3.keccak(text="getAssetCount()")[:4]] = (True, eth_abi.encode(["uint256"], [1]))
+    factory.direct_outputs[address, Web3.keccak(text="assetAt(uint256)")[:4]] = (True, eth_abi.encode(["address"], [NATIVE_ASSET_ADDRESS]))
+    factory.direct_outputs[address, Web3.keccak(text="shareManager()")[:4]] = (True, eth_abi.encode(["address"], [manager]))
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        marker_key = TokenDetails.generate_cache_key(42161, NATIVE_ASSET_ADDRESS)
+        cache[marker_key] = {"decimals": 18, "decimals_verified": True, "name": "Bad marker cache", "symbol": "ETH", "supply": 1}
+        vault = create_vault_instance(web3, address, {ERC4626Feature.mellow_like}, token_cache=cache)
+        assert vault is not None
+        assert vault.denomination_token is None
+        multicaller = VaultHistoricalReadMulticaller(web3factory=factory, supported_quote_tokens=None, token_cache=cache, max_workers=1)
+        with pytest.raises(TokenDetailError, match="Unusable denomination_token scale"):
+            multicaller.prepare_readers([vault], stateful=True)
+    assert NATIVE_ASSET_ADDRESS not in factory.call_targets

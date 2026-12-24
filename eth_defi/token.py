@@ -80,7 +80,15 @@ NATIVE_ASSET_ADDRESS = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 _NATIVE_VAULT_DENOMINATIONS = {143: ("Monad", "MON", 18), 999: ("Hyperliquid", "HYPE", 18)}
 
 
-def is_native_vault_denomination(chain_id: int, address: HexAddress | str) -> bool:
+#: Ethereum Mellow deployments with reviewed native ETH valuation.
+MELLOW_NATIVE_ETH_VAULTS = (
+    HexAddress("0x277c6a642564a91ff78b008022d65683cee5ccc5"),
+    HexAddress("0x6a37725ca7f4ce81c004c955f7280d5c704a249e"),
+    HexAddress("0xdbc81b33a23375a90c8ba4039d5738cb6f56fe8d"),
+)
+
+
+def is_native_vault_denomination(chain_id: int, address: HexAddress | str, *, vault_address: HexAddress | None = None) -> bool:
     """Identify a supported ERC-7528 marker in the denomination role.
 
     Use this for the asset address returned by the vault. The marker has
@@ -88,9 +96,12 @@ def is_native_vault_denomination(chain_id: int, address: HexAddress | str) -> bo
 
     :param chain_id: EVM chain of the vault.
     :param address: Vault asset address.
+    :param vault_address: Deployment identity for the reviewed Ethereum scope.
     :return: Whether the descriptor can be resolved without token RPCs.
     """
-    return chain_id in _NATIVE_VAULT_DENOMINATIONS and address.lower() == NATIVE_ASSET_ADDRESS
+    if address.lower() != NATIVE_ASSET_ADDRESS:
+        return False
+    return chain_id in _NATIVE_VAULT_DENOMINATIONS or (chain_id == 1 and vault_address is not None and vault_address.lower() in MELLOW_NATIVE_ETH_VAULTS)
 
 
 #: Addresses of wrapped native token (WETH9) of different chains
@@ -623,6 +634,7 @@ def fetch_erc20_details(
     chain_id: int | None = None,
     cause_diagnostics_message: str | None = None,
     native_vault_asset: bool = False,
+    native_vault_address: HexAddress | None = None,
 ) -> TokenDetails:
     """Read token details from onchain data.
 
@@ -682,10 +694,13 @@ def fetch_erc20_details(
         Log in Python logging subsystem why this fetch was done to debug RPC overuse.
 
     :param native_vault_asset:
-        Permit the native MON or HYPE marker as a valuation denomination.
+        Permit a supported native marker as a valuation denomination.
         Its descriptor supplies units and identity only. Native transfers use
         the EVM balance, and ERC-20 methods do not exist at the marker address.
         See the `ERC-7528 native asset convention <https://eips.ethereum.org/EIPS/eip-7528>`__.
+
+    :param native_vault_address:
+        Vault identity for deployment-scoped native denomination support.
 
     :return:
         Sanitised token info
@@ -698,13 +713,13 @@ def fetch_erc20_details(
         chain_id_given = True
 
     erc_20 = get_erc20_contract(web3, token_address, contract_name)
-    if native_vault_asset and is_native_vault_denomination(chain_id, token_address):
+    if native_vault_asset and is_native_vault_denomination(chain_id, token_address, vault_address=native_vault_address):
         # Older scanners could cache zero decimals after an empty marker
         # response. Bypass that entry so metadata and price reads agree on
         # the 18-decimal native unit, including on the first scan after upgrade.
         # The contract object supplies the address for TokenDetails. This
         # branch uses no contract methods and leaves the ERC-20 cache alone.
-        name, symbol, decimals = _NATIVE_VAULT_DENOMINATIONS[chain_id]
+        name, symbol, decimals = ("Ether", "ETH", 18) if chain_id == 1 else _NATIVE_VAULT_DENOMINATIONS[chain_id]
         token = TokenDetails(erc_20, name=name, symbol=symbol, decimals=decimals)
         # Reuse the already resolved chain when TokenDetails.export serialises
         # the descriptor. Exporting native metadata needs no extra chain RPC.

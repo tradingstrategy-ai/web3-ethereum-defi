@@ -562,7 +562,8 @@ def publish_staged_price_backfill(context: MigrationContext, price_path: Path, s
     :param staged_path: Validated staged copy on the same filesystem.
     :return: ``None`` after the durable replacement.
     """
-    backup_path = context.data_dir / f"{PRICE_FILE_NAME}.bak-{context.script_name}-{native_datetime_utc_now():%Y%m%dT%H%M%S}-{os.getpid()}"
+    # An interrupted publication can be retried in the same process and second.
+    backup_path = context.data_dir / f"{PRICE_FILE_NAME}.bak-{context.script_name}-{native_datetime_utc_now():%Y%m%dT%H%M%S%f}-{os.getpid()}"
     if price_path.exists():
         os.link(price_path, backup_path)
         context.record_modified_file(backup_path, backup=True)
