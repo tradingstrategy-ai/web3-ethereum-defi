@@ -1,6 +1,6 @@
 # 1.2
 
-- fix: Recognise Upshift batch payouts that emit no `WithdrawalProcessed` event, as Wildcat's wildUSD does, by finding the reference-token transfer to the receiver, and report an unrecognised payout separately from Hypersync lag (2026-12-24).
+- fix: Recognise Upshift batch payouts that emit no `WithdrawalProcessed` event, as Wildcat's wildUSD does, by finding the reference-token transfer to the receiver, and report an unrecognised payout separately from Hypersync lag (2026-12-24, [#1927](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1927)).
 
 - feat: Rank eligible Arbitrum stablecoin vaults by annualised 2026 returns and chart their cumulative returns against US Treasury bills (2026-12-24).
 
