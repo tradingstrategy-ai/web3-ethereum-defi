@@ -27,9 +27,8 @@ Production downloads are cached in the report cache directory and reused for
 not download the ~250 MB price file again, and the investability check's
 decision files, tied to the input data, stay reusable between reruns.
 
-:py:func:`fetch_vault_report_data` also supports explicit local paths and
-public/Pro API downloads for library callers. Their HTTP cache is separate
-from the script's production cache.
+:py:func:`fetch_vault_report_data` selects the same input source for the
+newsletter and the standalone investability check.
 """
 
 import datetime
@@ -57,23 +56,6 @@ from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault_report.sections import ANNUAL_MIN_HISTORY, CAPPED_ANNUALISED_RETURN, OTHER_PROTOCOL, REPORT_CHAIN_LABELS, SPARKLINE_URL, canonical_vault_urls, classify_vault, find_period, is_identified_protocol
 
 logger = logging.getLogger(__name__)
-
-#: Public top vaults JSON export used by the tradingstrategy.ai vault pages, written by
-#: :py:mod:`eth_defi.vault.top_vaults_json`. No API key needed.
-TOP_VAULTS_JSON_URL = "https://top-defi-vaults.tradingstrategy.ai/top_vaults_by_chain.json"
-
-#: Pro dataset download endpoint for the cleaned vault price Parquet.
-#:
-#: Needs ``?api-key=`` query parameter with a Pro subscription API key,
-#: ``VAULT_PRO_API_KEY`` in the report script. The file is about 250 MB.
-VAULT_PRICES_DOWNLOAD_URL = "https://tradingstrategy.ai/vaults/datasets/download/vault-prices"
-
-#: Re-download cached files older than this.
-#:
-#: Reruns while editing the report reuse the same data, so the selections and
-#: the investability check's saved decisions stay valid; a rerun after the
-#: refresh usually needs the check again.
-DEFAULT_CACHE_MAX_AGE = datetime.timedelta(hours=6)
 
 #: Production report inputs are refreshed from the private bucket daily.
 DEFAULT_R2_CACHE_MAX_AGE = datetime.timedelta(days=1)
@@ -123,9 +105,9 @@ class VaultReportData:
 def fetch_file(
     url: str,
     path: Path,
-    params: dict | None = None,
-    max_age: datetime.timedelta = DEFAULT_CACHE_MAX_AGE,
-    timeout: float = 120.0,
+    *,
+    max_age: datetime.timedelta,
+    timeout: float,
 ) -> Path:
     """Download a file with a progress bar, reusing a fresh cached copy.
 
@@ -139,19 +121,13 @@ def fetch_file(
     sits in memory, with a :py:mod:`tqdm_loggable` progress bar that stays
     visible in non-interactive logs.
 
-    Error messages include ``url`` but never ``params``, so an API key passed in
-    ``params`` does not end up in logs or tracebacks.
-
-    Also used by :py:mod:`eth_defi.vault_report.benchmarks` for the FRED CSV.
+    Used by :py:mod:`eth_defi.vault_report.benchmarks` for public FRED CSVs.
 
     :param url:
         URL to download, without secrets.
 
     :param path:
         Local cache path.
-
-    :param params:
-        Query parameters, e.g. an API key.
 
     :param max_age:
         Reuse the cached file if it is younger than this.
@@ -173,8 +149,7 @@ def fetch_file(
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     logger.info("Downloading %s to %s", url, path)
     try:
-        with requests.get(url, params=params, stream=True, timeout=timeout) as resp:
-            # Do not use raise_for_status(): its message contains the full URL with query parameters
+        with requests.get(url, stream=True, timeout=timeout) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(f"Downloading {url} failed: HTTP {resp.status_code}")
             total = int(resp.headers.get("content-length", 0)) or None
@@ -183,8 +158,7 @@ def fetch_file(
                     out.write(chunk)
                     progress.update(len(chunk))
     except requests.RequestException as e:
-        # Connection error messages contain the full URL with query parameters
-        raise RuntimeError(f"Downloading {url} failed: {type(e).__name__}") from None
+        raise RuntimeError(f"Downloading {url} failed: {type(e).__name__}") from e
 
     tmp_path.replace(path)
     logger.info("Downloaded %s, %d bytes", path, path.stat().st_size)
@@ -365,46 +339,48 @@ def prepare_vault_metrics(vaults: list[dict]) -> pd.DataFrame:
     return df
 
 
-def fetch_vault_report_data(
-    cache_dir: Path,
-    top_vaults_json_path: Path | None = None,
-    prices_path: Path | None = None,
-    api_key: str | None = None,
-    max_age: datetime.timedelta = DEFAULT_CACHE_MAX_AGE,
-) -> VaultReportData:
-    """Download, or read from local files, all input data for the report.
+def fetch_vault_report_data(cache_dir: Path) -> VaultReportData:
+    """Fetch the shared inputs for the report and its investability check.
 
-    The entry point of the data layer, called once per report run. Local
-    paths are for the production scanner host, where the pipeline has just
-    written both files, and for tests. The price Parquet is only downloaded
-    here, not read: the charts read slices of it later.
+    Both commands default to the private production bucket. Set both
+    ``TOP_VAULTS_JSON`` and ``VAULT_PRICES_PARQUET`` to reuse a local scanner
+    export without a production freshness check.
 
     :param cache_dir:
-        Where to store downloaded files.
+        Directory for cached production downloads.
+
+    :return:
+        Vault metrics and the path to the price history.
+
+    :raises SystemExit:
+        Only one of the two local input paths is set.
+    """
+    top_vaults_json = os.environ.get("TOP_VAULTS_JSON")
+    prices_parquet = os.environ.get("VAULT_PRICES_PARQUET")
+    if not top_vaults_json and not prices_parquet:
+        return fetch_vault_report_data_from_r2(cache_dir)
+    if not top_vaults_json or not prices_parquet:
+        raise SystemExit("Set TOP_VAULTS_JSON and VAULT_PRICES_PARQUET together for local inputs, or unset both to download production data from R2.")
+    logger.warning("Using explicit local inputs; production data freshness is not checked")
+    return load_vault_report_data(Path(top_vaults_json).expanduser(), Path(prices_parquet).expanduser())
+
+
+def load_vault_report_data(top_vaults_json_path: Path, prices_path: Path) -> VaultReportData:
+    """Read vault metrics and retain the price path for later chart queries.
+
+    Both private R2 downloads and local scanner exports have the same schema.
+    Read only the metrics here so each chart can load the Parquet columns and
+    time range it needs.
 
     :param top_vaults_json_path:
-        Use a local top vaults JSON instead of downloading :py:data:`TOP_VAULTS_JSON_URL`.
+        Path to the top vaults JSON export.
 
     :param prices_path:
-        Use a local cleaned price Parquet instead of downloading :py:data:`VAULT_PRICES_DOWNLOAD_URL`.
-
-    :param api_key:
-        Pro vault data API key, needed when ``prices_path`` is not given.
-
-    :param max_age:
-        Reuse downloaded files younger than this.
+        Path to the cleaned hourly price Parquet.
 
     :return:
         Loaded report data.
     """
-    if top_vaults_json_path is None:
-        top_vaults_json_path = fetch_file(TOP_VAULTS_JSON_URL, cache_dir / "top_vaults_by_chain.json", max_age=max_age)
-
-    if prices_path is None:
-        if not api_key:
-            raise RuntimeError("Give either a local vault price Parquet path or a Pro vault data API key to download it")
-        prices_path = fetch_file(VAULT_PRICES_DOWNLOAD_URL, cache_dir / "vault-historical.parquet", params={"api-key": api_key}, max_age=max_age)
-
     with open(top_vaults_json_path, "rb") as inp:
         data = json.load(inp)
     vaults_df = prepare_vault_metrics(data["vaults"])
@@ -473,9 +449,9 @@ def fetch_vault_report_data_from_r2(
 
     Uses the scanner's private exporter configuration and credential fallback
     order, see :py:mod:`eth_defi.vault.data_file_export`. Both files must be
-    available before generation starts. The cache is separate from public/Pro
-    API downloads and local scanner files, and changing the source selects a
-    different cache. Missing configuration or a failed download is a hard error.
+    available before generation starts. A change to the bucket, endpoint or
+    object prefix selects a separate cache. Missing configuration or a failed
+    download is a hard error.
 
     :param cache_dir:
         Report download cache; never the scanner's persistent state directory.
@@ -502,7 +478,7 @@ def fetch_vault_report_data_from_r2(
     source_id = hashlib.sha256(json.dumps([endpoint_url, bucket_name, prefix]).encode()).hexdigest()[:16]
     production_cache = cache_dir / "r2" / source_id
     paths = [fetch_r2_report_file(client, bucket_name, f"{prefix}{name}", production_cache / name, max_age=max_age) for name in ("top_vaults_by_chain.json", "cleaned-vault-prices-1h.parquet")]
-    return fetch_vault_report_data(cache_dir, top_vaults_json_path=paths[0], prices_path=paths[1])
+    return load_vault_report_data(top_vaults_json_path=paths[0], prices_path=paths[1])
 
 
 def read_vault_share_prices(

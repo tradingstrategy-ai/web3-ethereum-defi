@@ -67,7 +67,7 @@ from pathlib import Path
 from tabulate import tabulate
 
 from eth_defi.utils import setup_console_logging
-from eth_defi.vault_report.data import fetch_vault_report_data, fetch_vault_report_data_from_r2
+from eth_defi.vault_report.data import fetch_vault_report_data
 from eth_defi.vault_report.ghost import ADMIN_API_KEY_HELP, DraftRecord, GhostAdminClient, GhostAPIError, GhostContentClient
 from eth_defi.vault_report.podcasts import fetch_latest_podcast_episodes, fetch_yearly_podcast_episodes
 from eth_defi.vault_report.post import fetch_previous_report, make_report_slug, read_changelog_entries
@@ -191,15 +191,7 @@ def main() -> None:
         top_n=int(os.environ.get("TOP_N", defaults.top_n)),
     )
 
-    top_vaults_json_path = _env_path("TOP_VAULTS_JSON")
-    prices_path = _env_path("VAULT_PRICES_PARQUET")
-    if top_vaults_json_path is not None or prices_path is not None:
-        if top_vaults_json_path is None or prices_path is None:
-            raise SystemExit("Set TOP_VAULTS_JSON and VAULT_PRICES_PARQUET together for local inputs, or unset both to download production data from R2.")
-        logger.warning("Using explicit local inputs; production data freshness is not checked")
-        data = fetch_vault_report_data(cache_dir / "downloads", top_vaults_json_path=top_vaults_json_path, prices_path=prices_path)
-    else:
-        data = fetch_vault_report_data_from_r2(cache_dir / "downloads")
+    data = fetch_vault_report_data(cache_dir / "downloads")
 
     if admin_client:
         # Check the Admin API login and that the slug is free or a replaceable draft,

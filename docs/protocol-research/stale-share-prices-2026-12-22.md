@@ -51,3 +51,24 @@ All 62 daily scanner observations from 21 October to 21 December repeated
 the same price. A recent publication time alone cannot establish a fresh
 valuation of the underlying assets. Before restoring rankings, compare new
 feed values and the intervening history with dated fund valuations.
+
+## Janus Henderson Anemoy AAA CLO Fund
+
+Two Ethereum USDC vaults issue the same [JAAA share token](https://etherscan.io/address/0x5a0f93d040de44e78f251b03c43be9cf317dcf64).
+[Centrifuge's vault documentation](https://docs.centrifuge.io/user/concepts/vaults/)
+describes how multiple vault contracts can issue the same shares from one
+balance sheet.
+
+The 17 December 2026 report snapshot records 249 distinct share prices for
+[0x4880…780b](https://etherscan.io/address/0x4880799ee5200fc58da299e965df644fbf46780b)
+and a constant 1.00306 USDC for
+[0xe9d1…1d01](https://etherscan.io/address/0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01)
+from 15 December 2025 to 16 December 2026. Dividing each route's TVL by
+its recorded share price gives implied supplies that agree within 0.74 parts
+per million across 883 shared blocks. The differing valuations produced
+separate TVL declines of $437.0M and $444.2M for the same fund.
+
+Flag the constant-price route with `stale_share_price`. Verify renewed prices
+against the fund's NAV before reinstatement. Count each Centrifuge share token
+once per chain in the report's TVL and rankings. Migration 147 refreshes the
+stored flag and note for the affected Ethereum vault.

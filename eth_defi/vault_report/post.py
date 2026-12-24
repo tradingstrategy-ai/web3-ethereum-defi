@@ -158,7 +158,7 @@ class BestSection:
     derived from it, see :py:data:`BEST_SECTIONS`. Keeping them in one place
     means a new vault group, or a changed ranking metric, cannot leave the
     table, the chart and the investability check candidates
-    (:py:func:`eth_defi.vault_report.report.collect_top_lists`) out of step.
+    (:py:func:`eth_defi.vault_report.rankings.collect_top_lists`) out of step.
 
     Tables rank by the one-month return like the website's live ranking,
     while the charts rank by the steadier three-month return, see
@@ -207,7 +207,7 @@ class BestSection:
     def chart_title(self) -> str:
         """Title of the chart, with the vault category before the ranking."""
         if self.group == BEST_RETURNS:
-            return "Vaults: highest CAGR"
+            return "Vaults: highest returns"
         category = self.heading.split(" by ", 1)[0]
         ranking = "highest Sharpe ratios" if self.measure == "sharpe" else "best performance"
         return f"{category}: {ranking}"
@@ -502,6 +502,30 @@ def make_month_label(data_end_at: datetime.datetime) -> str:
     return data_end_at.strftime("%B %Y")
 
 
+def make_chart_title(title: str, month_label: str, reporting_period: ReportingPeriod) -> str:
+    """Keep the chart heading and its image description in sync.
+
+    Annual charts carry the edition year so readers can identify them
+    when shared outside the report.
+
+    :param title:
+        Chart heading without the year.
+
+    :param month_label:
+        Report month from :func:`make_month_label`.
+
+    :param reporting_period:
+        Lookback used for the edition.
+
+    :return:
+        The original heading with the year appended for annual reports.
+    """
+    if reporting_period == ReportingPeriod.yearly:
+        year = month_label.rsplit(" ", 1)[-1]
+        return f"{title} ({year})"
+    return title
+
+
 def make_report_title(month_label: str) -> str:
     """Create the post title.
 
@@ -752,7 +776,7 @@ def build_post_html(context: PostContext) -> str:
             intro = intro.replace("annualised three-month return", "CAGR").replace("their three-month", "their").replace("over the last 30 days", "over the last 365 days, using the available history for newer vaults").replace("with the 3-month US Treasury bill", "with the one-year return on US three-month Treasury bills")
         rendered = [f'<h{template.level} id="{template.heading_id}">{template.heading}</h{template.level}>', intro, _bullets(context.criteria_notes.get(template.key, []))]
         chart_link = VAULTS_URL if template.key == BEST_RETURNS else None
-        rendered.extend(_image(context.charts[key], title, chart_link) for key, title in template.charts if key in context.charts)
+        rendered.extend(_image(context.charts[key], make_chart_title(title, context.month_label, context.reporting_period), chart_link) for key, title in template.charts if key in context.charts)
         if template.key in context.tables:
             rendered.append(f"<!--kg-card-begin: html-->\n{context.tables[template.key]}\n<!--kg-card-end: html-->")
         return rendered

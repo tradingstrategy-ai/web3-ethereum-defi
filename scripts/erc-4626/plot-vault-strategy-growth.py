@@ -41,14 +41,13 @@ from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA
 from eth_defi.vault_report.branding import CHART_SCALE, PANEL_WIDTH, compose_chart_panel
 from eth_defi.vault_report.charts import chart_renderer, render_figure_png
 from eth_defi.vault_report.data import PERP_DEX_TRADING_VAULT_FLAG, TVL_OUTLIER_THRESHOLD, VaultReportData, fetch_r2_report_file, fetch_vault_report_data_from_r2
-from eth_defi.vault_report.sections import RWA_STRATEGY_TAGS, TOKENISED_FUND_FLAG
+from eth_defi.vault_report.sections import RWA_STRATEGY_TAGS, TOKENISED_FUND_FLAG, select_tvl_history_vaults
 from eth_defi.vault_report.theme import DARK_THEME, apply_theme
 
 logger = logging.getLogger(__name__)
 
 # Match the website's denomination fallback when the feed has no USD quote.
 NON_USD_CURRENCIES = ("eur", "gbp", "jpy", "cad", "chf", "aud", "try", "sgd", "brl", "mxn", "zar")
-BLACKLISTED_RISK_SCORE = 999
 MAX_AGE = datetime.timedelta(days=3)
 WEEK_COUNT = 105
 USD_PER_BILLION = 1e9
@@ -418,11 +417,10 @@ def main() -> None:
     metadata_time, price_time = validate_freshness(data)
     end_at = min(metadata_time, price_time, pd.Timestamp(data.data_end_at))
     weeks = pd.date_range(end=end_at.to_period("W").start_time, periods=WEEK_COUNT + 1, freq="W-MON")[:-1]
-    # Use the export's risk classification from the same snapshot as its tags.
-    vaults = data.vaults_df.loc[data.vaults_df["risk_numeric"] != BLACKLISTED_RISK_SCORE]
     if not data.vaults_df.index.is_unique:
         message = "Production vault ids must be unique"
         raise ValueError(message)
+    vaults = select_tvl_history_vaults(data.vaults_df)
     rates = vaults.apply(denomination_usd_rate, axis=1)
     weekly = read_weekly_balances(data.prices_path, rates, weeks)
     if weekly.reindex(weeks).isna().all(axis=1).any():

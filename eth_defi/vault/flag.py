@@ -952,6 +952,9 @@ EMBER_THIRD_EYE_STALE_SHARE_PRICE = "The [last onchain share price update](https
 #: Keep the fund's terms alongside the warning about the price feed.
 MI4_STALE_SHARE_PRICE = "The [RedStone price feed](https://explorer.mantle.xyz/address/0x24c8964338deb5204b096039147b8e8c3aea42cc#readContract) repeated **$131.10248201 per share** from 20 October to 21 December 2026. Returns for this period are unknown.\n\n" + MI4_MANTLE.notes
 
+#: Stale Centrifuge route for the Janus Henderson Anemoy AAA CLO Fund.
+JAAA_STALE_SHARE_PRICE = "The recorded share price stayed at **1.00306 USDC** from 15 December 2025 to 16 December 2026. See the [other USDC vault for the same JAAA share token](https://tradingstrategy.ai/vaults/janus-henderson-anemoy-aaa-clo-fund-token-3) for updated prices."
+
 #: Vault-specific flags and notes.
 #:
 #: Most entries identify vaults that should not be used. Some entries, such as
@@ -991,6 +994,19 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # https://explorer.mantle.xyz/address/0x24c8964338deb5204b096039147b8e8c3aea42cc#readContract
     # https://blockworks.com/api/investor-report/mantle-token-holder-report-q3-2026/pdf#page=9
     MI4_MANTLE.token: (VaultFlag.stale_share_price, MI4_STALE_SHARE_PRICE),
+    # Janus Henderson Anemoy AAA CLO Fund Token (JAAA), Centrifuge on Ethereum.
+    # Added 2026-12-22 after two USDC vaults for the same token appeared in the
+    # annual TVL changes chart. Both price histories imply the same share supply
+    # at all 883 common blocks, within rounding. The other route recorded 249
+    # distinct prices while this route repeated 1.00306 USDC. Exclude its stale
+    # valuations until the price source is reconciled with the fund's NAV.
+    # Incident: docs/protocol-research/stale-share-prices-2026-12-22.md#janus-henderson-anemoy-aaa-clo-fund
+    # https://tradingstrategy.ai/vaults/janus-henderson-anemoy-aaa-clo-fund-token
+    # https://etherscan.io/address/0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01
+    # https://etherscan.io/address/0x4880799ee5200fc58da299e965df644fbf46780b
+    # https://etherscan.io/address/0x5a0f93d040de44e78f251b03c43be9cf317dcf64
+    # https://docs.centrifuge.io/user/concepts/vaults/
+    "0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01": (VaultFlag.stale_share_price, JAAA_STALE_SHARE_PRICE),
     # ArcadiaV2 USD Coin Debt (Arcadia Finance, Base and Optimism, darcV2USDC).
     # Added 2026-12-17 following the manual annual newsletter chart review.
     # Arcadia lists this same address on Base and Optimism as LendingPool USDC. Its
