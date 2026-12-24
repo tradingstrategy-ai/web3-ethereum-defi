@@ -1,9 +1,9 @@
-rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,return_pct,vault_url
-1,Plutus Hedge Token,Plutus,213336.6513,2026-01-01 02:06:18,2026-12-22 15:52:43,10.1480,https://tradingstrategy.ai/vaults/plutus-hedge-token
-2,gTrade (Gains Network USDC),Gains Network,2257403.1465,2026-01-01 02:06:18,2026-12-23 20:54:57,9.2250,https://tradingstrategy.ai/vaults/gtrade-gains-network-usdc
-3,Atoma Index,Atoma,422820.6453,2026-05-04 20:25:59,2026-12-23 17:35:25,8.4462,https://tradingstrategy.ai/vaults/atoma-index
-4,Sandbox,Lagoon Finance,459489.1000,2026-05-19 19:35:55,2026-12-22 15:52:43,7.0331,https://tradingstrategy.ai/vaults/sandbox
-5,Staked USDai,USDai,419332820.3927,2026-01-01 02:06:18,2026-12-23 14:20:36,6.9359,https://tradingstrategy.ai/vaults/staked-usdai
-6,Tokemak arbUSD,AUTO Finance,351789.0481,2026-01-01 02:06:18,2026-12-22 15:52:43,5.3569,https://tradingstrategy.ai/vaults/tokemak-arbusd-3
-7,K3 Capital USDai Cluster,Euler,137791.7092,2026-01-01 02:06:18,2026-12-22 18:03:45,5.1991,https://tradingstrategy.ai/vaults/k3-capital-usdai-cluster
-8,Fluid USD Coin,Fluid,59992167.7898,2026-01-01 02:06:18,2026-12-23 14:20:36,4.6664,https://tradingstrategy.ai/vaults/fluid-usd-coin-2
+rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,vault_url
+1,Atoma Index,Atoma,422820.6453,2026-05-04 20:25:59,2026-12-23 17:35:25,13.5612,https://tradingstrategy.ai/vaults/atoma-index
+2,Sandbox,Lagoon Finance,459489.1000,2026-05-19 19:35:55,2026-12-22 15:52:43,12.1295,https://tradingstrategy.ai/vaults/sandbox
+3,Plutus Hedge Token,Plutus,213336.6513,2026-01-01 02:06:18,2026-12-22 15:52:43,10.4381,https://tradingstrategy.ai/vaults/plutus-hedge-token
+4,gTrade (Gains Network USDC),Gains Network,2257403.1465,2026-01-01 02:06:18,2026-12-23 20:54:57,9.4539,https://tradingstrategy.ai/vaults/gtrade-gains-network-usdc
+5,Staked USDai,USDai,419332820.3927,2026-01-01 02:06:18,2026-12-23 14:20:36,7.1119,https://tradingstrategy.ai/vaults/staked-usdai
+6,Tokemak arbUSD,AUTO Finance,351789.0481,2026-01-01 02:06:18,2026-12-22 15:52:43,5.5066,https://tradingstrategy.ai/vaults/tokemak-arbusd-3
+7,K3 Capital USDai Cluster,Euler,137791.7092,2026-01-01 02:06:18,2026-12-22 18:03:45,5.3429,https://tradingstrategy.ai/vaults/k3-capital-usdai-cluster
+8,Fluid USD Coin,Fluid,59992167.7898,2026-01-01 02:06:18,2026-12-23 14:20:36,4.7835,https://tradingstrategy.ai/vaults/fluid-usd-coin-2

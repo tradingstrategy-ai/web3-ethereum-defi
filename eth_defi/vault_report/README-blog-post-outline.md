@@ -77,6 +77,8 @@ pile automatically. No report change is needed.
 
 ## Common rules
 
+- **Return percentages:** Always annualise the percentages in rankings, tables, chart legends, benchmark end labels and social copy. Use each vault's observed span within the comparison window. Label historical equity curves `Cumulative return` so their growth paths stay distinct from the annualised values.
+
 - **AMM pools:** their returns include the price moves of the pooled assets, so by default they are ranked only in their own *AMM pools* section, with at least $1M TVL (`ReportCriteria.amm_min_tvl`). They are left out of the average yields, the new vaults, the per-chain table, risk and return and the hero image, and counted only in the TVL summaries. `ReportCriteria.include_amm_pools` puts them back in the other rankings.
 
 - **Charts and risk:** charts get shared without the tables around them, so the hero image, the performance charts, the average yield charts and the risk and return chart leave out vaults rated Dangerous or worse (`ReportCriteria.chart_min_excluded_risk`). The tables keep them. Tables have no risk rating column. A performance chart then shows the next vaults instead.
@@ -187,10 +189,11 @@ them; keep them when changing the templates in `post.py` or the notes in
   trailing 365-day lookback in the opening. Vaults in the review need at least
   180 days of observed price history. Rank by compound annual growth rate
   (CAGR), net of known fees, over the available observations in the window.
-  Equity curves show cumulative returns and the legend shows the ranking CAGR.
+  Equity curves show cumulative returns. Legends show the ranking CAGR and
+  the annualised benchmark return.
   The Sharpe charts and tables use the available portion of the one-year window.
-  Compare annual returns with the return of rolling US three-month Treasury
-  bills over the same year.
+  Compare annual returns with the annualised return of rolling US
+  three-month Treasury bills over the same window.
 
 - The opening describes the best-performing DeFi vaults across blockchains
   and decentralised exchanges for the report month and links to

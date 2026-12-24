@@ -62,6 +62,10 @@ history within that window. The prologue lists
 the edition year's published podcasts in one comma-separated paragraph, with
 each episode number and name linked to its blog post.
 
+Always use annualised percentages for return rankings, table cells, chart
+legends, benchmark labels and social copy. Label the historical curve axis
+`Cumulative return`.
+
 ## 3. Update the draft in place
 
 The script refuses to replace an existing draft unless

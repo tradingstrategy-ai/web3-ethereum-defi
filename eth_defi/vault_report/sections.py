@@ -386,7 +386,7 @@ CHAIN_TABLE_COLUMNS = [
 NUMERIC_COLUMNS = {"3M Sharpe", "Sharpe", "Age (y)"}
 
 #: Columns whose values must not wrap onto two lines, e.g. ``>9,999%`` or ``$1.2M`` split at the comma or point
-NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "CAGR", "Lifetime ann.", "Since inception", "TVL"}
+NOWRAP_COLUMNS = {"1M ann.", "3M ann.", "CAGR", "Lifetime ann.", "TVL"}
 
 
 @dataclass(slots=True)
@@ -1380,6 +1380,9 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
     protocols to their website pages; unidentified protocols show as
     :py:data:`OTHER_PROTOCOL` without a link.
 
+    Return cells always show annualised percentages. Sparkline images show
+    the shape of the underlying price history.
+
     :param row:
         Vault metrics row from :py:func:`eth_defi.vault_report.data.prepare_vault_metrics`.
 
@@ -1408,7 +1411,6 @@ def format_vault_cells(row: pd.Series, sparkline_ids: frozenset[str] = frozenset
         "3M ann.": html.escape(format_return(row["three_months_cagr_net"], row["three_months_cagr"])),
         "CAGR": html.escape(format_return(row.get("one_year_cagr_net"), row.get("one_year_cagr"))),
         "Sharpe": html.escape(format_sharpe(row.get("one_year_sharpe_best"))),
-        "Since inception": f"{row['lifetime_return_best']:.1%}" if pd.notna(row.get("lifetime_return_best")) else "---",
         "Lifetime ann.": html.escape(format_return(row["cagr_net"], row["cagr"])),
         "3M Sharpe": html.escape(format_sharpe(row["three_months_sharpe_best"])),
         "TVL": html.escape(format_tvl(row["current_nav"])),

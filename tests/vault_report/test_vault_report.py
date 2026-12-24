@@ -1553,12 +1553,13 @@ def test_yearly_report_ranks_by_cagr_with_six_months_of_history(tmp_path: Path, 
     assert "at least 180 days of observed price history" in post
 
 
-def test_yearly_new_vault_chart_has_full_benchmark_calendar() -> None:
-    """The annual axis and benchmark span the year, with vault returns beginning at first observation."""
+def test_yearly_chart_annualises_labels_over_each_series_span() -> None:
+    """Keep the benchmark's full calendar and annualise a younger vault's return over its own span."""
     end = pd.Timestamp(DATA_END_AT)
     window = datetime.timedelta(days=365)
     days = pd.date_range(end - window, end)
-    raw_prices = pd.DataFrame({"id": ["new"] * 3, "timestamp": [days[-2], days[-2] + pd.Timedelta(hours=8), end], "share_price": [1.0, 1.05, 1.1]})
+    launch = end - pd.Timedelta(days=182)
+    raw_prices = pd.DataFrame({"id": ["new"] * 3, "timestamp": [launch, launch + pd.Timedelta(hours=8), end], "share_price": [1.0, 1.05, 1.1]})
     prices = calculate_daily_share_prices(raw_prices, preserve_first_price=True)
     benchmark = pd.Series(np.linspace(100, 104, len(days)), index=days, name=TREASURY_BILL)
     figure = create_performance_figure(
@@ -1567,13 +1568,15 @@ def test_yearly_new_vault_chart_has_full_benchmark_calendar() -> None:
         {TREASURY_BILL: benchmark},
         DARK_THEME,
         window,
-        annualise_returns=False,
         data_end_at=end,
     )
     vault_line = next(trace for trace in figure.data if trace.name == "New vault")
     benchmark_line = next(trace for trace in figure.data if trace.name == TREASURY_BILL)
     assert pd.Timestamp(figure.layout.xaxis.range[0]) == end - window
-    assert pd.Timestamp(vault_line.x[0]) == days[-2]
+    assert pd.Timestamp(vault_line.x[0]) == launch
     assert pd.Timestamp(benchmark_line.x[0]) == days[0]
     assert pd.Timestamp(benchmark_line.x[-1]) == end
-    assert any("+10.0%" in annotation.text for annotation in figure.layout.annotations)
+    assert figure.layout.yaxis.title.text == "Cumulative return"
+    assert vault_line.y[-1] == pytest.approx(110)
+    assert any("+21.1%" in annotation.text for annotation in figure.layout.annotations)
+    assert any("+4.0%" in annotation.text for annotation in figure.layout.annotations)
