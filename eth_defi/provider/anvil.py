@@ -2187,18 +2187,33 @@ def sleep(web3: Web3, seconds: int) -> int:
 
 
 def mine(web3: Web3, timestamp: Optional[int] = None, increase_timestamp: float = 0) -> None:
-    """Call evm_setNextBlockTimestamp on Anvil.
+    """Mine one block on Anvil, optionally moving the chain clock forward.
 
-    Mine blocks, optionally set the time of the new block.
+    In its default automining mode Anvil mines a block when it receives a
+    transaction, and then stops. Call this to give an earlier transaction more
+    confirmations, or to pass a time lock. To get several confirmations, call it
+    once for each block.
+
+    :py:func:`eth_defi.confirmation.wait_and_broadcast_multiple_nodes` calls this
+    while it waits on Anvil.
+    :py:func:`eth_defi.confirmation.wait_transactions_to_complete` does not, so
+    it times out if asked for confirmations that nothing else mines.
+
+    Later blocks continue from the new time.
 
     :param web3:
         Web3 connection connected to Anvil JSON-RPC.
 
     :param timestamp:
-        Jump to absolute future timestamp.
+        Unix timestamp of the new block, in seconds. Anvil refuses a value
+        below the latest block's timestamp. Ignored if ``increase_timestamp``
+        is above zero.
 
     :param increase_timestamp:
-        How many seconds we leap to the future.
+        Seconds to add to the latest block's timestamp.
+
+    :raise ValueError:
+        If Anvil refuses the timestamp.
     """
 
     if timestamp is None and not increase_timestamp:
