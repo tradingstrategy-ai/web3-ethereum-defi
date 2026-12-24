@@ -397,6 +397,50 @@ def test_audit_failure_keeps_published_prices_and_continuation(tmp_path: Path, m
     assert pq.read_table(path, columns=["block_number"])["block_number"].to_pylist() == [1, 2, 3]
 
 
+def test_exhausted_multicall_keeps_published_rows_and_reader_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later failed batch must discard even a fully written temporary chunk."""
+    vault = DummyVault(VaultSpec(1, "0x0000000000000000000000000000000000000005"), DummyToken())
+    start = datetime.datetime.fromisoformat("2026-01-01T00:00:00")
+    prices = tmp_path / "prices.parquet"
+    receipt = tmp_path / "publication.pickle"
+    fail_at = None
+
+    def read_blocks(self: VaultHistoricalReadMulticaller, start_block: int, end_block: int, **_: object) -> Iterator[VaultHistoricalRead]:
+        """Simulate the historical consumer boundary after physical retries."""
+        reader = DummyReader(vault, [])
+        self.readers = {vault.address: reader}
+        for block in range(start_block, end_block):
+            if block == fail_at:
+                message = "Multicall physical-batch retries exhausted"
+                raise multicall_batcher.MulticallRetryExhausted(message)
+            yield reader.make_read(block, start + datetime.timedelta(hours=block))
+
+    monkeypatch.setattr(VaultHistoricalReadMulticaller, "read_historical", read_blocks)
+    options = {
+        "output_fname": prices,
+        "web3": SimpleNamespace(eth=SimpleNamespace(chain_id=1)),
+        "web3factory": None,
+        "vaults": [vault],
+        "token_cache": SimpleNamespace(filename=tmp_path / "tokens.sqlite"),
+        "step": 1,
+        "chunk_size": 1,
+        "reader_state_journal_path": receipt,
+    }
+    first = scan_historical_prices_to_parquet(**options, start_block=1, end_block=3, reader_states={})
+    states = first["reader_states"]
+    saved = prices.read_bytes(), receipt.read_bytes()
+    fail_at = 4
+    with pytest.raises(multicall_batcher.MulticallRetryExhausted):
+        scan_historical_prices_to_parquet(**options, end_block=5, reader_states=states)
+    assert (prices.read_bytes(), receipt.read_bytes()) == saved
+    assert states[vault.spec]["last_block"] == first["end_block"] - 1
+
+    fail_at = None
+    resumed = scan_historical_prices_to_parquet(**options, end_block=5, reader_states=states)
+    assert (resumed["start_block"], resumed["reader_states"][vault.spec]["last_block"]) == (3, 4)
+    assert pq.read_table(prices, columns=["block_number"])["block_number"].to_pylist() == [1, 2, 3, 4]
+
+
 @pytest.mark.parametrize("chain_id,entrypoint", [(1, "library"), (999, "library"), (999, "standalone")])
 @pytest.mark.parametrize("adapter_policy", [False, True])
 def test_greylisted_failed_rescan_preserves_saved_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chain_id: int, entrypoint: str, adapter_policy: bool) -> None:
