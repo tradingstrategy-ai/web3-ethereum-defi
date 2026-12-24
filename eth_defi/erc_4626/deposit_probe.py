@@ -22,17 +22,19 @@ from eth_account import Account
 from eth_typing import HexAddress
 from requests.exceptions import RequestException
 from tabulate import tabulate
-from web3 import HTTPProvider, Web3
+from web3 import Web3
 from web3.contract.contract import ContractFunction
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, TimeExhausted, TransactionNotFound, Web3Exception
 from web3.types import TxReceipt
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.compat import native_datetime_utc_now
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.compat import create_http_provider, native_datetime_utc_now
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
+from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import fork_network_anvil, fund_erc20_on_anvil, is_anvil, set_balance
 from eth_defi.provider.env import read_json_rpc_url
@@ -679,11 +681,17 @@ def probe_candidate(  # noqa: PLR0914
     # one address for both roles would make this probe incapable of proving its
     # manager calls traverse the guard's normal sender and selector checks.
     governance, asset_manager = _create_probe_actor_wallets(web3)
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, asset_manager.address, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", governance, asset_manager.address, libraries=deploy_vault_guard_libraries(web3, governance))
     _broadcast(governance, simple_vault.functions.initialiseOwnership(governance.address), web3)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())
     try:
-        _broadcast(governance, guard.functions.whitelistERC4626(vault.address, "Vault deposit probe"), web3)
+        if isinstance(vault, AtomaVault):
+            whitelist = guard.functions.whitelistAtoma
+        elif isinstance(vault, T3trisVault):
+            whitelist = guard.functions.whitelistT3tris
+        else:
+            whitelist = guard.functions.whitelistERC4626
+        _broadcast(governance, whitelist(vault.address, "Vault deposit probe"), web3)
     except (*PROBE_EXECUTION_EXCEPTIONS, AnvilProbeTransactionError) as e:
         return {"outcome": "guard_configuration_error", "message": str(e), "deposit_manager": capability_data, "max_deposit_guidance": max_deposit_guidance}
 
@@ -859,7 +867,7 @@ def run_from_environment() -> int:  # noqa: PLR0914
         fork_block_number = None
         try:
             launch = fork_network_anvil(read_json_rpc_url(candidate_chain_id))
-            web3 = Web3(HTTPProvider(launch.json_rpc_url))
+            web3 = Web3(create_http_provider(launch.json_rpc_url))
             _assert_anvil_target(web3, launch.json_rpc_url, candidate_chain_id)
             if launch.chain_id != candidate_chain_id:
                 raise RuntimeError(f"Anvil launch chain id {launch.chain_id} does not match {candidate_chain_id}")

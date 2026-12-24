@@ -1,6 +1,7 @@
 """Test Deltr vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -52,6 +53,7 @@ def test_deltr(
     assert vault.get_protocol_name() == "Deltr"
     assert vault.features == {ERC4626Feature.deltr_like}
     assert vault.get_risk() == VaultTechnicalRisk.dangerous
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("2e-18")
 
     # Deltr doesn't implement standard maxDeposit/maxRedeem (returns empty data)
     # so we cannot use address(0) checks for this vault

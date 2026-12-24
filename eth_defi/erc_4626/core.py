@@ -14,6 +14,9 @@ from web3 import Web3
 from web3.contract import Contract
 
 from eth_defi.abi import get_contract, get_deployed_contract
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import is_kamui_lagoon_vault
+from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_FIRST_DEPOSIT_BLOCKS
+from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID
 from eth_defi.vault.base import VaultSpec
 
 #: Minimum deposit events for a vault to be included in the price scanner.
@@ -24,6 +27,9 @@ MIN_PRICE_SCAN_DEPOSIT_COUNT = 5
 #: Minimum configuration events for a T3tris migration-pool vault to bypass
 #: :py:data:`MIN_PRICE_SCAN_DEPOSIT_COUNT`.
 MIN_PRICE_SCAN_CONFIGURATION_EVENT_COUNT = 1
+
+#: Chains with verified Rysk Premium LiquidityPool deployments.
+RYSK_PREMIUM_CHAIN_IDS = {1, 999}
 
 
 class ERC4626Feature(enum.Enum):
@@ -80,6 +86,30 @@ class ERC4626Feature(enum.Enum):
     #: Routing marker for non-ERC-4626 Asseto products that are read through
     #: a :py:class:`eth_defi.vault.base.VaultBase` adapter.
     asseto_like = "asseto_like"
+
+    #: Asseto IP Vault on Soneium; separate onchain reader, still under verification.
+    asseto_royalty_like = "asseto_royalty_like"
+
+    #: Rysk Premium epoch-settled DeFi option-writing pool share, not a fund.
+    #:
+    #: https://docs.rysk.finance/rysk-premium/rysk-premium-explainer
+    #: Routing marker for non-ERC-4626 Rysk Premium LP shares discovered and
+    #: priced from protocol-specific onchain events.
+    rysk_premium_like = "rysk_premium_like"
+
+    #: Antarctic perpetual exchange LP settlement prices.
+    #: https://www.antarctic.exchange/lp/amlp
+    antarctic_like = "antarctic_like"
+
+    #: Wildcat Finance version 2 lending market.
+    #:
+    #: Not ERC-4626. A single-borrower credit market whose rebasing market
+    #: token is the lender's share, discovered from the ``WildcatArchController``
+    #: registry. https://app.wildcat.finance/lender
+    wildcat_like = "wildcat_like"
+
+    #: Infinit managed trading vaults: https://www.infinit.tech/.
+    infinit_like = "infinit_like"
 
     #: Franklin Templeton Benji tokenised fund share.
     #:
@@ -138,6 +168,49 @@ class ERC4626Feature(enum.Enum):
     #: OpenEden permissioned TBILL fund shares.
     openeden_like = "openeden_like"
 
+    #: GMX V2 GM market-token liquidity-provider share.
+    #:
+    #: https://docs.gmx.io/docs/providing-liquidity/
+    gmx_gm = "gmx_gm"
+
+    #: GMX V2 GLV multi-market liquidity-provider share.
+    #:
+    #: https://docs.gmx.io/docs/providing-liquidity/
+    gmx_glv = "gmx_glv"
+
+    #: YieldBasis unstaked yb-LP leveraged liquidity-provider share.
+    #:
+    #: YieldBasis LTs are ERC-20 shares whose fundamental value is read from
+    #: ``pricePerShare()`` and a Curve Cryptoswap asset/crvUSD oracle.
+    #: https://docs.yieldbasis.com/user/overview/how-yieldbasis-works
+    yield_basis_lt = "yield_basis_lt"
+
+    #: Vault-like share that represents liquidity in an automated market maker pool.
+    #:
+    #: GMX GM and GLV tokens are market-making claims on pools that hold the
+    #: assets used to settle swaps and perpetual-trading PnL.
+    #: https://docs.gmx.io/docs/providing-liquidity/
+    amm_pool_like = "amm_pool_like"
+
+    #: Vault-like product without a standard contract share-price method.
+    #:
+    #: GMX GM and GLV holders earn or lose value through their pro-rata claim
+    #: on the market pool: trader PnL changes the pool value, while a share of
+    #: trading, liquidation, borrowing and swap fees accrues to liquidity
+    #: providers. The scanner therefore derives a USD NAV-per-token equivalent
+    #: from GMX pool-value and token-supply events.
+    share_price_equivalence = "share_price_equivalence"
+
+    #: Flying Tulip's externally rewarded sftUSD vault.
+    #:
+    #: sftUSD deliberately keeps its ERC-4626 conversion at one ftUSD per
+    #: share.  Its FT reward distributions are represented separately through
+    #: a :attr:`share_price_equivalence` historical series.
+    flying_tulip_like = "flying_tulip_like"
+
+    #: Flying Tulip ssftUSD with ftUSD rewards compounded into its share price.
+    flying_tulip_stable_like = "flying_tulip_stable_like"
+
     #: Theo multi-asset iToken tokenised funds.
     theo_itoken_like = "theo_itoken_like"
 
@@ -184,10 +257,54 @@ class ERC4626Feature(enum.Enum):
     #: Moonwell protocol
     moonwell_like = "moonwell_like"
 
-    #: Morpho protocol (V1)
+    #: MetaMorpho-compatible interface, used by Morpho Vault V1 and compatible implementations.
     #:
-    #: Uses MORPHO() function for identification
+    #: The classifier sets this flag after a successful ``MORPHO()`` probe.
+    #: In canonical MetaMorpho, that getter returns the underlying Morpho Blue
+    #: lending contract. It identifies an interface family, not the vault's
+    #: operator, investor permissions, available liquidity or whether Morpho maintains it.
+    #:
+    #: The factory normally selects
+    #: :py:class:`~eth_defi.erc_4626.vault_protocol.morpho.vault_v1.MorphoV1Vault`,
+    #: but checks implementation-specific flags such as
+    #: :attr:`~eth_defi.erc_4626.core.ERC4626Feature.vault_morpho_like`
+    #: first. Those additional flags coexist with this one, so callers must not
+    #: treat it as a promise that every deployment has canonical deposit rules.
+    #: A recognised third-party implementation may therefore receive generic
+    #: protocol attribution despite retaining this compatibility feature.
+    #: Morpho Vault V2 has a separate ``morpho_v2_like`` feature.
+    #:
+    #: Canonical Solidity source:
+    #: https://github.com/morpho-org/metamorpho/blob/87ee5faf910d7224cee70120a94b0921c15ecab7/src/MetaMorpho.sol
+    #:
+    #: See :ref:`morpho-vault-classification` for detection checks, adapter
+    #: selection, protocol naming and verified contract sources.
     morpho_like = "morpho_like"
+
+    #: Unattributed VaultMorpho implementation with a vault-wide deposit cap.
+    #:
+    #: Set alongside ``morpho_like`` when ``MORPHO()`` succeeds and ``tvlCap()``
+    #: returns one 32-byte word. The common getter exposes its Morpho Blue lending
+    #: dependency; it does not establish that Morpho owns or maintains the vault.
+    #:
+    #: The verified ``deposit()`` checks ``totalAssets() + assets <= tvlCap``,
+    #: although market-based ``maxDeposit()`` can remain positive after the cap
+    #: is exhausted. The factory selects the separate
+    #: :py:class:`~eth_defi.erc_4626.vault_protocol.vault_morpho.vault.VaultMorphoVault`
+    #: adapter. Its :meth:`~eth_defi.erc_4626.vault_protocol.vault_morpho.vault.VaultMorphoVault.fetch_deposit_capacity`
+    #: supplies the missing limit to deposit checks.
+    #:
+    #: The implementation's owning protocol and upstream GitHub repository are
+    #: unidentified. Attribute it to generic ``ERC-4626`` instead of inheriting
+    #: Morpho's website, fee mode, risk rating, API coverage or permission policy.
+    #: The canonical MetaMorpho GitHub source linked on ``morpho_like`` is not
+    #: the source of this capped implementation and must not be substituted for it.
+    #:
+    #: Verified implementation source:
+    #: https://etherscan.io/address/0xf392a5b96d3248440bb4841b4f50f0862060c1a3#code
+    #: See :ref:`vault-morpho-unattributed` for deployment/owner evidence,
+    #: classification, cap units and the still unidentified GitHub source repository.
+    vault_morpho_like = "vault_morpho_like"
 
     #: Morpho Vault V2
     #:
@@ -221,6 +338,10 @@ class ERC4626Feature(enum.Enum):
     #: https://github.com/GainsNetwork
     gains_like = "gains_like"
 
+    #: Nova Markets Conviction Pool, independently operated on Arbitrum.
+    #: https://docs.nova.markets/#/contracts
+    nova_markets_like = "nova_markets_like"
+
     #: ALmost like Gains, but Ostium LP
     ostium_like = "ostium_like"
 
@@ -229,6 +350,10 @@ class ERC4626Feature(enum.Enum):
     #: Gains/Ostium-family counterparty liquidity vault for dominance perpetual futures.
     #: https://domination.finance/
     domination_finance_like = "domination_finance_like"
+
+    #: Veranta (formerly Avantis) unified USDC liquidity vault on Base.
+    #: https://docs.veranta.xyz/liquidity-providers/veranta-lp-vault-avusdc
+    veranta_like = "veranta_like"
 
     #: Gains tranche?
     #: https://basescan.org/address/0x2ac590a4a78298093e5bc7742685446af96d56e7#code
@@ -257,6 +382,9 @@ class ERC4626Feature(enum.Enum):
     #: https://docs.fluid.instadapp.io/
     fluid_like = "fluid_like"
 
+    #: MAAT strategies restrict deposits to token vaults registered by their provider.
+    maat_like = "maat_like"
+
     #: Kiln OmniVaults.
     #:
     #: https://docs.kiln.fi/v1/kiln-products/omnivaults
@@ -267,7 +395,7 @@ class ERC4626Feature(enum.Enum):
     peapods_like = "peapods_like"
 
     #: Yearn compounding vault.
-    #: Written in Solidiy.
+    #: Written in Solidity.
     #: https://yearn.fi/
     #: https://etherscan.io/address/0x4cE9c93513DfF543Bc392870d57dF8C04e89Ba0a#readProxyContract
     #: Contracts have both proxy and non-proxy functions.
@@ -278,6 +406,17 @@ class ERC4626Feature(enum.Enum):
     #: https://yearn.fi/
     #: https://etherscan.io/address/0xa10c40f9e318b0ed67ecc3499d702d8db9437228#readProxyContract
     yearn_v3_like = "yearn_v3_like"
+
+    #: Excluded from Yearn attribution in Trading Strategy's vault catalogue.
+    #:
+    #: This offchain provenance marker preserves the technical Yearn interface
+    #: feature while excluding the vault from Yearn protocol attribution.
+    #: The scanner adds it for explicit negative registry decisions. The export
+    #: cleanup also adds it when a Yearn-labelled row lacks the registry's
+    #: positive ``inclusion.isYearn`` decision. This is an offchain catalogue
+    #: attribution policy, not an ownership, safety, or code-provenance claim.
+    #: https://kong.yearn.fi/api/rest/list/vaults
+    yearn_registry_excluded = "yearn_registry_excluded"
 
     #: Yearn silo strategy
     #: By
@@ -375,6 +514,12 @@ class ERC4626Feature(enum.Enum):
     #: https://nashpoint.gitbook.io/nashpoint
     nashpoint_like = "nashpoint_like"
 
+    #: AlphaPrimer
+    #:
+    #: USDC lending optimiser on Arbitrum. The single vault is recognised by address.
+    #: https://alphaprimer.com/
+    alphaprimer_like = "alphaprimer_like"
+
     #: Barker
     #:
     #: Stablecoin-yield routing platform. The reviewed H1 vault on HyperEVM is
@@ -446,6 +591,11 @@ class ERC4626Feature(enum.Enum):
     #: https://frankencoin.com/token/
     frankencoin_like = "frankencoin_like"
 
+    #: Frankencoin Shares (FCS), the protocol-equity ERC-4626 wrapper.
+    #:
+    #: https://docs.frankencoin.com/pool-shares/fcs
+    frankencoin_fcs_like = "frankencoin_fcs_like"
+
     #: Yearn Morpho Compounder strategy
     #:
     #: A Yearn V3 vault that uses MorphoCompounder strategies to invest
@@ -497,6 +647,9 @@ class ERC4626Feature(enum.Enum):
     #: https://shiftprotocol.gitbook.io/shift/resources/addresses
     shift_like = "shift_like"
 
+    #: Shift DeFi Vault V1, a custom batch-settled ERC-20 share vault.
+    shift_defi_like = "shift_defi_like"
+
     #: Sky (formerly MakerDAO)
     #:
     #: stUSDS vault for USDS staking.
@@ -530,6 +683,11 @@ class ERC4626Feature(enum.Enum):
     #: Synthetic dollar protocol with sUSDe staking vault.
     #: https://ethena.fi/
     ethena_like = "ethena_like"
+
+    #: Tori Finance native strUSD staking vault.
+    #:
+    #: https://docs.tori.finance/products/strusd
+    tori_like = "tori_like"
 
     #: Decentralized USD (USDD)
     #:
@@ -750,6 +908,9 @@ class ERC4626Feature(enum.Enum):
     #: https://docs.axis.to/susdx-the-rewards-vault/susdx
     axis_like = "axis_like"
 
+    #: K3 epoch-staged vaults: https://github.com/K3-Capital/k3-vault-contracts
+    k3_like = "k3_like"
+
     #: Hyperdrive (HyperEVM)
     #:
     #: Stablecoin money market and yield hub on Hyperliquid (HyperEVM).
@@ -796,6 +957,15 @@ class ERC4626Feature(enum.Enum):
     #: https://hibachi.xyz/vaults
     hibachi_native = "hibachi_native"
 
+    #: Neutral Trade native Solana vault data from partner REST API.
+    neutral_trade_native = "neutral_trade_native"
+
+    #: Derive v3 native vault
+    #:
+    #: Managed exchange subaccount with native shares and public API pricing.
+    #: https://app.derive.xyz/v3
+    derive_v3_native = "derive_v3_native"
+
     #: ApeX native vault
     #:
     #: Native ApeX Omni perpetuals trading vault.
@@ -837,6 +1007,9 @@ class ERC4626Feature(enum.Enum):
     #: https://crystalclear.finance/
     crystalclear_like = "crystalclear_like"
 
+    #: Pear trading vaults on HyperEVM.
+    pear_like = "pear_like"
+
     #: 3Jane
     #:
     #: Decentralised credit-based money market issuing the USD3 (senior) and
@@ -867,6 +1040,9 @@ class ERC4626Feature(enum.Enum):
     #: vault address is separate from the ERC-20 ShareManager.
     #: https://docs.mellow.finance/core-vaults
     mellow_like = "mellow_like"
+
+    #: Buoy published-accounting vault; bespoke Router requests, read-only.
+    buoy_like = "buoy_like"
 
     #: Enzyme Onyx Shares vault.
     #:
@@ -921,8 +1097,34 @@ LENDING_PROTOCOL_FEATURES: frozenset[ERC4626Feature] = frozenset(
         ERC4626Feature.silo_like,
         ERC4626Feature.llamma_like,
         ERC4626Feature.forty_acres_like,
+        ERC4626Feature.wildcat_like,
     }
 )
+
+
+#: HyperEVM deployments whose NAV depends on HyperCore's current state. HYPED
+#: reads staking balances from precompiles; other Hyperdrive products can have
+#: ordinary archive-readable NAV. The initial Pear addresses also match older
+#: catalogue rows saved before the factory classifier recognised the protocol.
+#: See docs/README-hyperevm-hypercore-read-gas.md for the HYPED measurements.
+HYPEREVM_LATEST_NAV_ADDRESSES = frozenset({*PEAR_FIRST_DEPOSIT_BLOCKS, "0x4d0ff6a0dd9f7316b674fb37993a3ce28bea340e"})
+
+
+def uses_hyperevm_latest_nav(chain_id: int, address: HexAddress, features: set[ERC4626Feature] | None) -> bool:
+    """Select the current-state valuation pass for a reviewed vault.
+
+    Both catalogue metadata and the price scanner use this rule. Use a protocol
+    feature when all its deployments require live state, or a deployment address
+    when the dependency is strategy-specific. A failed archive RPC request alone
+    cannot distinguish a HyperCore dependency from a temporary provider outage.
+    The scanner's normal admission and blacklist decisions still apply.
+
+    :param chain_id: EVM chain on which the vault is deployed.
+    :param address: Vault proxy address, in either checksum or lowercase form.
+    :param features: Features available from the catalogue or the vault adapter.
+    :return: Whether to observe NAV at the literal latest tag on HyperEVM mainnet.
+    """
+    return chain_id == HYPEREVM_CHAIN_ID and (address.lower() in HYPEREVM_LATEST_NAV_ADDRESSES or ERC4626Feature.pear_like in (features or ()))
 
 
 def is_lending_protocol(features: set[ERC4626Feature]) -> bool:
@@ -945,14 +1147,28 @@ def is_activity_filter_exempt(detection: "ERC4262VaultDetection") -> bool:
 
     Some shared vault database entries are not discovered from canonical
     ERC-4626 ``Deposit`` and ``Withdraw`` events emitted by the vault address.
-    Mellow Core Vaults are the first EVM example: the vault identity comes from
+    Enzyme Blue and Onyx use protocol-specific investor actions, so their
+    factory-confirmed vaults have no canonical ERC-4626 deposit count. Mellow
+    Core Vaults have the same split: the vault identity comes from
     ``Factory.Created`` while user flow events live on per-asset queue
     contracts. Upshift multi-asset vaults are another exception: older
     production metadata can be seeded or refreshed by address after the custom
     event support lands, and targeted price rescans should not be blocked by a
-    stale low deposit counter. T3tris migration-pool vaults are handled
+    stale low deposit counter. GMX GM and GLV products are enumerated from the
+    protocol Reader contracts and use asynchronous ExchangeRouter requests, so
+    they do not emit the ERC-4626 flow events counted by this filter. Rysk
+    Premium is discovered from epoch-price configuration and may have a valid
+    finalised curve below the generic LP-deposit threshold. Kamui's reviewed
+    permissioned Lagoon vaults use asynchronous flows without vault-local
+    ``Deposit`` events, so exact chain-address matches bypass the generic
+    threshold. T3tris migration-pool vaults are handled
     separately by :py:func:`passes_price_scan_activity_filter`, which requires
     a recorded configuration event instead of broadly exempting the protocol.
+    Nest routes can be imported from the first-party catalogue without observed
+    deposit counts. They must keep their published historical lower bound;
+    zero observed events must not move them into a recent-only bootstrap. Shift
+    DeFi uses custom batch events, so the public Liquid USDC vault is priced
+    from onchain settlement events independently of the generic deposit count.
 
     :param detection:
         Shared vault detection envelope.
@@ -961,14 +1177,28 @@ def is_activity_filter_exempt(detection: "ERC4262VaultDetection") -> bool:
         ``True`` if low activity count filters should not drop this detection.
     """
 
-    return any(
+    protocol_exempt = any(
         feature in detection.features
         for feature in (
+            ERC4626Feature.buoy_like,
             ERC4626Feature.mellow_like,
             ERC4626Feature.enzyme_onyx_like,
+            ERC4626Feature.enzyme_blue_like,
             ERC4626Feature.upshift_multi_asset_like,
+            ERC4626Feature.gmx_gm,
+            ERC4626Feature.gmx_glv,
+            ERC4626Feature.yield_basis_lt,
+            ERC4626Feature.rysk_premium_like,
+            ERC4626Feature.antarctic_like,
+            ERC4626Feature.wildcat_like,
+            ERC4626Feature.asseto_royalty_like,
+            ERC4626Feature.infinit_like,
+            ERC4626Feature.nest_like,
+            ERC4626Feature.shift_defi_like,
         )
     )
+    kamui_exempt = ERC4626Feature.lagoon_like in detection.features and is_kamui_lagoon_vault(detection.chain, detection.address)
+    return protocol_exempt or kamui_exempt
 
 
 def passes_price_scan_activity_filter(detection: "ERC4262VaultDetection", min_deposit_threshold: int) -> bool:
@@ -1000,6 +1230,27 @@ GENERIC_ERC4626_PROTOCOL_SLUG_ALIASES = frozenset(
     }
 )
 
+#: Yearn ABI features retained to select the specialised adapter when the
+#: registry classifies a vault as not Yearn-operated. One shared set keeps the
+#: attribution rule and registry lookup gate consistent.
+YEARN_TECHNICAL_FEATURES = frozenset(
+    {
+        ERC4626Feature.yearn_compounder_like,
+        ERC4626Feature.yearn_v3_like,
+        ERC4626Feature.yearn_tokenised_strategy,
+        ERC4626Feature.yearn_morpho_compounder_like,
+    }
+)
+
+
+#: These interfaces identify the wrapper. Its display name can still call
+#: out Fluid as the underlying allocation.
+FLUID_WRAPPER_FEATURES = YEARN_TECHNICAL_FEATURES | {
+    ERC4626Feature.kiln_metavault_like,
+    ERC4626Feature.royco_like,
+    ERC4626Feature.royco_tranche_like,
+}
+
 
 def is_generic_erc4626_protocol_slug(protocol_slug: str | None) -> bool:
     """Is this protocol slug an explicit generic ERC-4626 marker."""
@@ -1016,10 +1267,21 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
     :param features:
         List of detected features for a vault
     """
-    if not features:
+    if ERC4626Feature.fluid_like in features and features & FLUID_WRAPPER_FEATURES:
+        # Old catalogue records may carry both the wrapper interface and the
+        # Fluid display-name hint. Resolve the wrapper before Yearn exclusions.
+        features = features - {ERC4626Feature.fluid_like}
+    if ERC4626Feature.yearn_registry_excluded in features:
+        # Keep Yearn interface features for adapter selection, but do not use
+        # them for protocol attribution when our registry policy classifies the
+        # vault as not Yearn-operated.
+        return get_vault_protocol_name(features - {ERC4626Feature.yearn_registry_excluded} - YEARN_TECHNICAL_FEATURES)
+    elif not features:
         return GENERIC_ERC4626_PROTOCOL_NAME
     elif ERC4626Feature.broken in features:
         return "<not ERC-4626>"
+    elif ERC4626Feature.buoy_like in features:
+        return "Buoy"
     elif ERC4626Feature.mellow_like in features:
         return "Mellow"
     elif ERC4626Feature.enzyme_onyx_like in features or ERC4626Feature.enzyme_blue_like in features:
@@ -1028,10 +1290,16 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "Atoma"
     elif ERC4626Feature.symbiotic_like in features:
         return "Symbiotic"
+    elif ERC4626Feature.vault_morpho_like in features:
+        # Supporting the same functions does not establish who operates a vault.
+        # This implementation has no identified operator or upstream repository.
+        return GENERIC_ERC4626_PROTOCOL_NAME
     elif ERC4626Feature.morpho_v2_like in features:
         return "Morpho"
     elif ERC4626Feature.morpho_like in features:
         return "Morpho"
+    elif ERC4626Feature.maat_like in features:
+        return "MAAT"
     elif ERC4626Feature.fluid_like in features:
         return "Fluid"
     elif ERC4626Feature.harvest_finance in features:
@@ -1046,8 +1314,22 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "Kinexys"
     elif ERC4626Feature.midas_like in features:
         return "Midas"
-    elif ERC4626Feature.asseto_like in features:
+    elif ERC4626Feature.gmx_gm in features or ERC4626Feature.gmx_glv in features:
+        return "GMX"
+    elif ERC4626Feature.yield_basis_lt in features:
+        return "YieldBasis"
+    elif features & {ERC4626Feature.flying_tulip_like, ERC4626Feature.flying_tulip_stable_like}:
+        return "Flying Tulip"
+    elif ERC4626Feature.asseto_like in features or ERC4626Feature.asseto_royalty_like in features:
         return "Asseto"
+    elif ERC4626Feature.antarctic_like in features:
+        return "Antarctic"
+    elif ERC4626Feature.infinit_like in features:
+        return "Infinit"
+    elif ERC4626Feature.rysk_premium_like in features:
+        return "Rysk"
+    elif ERC4626Feature.wildcat_like in features:
+        return "Wildcat"
     elif ERC4626Feature.franklin_like in features:
         return "Franklin Templeton"
     elif ERC4626Feature.securitize_like in features:
@@ -1092,6 +1374,8 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "KiloEx"
     elif ERC4626Feature.domination_finance_like in features:
         return "Domination Finance"
+    elif ERC4626Feature.nova_markets_like in features:
+        return "Nova Markets"
     elif ERC4626Feature.gains_like in features:
         return "Gains Network"
     elif ERC4626Feature.return_finance_like in features:
@@ -1126,6 +1410,8 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "Yearn"
     elif ERC4626Feature.gains_like in features:
         return "gTrade"
+    elif ERC4626Feature.veranta_like in features:
+        return "Veranta"
     elif ERC4626Feature.ostium_like in features:
         return "Ostium"
     elif ERC4626Feature.umami_like in features:
@@ -1146,6 +1432,9 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "AUTO Finance"
     elif ERC4626Feature.nashpoint_like in features:
         return "NashPoint"
+
+    elif ERC4626Feature.alphaprimer_like in features:
+        return "AlphaPrimer"
 
     elif ERC4626Feature.barker_like in features:
         return "Barker"
@@ -1192,7 +1481,7 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
     elif ERC4626Feature.spark_like in features:
         return "Spark"
 
-    elif ERC4626Feature.frankencoin_like in features:
+    elif ERC4626Feature.frankencoin_like in features or ERC4626Feature.frankencoin_fcs_like in features:
         return "Frankencoin"
 
     elif ERC4626Feature.yearn_morpho_compounder_like in features:
@@ -1211,6 +1500,8 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return "Upshift"
     elif ERC4626Feature.shift_like in features:
         return "Shift"
+    elif ERC4626Feature.shift_defi_like in features:
+        return "Shift DeFi"
     elif ERC4626Feature.sky_like in features:
         return "Sky"
 
@@ -1225,6 +1516,9 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
 
     elif ERC4626Feature.ethena_like in features:
         return "Ethena"
+
+    elif ERC4626Feature.tori_like in features:
+        return "Tori Finance"
 
     elif ERC4626Feature.usdd_like in features:
         return "Decentralized USD"
@@ -1325,6 +1619,9 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
     elif ERC4626Feature.frax_like in features or ERC4626Feature.frax_staking_like in features:
         return "Frax"
 
+    elif ERC4626Feature.k3_like in features:
+        return "K3"
+
     elif ERC4626Feature.axis_like in features:
         return "Axis"
 
@@ -1349,6 +1646,12 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
     elif ERC4626Feature.hibachi_native in features:
         return "Hibachi"
 
+    elif ERC4626Feature.neutral_trade_native in features:
+        return "Neutral Trade"
+
+    elif ERC4626Feature.derive_v3_native in features:
+        return "Derive"
+
     elif ERC4626Feature.apex_native in features:
         return "ApeX"
 
@@ -1366,6 +1669,9 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
 
     elif ERC4626Feature.crystalclear_like in features:
         return "CrystalClear"
+
+    elif ERC4626Feature.pear_like in features:
+        return "Pear"
 
     # No idea
     if ERC4626Feature.erc_7540_like in features:

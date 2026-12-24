@@ -1,4 +1,17 @@
-"""Upshift vault support."""
+"""Upshift vault support, with deployment-specific account admission.
+
+Multi-asset deployments may restrict senders independently of their accepted
+tokens. Read ``sendersWhitelistAddress()`` before classifying deposits; USPC
+Custody Vault is an allow-listed deployment. An asset whitelist, public app
+listing or implemented deposit manager does not establish public admission.
+The denomination token is the withdrawal payout token returned by ``asset()``;
+additional accepted deposit tokens do not change the denomination.
+Ordinary manager calls deposit that same payout token. Optional multi-token
+deposits are a vault-side conversion convenience; for stablecoin vaults this
+converts another stablecoin input into reference-asset accounting. The executor
+does not need this feature and uses the denomination in both directions.
+See ``eth_defi/abi/upshift/README.md`` for verified contract sources.
+"""
 
 import datetime
 import logging
@@ -11,19 +24,22 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault import ERC4626Vault, VaultReaderState
-from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UpshiftMultiAssetDepositManager
+from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UPSHIFT_DEPOSITS_PAUSED, UPSHIFT_WITHDRAWALS_PAUSED, UpshiftDepositManager, UpshiftMultiAssetDepositManager
 from eth_defi.erc_4626.vault_protocol.upshift.offchain_metadata import UpshiftVaultMetadata, fetch_upshift_vault_metadata
 from eth_defi.erc_4626.vault_protocol.upshift.tags import STRATEGY_TAGS
 from eth_defi.event_reader.conversion import convert_int256_bytes_to_int
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult
+from eth_defi.provider.broken_provider import get_fork_safe_latest_block
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.vault.base import VaultHistoricalRead, VaultHistoricalReader, WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+from eth_defi.vault.withdrawal_capacity_readers import upshift_observation
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +50,58 @@ UPSHIFT_BASIS_POINTS_DENOMINATOR = 10_000
 #: calculates ``totalAssetsIncrease * performanceFeeRate / 1e6``.
 #: https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code
 UPSHIFT_PERFORMANCE_FEE_DENOMINATOR = 1_000_000
+
+#: Verified Upshift implementations whose standard ERC-4626 deposit rejects
+#: zero shares and whose ``previewMint`` is the upward-rounded inverse of the
+#: deposit conversion. The chain key is part of the identity because proxy
+#: implementation addresses are only meaningful within their chain.
+UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS: dict[int, frozenset[str]] = {
+    1: frozenset(
+        {
+            "0x0bf8399dc6967734c9e9bfec72cda07863b076d2",
+            "0x1175f223c088d3583ce76f6766778a848d1b8ae7",
+            "0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6",
+            "0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa",
+            "0x57243032c98d9f3e868509613dd796b5f28f6b94",
+            "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
+            "0x8e91d0c719d7d1c0e6cef764c2437744763f7283",
+            "0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13",
+            "0xc0026e559da7f2d4ee573616c09a8f721fa599bd",
+            "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
+        }
+    ),
+    56: frozenset({"0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2"}),
+    143: frozenset({"0xfd2f793c248dd673c830df610a95a045054de267"}),
+    43114: frozenset({"0x237f498c29bb8479a7b7252fcd7df2042f3beb4e"}),
+}
+
+#: Verified TokenizedAccount and LendingPool implementations, mapped to the
+#: divisor that turns ``managementFeePercent()`` into a fraction. None of them
+#: has performance-fee code. The fee unit differs per contract version, so an
+#: implementation is added only after its ``chargeManagementFee()`` formula has
+#: been read. :py:meth:`UpshiftVault.fetch_minimum_deposit` links the sources.
+UPSHIFT_MANAGEMENT_FEE_DENOMINATORS: dict[int, dict[str, int]] = {
+    1: dict.fromkeys(
+        (
+            "0x0bf8399dc6967734c9e9bfec72cda07863b076d2",
+            "0x1175f223c088d3583ce76f6766778a848d1b8ae7",
+            "0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6",
+            "0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa",
+            "0x57243032c98d9f3e868509613dd796b5f28f6b94",
+            "0x83af2736ad2f59ba60f2da1493de95730bc0649d",
+            "0x8e91d0c719d7d1c0e6cef764c2437744763f7283",
+            "0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13",
+            "0xc0026e559da7f2d4ee573616c09a8f721fa599bd",
+            "0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d",
+        ),
+        UPSHIFT_BASIS_POINTS_DENOMINATOR,
+    ),
+    56: {"0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2": UPSHIFT_BASIS_POINTS_DENOMINATOR},
+    143: {"0xfd2f793c248dd673c830df610a95a045054de267": UPSHIFT_BASIS_POINTS_DENOMINATOR},
+    # LendingPoolv2's calculateManagementFee() divides by 100, so the getter is
+    # a whole percentage despite its "2 decimal places" NatSpec comment.
+    43114: {"0x237f498c29bb8479a7b7252fcd7df2042f3beb4e": 100},
+}
 
 
 class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
@@ -70,7 +138,7 @@ class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
 
         :return:
             Calls for vault share price, NAV, LP token supply, pause flags and
-            configured maximum deposit/withdrawal amounts.
+            configured deposit limits.
         """
 
         upshift = self.vault.upshift_contract.functions
@@ -82,7 +150,6 @@ class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
             "withdrawalsPaused": upshift.withdrawalsPaused(),
             "maxDepositAmount": upshift.maxDepositAmount(),
             "depositCap": upshift.depositCap(),
-            "maxWithdrawalAmount": upshift.maxWithdrawalAmount(),
         }
 
         for function_name, contract_call in calls.items():
@@ -127,6 +194,8 @@ class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
         deposits_open = None
         redemption_open = None
         max_deposit = None
+        # A request cap does not establish payout liquidity. Historical
+        # liquidity stays unknown until a token balance is actually read.
         available_liquidity = None
         errors = []
 
@@ -174,12 +243,6 @@ class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
             if deposits_open:
                 deposits_open = max_deposit > 0
 
-        max_withdrawal_result = call_by_name.get("maxWithdrawalAmount")
-        if denomination_token is not None and max_withdrawal_result is not None and max_withdrawal_result.success:
-            # Upshift names this value as a withdrawal amount, but it is
-            # denomination-token liquidity, not share-token ``maxRedeem``.
-            available_liquidity = denomination_token.convert_to_decimals(convert_int256_bytes_to_int(max_withdrawal_result.result))
-
         if share_price_result is not None and share_price_result.state is not None and share_price is not None:
             share_price_result.state.on_called(
                 share_price_result,
@@ -207,8 +270,10 @@ class UpshiftMultiAssetHistoricalReader(VaultHistoricalReader):
 class UpshiftVault(ERC4626Vault):
     """Upshift protocol vaults.
 
-    Upshift democratises institutional-grade DeFi yield strategies through non-custodial vaults
-    built on August infrastructure.
+    Upshift hosts independently managed vaults built on August infrastructure.
+    Account admission is read per deployment through the shared permission
+    hooks; a permissionless strategy must exclude allow-listed vaults such as
+    USPC even when their transaction manager is supported.
 
     The adapter supports two observed contract families:
 
@@ -235,11 +300,129 @@ class UpshiftVault(ERC4626Vault):
 
     - ``withdrawalFee()``: Fee charged on standard withdrawals
     - ``instantRedemptionFee()``: Higher fee for immediate redemptions bypassing the claim queue
-    - Management fees are charged periodically via ``chargeManagementFee()``
+    - ``managementFeePercent()``: Annual management fee on vault assets
+
+    In TokenizedAccount and LendingPool vaults, anyone (or, in LendingPoolv2,
+    the owner) calls ``chargeManagementFee()``, which adds the fee accrued
+    since the last charge to ``totalCollectableFees``. ``collectFees()`` later
+    pays it to the fee collector in the underlying token. Most implementations
+    exclude ``totalCollectableFees`` from ``totalAssets()``, so the share price
+    drops when the fee is charged. TokenizedAccount ``0x1175f223`` and
+    LendingPoolv2 ``0x237f498c`` do not, so their share price drops only when
+    ``collectFees()`` moves the fee out of the vault. These contracts have no
+    performance fee. Multi-asset vaults can also charge one, read with
+    ``performanceFeeRate()``.
 
     See the `TokenizedAccount implementation <https://etherscan.io/address/0x83AF2736AD2f59BA60F2da1493DE95730Bc0649d#code>`__
     for the fee collection logic.
+
+    Fees shown in the Upshift app:
+
+    The adapter reads fees from the contracts only. The fees in the Upshift app
+    and API are display values that Upshift staff set by hand in its backend.
+    The vault never reads them. The `Upshift SDK <https://www.npmjs.com/package/@upshiftfinance/sdk>`__
+    (1.6.2, ``lib/modules/vaults/utils.js``) builds its displayed fees from
+    two fields of the
+    `tokenized-vault endpoint <https://api.upshift.finance/v1/tokenized_vaults>`__:
+
+    - ``platform_fee_override.management_fee`` is the displayed management
+      fee. Despite the name, it is not a separate platform fee. The name dates
+      from SDK 2.3.0 (January 2025), when this backend value replaced the
+      onchain getter as the displayed fee. The value is a whole percentage:
+      ``2`` means 2%.
+    - ``weekly_performance_fee_bps`` is the displayed performance fee. Despite
+      the ``_bps`` suffix, it is also a whole percentage: NEMO USDC Yield shows
+      ``20``, and its ``performanceFeeRate()`` of 200,000 parts per million is
+      20%.
+    - ``platform_fee_override.is_fee_waived``, with the
+      ``*_fee_waived_until_date`` and ``*_fee_waived_until_tvl`` fields, only
+      controls a "Fee waived" badge in the app.
+
+    On 2026-12-08 the displayed values matched the contracts for most of the
+    46 Upshift vaults the API returned. The management fee matched for all
+    30 multi-asset vaults and 12 of 16 TokenizedAccount and LendingPool vaults.
+    The performance fee matched for 25 of 30 multi-asset vaults. The mismatches
+    ran both ways:
+
+    - Upshift Edge USDC, Ethena Growth sUSDe and sAUSD showed no management
+      fee, but their contracts charge 0.5%, 1.5% and 2%.
+    - Sylva Concentrated Liquidity showed a 1% management fee; its contract
+      charges none.
+    - LiquityV2 Airdrop Farming Vault showed a 15% performance fee; its
+      contract charges 0.1%.
+    - Upshift Injective, Alpine Coinshift USDC, Alpine USDC Flagship and Sylva
+      showed 10–20% performance fees, although their TokenizedAccount
+      contracts have no performance-fee code. A fee could still be taken
+      offchain through the operator-reported ``externalAssets``. The share
+      price would then be net of it, but the rate cannot be verified onchain.
+
+    ``chargeManagementFee()`` uses the onchain value, so the adapter does not
+    use the API fees.
     """
+
+    cost_simulation_routes = ("default", "third_party_batch")
+
+    def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
+        """Read same-block withdrawal facts through the verified protocol path.
+
+        :param block_identifier: Resolved numeric source block.
+        :return: Primitive capacity, TVL and directional pause observation.
+        """
+        data = upshift_observation(self, block_identifier)
+        return data
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the rate-dependent one-share floor for reviewed Upshift routes.
+
+        The verified ERC-4626 ``deposit(uint256,address)`` implementations
+        reject zero assets and revert when ``previewDeposit(assets)`` rounds
+        to zero shares. Their preview conversion rounds down, while
+        ``previewMint(1)`` rounds the inverse conversion up, so that ABI-backed
+        read gives the least raw denomination amount that mints at least one
+        share. This rule was verified for the listed TokenizedAccount
+        versions and the inherited LendingPoolv2/v3 ERC-4626 route.
+        The verified multi-asset
+        `TokenizedVault.deposit(address,uint256,address) <https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code>`__
+        checks sender and asset allow-lists and obtains shares through the
+        configured external asset converter. Its accepted ``assetIn`` can
+        differ from the payout denomination returned by ``asset()``, so that
+        route has no shared scalar denomination floor.
+
+        The verified Ethereum implementations are listed by address.
+
+        - `0x0bf8399d <https://sourcify.dev/server/v2/contract/1/0x0bf8399dc6967734c9e9bfec72cda07863b076d2?fields=sources>`__
+        - `0x1175f223 <https://sourcify.dev/server/v2/contract/1/0x1175f223c088d3583ce76f6766778a848d1b8ae7?fields=sources>`__
+        - `0x2b8f3005 <https://etherscan.io/address/0x2b8f30058c9b7377a0f3d0569fc2423fd8077bf6#code>`__
+        - `0x54d7e1f6 <https://etherscan.io/address/0x54d7e1f68b04e6f27e4fae100b033d153ede7dfa#code>`__
+        - `0x57243032 <https://sourcify.dev/server/v2/contract/1/0x57243032c98d9f3e868509613dd796b5f28f6b94?fields=sources>`__
+        - `0x83af2736 <https://sourcify.dev/server/v2/contract/1/0x83af2736ad2f59ba60f2da1493de95730bc0649d?fields=sources>`__
+        - `0x8e91d0c7 <https://etherscan.io/address/0x8e91d0c719d7d1c0e6cef764c2437744763f7283#code>`__
+        - `0xa47e4dc2 <https://etherscan.io/address/0xa47e4dc22857a30b5ca3851a80d1852b6b94ae13#code>`__
+        - `0xc0026e55 (LendingPoolv3) <https://sourcify.dev/server/v2/contract/1/0xc0026e559da7f2d4ee573616c09a8f721fa599bd?fields=sources>`__
+        - `0xf2cd14f0 <https://etherscan.io/address/0xf2cd14f02b4fdc0d26681fbc7f60a11b8378f96d#code>`__
+
+        Verified deployments also cover BNB Chain, Monad and Avalanche.
+
+        - `BNB 0xc689cc64 <https://sourcify.dev/server/v2/contract/56/0xc689cc6441146f7c4986ed4f0e1eb6fc382859b2?fields=sources>`__
+        - `Monad 0xfd2f793c <https://monadscan.com/address/0xfd2f793c248dd673c830df610a95a045054de267#code>`__
+        - `Avalanche 0x237f498c (LendingPoolv2) <https://sourcify.dev/server/v2/contract/43114/0x237f498c29bb8479a7b7252fcd7df2042f3beb4e?fields=sources>`__
+
+        :param block_identifier: Block for the proxy implementation and
+            preview reads.
+        :return: Decimal denomination-token amount, or ``None`` outside the
+            reviewed chain/implementation routes, for multi-asset vaults, or
+            when denomination metadata is unavailable.
+        """
+        reviewed = UPSHIFT_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+        if reviewed is None or block_identifier == "earliest" or self.multi_asset_like:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation not in reviewed:
+            return None
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        token = self.denomination_token
+        return token.convert_to_decimals(raw_minimum) if token and raw_minimum > 0 else None
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained strategy tags for this Upshift vault.
@@ -270,18 +453,45 @@ class UpshiftVault(ERC4626Vault):
 
         return fetch_upshift_vault_metadata(self.web3, self.vault_address)
 
-    def is_whitelisted_deposit(self) -> bool:  # noqa: PLR6301
-        """Report Upshift account admission independently of its asset list.
+    def is_whitelisted_deposit(self) -> bool:
+        """Report the actual account admission policy, independently of assets.
 
-        Both supported Upshift families accept deposits from any account.
-        Multi-asset vaults separately restrict which input tokens may be used;
-        that accepted-asset set is validated by
-        :class:`UpshiftMultiAssetDepositManager` and is not KYC.
+        A non-zero ``sendersWhitelistAddress()`` on a multi-asset deployment
+        requires prior account approval and maps to ``whitelisted`` in scanner
+        metadata. A zero address means no positive admission list. Supported
+        legacy deployments use a blacklist, checked separately per account.
+        Accepted tokens, pauses, capacity and adapter capability do not change
+        this classification. Read failures propagate so the scanner reports
+        ``unknown`` rather than inventing permissionless access.
+        An explicit metadata block is honoured; unpinned execution checks use
+        fresh state rather than the delayed, cached metadata head.
 
-        :return:
-            Always ``False`` because deposits have no per-account gate.
+        Contract source: https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code
+
+        :return: Whether the deployment requires positive account admission.
         """
-        return False
+        if not self.multi_asset_like:
+            return False
+        block = self.default_block_identifier if self.default_block_identifier is not None else get_fork_safe_latest_block(self.web3)
+        return self.upshift_contract.functions.sendersWhitelistAddress().call(block_identifier=block).lower() != ZERO_ADDRESS_STR
+
+    def is_account_whitelisted(self, address: HexAddress) -> bool:
+        """Read sender membership or the legacy blacklist.
+
+        Admission is checked for both funder and receiver by the manager.
+        An unreadable policy propagates rather than assuming permission.
+
+        :param address: Custody account to check.
+        :return: Whether the account passes the configured policy.
+        """
+        block = self.default_block_identifier if self.default_block_identifier is not None else get_fork_safe_latest_block(self.web3)
+        if not self.multi_asset_like:
+            return not self.upshift_contract.functions.isBlacklisted(address).call(block_identifier=block)
+        whitelist = self.upshift_contract.functions.sendersWhitelistAddress().call(block_identifier=block)
+        if whitelist.lower() == ZERO_ADDRESS_STR:
+            return True
+        contract = get_deployed_contract(self.web3, "upshift/ISendersAllocationWhitelist.json", whitelist)
+        return bool(contract.functions.isWhitelisted(address).call(block_identifier=block))
 
     @property
     def description(self) -> str | None:
@@ -391,7 +601,10 @@ class UpshiftVault(ERC4626Vault):
 
     @cached_property
     def assets_whitelist_contract(self) -> Contract:
-        """Get the multi-asset denomination-token whitelist contract.
+        """Get the multi-asset accepted-deposit-token whitelist contract.
+
+        This list describes deposit inputs, independently of the single
+        withdrawal payout and accounting denomination returned by ``asset()``.
 
         :return:
             The configured whitelist contract.
@@ -409,15 +622,21 @@ class UpshiftVault(ERC4626Vault):
         )
 
     def fetch_all_denomination_tokens(self) -> tuple[TokenDetails, ...]:
-        """Fetch every configured multi-asset denomination token.
+        """Fetch accepted deposit tokens, with the withdrawal payout token first.
 
-        The returned tuple preserves the onchain whitelist ordering. These are
-        accepted deposit assets and may differ from the accounting asset
-        returned by :meth:`fetch_denomination_token`.
+        The inherited method name is retained for compatibility. Its tuple is
+        a deposit-input list, not a choice of accounting denominations. It
+        starts with the reference/payout asset, preserves extra whitelist
+        ordering and removes duplicate addresses. Only
+        :meth:`fetch_denomination_token` defines the denomination.
+
+        Extra inputs are available to explicit library callers. Their internal
+        conversion is a deposit convenience, not a separate executor capability;
+        ordinary deposits and estimates use the payout token.
 
         :return:
-            Whitelisted denomination tokens in protocol order. Standard
-            single-asset Upshift vaults return their normal denomination token.
+            Accepted deposit tokens in protocol order. Single-asset Upshift
+            vaults return only their denomination/payout token.
         :raise ValueError:
             If a configured token cannot be read as an ERC-20.
         """
@@ -425,18 +644,14 @@ class UpshiftVault(ERC4626Vault):
             token = super().fetch_denomination_token()
             return (token,) if token is not None else ()
 
-        addresses = self.assets_whitelist_contract.functions.getWhitelistedAssets().call()
-        if not addresses:
-            # Older multi-asset proxies can expose a whitelist contract before
-            # it has any configured assets. Their ERC-4626 asset remains the
-            # only observable primary denomination token.
-            token = super().fetch_denomination_token()
-            return (token,) if token is not None else ()
+        reference = self.upshift_contract.functions.asset().call()
+        extras = self.assets_whitelist_contract.functions.getWhitelistedAssets().call()
+        addresses = tuple(dict.fromkeys(address.lower() for address in (reference, *extras)))
         tokens = []
         for address in addresses:
             token = fetch_erc20_details(
                 self.web3,
-                address,
+                Web3.to_checksum_address(address),
                 chain_id=self.spec.chain_id,
                 raise_on_error=False,
                 cause_diagnostics_message=f"Upshift vault {self.address} denomination token lookup",
@@ -449,23 +664,22 @@ class UpshiftVault(ERC4626Vault):
         return tuple(tokens)
 
     def fetch_denomination_token(self) -> TokenDetails | None:
-        """Fetch Upshift's accounting denomination token.
+        """Fetch the withdrawal payout token as Upshift's denomination.
 
-        **Supported simulation path**
+        In both supported contract families, ``asset()`` identifies the token
+        used for withdrawal payouts and share-price accounting. Multi-asset
+        deposits can accept other tokens, but they never replace this
+        denomination. Axis is denominated in USDx, Tori Ecosystem in trUSD and
+        earnAUSD in AUSD, even when they accept USDC deposits. Use this token's
+        address and decimals for payout analysis and valuation; an input-token
+        choice does not implement conversion back to a strategy's reserve.
 
-        Multi-asset vaults retain the ERC-4626 ``asset()`` token as their
-        accounting unit even when deposits accept a separate token whitelist.
-        Keeping these concepts separate is required when the first accepted
-        token uses different decimals from the accounting asset.
-
-        **Known limitations**
-
-        Accepted assets are exposed separately through
-        :meth:`fetch_all_denomination_tokens`; callers must explicitly select
-        one when creating or estimating a multi-asset deposit.
+        Accepted inputs are exposed through :meth:`fetch_all_denomination_tokens`.
+        Verified payout implementation: https://etherscan.io/address/0xEB5f80aCEa6060764E91c185bE93752Ab40F01c2#code
 
         :return:
-            ERC-4626 accounting asset configured by the vault.
+            Withdrawal payout/accounting token configured by ``asset()``, or
+            ``None`` when ``asset()`` or its token metadata cannot be read.
         """
         return super().fetch_denomination_token()
 
@@ -509,19 +723,28 @@ class UpshiftVault(ERC4626Vault):
         """Upshift has withdrawal and instant redemption fees."""
         return True
 
-    def get_fee_mode(self) -> VaultFeeMode | None:
-        """Return the fee-accounting model when the vault exposes it.
+    def _fetch_management_fee_denominator(self, block_identifier: BlockIdentifier) -> int | None:
+        """Look up the reviewed fee unit of the implementation behind this proxy.
 
-        Multi-asset vaults accrue management and performance fees against vault
-        assets, making the share price net of those fees.  TokenizedAccount
-        vaults do not expose those configuration values, so their overall fee
-        mode remains unknown.
+        :param block_identifier: Block for the ERC-1967 implementation read.
+        :return: Divisor from :py:data:`UPSHIFT_MANAGEMENT_FEE_DENOMINATORS`,
+            or ``None`` for an implementation whose fee code is unreviewed.
+        """
+        reviewed = UPSHIFT_MANAGEMENT_FEE_DENOMINATORS.get(self.chain_id, {})
+        return reviewed.get(fetch_eip1967_implementation(self.web3, self.address, block_identifier))
+
+    def get_fee_mode(self) -> VaultFeeMode | None:
+        """Return the fee-accounting model when it has been verified.
+
+        All reviewed Upshift contracts take their fees from vault assets in the
+        underlying token, so the share price is net of them.
 
         :return:
-            ``internalised_skimming`` for multi-asset vaults, otherwise
+            ``internalised_skimming`` for multi-asset vaults and reviewed
+            TokenizedAccount and LendingPool implementations, otherwise
             ``None``.
         """
-        if self.multi_asset_like:
+        if self.multi_asset_like or self._fetch_management_fee_denominator(self._get_block_identifier()):
             return VaultFeeMode.internalised_skimming
         return None
 
@@ -529,37 +752,46 @@ class UpshiftVault(ERC4626Vault):
         """Get management fee.
 
         Multi-asset vaults expose ``managementFeePercent()`` in basis points.
-        TokenizedAccount contracts do not expose an equivalent fee getter, so
-        their management fee remains unknown rather than being treated as zero.
+        TokenizedAccount and LendingPool vaults expose the same getter, but its
+        unit depends on the implementation, see
+        :py:data:`UPSHIFT_MANAGEMENT_FEE_DENOMINATORS`.
 
         :param block_identifier:
             Block number or ``"latest"``.
 
         :return:
-            Decimal management-fee fraction, or ``None`` when unavailable.
+            Decimal management-fee fraction, or ``None`` for an unreviewed
+            implementation.
         """
-        if not self.multi_asset_like:
-            return None
+        if self.multi_asset_like:
+            raw_bps = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block_identifier)
+            return raw_bps / UPSHIFT_BASIS_POINTS_DENOMINATOR
 
-        raw_bps = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block_identifier)
-        return raw_bps / UPSHIFT_BASIS_POINTS_DENOMINATOR
+        # Read the implementation and the fee at the same block, so a proxy
+        # upgrade in between cannot pair a fee with the wrong unit.
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        denominator = self._fetch_management_fee_denominator(block)
+        if denominator is None:
+            return None
+        raw_fee = self.upshift_contract.functions.managementFeePercent().call(block_identifier=block)
+        return raw_fee / denominator
 
     def get_performance_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get performance fee.
 
         Multi-asset vaults expose ``performanceFeeRate()`` in parts per
-        million.
-        TokenizedAccount contracts do not expose an equivalent fee getter, so
-        their performance fee remains unknown rather than being treated as zero.
+        million. Reviewed TokenizedAccount and LendingPool implementations have
+        no performance fee.
 
         :param block_identifier:
             Block number or ``"latest"``.
 
         :return:
-            Decimal performance-fee fraction, or ``None`` when unavailable.
+            Decimal performance-fee fraction, or ``None`` for an unreviewed
+            implementation.
         """
         if not self.multi_asset_like:
-            return None
+            return 0.0 if self._fetch_management_fee_denominator(block_identifier) else None
 
         raw_ppm = self.upshift_contract.functions.performanceFeeRate().call(block_identifier=block_identifier)
         return raw_ppm / UPSHIFT_PERFORMANCE_FEE_DENOMINATOR
@@ -653,7 +885,7 @@ class UpshiftVault(ERC4626Vault):
 
         return super().fetch_nav(block_identifier)
 
-    def get_deposit_manager(self) -> "eth_defi.erc_4626.deposit_redeem.ERC4626DepositManager":
+    def get_deposit_manager(self) -> UpshiftMultiAssetDepositManager:
         """Get deposit/redeem manager.
 
         The generic ERC-4626 deposit manager calls ERC-4626 deposit/redeem
@@ -665,7 +897,7 @@ class UpshiftVault(ERC4626Vault):
         if self.multi_asset_like:
             return UpshiftMultiAssetDepositManager(self)
 
-        return super().get_deposit_manager()
+        return UpshiftDepositManager(self)
 
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:
         """Declare Upshift's fork-proven directional lifecycle support.
@@ -678,30 +910,23 @@ class UpshiftVault(ERC4626Vault):
 
         .. note::
 
-            Trade-executor must inspect the matching directional flag and use
-            ``deposit_assets`` to require an explicit accepted-asset selection.
+            Trade-executor inspects the directional flags and uses the manager's
+            ordinary denomination-token methods. ``deposit_assets`` also lists
+            optional library inputs converted into reference-asset accounting;
+            it does not require token selection in the executor.
 
         :return:
             Directional capability and accepted assets for the vault shape.
         """
-        if self.multi_asset_like:
-            accepted_assets = tuple(token.address for token in self.fetch_all_denomination_tokens())
-            return VaultDepositManagerCapability(
-                can_deposit=True,
-                can_redeem=True,
-                deposit_flow="synchronous",
-                redemption_flow="asynchronous",
-                supports_anvil_settlement=False,
-                anvil_settlement_unsupported_reason="upshift_operator_settlement_requires_mock",
-                deposit_assets=accepted_assets,
-                publish_partial=True,
-            )
-
+        asynchronous = not self.get_deposit_manager().has_synchronous_redemption()
         return VaultDepositManagerCapability(
             can_deposit=True,
             can_redeem=True,
             deposit_flow="synchronous",
-            redemption_flow="synchronous",
+            redemption_flow="asynchronous" if asynchronous else "synchronous",
+            supports_anvil_settlement=True if asynchronous else None,
+            deposit_assets=tuple(token.address for token in self.fetch_all_denomination_tokens()) if self.multi_asset_like else (),
+            publish_partial=self.multi_asset_like,
         )
 
     def can_check_deposit(self) -> bool:
@@ -712,6 +937,26 @@ class UpshiftVault(ERC4626Vault):
 
         return super().can_check_deposit()
 
+    def fetch_deposit_cap(self, block_identifier: BlockIdentifier = "latest") -> int | None:
+        """Read the global cap, recognising the one verified uncapped implementation.
+
+        Wildcat's older verified TokenizedVault has only a per-deposit limit.
+        A failed getter on any other implementation remains a hard error; it
+        must never turn an unreadable limit into unlimited capacity.
+
+        :param block_identifier: Block used for both getter and implementation.
+        :return: Raw reference-asset global cap, or verified absence of a cap.
+        """
+        try:
+            return int(self.upshift_contract.functions.depositCap().call(block_identifier=block_identifier))
+        except (ContractLogicError, BadFunctionCallOutput, ExtraValueError):
+            slot = int.from_bytes(Web3.keccak(text="eip1967.proxy.implementation"), "big") - 1
+            value = self.web3.eth.get_storage_at(self.address, slot, block_identifier=block_identifier)
+            implementation = "0x" + bytes(value[-20:]).hex()
+            if implementation not in {"0xaacc687cea8cd706bd7a56be0f7ad85d420767dc", "0xff33f4042bd18572e1e1568fdaf3348df5113908"}:
+                raise
+            return None
+
     def fetch_deposit_closed_reason(self) -> str | None:
         """Fetch live deposit closure reason.
 
@@ -721,19 +966,24 @@ class UpshiftVault(ERC4626Vault):
         """
 
         if not self.multi_asset_like:
+            # Legacy TokenizedAccount can advertise capacity while deposits are
+            # paused. Honour the selected block so a later pause does not
+            # rewrite a saved metadata observation.
+            if self.upshift_contract.functions.depositsPaused().call(block_identifier=self._get_block_identifier()):
+                return UPSHIFT_DEPOSITS_PAUSED
             return super().fetch_deposit_closed_reason()
 
         if self.upshift_contract.functions.depositsPaused().call():
-            return "Upshift depositsPaused() is true"
+            return UPSHIFT_DEPOSITS_PAUSED
 
         functions = self.upshift_contract.functions
         raw_max_deposit = functions.maxDepositAmount().call()
         if raw_max_deposit == 0:
             return "Upshift maxDepositAmount() is zero"
 
-        raw_deposit_cap = functions.depositCap().call()
+        raw_deposit_cap = self.fetch_deposit_cap()
         raw_total_assets = functions.getTotalAssets().call()
-        if raw_total_assets >= raw_deposit_cap:
+        if raw_deposit_cap is not None and raw_total_assets >= raw_deposit_cap:
             return "Upshift depositCap() has been reached"
 
         return None
@@ -746,11 +996,8 @@ class UpshiftVault(ERC4626Vault):
         ERC-4626 ``maxRedeem(address)``.
         """
 
-        if not self.multi_asset_like:
-            return super().fetch_redemption_closed_reason()
-
         if self.upshift_contract.functions.withdrawalsPaused().call():
-            return "Upshift withdrawalsPaused() is true"
+            return UPSHIFT_WITHDRAWALS_PAUSED
 
         raw_max_withdrawal = self.upshift_contract.functions.maxWithdrawalAmount().call()
         if raw_max_withdrawal == 0:
@@ -761,9 +1008,10 @@ class UpshiftVault(ERC4626Vault):
     def fetch_available_liquidity(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch immediately available withdrawal liquidity.
 
-        For Upshift multi-asset vaults, ``maxWithdrawalAmount()`` is denominated
-        in the vault denomination token and mirrors the value exported by the
-        historical reader as ``available_liquidity``.
+        Only a zero-lag deployment without queued obligations has known
+        immediate liquidity. Queued defaults report unknown instead of a gross
+        token balance or configured cap. Managers check a particular mature
+        ticket against the actual token balance separately.
 
         :param block_identifier:
             Block number or ``"latest"``.
@@ -772,15 +1020,15 @@ class UpshiftVault(ERC4626Vault):
             Available withdrawal liquidity in denomination token units.
         """
 
-        if not self.multi_asset_like:
-            return super().fetch_available_liquidity(block_identifier)
-
-        token: TokenDetails | None = self.denomination_token
+        token = self.denomination_token
         if token is None:
             return None
-
-        raw_amount = self.upshift_contract.functions.maxWithdrawalAmount().call(block_identifier=block_identifier)
-        return token.convert_to_decimals(raw_amount)
+        functions = self.upshift_contract.functions
+        if int(functions.lagDuration().call(block_identifier=block_identifier)) > 0 or int(functions.globalLiabilityShares().call(block_identifier=block_identifier)) > 0:
+            # A token balance is not immediately redeemable liquidity while
+            # withdrawals are queued or competing obligations remain.
+            return None
+        return token.fetch_balance_of(self.address, block_identifier=block_identifier)
 
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:  # noqa: FBT001
         """Get the historical reader for this Upshift vault.

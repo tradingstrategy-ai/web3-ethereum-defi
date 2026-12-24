@@ -1,6 +1,8 @@
 wstGBP
 ======
 
+See `wstGBP vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/wstgbp>`__ for the vault listing and performance data.
+
 `wstGBP <https://wstgbp.com/>`__ is a non-custodial smart-contract
 wrapper for tokenised sterling. The wstGBP deployment is an ERC-20 token with
 immutable references to its purchase token, oracle, market gate, issuer and

@@ -51,6 +51,7 @@ def test_sentiment(
     assert isinstance(vault, SentimentVault)
     assert vault.get_protocol_name() == "Sentiment"
     assert vault.features == {ERC4626Feature.sentiment_like}
+    assert vault.get_deposit_manager().get_min_deposit() == vault.denomination_token.convert_to_decimals(2)
 
     # Sentiment has fees taken from interest earned
     assert vault.has_custom_fees() is True

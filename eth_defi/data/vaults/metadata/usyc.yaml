@@ -17,7 +17,7 @@ links:
   defillama:
   audits:
   fees: https://usyc.docs.hashnote.com/overview/fees
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/circle-usyc
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/usyc/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0x136471a34f6ef19fe571effc1ca711fdb8e49f2b

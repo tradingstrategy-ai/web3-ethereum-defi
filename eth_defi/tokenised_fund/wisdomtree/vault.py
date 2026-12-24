@@ -144,6 +144,22 @@ class WisdomTreeVault(TokenisedFundVault):
 
         return None
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return ``None`` for the issuer-settled WTGXX subscription route.
+
+        The Ethereum `WTGXX proxy <https://etherscan.io/address/0x1fecf3d9d4fee7f2c02917a66028a48c6706c179#code>`_
+        points to a `verified token implementation <https://etherscan.io/address/0xc2a8ca84bc363605c36757f9409b214b6ee710c9#code>`_
+        with registrar-only minting. Mint and batch mint require positive raw
+        share amounts and pass the recipient and amount to the compliance
+        contract. The manager has no denomination token. Investors subscribe
+        and settle with the issuer through `WisdomTree Connect <https://www.wisdomtreeconnect.com/>`_.
+
+        :param block_identifier: Ignored for this issuer-settled route.
+        :return: ``None`` because the token exposes no deposit floor in a denomination token.
+        """
+
+        return None
+
     def _fetch_nav_history(self) -> tuple[WisdomTreeNAVPoint, ...]:
         """Lazily load issuer-published NAV observations."""
 

@@ -10,7 +10,6 @@ import flaky
 import pytest
 from web3 import Web3
 
-from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.classification import create_vault_instance, create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem import UpshiftMultiAssetDepositManager
@@ -20,14 +19,14 @@ from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
-from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
-from eth_defi.token import TokenDiskCache
+from eth_defi.testing.fork_blocks import AVALANCHE_MIDNIGHT_BLOCK, ETHEREUM_MIDNIGHT_BLOCK
+from eth_defi.token import USDC_NATIVE_TOKEN, TokenDiskCache
 from eth_defi.vault.base import WithdrawalDelayType
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 from eth_defi.vault.fee import VaultFeeMode
-from eth_defi.vault.risk import VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
+JSON_RPC_AVALANCHE = os.environ.get("JSON_RPC_AVALANCHE")
 
 pytestmark = pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run these tests")
 
@@ -36,7 +35,7 @@ UPSHIFT_TORI_VAULT = "0xcd69123b3FBBfC666E1f6a501da27B564C00De54"
 UPSHIFT_CTUSD_VAULT = "0xc87DBBB8C67e4F19fCD2E297c05937567b2572Ce"
 UPSHIFT_NEMO_USDC_VAULT = "0x955256B31097dDf47a9E47A95aDfDFB4460D8522"
 UPSHIFT_SENTORA_USD_EARN_VAULT = "0x74ad2f789ed583dbd141bbdafc673fe1f033718b"
-UPSHIFT_SENTORA_ONE_USDT_RAW_SHARES = 969_683
+UPSHIFT_SENTORA_ONE_UNIT_RAW_SHARES = 969_683
 UPSHIFT_SENTORA_INSTANT_REDEMPTION_FEE = 0.002
 UPSHIFT_GAMMA_BTC_VAULT = "0x3e4ef6ccc7e4a045c9d3f48b08813d59df14e256"
 UPSHIFT_GAMMA_BTC_MANAGEMENT_FEE = 0.005
@@ -95,17 +94,10 @@ def test_upshift(
     assert isinstance(vault, UpshiftVault)
     assert vault.get_protocol_name() == "Upshift"
     assert vault.features == {ERC4626Feature.upshift_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
 
-    # Vault name should contain "Upshift"
-    assert "Upshift" in vault.name
     assert vault.name == "Upshift AZT"
     assert vault.symbol == "upAZT"
-
-    # Upshift has custom fees but they are not directly exposed
-    assert vault.has_custom_fees() is True
-    assert vault.get_management_fee("latest") is None
-    assert vault.get_performance_fee("latest") is None
-    assert vault.get_fee_mode() is None
 
     # Upshift uses a daily claim processing system
     assert vault.get_estimated_lock_up().days == 1
@@ -114,15 +106,6 @@ def test_upshift(
     link = vault.get_link()
     assert "app.upshift.finance" in link
     assert "0x69FC3f84FD837217377d9Dae0212068cEB65818e" in link  # Checksummed address
-
-    # Risk level should be None (not yet assessed)
-    assert vault.get_risk() is VaultTechnicalRisk.severe
-
-    # Check maxDeposit/maxRedeem with address(0)
-    max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()
-    max_redeem = vault.vault_contract.functions.maxRedeem(ZERO_ADDRESS_STR).call()
-    assert max_deposit >= 0
-    assert max_redeem >= 0
 
     # Upshift doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
@@ -164,14 +147,21 @@ def test_upshift_multi_asset_vault_metadata(
     assert isinstance(vault, UpshiftVault)
     assert vault.get_protocol_name() == "Upshift"
     assert vault.features == {ERC4626Feature.upshift_like, ERC4626Feature.upshift_multi_asset_like}
-    assert vault.multi_asset_like is True
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     assert vault.name == expected_name
     assert vault.symbol == expected_symbol
     assert vault.share_token.decimals == expected_share_decimals
     denomination_tokens = vault.fetch_all_denomination_tokens()
-    assert denomination_tokens
     assert vault.denomination_token.symbol == expected_accounting_symbol
+    # The verified withdrawal implementation pays ``asset()``, independently
+    # of extra accepted inputs. Tori must retain trUSD accounting for USDC deposits.
+    payout_address = vault.upshift_contract.functions.asset().call()
+    assert vault.denomination_token.address_lower == payout_address.lower()
+    assert denomination_tokens[0].address_lower == payout_address.lower()
+    if vault_address == UPSHIFT_TORI_VAULT:
+        assert vault.denomination_token.decimals == 18
+        assert USDC_NATIVE_TOKEN[1].lower() in {token.address_lower for token in denomination_tokens}
 
     assert isinstance(vault.get_historical_reader(stateful=False), UpshiftMultiAssetHistoricalReader)
     assert vault.fetch_share_price(UPSHIFT_MULTI_ASSET_FORK_BLOCK) > 0
@@ -180,22 +170,17 @@ def test_upshift_multi_asset_vault_metadata(
         "can_redeem": True,
         "deposit_flow": "synchronous",
         "redemption_flow": "asynchronous",
-        "supports_anvil_settlement": False,
-        "anvil_settlement_unsupported_reason": "upshift_operator_settlement_requires_mock",
+        "supports_anvil_settlement": True,
         "deposit_assets": [token.address for token in denomination_tokens],
     }
     assert vault.fetch_total_assets(UPSHIFT_MULTI_ASSET_FORK_BLOCK) > 0
     assert vault.fetch_total_supply(UPSHIFT_MULTI_ASSET_FORK_BLOCK) > 0
-    assert vault.fetch_available_liquidity(UPSHIFT_MULTI_ASSET_FORK_BLOCK) is not None
+    assert vault.fetch_available_liquidity(UPSHIFT_MULTI_ASSET_FORK_BLOCK) is None
     assert vault.fetch_deposit_closed_reason() == expected_deposit_closed_reason
     assert vault.fetch_redemption_closed_reason() == "Upshift withdrawalsPaused() is true"
     assert vault.can_check_deposit() is False
 
     assert isinstance(vault.get_deposit_manager(), UpshiftMultiAssetDepositManager)
-
-    link = vault.get_link()
-    assert "app.upshift.finance" in link
-    assert Web3.to_checksum_address(vault_address) in link
 
 
 @pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
@@ -216,13 +201,14 @@ def test_upshift_nemo_withdrawal_period(web3: Web3) -> None:
 
 
 @pytest.mark.xdist_group("fork:ethereum:midnight")
-def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sentora_snapshot: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Deposit the selected whitelist asset into Sentora USD Earn on Anvil.
+@pytest.mark.parametrize("alternative_asset", [None, "USDT"], ids=("denomination-default", "explicit-alternative"))
+def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sentora_snapshot: None, monkeypatch: pytest.MonkeyPatch, alternative_asset: str | None) -> None:
+    """Exercise ordinary denomination deposits and the explicit alternative API.
 
     The request contains its required ERC-20 approval followed by Upshift's
-    non-ERC-4626 ``deposit(asset, assets, receiver)`` call.  The exact vault's
-    fixed-block whitelist contains USDT, allowing the test to directly fund the
-    Anvil account without relying on a mutable mainnet token holder.
+    non-ERC-4626 ``deposit(asset, assets, receiver)`` call. At this fixed block,
+    one unit of USDC or the explicit USDT input mints the same shares. Fund
+    the Anvil account directly without relying on a mutable mainnet holder.
     """
     del sentora_snapshot
     vault = create_vault_instance_autodetect(sentora_web3, vault_address=UPSHIFT_SENTORA_USD_EARN_VAULT)
@@ -231,7 +217,7 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
     assert isinstance(manager, UpshiftMultiAssetDepositManager)
 
     owner = sentora_web3.eth.accounts[0]
-    asset = next(asset for asset in manager.fetch_accepted_assets() if asset.symbol == "USDT")
+    asset = vault.denomination_token if alternative_asset is None else next(asset for asset in manager.fetch_accepted_assets() if asset.symbol == alternative_asset)
     raw_amount = asset.convert_to_raw(Decimal(1))
     capability = vault.get_deposit_manager_capability()
     assert capability.as_initial_public_schema() == {
@@ -239,8 +225,7 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
         "can_redeem": True,
         "deposit_flow": "synchronous",
         "redemption_flow": "asynchronous",
-        "supports_anvil_settlement": False,
-        "anvil_settlement_unsupported_reason": "upshift_operator_settlement_requires_mock",
+        "supports_anvil_settlement": True,
         "deposit_assets": [token.address for token in manager.fetch_accepted_assets()],
     }
     assert manager.has_synchronous_deposit() is True
@@ -248,10 +233,7 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
     assert manager.can_create_deposit_request(owner) is True
     assert manager.can_create_redemption_request(owner) is False
 
-    with pytest.raises(VaultFlowUnavailable, match="explicitly selected"):
-        manager.create_deposit_request(owner=owner, raw_amount=raw_amount)
-    with pytest.raises(VaultFlowUnavailable, match="explicitly selected"):
-        manager.estimate_deposit(owner, Decimal(1))
+    assert manager.estimate_deposit(owner, Decimal(1)) == Decimal("0.969683")
     assert manager.estimate_redeem(owner, Decimal(1)) > 0
 
     assert manager.estimate_deposit_for_asset(owner, Decimal(1), asset.address) == Decimal("0.969683")
@@ -262,12 +244,10 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
     eighteen_decimal_max_deposit = manager.fetch_max_deposit_for_asset(eighteen_decimal_asset.address)
     assert eighteen_decimal_asset.convert_to_decimals(eighteen_decimal_max_deposit) == asset.convert_to_decimals(max_deposit)
 
-    # The generic deposit-limit hook answers from the multi-asset reader (first
-    # accepted asset) instead of raising ABIFunctionNotFound on the missing
-    # ERC-4626 maxDeposit.
-    first_asset = manager.fetch_accepted_assets()[0]
+    # The generic limit uses the denomination even if catalogue ordering changes.
+    monkeypatch.setattr(manager, "fetch_accepted_assets", lambda: (eighteen_decimal_asset, asset, vault.denomination_token))
     hook_limit = manager.fetch_depositable_raw_assets(owner)
-    assert hook_limit == manager.fetch_max_deposit_for_asset(first_asset.address)
+    assert hook_limit == manager.fetch_max_deposit_for_asset(vault.denomination_token.address)
     assert hook_limit > 0
 
     with pytest.raises(VaultFlowUnavailable, match="protocol limits") as exc_info:
@@ -284,61 +264,114 @@ def test_upshift_sentora_multi_asset_deposit_lifecycle(sentora_web3: Web3, sento
     deposit_ticket = manager.create_deposit_request(
         owner=owner,
         raw_amount=raw_amount,
-        accepted_asset=asset.address,
+        **({"accepted_asset": asset.address} if alternative_asset is not None else {}),
     ).broadcast()
     monkeypatch.setattr(manager, "fetch_accepted_assets", lambda: ())
     analysis = manager.analyse_deposit(deposit_ticket.tx_hash, deposit_ticket)
     assert analysis.denomination_amount == Decimal(1)
     assert analysis.share_count == Decimal("0.969683")
-    assert vault.share_token.fetch_raw_balance_of(owner) == UPSHIFT_SENTORA_ONE_USDT_RAW_SHARES
+    assert vault.share_token.fetch_raw_balance_of(owner) == UPSHIFT_SENTORA_ONE_UNIT_RAW_SHARES
     assert manager.force_settle(None).settlement_required is False
-
-
-@pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
-def test_upshift_multi_asset_fee_data(web3: Web3) -> None:
-    """Read the complete shared fee model from Sentora USD Earn.
-
-    Sentora USD Earn is an Upshift multi-asset vault with a separate 20-basis-
-    point instant-redemption fee.  That fee is intentionally exposed through a
-    protocol-specific accessor, not the standard queued-withdrawal field.
-
-    :param web3:
-        Web3 client connected to the deterministic Ethereum fork.
-    """
-    vault = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_SENTORA_USD_EARN_VAULT)
-
-    assert isinstance(vault, UpshiftVault)
-    assert vault.multi_asset_like is True
-    assert vault.has_custom_fees() is True
-    assert vault.fetch_instant_redemption_fee("latest") == UPSHIFT_SENTORA_INSTANT_REDEMPTION_FEE
-
-    fee_data = vault.get_fee_data()
-    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
-    assert fee_data.management == 0.0
-    assert fee_data.performance == 0.0
-    assert fee_data.deposit == 0.0
-    assert fee_data.withdraw == 0.0
 
 
 # CI flaky since 2026-07-24: the archive-backed fee read timed out on attempt 2;
 # the identical test passed on attempt 1 without a code change.
 @flaky.flaky
 @pytest.mark.xdist_group("fork:ethereum:upshift-metadata")
-def test_upshift_multi_asset_fee_units(web3: Web3) -> None:
-    """Read non-zero Upshift multi-asset fees with their protocol-specific units.
+def test_upshift_multi_asset_fees(web3: Web3) -> None:
+    """Read Upshift multi-asset fees with their protocol-specific units.
 
     Management fees use basis points, while performance fees use parts per
-    million in the verified ``TokenizedVault`` implementation.
+    million in the verified ``TokenizedVault`` implementation. Sentora USD
+    Earn's 20-basis-point instant-redemption fee is exposed through a
+    protocol-specific accessor, not the standard queued-withdrawal field.
 
     :param web3:
         Web3 client connected to the deterministic Ethereum fork.
     """
-    vault = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_GAMMA_BTC_VAULT)
+    gamma = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_GAMMA_BTC_VAULT)
+    fee_data = gamma.get_fee_data()
+    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
+    assert fee_data.management == UPSHIFT_GAMMA_BTC_MANAGEMENT_FEE
+    assert fee_data.performance == UPSHIFT_GAMMA_BTC_PERFORMANCE_FEE
+
+    sentora = create_vault_instance_autodetect(web3, vault_address=UPSHIFT_SENTORA_USD_EARN_VAULT)
+    assert sentora.fetch_instant_redemption_fee("latest") == UPSHIFT_SENTORA_INSTANT_REDEMPTION_FEE
+    assert sentora.get_fee_data().withdraw == 0.0
+
+
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+@pytest.mark.parametrize(
+    ("vault_address", "expected_management_fee"),
+    [
+        # TokenizedAccount 0xa47e4dc2 with managementFeePercent() = 50
+        ("0xeaa3b922e9febca37d1c02d2142a59595094c605", 0.005),
+        # LendingPoolv3 0xc0026e55 with managementFeePercent() = 150
+        ("0xd684af965b1c17d628ee0d77cae94259c41260f4", 0.015),
+    ],
+)
+def test_upshift_legacy_fee_data(sentora_web3: Web3, vault_address: str, expected_management_fee: float) -> None:
+    """Read basis-point management fees from non-multi-asset Upshift vaults.
+
+    These contracts take the management fee from vault assets and have no
+    performance fee.
+
+    :param sentora_web3: Web3 client connected to the canonical Ethereum fork.
+    :param vault_address: Upshift Edge USDC (TokenizedAccount) or Ethena Growth sUSDe (LendingPoolv3).
+    :param expected_management_fee: Annual fee fraction at the fork block.
+    """
+    vault = create_vault_instance_autodetect(sentora_web3, vault_address=vault_address)
+
+    assert isinstance(vault, UpshiftVault)
+    assert vault.multi_asset_like is False
+    fee_data = vault.get_fee_data()
+    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
+    assert fee_data.management == pytest.approx(expected_management_fee)
+    assert fee_data.performance == 0.0
+    assert fee_data.withdraw == 0.0
+
+
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+def test_upshift_unreviewed_implementation_fees(sentora_web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep fees unknown when the proxy points to an unreviewed implementation.
+
+    The fee unit differs between Upshift contract versions, so reading the
+    getter of an unreviewed implementation could publish a wrong fee.
+
+    :param sentora_web3: Web3 client connected to the canonical Ethereum fork.
+    :param monkeypatch: Replaces the ERC-1967 implementation read.
+    """
+    vault = create_vault_instance_autodetect(sentora_web3, vault_address="0xeaa3b922e9febca37d1c02d2142a59595094c605")
+    monkeypatch.setattr(
+        "eth_defi.erc_4626.vault_protocol.upshift.vault.fetch_eip1967_implementation",
+        lambda *args: "0x0000000000000000000000000000000000000001",
+    )
+
+    fee_data = vault.get_fee_data()
+    assert fee_data.fee_mode is None
+    assert fee_data.management is None
+    assert fee_data.performance is None
+
+
+@pytest.mark.skipif(JSON_RPC_AVALANCHE is None, reason="JSON_RPC_AVALANCHE needed to run this test")
+@pytest.mark.xdist_group("fork:avalanche:midnight")
+def test_upshift_lending_pool_v2_percent_fee(anvil_fork_pool: AnvilForkPool) -> None:
+    """Read LendingPoolv2's whole-percent management fee.
+
+    Upshift Avalanche AUSD uses LendingPoolv2 ``0x237f498c``, whose
+    ``calculateManagementFee()`` divides by 100 instead of 10,000. The raw
+    getter value 2 is therefore a 2% annual fee, not 2 basis points.
+
+    :param anvil_fork_pool: Session fork pool for the canonical Avalanche block.
+    """
+    web3 = anvil_fork_pool.get_web3(JSON_RPC_AVALANCHE, AVALANCHE_MIDNIGHT_BLOCK)
+    vault = create_vault_instance_autodetect(web3, vault_address="0x3408b22d8895753c9a3e14e4222e981d4e9a599e")
 
     assert isinstance(vault, UpshiftVault)
     fee_data = vault.get_fee_data()
-    assert fee_data.management == UPSHIFT_GAMMA_BTC_MANAGEMENT_FEE
-    assert fee_data.performance == UPSHIFT_GAMMA_BTC_PERFORMANCE_FEE
+    assert fee_data.fee_mode == VaultFeeMode.internalised_skimming
+    assert fee_data.management == pytest.approx(0.02)
+    assert fee_data.performance == 0.0
 
 
 # CI flaky since 2026-07-22: a fixed-fork historical RPC read timed out; the

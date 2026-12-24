@@ -146,24 +146,6 @@ def test_shared_ethereum_address_does_not_merge_vaults(database: ApexMetricsData
     assert len(database.get_vault_prices()) == 2
 
 
-def test_redemption_delay_is_persisted_and_retained_after_configuration_error(database: ApexMetricsDatabase) -> None:
-    """Keep the last verified public delay if a later config request fails."""
-    observed_at = datetime.datetime(2026, 7, 23, 12)
-    database.apply_ranking(
-        (_vault("1"),),
-        observed_at,
-        manage_disappearance=True,
-        redemption_delays={"1": datetime.timedelta(days=1)},
-    )
-    database.apply_ranking(
-        (_vault("1"),),
-        observed_at + datetime.timedelta(hours=4),
-        manage_disappearance=True,
-    )
-    metadata = database.get_vault_metadata().set_index("vault_id")
-    assert metadata.loc["1", "redemption_delay"] == datetime.timedelta(days=1)
-
-
 def test_history_is_append_and_correct_and_precedes_ranking(database: ApexMetricsDatabase) -> None:
     """Preserve omitted history while correcting returned timestamps."""
     timestamp = datetime.datetime(2026, 7, 23, 12)
@@ -197,6 +179,38 @@ def test_history_is_append_and_correct_and_precedes_ranking(database: ApexMetric
     assert sync["latest_attempt_row_count"] == 0
     assert sync["latest_nonempty_row_count"] == 1
     assert sync["canonical_history_row_count"] == 2
+
+
+def test_empty_history_when_both_filters_prune_all_row_groups(database: ApexMetricsDatabase) -> None:
+    """Keep ranking prices when the newest vault has no canonical history."""
+    observed_at = datetime.datetime(2026, 7, 23, 12)
+    older_id = "2129180900000000000"
+    newer_id = "2130311505932058624"
+    # Fill one default DuckDB row group with older canonical prices. The next
+    # row group can match the new vault ID but contains only ranking snapshots.
+    database.con.execute(
+        """
+        INSERT INTO vault_prices
+        SELECT ?, ?, TIMESTAMP '2026-07-20' + i * INTERVAL '1 second',
+               1.0, 100.0, 100.0, 'fund_net_values', NULL, ?
+        FROM range(122880) AS rows(i)
+        """,
+        [older_id, f"apex-vault-{older_id}", observed_at],
+    )
+    database.apply_ranking((_vault(newer_id),), observed_at, manage_disappearance=True)
+    database.checkpoint()
+    before = database.get_vault_prices(newer_id)
+    attempted_at = observed_at + datetime.timedelta(minutes=1)
+
+    database.apply_history_success(newer_id, (), attempted_at)
+
+    sync = database.get_history_sync().set_index("vault_id").loc[newer_id]
+    assert sync["last_successful_attempt_at"] == attempted_at
+    assert sync["canonical_history_row_count"] == 0
+    assert pd.isna(sync["canonical_history_min_at"])
+    assert pd.isna(sync["canonical_history_max_at"])
+    assert before["source"].tolist() == ["ranking_snapshot"]
+    pd.testing.assert_frame_equal(database.get_vault_prices(newer_id), before)
 
 
 def test_terminal_reactivation_starts_new_generation(database: ApexMetricsDatabase) -> None:
@@ -426,6 +440,37 @@ def test_run_scan_ranking_failure_leaves_database_untouched(database: ApexMetric
     assert database.get_vault_prices().empty
 
 
+def test_run_scan_records_history_write_failure_and_continues(database: ApexMetricsDatabase, monkeypatch: MonkeyPatch) -> None:
+    """Keep the failed vault due and commit the next vault's history."""
+    monkeypatch.setattr("eth_defi.apex.metrics.fetch_stabilised_vaults", lambda *args, **kwargs: (_vault("1"), _vault("2")))
+    point = ApexHistoryPoint(datetime.datetime(2026, 7, 23, 11), 1.25, 125)
+    monkeypatch.setattr("eth_defi.apex.metrics.fetch_vault_history", lambda *args, **kwargs: (point,))
+    apply_history_success = database.apply_history_success
+    error = "INTERNAL Error: Attempted to access index 0 within vector of size 0"
+
+    def fail_first_write(vault_id: str, points: tuple[ApexHistoryPoint, ...], attempted_at: datetime.datetime) -> None:
+        if vault_id == "1":
+            raise duckdb.InternalException(error)
+        apply_history_success(vault_id, points, attempted_at)
+
+    monkeypatch.setattr(database, "apply_history_success", fail_first_write)
+
+    result = run_scan(_session_pool_mock(), database, max_workers=1)
+
+    assert result.successful_histories == 1
+    assert result.failed_histories == 1
+    assert database.get_history_sync().set_index("vault_id").loc["1", "latest_error_text"] == error
+    prices = database.get_vault_prices("2")
+    assert prices.loc[prices["source"] == "fund_net_values", "share_price"].to_list() == [pytest.approx(1.25)]
+    assert database.select_history_candidates(
+        {"1", "2"},
+        result.observed_at,
+        mode="incremental",
+        refresh_interval=datetime.timedelta(hours=4),
+        include_missing=False,
+    ) == ("1",)
+
+
 def test_run_scan_records_each_nonterminal_invocation(database: ApexMetricsDatabase, monkeypatch: MonkeyPatch) -> None:
     """Record actual timestamps for every non-terminal scan invocation."""
     monkeypatch.setattr("eth_defi.apex.metrics.fetch_stabilised_vaults", lambda *args, **kwargs: (_vault("1"),))
@@ -436,20 +481,8 @@ def test_run_scan_records_each_nonterminal_invocation(database: ApexMetricsDatab
     assert len(database.get_vault_prices("1")) == 2
 
 
-def test_run_scan_ingests_public_redemption_delay(database: ApexMetricsDatabase, monkeypatch: MonkeyPatch) -> None:
-    """Store the exact configuration delay alongside a ranking observation."""
-    monkeypatch.setattr("eth_defi.apex.metrics.fetch_stabilised_vaults", lambda *args, **kwargs: (_vault("1"),))
-    monkeypatch.setattr(
-        "eth_defi.apex.metrics.fetch_vault_configuration",
-        lambda *_args, **_kwargs: ApexVaultConfiguration(datetime.timedelta(days=1)),
-    )
-    run_scan(_session_pool_mock(), database, history_mode="none")
-    metadata = database.get_vault_metadata().set_index("vault_id")
-    assert metadata.loc["1", "redemption_delay"] == datetime.timedelta(days=1)
-
-
 def test_run_scan_retains_delay_after_configuration_error(database: ApexMetricsDatabase, monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """Retain verified data when the next public configuration read fails."""
+    """Persist the public delay and retain it when a later read fails."""
     monkeypatch.setattr("eth_defi.apex.metrics.fetch_stabilised_vaults", lambda *args, **kwargs: (_vault("1"),))
     configuration_calls = 0
 
@@ -462,9 +495,11 @@ def test_run_scan_retains_delay_after_configuration_error(database: ApexMetricsD
         return ApexVaultConfiguration(datetime.timedelta(days=1))
 
     monkeypatch.setattr("eth_defi.apex.metrics.fetch_vault_configuration", fetch_configuration)
-    run_scan(_session_pool_mock(), database, history_mode="none")
+    session_pool = _session_pool_mock()
+    run_scan(session_pool, database, history_mode="none")
+    assert database.get_vault_metadata().set_index("vault_id").loc["1", "redemption_delay"] == datetime.timedelta(days=1)
     with caplog.at_level(logging.WARNING, logger="eth_defi.apex.metrics"):
-        run_scan(_session_pool_mock(), database, history_mode="none")
+        run_scan(session_pool, database, history_mode="none")
     metadata = database.get_vault_metadata().set_index("vault_id")
     assert metadata.loc["1", "redemption_delay"] == datetime.timedelta(days=1)
     assert "Could not fetch ApeX redemption delay for 1: configuration unavailable" in caplog.messages

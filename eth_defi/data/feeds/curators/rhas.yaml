@@ -1,0 +1,17 @@
+feeder-id: rhas
+name: RHAS
+role: curator
+ipor-atomist: RHAS
+website: https://rhasocv01.vercel.app/
+short_description: RHAS invests USDC in crypto lending markets and tokenised US Treasury bills.
+long_description: |
+  [RHAS](https://rhasocv01.vercel.app/) lends USDC through [Compound](https://docs.compound.xyz/) and [Aave](https://aave.com/), where borrowers pledge crypto assets to secure their loans and pay interest.
+  The portfolio also holds [Midas’s mTBILL token](https://docs.midas.app/resources/legal-product-documentation/mtbill), which tracks returns on US Treasury bills.
+
+  RHAS [chooses investments](https://api.ipor.io/fusion/vaults-customization-list) and adjusts the portfolio manually.
+  It considers how much each investment could earn, how secure the platform is and how quickly it can withdraw funds.
+other-links:
+  - title: RHAS OCV-01 fund information
+    url: https://rhasocv01.vercel.app/
+  - title: IPOR Fusion’s manager profile and investment policy for RHAS OCV-01
+    url: https://api.ipor.io/fusion/vaults-customization-list

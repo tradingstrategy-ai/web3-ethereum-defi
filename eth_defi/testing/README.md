@@ -9,8 +9,8 @@ rate-limited. The helpers here attack both:
    instead of launching one each.
 2. **A canonical block per chain** — so those tests share a fork *and* their
    archive reads land in a dense, reusable on-disk cache.
-3. **The Foundry fork RPC cache** — persisted across CI runs so warm runs barely
-   touch the upstream archive.
+3. **The Foundry fork RPC cache** — committed for reproducible warm starts in CI
+   and locally, so warm runs barely touch the upstream archive.
 4. **Per-test snapshot/revert** — cheap state isolation on a shared fork.
 
 If you are writing a new fork test, read this before copying an old per-file
@@ -21,6 +21,9 @@ If you are writing a new fork test, read this before copying an old per-file
 > copy-paste module skeleton — is the module docstring of
 > [`eth_defi/testing/anvil_fork_pool.py`](anvil_fork_pool.py). This README is a
 > practical companion; when the two disagree, the docstring wins.
+>
+> The operator checklist for diagnosing a failed fork is in [Anvil failure
+> modes](#anvil-failure-modes).
 
 ## The pieces
 
@@ -146,6 +149,15 @@ Anvil caches archive reads at a fixed block under
 `~/.foundry/cache/rpc/<network>/<block>/storage.json`. Because all same-chain
 tests share one canonical block, that cache is small and dense — warm runs replay
 from disk and barely touch (and so are not throttled by) the upstream archive.
+The committed seeds are generated with the CI-pinned Foundry/Anvil release
+(`v1.8.6` at the time of writing); the cache format is release-sensitive, so
+refresh a seed and its toolchain together. Anvil `v1.3.2` could not read the
+zstd-compressed `storage.json` written by newer releases: it silently started
+cold and overwrote the seed with an empty file on shutdown.
+
+Anvil `v1.8` keys the fork cache by endpoint and by fork source, so the
+committed `storage.json` is only read through the alias described in
+[Anvil 1.8 behaviour and mitigations](#anvil-18-behaviour-and-mitigations).
 
 ### How persistence actually works (the graceful-shutdown requirement)
 
@@ -192,6 +204,31 @@ cp -r ~/.foundry/cache/rpc/mainnet/25598869 eth_defi/testing/rpc_cache_seed/main
 git add eth_defi/testing/rpc_cache_seed/ && git commit -m "test: refresh fork RPC cache seed"
 ```
 
+### GMX v2.2.1 Arbitrum fork seed
+
+GMX tests that use the v2.2.1 pinned contracts use
+`ARBITRUM_GMX_V221_FORK_BLOCK` (`522823868`), separate from the shared July
+`ARBITRUM_MIDNIGHT_BLOCK`. After changing this block, an operator with the
+archive RPC secret in `.local-test.env` must run the GMX fixed-fork tests,
+including `tests/gmx/lagoon/test_gmx_lagoon_integration.py`,
+`tests/gmx/lagoon/test_gmx_close_pnl_token.py` and GMX CCXT fork tests, and
+refresh the committed seed at
+`eth_defi/testing/rpc_cache_seed/arbitrum/522823868/`. Copy the warmed
+`~/.foundry/cache/rpc/arbitrum/522823868/` directory into that path after
+graceful Anvil shutdown. For mutating Lagoon tests, follow the warm-up procedure
+below so snapshot reverts do not leave the seed empty. This seed refresh was not
+run in this change because the archive RPC secret is unavailable here; CI or
+the repository owner must run the tests and refresh it.
+
+Per-test `evm_snapshot_revert` also reverts the remote reads Anvil cached
+during the test, so a seed captured from an isolated mutating fork group can
+hold almost no storage. For such a fixed-block group, run one warm-up pass with
+the module's snapshot fixture temporarily yielding without a revert, ignore the
+resulting cross-test failures, restore the fixture and rerun the group from an
+empty live cache to confirm the seed. An earlier Atoma seed at block 520900000
+grew from 4 to 2,139 storage slots this way. See the
+[seed inventory](rpc_cache_seed/README.md) for the current fork block.
+
 Network directory names are Foundry's own (`mainnet`, `arbitrum`, `base`, `bsc`,
 `avalanche`, `plasma`, `hyperliquid`, `sonic`, `berachain`, `polygon`, …) — copy
 whatever `~/.foundry/cache/rpc` created so the paths match on every runner.
@@ -214,7 +251,71 @@ fork: see **“Generic policy assertions must not inherit lifecycle fork
 exceptions”** in [`anvil_fork_pool.py`](anvil_fork_pool.py). The standard
 ERC-4626 Guard policy test named there is the reference implementation.
 
-## Cold-fork read timeouts (the "out of credits" red herring)
+## Anvil 1.8 behaviour and mitigations
+
+CI moved from Foundry/Anvil `v1.3.2` to `v1.8.6` on 2026-10-27
+([PR #1662](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1662)).
+Several Anvil `v1.8` changes are invisible in a single test but slow down or
+break a fork suite. The table lists each one with its mitigation; the code
+references are in [`eth_defi/provider/anvil.py`](../provider/anvil.py) and
+[`eth_defi/provider/rpc_proxy.py`](../provider/rpc_proxy.py).
+
+| Behaviour in Anvil `v1.8` | Symptom | Mitigation |
+|---------------------------|---------|------------|
+| The fork cache file is `<network>/<block>/storage-<keccak256(fork_url)>.json` instead of `storage.json`. | Every launch forks through a proxy on a fresh port, so no launch reuses an earlier cache and the committed seeds are never read. | `_seed_fork_cache_alias()` copies `storage.json` to the endpoint name before launch; `_merge_fork_cache_alias()` unions the session file back into `storage.json` on close. |
+| The cache `meta.source_id` must equal keccak256 over the length-prefixed fork URL and header lists (`fork_source_id()` in Anvil's `crates/anvil/src/config.rs`); a mismatching cache is discarded without a log line. | An aliased seed captured through another proxy port is silently ignored and every fork starts cold. In a 20-slot probe all 20 seeded slots were fetched upstream. | The alias rewrites `source_id` for the current fork URL (`_fork_source_id()`). The same probe then made 7 upstream requests instead of 57, none for the seeded slots. |
+| Cache files are zstd-compressed JSON. | Anvil `v1.3.2` cannot read them: it starts cold and overwrites the seed with an empty file. | Committed seeds are written by the CI-pinned release; refresh seeds and toolchain together. |
+| Automined transactions are mined asynchronously; `eth_sendTransaction` returns before the block exists. | Reading state straight after a send sees the old state; each transaction costs one extra receipt poll, one second in the confirmation helpers. | `create_multi_provider_web3()` installs `AnvilSyncSendMiddleware` on Anvil connections: raw sends go through EIP-7966 `eth_sendRawTransactionSync`, and `eth_sendTransaction` polls its receipt every 5 ms, so a send returns with the transaction mined. Both give up after `ANVIL_SYNC_SEND_TIMEOUT_MS` (1 s) and return the hash, so on-demand mining still works. The confirmation helpers poll every 0.05 s on Anvil. Code using a raw `Web3(HTTPProvider(...))` still has to wait for the receipt (`assert_transaction_success_with_explanation()`) before reading state. |
+| A receipt or transaction lookup for a hash that is not mined yet is forwarded to the fork upstream, in case the hash predates the fork. | Each transaction costs one upstream lookup of an unknown hash. Goldsky Arbitrum answers those in 2.3–2.6 s (drpc and Alchemy in 0.05–0.2 s), so every GMX transaction took about 2.5 s. | The proxy that `launch_anvil()` starts answers `eth_getTransactionReceipt` and `eth_getTransactionByHash` itself with `null` (`RPCProxyConfig.local_null_methods`, off for other proxies): a test's transactions are only ever mined by the fork, so an unknown hash is an unmined one. No upstream is involved, so a single slow provider cannot slow transactions down (Goldsky Ethereum answered a miss in 6 s on 2026-10-27). A transaction mined before the fork block cannot be read through the fork; a test that needs one passes its own `RPCProxyConfig`, for example with `hedged_methods`, which asks every upstream at once and keeps the first reply. |
+| Fork start probes the upstream with `eth_getAccountInfo`, `anvil_nodeInfo` and `eth_getBlockAccessList`. | Providers reject them as unknown, which the proxy counted as failures, or answer `eth_getAccountInfo` without historical state, which aborts the fork with `failed to create genesis`. | The proxy answers these methods itself with `-32601` (`RPCProxyConfig.unsupported_methods`); `launch_anvil()` passes `--no-bal` and `--no-fork-node-info` when the binary supports them. |
+| `evm_revert` to an older snapshot invalidates newer ones, as documented. | Two autouse reset fixtures sharing one fork fail on the second revert; older releases silently restored an invalidated snapshot. | A module that keeps its own checkpoint overrides the directory-level reset (see `tests/cctp/test_cctp_lagoon_fork.py`). |
+| Anvil writes a log line per request to stdout. | An unread `PIPE` fills at 64 KiB and Anvil freezes mid-test (reproduced at about 130–150 transactions on both `v1.3.2` and `v1.8.6`). | `launch_anvil()` drains both pipes in daemon threads and keeps the last lines for failure reports. |
+| Several parallel forks share one provider key. | HTTP 429 replies stall Anvil mid-request. | CI sets `ANVIL_COMPUTE_UNITS_PER_SECOND=150`, passed as `--compute-units-per-second`. |
+
+### Measured effect on GMX tests
+
+The GMX tests launch a fresh Arbitrum fork per test, so they expose every
+per-launch and per-transaction cost. Four reference tests
+(`test_get_prices_long_close`, `test_get_prices_long_open`,
+`test_ccxt_long_with_stop_loss` and
+`test_order_verification_succeeds_for_valid_order`), run serially on one
+machine:
+
+| Configuration | Wall time |
+|---------------|-----------|
+| Master before the upgrade, Anvil `v1.3.2` | 48–60 s |
+| Anvil `v1.8.6`, seeds aliased without `source_id` rewrite | 95–105 s |
+| Plus `source_id` rewrite | 65–67 s |
+| Plus hedged receipt lookups (since replaced by local `null` answers, which remove the upstream round trip entirely) | 14–17 s |
+
+Routing a single upstream through the proxy did not cause the slowdown: an A/B
+run with direct and proxied forks measured the same within noise.
+
+### Diagnosing a slow fork test
+
+1. Time each fixture: the mock oracle and wallet funding fixtures send only a
+   handful of transactions, so seconds per fixture point at per-transaction
+   upstream latency rather than test logic.
+2. Count upstream requests per operation with `AnvilLaunch.proxy.get_stats()`
+   (`UpstreamRPCProviderStatistics.method_counts`) before and after one
+   transaction or one read.
+3. Time the same request against each upstream directly. Use only the host
+   names in notes and pull requests, never the RPC URL with its key.
+4. Read Anvil's source for the method before assuming a cause: the receipt
+   fallback is in `Backend::transaction_receipt()` and the cache identity check
+   in `fork_source_id()`.
+
+## Anvil failure modes
+
+For local timeouts after a successful HyperEVM fork, see the [full-block warm-up investigation](../../.claude/docs/hyperevm-anvil-fork-timeouts.md).
+
+This section is the troubleshooting checklist for Anvil fork failures. A fixed
+fork block and a committed `storage.json` seed make a test reproducible, but do
+not make it an offline replay: bootstrap checks and cache misses can still make
+live archive RPC calls. A failure that only appears in CI is therefore not
+automatically an Anvil or library regression.
+
+### Cold-fork read timeouts (the "out of credits" red herring)
 
 The vault-protocol / GMX jobs sometimes fail at fork setup with a 60-second
 `eth_chainId` read timeout. The error historically hinted "you might be out of
@@ -237,6 +338,75 @@ primary remedy. Also useful: two space-separated `JSON_RPC_*` providers per chai
 for failover, or a provider that does not throttle the CI IP. Run the measurement
 script from a machine with the CI RPC secrets to compare against the ~3 s
 baseline.
+
+### Provider failures and cache misses
+
+HTTP 500 responses, `header for hash not found`, connection errors, and a
+`read_timeout` that disappears when the same fixed-block test is rerun locally
+with the committed seed are upstream-provider or runner symptoms. A fixed block
+still needs the provider for every reply not present in `storage.json`; a sparse
+seed therefore does not protect the test from a bad provider. Do not increase
+the local Web3 timeout to hide this failure. Instead, inspect the automatic
+proxy's provider warnings, configure more than one `JSON_RPC_*` endpoint, and
+warm and commit the missing replies with the exact pinned Anvil version.
+
+If the timeout cannot be reproduced locally with the same fixed block, Anvil
+release, cache seed, and comparable concurrency, treat it as an upstream or CI
+provider problem until Anvil's own logs show evidence to the contrary. The
+original investigation and representative full tracebacks are recorded in
+[`PR #1589`](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589).
+
+### Local Anvil wedges and localhost timeouts
+
+The `localhost` URL in a test traceback only identifies the test-to-Anvil hop;
+Anvil may itself be blocked waiting for an upstream archive response. Use the
+captured proxy warnings and Anvil logs to distinguish that case from a genuinely
+wedged local process:
+
+- an upstream URL, HTTP response, or provider timeout in the logs means the
+  cache/provider path needs attention;
+- a warm fixed-block fork whose upstream requests have completed but which still
+  cannot answer `eth_chainId` or a custom RPC request is a local Anvil wedge;
+- a reused pooled fork should be disposed and relaunched. The
+  `AnvilForkPool` liveness probe does this automatically for reused forks; do not
+  keep retrying a dead local process or blame the archive provider without
+  evidence.
+
+Repeated snapshot/revert cycles can also degrade a long-lived fork under
+`pytest-xdist`. Keep the warning in the `AnvilSnapshotState` docstring in mind
+and use a fresh fork when a test leaves the process unresponsive.
+
+### Saved-state and Foundry release incompatibility
+
+`anvil_dumpState`/`anvil_loadState` saved states and the fork `storage.json`
+cache are Anvil-release-sensitive artefacts. Pair a checked-in
+`*.anvilstate` file, the fork RPC seed, and the Foundry/Anvil binary that wrote
+them. In the compatibility investigation, Foundry `v1.5.0` and `v1.7.1` timed
+out in local `anvil_loadState` while restoring
+`tests/aave_v3/aave_v3_deployment.anvilstate`; Foundry `v1.8.3` introduced a
+broader set of Anvil-dependent regressions. The repository stayed on `v1.3.2`
+until 2026-10-27, when the Aave tests and their saved state were disabled as
+unsupported (pending a reintegration with Aave v4) and CI moved to `v1.8.6`,
+which reads the committed compressed seeds through the alias in
+[Anvil 1.8 behaviour and mitigations](#anvil-18-behaviour-and-mitigations).
+
+These failures are local saved-state compatibility failures, not archive RPC
+failures. When changing Foundry, regenerate saved states and fixed-block seeds
+together, then run the complete affected integration group. See the evidence
+and attempted-version history in
+[`PR #1589`](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589).
+
+### Graceful shutdown and incomplete seeds
+
+Anvil writes `storage.json` only during graceful shutdown. A `SIGKILL`, a
+crashed process, or a teardown that reaches the bounded `SIGKILL` fallback can
+leave a seed missing or incomplete. That condition causes later runs to make
+live provider calls; it is not proof that the provider was healthy or unhealthy.
+Use `AnvilLaunch.close()`, inspect the resulting file, and refresh the seed from
+a clean cache before diagnosing a provider failure.
+
+The cache-seed layout and refresh procedure live in
+[`eth_defi/testing/rpc_cache_seed/README.md`](rpc_cache_seed/README.md).
 
 ## 6. The committed token cache (ERC-20 + vault token addresses)
 
@@ -296,5 +466,5 @@ provider — a throttled one resolves fewer tokens and yields a thinner seed.
 
 ## See also
 
-- `docs/README-test-suite-performance.md` — the wider plan and CI measurements.
+- [CI investigations and measurements](../../docs/README-test-suite-performance.md).
 - `docs/README-hypersync-tests.md` — the slow Hypersync scans (disabled on CI).

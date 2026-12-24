@@ -41,7 +41,7 @@ x-erpc-upstreams: systx-quicknode-hyperevm; standard-quicknode-hyperevm;
 
 For some vaults these upstreams **genuinely disagree**, so eRPC returns
 `not enough agreement among responses`. There are two independent reasons the
-upstreams return different bytes for the same call, both verified on-chain by
+upstreams return different bytes for the same call, both verified onchain by
 comparing a single node (Alchemy, `hyperliquid-mainnet.g.alchemy.com`) against the
 goldsky consensus endpoint:
 
@@ -176,8 +176,14 @@ Recorded for reference only — these are **working vaults**, not blacklisted:
 
 ## Related
 
+- [`README-hyperevm-hypercore-read-gas.md`](README-hyperevm-hypercore-read-gas.md)
+  — the other HyperEVM multicall failure mode on the same chain: vaults that read
+  HyperCore through precompiles get tens of millions of gas attributed to them and
+  abort the batch with `-32003 out of gas`, and revert with
+  `CoreReaderLib.ReadFailure` (`0x18c34104`) outside the node's HyperCore view.
 - [`eth_defi/event_reader/multicall_batcher.py`](../eth_defi/event_reader/multicall_batcher.py)
   — retry loop and the failover helpers.
-- `WTF_RETRY_EXCEPTIONS_MESSAGE_CLUES` in the same file still classifies
+- `MULTICALL_RETRYABLE_MESSAGE_CLUES` in the same file still classifies
   `not enough agreement among responses` as retryable; the HyperEVM pin makes those
-  retries actually productive instead of cycling back onto goldsky.
+  retries prefer the configured Alchemy endpoint instead of cycling back onto
+  Goldsky. Its own state availability still needs verification.

@@ -1,16 +1,17 @@
 """Test Resolv vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
 import pytest
 from web3 import Web3
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
-from eth_defi.erc_4626.vault_protocol.resolv.vault import ResolvVault
+from eth_defi.erc_4626.vault_protocol.resolv.vault import RESOLV_STUSR_VAULT, RESOLV_WSTUSR_VAULT, ResolvVault
 
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
@@ -75,3 +76,15 @@ def test_resolv(
 
     # Resolv doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+
+def test_resolv_minimum_deposit(web3: Web3) -> None:
+    """The staking contract sets the USR deposit floor for the wstUSR wrapper."""
+    block = ETHEREUM_MIDNIGHT_BLOCK
+    vault = create_vault_instance_autodetect(web3, RESOLV_WSTUSR_VAULT)
+    stusr = get_deployed_contract(web3, "resolv/StUSR.json", RESOLV_STUSR_VAULT)
+
+    assert vault.fetch_minimum_deposit(block) == Decimal("1e-18")
+    assert stusr.functions.previewDeposit(0).call(block_identifier=block) == 0
+    assert stusr.functions.previewDeposit(1).call(block_identifier=block) > 0
+    assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=block) == 0

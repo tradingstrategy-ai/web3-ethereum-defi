@@ -20,6 +20,7 @@ as gTrade.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/kiloex>`__
 - `KiloEx Earn <https://app.kiloex.io/earn/>`__
 - `Documentation <https://docs.kiloex.io/>`__
 - `Fees and spread <https://docs.kiloex.io/kiloex/trading/fees-and-spread>`__

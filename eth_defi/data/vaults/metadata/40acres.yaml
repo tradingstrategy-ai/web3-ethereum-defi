@@ -23,5 +23,5 @@ links:
   defillama: https://defillama.com/protocol/40-acres
   audits: https://docs.40acres.finance/security
   fees:
-  trading_strategy:
-  integration_documentation:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/40acres
+  integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/forty_acres/index.html

@@ -142,6 +142,15 @@ and exact timestamp. If ApeX later omits older source history or the local
 DuckDB is rebuilt, the export preserves previously collected unmatched rows;
 fresh rows still correct existing values at the same logical key.
 
+## Repairing cached vault links
+
+Older metadata exports used the official-vault `/1` suffix for user-created
+vaults. The metadata-only migration regenerates ApeX links from their native
+identities, using the same generator as new exports. It requires no API token
+or RPC configuration.
+
+The [original link repair](migrate-vault-links.py) records the affected fields. For a new repair, port the required operation into a [numbered migration](../../.claude/docs/migration-scripts.md). The normal post-processing pipeline republishes the corrected metadata.
+
 ## Environment configuration
 
 - `DB_PATH`: DuckDB path. Defaults to

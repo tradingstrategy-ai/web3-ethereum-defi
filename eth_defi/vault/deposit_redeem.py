@@ -1,4 +1,27 @@
-"""Abstraction over different deposit/redeem flows of vaults."""
+"""Describe the lifecycle of an investor deposit or redemption across vault protocols.
+
+:class:`VaultDepositManager` builds the ordered contract calls.
+The caller executes them and uses the manager to interpret the receipts.
+For queued flows the ticket identifies the investor's outstanding request,
+so a later process can check its status and match the payout to its owner.
+
+.. code-block:: text
+
+    ordered calls -> mined receipts --+-> synchronous payout
+                                      |
+                                      +-> ticket -> pending
+                                                      |
+                                            +---------+---------+
+                                            |                   |
+                                        claimable         direct payout
+                                            |                   |
+                                      investor claim       payout evidence
+
+:class:`VaultDepositManagerCapability` describes which flows an adapter
+implements. Admission and liquidity can still change at the execution
+block. Fork callers use the manager's settlement hooks to advance queues
+and distinguish operator actions from calls that the investor must pay for.
+"""
 
 import datetime
 import enum
@@ -8,7 +31,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pprint import pformat
-from typing import Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+if TYPE_CHECKING:
+    from eth_defi.vault.base import VaultBase
+    from eth_defi.vault.withdrawal_capacity import WithdrawalCapacityLimit
 
 from eth_typing import BlockIdentifier, BlockNumber, HexAddress, HexStr
 from hexbytes import HexBytes
@@ -20,6 +47,8 @@ from eth_defi.provider.anvil import is_anvil
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trace import assert_transaction_success_with_explanation
+from eth_defi.types import Percent
+from eth_defi.vault.exception import UnsupportedVaultProtocol
 from eth_defi.vault.flow_events import PendingVaultFlow
 
 logger = logging.getLogger(__name__)
@@ -29,7 +58,7 @@ VaultDepositFlow = Literal["synchronous", "asynchronous"]
 
 
 class VaultDepositPermission(str, enum.Enum):
-    """Whether deposits require a pre-approved recipient account.
+    """Deposit account policy or an explicit unsupported-integration status.
 
     A pre-approval can be KYC, manual identity approval, or a source-proven
     recipient allowlist. It does not describe a particular account's balance,
@@ -59,6 +88,16 @@ class VaultDepositPermission(str, enum.Enum):
     #: The adapter cannot safely determine the applicable identity policy or
     #: native-perp public-participation status.
     unknown = "unknown"
+
+    #: Unsupported integration: exclude from investable universes and reject new
+    #: deposits at least as strictly as ``whitelisted``; historical closure
+    #: exceptions cannot override unsupported status. Preserve the
+    #: distinct status; it does not assert an on-chain whitelist or temporary closure.
+    #: Keep existing holdings visible for valuation and independently checked recovery.
+    #: Introduced for VaultMorpho: source inspection and successful fork trades did
+    #: not establish a maintained protocol integration. Case and decision:
+    #: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1782
+    unsupported_protocol = "unsupported_protocol"
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +276,203 @@ class AsyncVaultRequestStatus(enum.Enum):
     reclaimable = "reclaimable"
 
 
+class DepositAcceptanceStatus(str, enum.Enum):
+    """Whether a vault accepts a deposit request, and why not when it refuses.
+
+    This is the typed answer consumers branch on. Values are persisted in
+    decision evidence, so they are stable snake_case strings.
+
+    Each refusal answers three questions for a consumer: would another amount
+    work (see :attr:`amount_dependent`), would another account work, and who
+    has to act before a retry can succeed.
+
+    .. list-table::
+        :header-rows: 1
+
+        * - Status
+          - Scope
+          - Who must act before a retry
+        * - ``whitelisting_required``
+          - This account
+          - The curator admits the account
+        * - ``admission_rejected``
+          - This account
+          - Depends on the protocol rule; see the member
+        * - ``request_pending``
+          - This account
+          - The earlier request settles, or the owner claims or reconciles it
+        * - ``paused``
+          - Every depositor
+          - The protocol or curator lifts the pause
+        * - ``closed``
+          - Every depositor
+          - Nobody, a schedule, or the curator raising a cap
+        * - ``capacity_limited``
+          - This amount
+          - The caller sends less, or waits for capacity
+        * - ``below_minimum``
+          - This amount
+          - The caller sends more
+        * - ``insufficient_balance``
+          - This amount and account
+          - The caller funds the account
+        * - ``unsupported``
+          - This deployment or flow
+          - A code change in the adapter
+        * - ``unavailable``
+          - Not established
+          - Read the refusal's reason and detail
+        * - ``unknown``
+          - Not established
+          - Retry the read
+
+    Guidance for adapter authors:
+
+    - State the narrowest status the onchain evidence proves. ``paused`` and
+      ``closed`` claim that no depositor and no amount would be accepted, and
+      a consumer may drop the vault from a decision cycle on that claim. A
+      zero returned by an owner-specific read such as ``maxDeposit(owner)``
+      does not prove it when a module or hook can answer per account; state
+      ``admission_rejected`` there.
+    - Attach ``requested_raw_amount`` together with ``available_raw_amount``
+      or ``minimum_raw_amount`` to every amount-dependent refusal, in the raw
+      units of the token being deposited, so a consumer can resize the
+      deposit without another read.
+    - Use ``unavailable`` only when a refusal is certain but none of the
+      narrower members describes it, and ``unknown`` only when the adapter
+      could not establish whether the vault would refuse.
+    """
+
+    #: The deposit manager built a request.
+    #:
+    #: Preflight is advisory: the contract still applies its own checks when
+    #: the transaction executes.
+    accepted = "accepted"
+
+    #: The vault applies a depositor allow-list that provably excludes the owner.
+    #:
+    #: Covers KYC lists, per-account access-manager roles and queue approvals.
+    #: No amount is accepted until the curator admits the account. Raised as
+    #: :class:`WhitelistingRequired`.
+    whitelisting_required = "whitelisting_required"
+
+    #: The protocol has paused deposits.
+    #:
+    #: An operator switch that blocks every depositor and every amount. It
+    #: carries no schedule; deposits resume when the protocol lifts it.
+    paused = "paused"
+
+    #: Deposits are closed, for a window or permanently.
+    #:
+    #: Every depositor and every amount is refused for a reason other than a
+    #: pause: a filled cap with nothing remaining, a deposit window that is
+    #: not open, a shut-down or wound-down vault, or an access manager that
+    #: has closed the target. ``next_open`` on the refusal gives the reopening
+    #: time where the protocol publishes one.
+    closed = "closed"
+
+    #: The requested amount exceeds the vault's current deposit capacity.
+    #:
+    #: A smaller amount may be accepted. ``available_raw_amount`` holds the
+    #: capacity the adapter read; zero there means the adapter could not tell
+    #: a full cap from a closure.
+    capacity_limited = "capacity_limited"
+
+    #: The requested amount is below the vault's minimum.
+    #:
+    #: Also used when the amount is so small that it would mint zero shares.
+    #: ``minimum_raw_amount`` holds the floor when the protocol exposes one.
+    below_minimum = "below_minimum"
+
+    #: The owner does not hold enough denomination token.
+    #:
+    #: Only stated when the caller asked for the balance check. A decision-time
+    #: probe disables it, because funds may arrive before execution.
+    insufficient_balance = "insufficient_balance"
+
+    #: The protocol rejected this owner for a reason other than an allow-list.
+    #:
+    #: Another account might be accepted, and no amount helps this one. Covers
+    #: a deny list (the owner is blacklisted), an access rule that admits the
+    #: owner only through a scheduled, time-delayed operation (``access_delay``
+    #: holds the wait in seconds), a deposit-limit module or hook that reports
+    #: no capacity for this receiver, and an exact-call simulation that the
+    #: vault reverted for this owner.
+    admission_rejected = "admission_rejected"
+
+    #: The owner already has a request that must settle or be reconciled first.
+    #:
+    #: The protocol allows one open request per account, or the adapter cannot
+    #: attribute a second one safely. Retry after the earlier request settles
+    #: and is claimed.
+    request_pending = "request_pending"
+
+    #: The adapter does not support this deployment or flow.
+    #:
+    #: The vault may accept the deposit, but this library cannot build it: an
+    #: unreviewed implementation, a data-only integration, a deposit mode the
+    #: manager does not implement, or an input asset the vault does not list.
+    #: Retrying does not help until the adapter changes.
+    unsupported = "unsupported"
+
+    #: The adapter refused without a narrower reason.
+    #:
+    #: The refusal itself is certain. Examples are a protocol whose external
+    #: price observation has expired until its operator refreshes it, an
+    #: allocation route its curator has configured with a zero cap, and a
+    #: denial the protocol's diagnostic views cannot explain. Whether another
+    #: amount, account or time would work is not established; read the reason.
+    unavailable = "unavailable"
+
+    #: The vault state could not be read.
+    #:
+    #: Nothing is established about the deposit: a read failed, or a policy
+    #: this adapter version cannot interpret. Treat as "not checked", never as
+    #: a refusal reason to persist against the vault.
+    unknown = "unknown"
+
+    @property
+    def amount_dependent(self) -> bool:
+        """Whether the same vault might accept a different amount.
+
+        A caller probing with a placeholder amount must not treat an
+        amount-dependent refusal as final.
+        """
+        return self in {
+            DepositAcceptanceStatus.capacity_limited,
+            DepositAcceptanceStatus.below_minimum,
+            DepositAcceptanceStatus.insufficient_balance,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DepositAcceptance:
+    """A deposit manager's answer to "would you accept this deposit?".
+
+    Returned to consumers by
+    :py:func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`.
+    Deposit managers state it at every refusal through
+    :py:meth:`VaultDepositManager.refuse_deposit`, so consumers never need to
+    interpret adapter-specific strings.
+    """
+
+    #: The typed answer. Branch on this.
+    status: DepositAcceptanceStatus
+
+    #: Free-form adapter detail for logs and diagnostics.
+    #:
+    #: Today this holds the adapter's legacy ``preflight_result`` code, such as
+    #: ``deposit_closed``, where one existed, so persisted records keep their
+    #: values. It is not a stable vocabulary: adapters may replace it with
+    #: more useful text, so do not compare against it.
+    detail: str | None = None
+
+    @property
+    def accepted(self) -> bool:
+        """Whether the deposit manager built a request."""
+        return self.status is DepositAcceptanceStatus.accepted
+
+
 class VaultFlowError(Exception):
     """Structured failure while preparing or executing a vault flow.
 
@@ -282,6 +518,11 @@ class VaultFlowError(Exception):
         only after delayed execution.
     :param next_open:
         Naive UTC time at which a predictable closed protocol window next opens.
+    :param deposit_acceptance:
+        Typed deposit refusal, set by :func:`create_deposit_refusal`. Its
+        ``detail`` fills ``preflight_result`` when that is not given. A helper
+        that serves both directions may attach it unconditionally;
+        :func:`classify_deposit_refusal` ignores it for a redemption.
     """
 
     def __init__(
@@ -304,9 +545,14 @@ class VaultFlowError(Exception):
         error_selector: HexBytes | None = None,
         access_delay: int | None = None,
         next_open: datetime.datetime | None = None,
+        deposit_acceptance: DepositAcceptance | None = None,
     ) -> None:
         """Store structured context for a vault-flow failure."""
         super().__init__(reason)
+        self.deposit_acceptance = deposit_acceptance
+        if deposit_acceptance is not None and preflight_result is None:
+            # Existing consumers and persisted records read the legacy code.
+            preflight_result = deposit_acceptance.detail
         self.reason = reason
         self.protocol = protocol
         self.vault_address = vault_address
@@ -392,6 +638,15 @@ class VaultFlowUnavailable(VaultFlowError):  # noqa: N818
     """A vault flow cannot be safely created before transaction broadcast."""
 
 
+class VaultRequestInvariantViolation(VaultFlowUnavailable):  # noqa: N818
+    """A request cannot be attributed safely to its recorded entitlement.
+
+    This is a fatal accounting failure, not a temporary settlement delay.
+    Consumers must halt automatic settlement and inspect custody/state before
+    retrying. Structured context is inherited from :class:`VaultFlowError`.
+    """
+
+
 class WhitelistingRequired(VaultFlowUnavailable):  # noqa: N818
     """A deposit was attempted for a vault whose whitelist excludes the owner.
 
@@ -436,6 +691,85 @@ class WhitelistingRequired(VaultFlowUnavailable):  # noqa: N818
     onchain revert, or a protocol adapter may fail closed with a plain
     :class:`VaultFlowUnavailable` if unknown admission is unsafe.
     """
+
+
+def create_deposit_refusal(
+    vault: "VaultBase",
+    status: DepositAcceptanceStatus,
+    reason: str,
+    owner: HexAddress | None = None,
+    *,
+    detail: str | None = None,
+    **context: Any,
+) -> VaultFlowUnavailable:
+    """Build the exception a deposit preflight raises, with its typed acceptance.
+
+    Deposit refusals go through here, so adapters attach the same context and
+    the same :class:`DepositAcceptance`. Deposit managers call
+    :meth:`VaultDepositManager.refuse_deposit`; vault classes and module
+    functions without a manager call this directly. Helpers that serve both
+    directions attach a :class:`DepositAcceptance` to their own exception.
+
+    :param vault:
+        Vault refusing the deposit.
+    :param status:
+        Typed refusal. :attr:`DepositAcceptanceStatus.whitelisting_required`
+        produces a :class:`WhitelistingRequired`.
+    :param reason:
+        Human-readable reason, shown in logs and exception text.
+    :param owner:
+        Account the deposit was prepared for, when known.
+    :param detail:
+        Free-form adapter detail; the legacy ``preflight_result`` code where
+        one existed.
+    :param context:
+        Further :class:`VaultFlowError` fields, such as
+        ``requested_raw_amount``, ``available_raw_amount`` or ``next_open``.
+        ``protocol`` and ``phase`` default to the vault's protocol name and
+        ``preflight``.
+    :return:
+        Exception for the caller to raise.
+    """
+    if "protocol" not in context:
+        context["protocol"] = vault.get_protocol_name()
+    context.setdefault("phase", "preflight")
+    error_class = WhitelistingRequired if status is DepositAcceptanceStatus.whitelisting_required else VaultFlowUnavailable
+    return error_class(
+        reason,
+        vault_address=vault.address,
+        caller=owner,
+        direction="deposit",
+        deposit_acceptance=DepositAcceptance(status, detail),
+        **context,
+    )
+
+
+def classify_deposit_refusal(error: BaseException) -> DepositAcceptance:
+    """Read the typed acceptance from a failed deposit preflight.
+
+    Used by :func:`eth_defi.vault.deposit_admission.fetch_venue_deposit_preflight`
+    to turn a preflight exception into a return value.
+
+    :param error:
+        Exception raised while building a deposit request.
+    :return:
+        The acceptance the adapter stated. A refusal without one is
+        ``unavailable``; an unsupported protocol or flow is ``unsupported``;
+        anything else, such as a failed read, is ``unknown``.
+    """
+    if getattr(error, "direction", None) == "redeem":
+        # A refusal built by a helper that serves both directions.
+        return DepositAcceptance(DepositAcceptanceStatus.unknown)
+    acceptance = getattr(error, "deposit_acceptance", None)
+    if acceptance is not None:
+        return acceptance
+    if isinstance(error, WhitelistingRequired):
+        return DepositAcceptance(DepositAcceptanceStatus.whitelisting_required)
+    if isinstance(error, (UnsupportedVaultProtocol, NotImplementedError)):
+        return DepositAcceptance(DepositAcceptanceStatus.unsupported)
+    if isinstance(error, VaultFlowUnavailable):
+        return DepositAcceptance(DepositAcceptanceStatus.unavailable, error.preflight_result)
+    return DepositAcceptance(DepositAcceptanceStatus.unknown)
 
 
 class UnsupportedVaultSimulation(RuntimeError):
@@ -517,8 +851,10 @@ class DepositRedeemEventFailure:
 class DepositRedeemEventAnalysis:
     """Analyse a vault deposit/redeem event.
 
-    - Done for the transaction where we get our assets into our wallet,
-      so we can determine the actualy executed price of shares we received/sold
+    Managers return this only after validating the mined receipt and its token
+    flows. The default requires positive assets and shares. A protocol subclass
+    may accept zero redemption proceeds when the receipt proves that shares
+    were consumed for a total loss; an absent or undecodable payout is a failure.
     """
 
     from_: HexAddress
@@ -588,6 +924,21 @@ class RedemptionTicket:
         assert self.to.startswith("0x"), f"Got {self.to}"
         assert type(self.raw_shares) == int, f"Got {type(self.raw_shares)}: {self.raw_shares}"
         assert isinstance(self.tx_hash, HexBytes), f"Got {type(self.tx_hash)}: {self.tx_hash}"
+
+    @property
+    def raw_shares_remaining_in_wallet(self) -> int:
+        """Requested shares still in custody but unavailable for another trade.
+
+        Ordinary queued redemptions escrow all shares, hence zero. A staged
+        fee-paying recovery overrides this without changing the original
+        disposal quantity or making retained shares available for another sale.
+
+        :py:meth:`VaultDepositManager.serialize_redemption_ticket` records this
+        custody quantity independently of the trade's full reserved disposal.
+
+        :return: Non-negative raw share-token units still in the wallet; zero for full escrow.
+        """
+        return 0
 
     @abstractmethod
     def get_request_id(self) -> int:
@@ -692,9 +1043,11 @@ class VaultForcedSettlementResult:
     liquidity_constraints_ignored: bool = False
 
     #: Evidence for terminal direct-payout protocols such as Ember.  It is
-    #: required whenever ``status_after`` is ``none`` for an asynchronous
-    #: settlement result.
+    #: required when ``status_after`` is ``none`` for an asynchronous redemption.
     direct_payout_evidence: VaultDirectPayoutEvidence | None = None
+    #: Raw shares minted directly to a queued depositor. Set only by a driver
+    #: that verifies the request-specific mint receipt and receiver balance delta.
+    deposit_shares_minted: int = 0
 
     def is_terminal_success(self) -> bool:
         """Return whether this result proves its protocol settlement finished.
@@ -702,7 +1055,9 @@ class VaultForcedSettlementResult:
         Claimable tickets are terminal settlement success: the caller can now
         execute the ordinary protocol claim.  A protocol that pays directly
         may instead return ``none`` only with request-specific event evidence
-        and a positive receiver balance delta.  A pending, missing, or
+        and a positive receiver balance delta. A direct-mint deposit driver
+        instead records the raw shares proven by the forwarding receipt and
+        the receiver balance delta. A pending, missing, or
         evidence-free consumed status is never a successful forced settlement.
         This evaluates settlement state only: callers requiring live-liquidity
         evidence must also assert ``synthetic_assets_injected_raw == 0`` and
@@ -710,7 +1065,7 @@ class VaultForcedSettlementResult:
 
         :return:
             ``True`` for a synchronous no-op, a claimable async ticket, or a
-            validated direct-payout terminal transition.
+            validated direct payout or direct share mint.
         """
         if not self.settlement_required:
             if self.ticket is None:
@@ -722,6 +1077,9 @@ class VaultForcedSettlementResult:
 
         if self.status_after is AsyncVaultRequestStatus.claimable:
             return self.direct_payout_evidence is None
+
+        if isinstance(self.ticket, DepositTicket):
+            return self.status_after is AsyncVaultRequestStatus.none and self.deposit_shares_minted > 0
 
         evidence = self.direct_payout_evidence
         if self.status_after is not AsyncVaultRequestStatus.none or evidence is None or not isinstance(self.ticket, RedemptionTicket):
@@ -812,7 +1170,45 @@ class CannotParseRedemptionTransaction(Exception):
 
 @dataclass(slots=True)
 class RedemptionRequest:
-    """Wrap the different redeem functions async vaults implement."""
+    """Wrap the calls needed to start a redemption.
+
+    A normally synchronous vault can return a staged request when public
+    liquidity recovery must precede redemption. Consumers must persist and finish
+    that request like an asynchronous ticket; this does not reclassify the vault.
+    """
+
+    #: Whether this request needs an immediately available, persisted finish call.
+    #: Native asynchronous queues continue to use the manager's queue capability;
+    #: this request-level flag stages a synchronous flow without waiting a cycle.
+    requires_settlement: ClassVar[bool] = False
+
+    def get_preflight_data(self) -> dict:
+        """Keep receipt interpretation independent of later vault configuration changes.
+
+        Routing saves this dictionary before signing. Ordinary requests need no
+        additional evidence, while overrides retain inputs such as a checked proxy
+        implementation or a recovery fee cap for receipt-only reconstruction.
+
+        :py:meth:`tradeexecutor.ethereum.vault.vault_routing.VaultRouting.deposit_or_redeem`
+        captures these fields before the first signed transaction can be broadcast.
+
+        :return: Additional JSON-safe preflight fields; empty for the default implementation.
+        """
+        return {}
+
+    def restore_preflight_data(self, data: dict) -> None:
+        """Restore request-time evidence without repeating transaction admission.
+
+        Routing calls this on a rebuilt parser after confirmation. The default
+        request has no extra evidence, so ``data`` is intentionally unused; adapters
+        with version or fee evidence override the hook.
+
+        :py:meth:`tradeexecutor.ethereum.vault.vault_routing.VaultRouting.settle_trade`
+        restores these fields before attributing a confirmed receipt to a ticket.
+
+        :param data: Previously saved preflight dictionary, including routing metadata.
+        :return: None; overrides restore their parser state in place.
+        """
 
     #: Vault we are dealing with
     vault: "VaultBase"
@@ -1108,7 +1504,8 @@ def validate_closed_deposit_request_with_guard(
     :raise ValueError:
         If ``closure`` is not a matching typed closed or paused deposit result.
     """
-    if closure.direction != "deposit" or closure.preflight_result not in {"deposit_closed", "deposit_paused"}:
+    closed_statuses = {DepositAcceptanceStatus.closed, DepositAcceptanceStatus.paused}
+    if closure.direction != "deposit" or classify_deposit_refusal(closure).status not in closed_statuses:
         message = "Closed-deposit Guard validation requires a typed deposit_closed or deposit_paused preflight"
         raise ValueError(message)
     if closure.vault_address != request.vault.address or closure.caller != request.owner:
@@ -1205,6 +1602,10 @@ class VaultDepositManager(ABC):
     such as an epoch that only accepts requests on some days. Synchronous
     subclasses report a zero delay.
 
+    **Integration boundary.** Protocol subclasses own ABI-specific calls,
+    preflights, receipts and ticket fields behind this shared synchronous/queued
+    interface. See ``.claude/docs/vault-integration.md`` for extension guidance.
+
     **Whitelisting / access control**
 
     Deposit admission is enforced by :meth:`check_deposit_whitelist`, the shared
@@ -1230,9 +1631,18 @@ class VaultDepositManager(ABC):
     never live redemption evidence or a way to bypass production preflights.
     """
 
+    def fetch_withdrawal_capacity_limit(self, block_identifier: BlockIdentifier = "latest", capacity_threshold: Percent = 0.15) -> "WithdrawalCapacityLimit":
+        """Query the bound vault's withdrawal buffer without constructing trades.
+
+        :param block_identifier: Source block; latest resolves once.
+        :param capacity_threshold: Minimum withdrawal buffer fraction of TVL.
+        :return: Shared WithdrawalCapacityLimit assessment with provenance.
+        """
+        return self.vault.fetch_withdrawal_capacity_limit(block_identifier, capacity_threshold)
+
     def __init__(
         self,
-        vault: "eth_defi.vault.base.VaultBase",
+        vault: "VaultBase",
     ):
         self.vault = vault
 
@@ -1298,14 +1708,33 @@ class VaultDepositManager(ABC):
         # The message must be self-describing for diagnostics: embed the chain
         # id, vault address and depositor address directly in the text, not
         # only in the structured fields (see WhitelistingRequired docstring).
-        raise WhitelistingRequired(
+        raise self.refuse_deposit(
+            DepositAcceptanceStatus.whitelisting_required,
             f"Depositor {owner} is not whitelisted for vault {self.vault.address} on chain {self.vault.chain_id}",
-            protocol=self.vault.get_protocol_name(),
-            vault_address=self.vault.address,
-            caller=owner,
-            direction="deposit",
-            phase="preflight",
+            owner,
         )
+
+    def refuse_deposit(
+        self,
+        status: DepositAcceptanceStatus,
+        reason: str,
+        owner: HexAddress | None = None,
+        *,
+        detail: str | None = None,
+        **context: Any,
+    ) -> VaultFlowUnavailable:
+        """Build the exception this manager raises when it refuses a deposit.
+
+        Every deposit manager states its refusals the same way::
+
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, "Deposits are paused", owner, detail="deposit_paused")
+
+        See :func:`create_deposit_refusal` for the parameters.
+
+        :return:
+            Exception for the caller to raise.
+        """
+        return create_deposit_refusal(self.vault, status, reason, owner, detail=detail, **context)
 
     def force_redemption_liquidity(
         self,
@@ -1338,6 +1767,13 @@ class VaultDepositManager(ABC):
             vault_address=self.vault.address,
             direction="redeem",
         )
+
+    def get_simulation_exit_delay_seconds(self) -> int:
+        """Return the minimum fork time to advance before attempting exit.
+
+        :return: Seconds requested by the vault, or zero when no delay is needed.
+        """
+        return self.vault.get_simulation_exit_delay_seconds()
 
     def force_settle(
         self,
@@ -1479,6 +1915,19 @@ class VaultDepositManager(ABC):
             If the deposit cannot be safely prepared before broadcast.
         """
 
+    def create_deposit_request_for_analysis(self, owner: HexAddress, raw_amount: int) -> DepositRequest:
+        """Rebuild a mined deposit's parser without requiring its spent tokens.
+
+        Mirrors :meth:`create_redemption_request_for_analysis`. Protocols whose
+        admission changes after submitting a request must override this hook to
+        avoid repeating those preflights when analysing the mined request.
+
+        :param owner: Original deposit owner.
+        :param raw_amount: Exact requested denomination-token amount in native units.
+        :return: Request parser and original call shape; no transaction is sent.
+        """
+        return self.create_deposit_request(owner=owner, raw_amount=raw_amount, check_max_deposit=False, check_enough_token=False)
+
     def create_deposit_request_for_guard_validation(
         self,
         owner: HexAddress,
@@ -1577,6 +2026,19 @@ class VaultDepositManager(ABC):
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement create_redemption_request()")
 
+    def create_redemption_request_for_analysis(self, owner: HexAddress, raw_shares: int) -> RedemptionRequest:
+        """Rebuild request metadata for a transaction that already executed.
+
+        The default preserves existing manager behaviour without checking an
+        escrowed wallet balance. Protocols whose admission changes on request
+        must override this hook so receipt parsing never reruns live preflights.
+
+        :param owner: Original share owner.
+        :param raw_shares: Exact requested native shares.
+        :return: Request parser and original call shape.
+        """
+        return self.create_redemption_request(owner=owner, shares=self.vault.share_token.convert_to_decimals(raw_shares), check_enough_token=False)
+
     @abstractmethod
     def is_redemption_in_progress(self, owner: HexAddress) -> bool:
         """Check if the owner has an active redemption request.
@@ -1607,6 +2069,19 @@ class VaultDepositManager(ABC):
         Vault can be full?
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement can_create_deposit_request()")
+
+    def fetch_denomination_balance_reserve(self, owner: HexAddress) -> int:  # noqa: PLR6301
+        """Return the raw denomination balance an investor must retain after deposit.
+
+        :class:`~eth_defi.vault.cost_simulation.VaultCostSimulator` funds this
+        amount alongside the deposit so balance-gated redemptions run with the
+        same eligible investor. The reserve is neither spent nor approved.
+
+        :param owner: Investor whose eligibility is checked.
+        :return: Additional denomination balance in raw token units.
+        """
+        del owner
+        return 0
 
     def get_deposit_approval_target(self) -> HexAddress:
         """Return the ERC-20 spender required for a deposit request.
@@ -1645,6 +2120,21 @@ class VaultDepositManager(ABC):
             Iterator of protocol-neutral pending vault flow events.
         """
         return iter(())
+
+    def get_min_deposit(self) -> Decimal | None:
+        """Return the minimum deposit amount this vault accepts in its denomination token.
+
+        Callers can use this vault-wide floor to size deposits. The bound
+        vault's :meth:`~eth_defi.vault.base.VaultBase.fetch_minimum_deposit`
+        supplies the latest configured amount and is also the scanner's
+        block-aware source. The default vault accessor returns ``None``
+        without an RPC call. Errors from onchain reads may propagate.
+
+        :return:
+            Minimum in human-readable token units, or ``None`` if unknown.
+            Zero indicates a confirmed absence of a minimum.
+        """
+        return self.vault.fetch_minimum_deposit()
 
     def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
         """How much we can deposit"""
@@ -1758,6 +2248,32 @@ class VaultDepositManager(ABC):
         """
         raise NotImplementedError(f"Class {self.__class__.__name__} does not implement get_redemption_delay_over()")
 
+    def create_batch_redemption_claim(self, ticket: RedemptionTicket) -> ContractFunction:
+        """Build the call a third party can submit to pay a claimable ticket.
+
+        :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        sends this call from a second fork account to distinguish gas paid by
+        the batch caller from fees incurred by the investor.
+
+        :param ticket: Claimable redemption request owned by the investor.
+        :return: Contract call to send from the batch caller's account.
+        :raises UnsupportedVaultSimulation: When the manager has no third-party batch route.
+        """
+        raise UnsupportedVaultSimulation("No third-party batch payout", unsupported_reason="unsupported_batch_payout")
+
+    def fetch_pending_redemption_value(self, ticket: RedemptionTicket, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Quote a ticket when ordinary share valuation no longer represents it.
+
+        The default retains normal share valuation. Protocols with fixed
+        request-time entitlements or burned pending shares override this hook.
+        Returning a value does not recognise cash or complete settlement.
+
+        :param ticket: Persisted request belonging to one trade.
+        :param block_identifier: Block used for all valuation reads.
+        :return: Net denomination value, or ``None`` to value ordinary shares.
+        """
+        return None
+
     def fetch_completed_redemption_tx_hash(
         self,
         ticket: RedemptionTicket,
@@ -1870,6 +2386,13 @@ class VaultDepositManager(ABC):
 
         Default implementation stores base :py:class:`RedemptionTicket` fields.
         Subclasses override to add protocol-specific fields.
+
+        The executor persists these fields before retrying settlement. Separate
+        custody and disposal quantities keep retained shares from being mistaken for
+        newly tradable shares or missing escrow.
+
+        :param ticket: Receipt-derived ticket, including shares still held in custody.
+        :return: JSON-safe common fields with raw share amounts encoded as decimal strings.
         """
         return {
             "vault_address": ticket.vault_address,
@@ -1878,6 +2401,7 @@ class VaultDepositManager(ABC):
             # Stored as a string: 18-decimal raw share amounts exceed the JavaScript
             # safe-integer limit that the trade-executor state file enforces.
             "vault_raw_amount": str(ticket.raw_shares),
+            "vault_wallet_retained_raw_shares": str(ticket.raw_shares_remaining_in_wallet),
             "vault_request_tx_hash": ticket.tx_hash.hex(),
         }
 

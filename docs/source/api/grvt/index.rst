@@ -1,6 +1,8 @@
 GRVT API
 --------
 
+See `GRVT vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/grvt>`__ for the vault listing and performance data.
+
 `GRVT <https://grvt.io/>`__ (Gravity Markets) decentralised perpetuals exchange integration.
 
 This module provides tools for extracting GRVT vault/strategy data

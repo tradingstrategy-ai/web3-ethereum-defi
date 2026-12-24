@@ -14,11 +14,14 @@ from decimal import Decimal
 from functools import cached_property
 from typing import Iterable
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV1DepositManager
 from eth_defi.erc_4626.vault_protocol.morpho.flag_analytics import analyze_morpho_flags
 from eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata import (
     MorphoVaultAPIResult,
@@ -32,9 +35,30 @@ from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResu
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, VaultHistoricalRead, VaultHistoricalReader, WithdrawalPeriod
 from eth_defi.vault.flag import NOT_IN_MORPHO_API, VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
+from eth_defi.vault.withdrawal_capacity_readers import morpho_v1_observation
 
 logger = logging.getLogger(__name__)
+
+#: Verified Morpho factories covered by the minimum-deposit reader, grouped by chain.
+METAMORPHO_MINIMUM_DEPOSIT_FACTORIES: dict[int, tuple[HexAddress, ...]] = {
+    1: (
+        HexAddress("0x1897A8997241C1cD4bD0698647e4EB7213535c24"),
+        HexAddress("0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101"),
+    ),
+    10: (HexAddress("0x3Bb6A6A0Bc85b367EFE0A5bAc81c5E52C892839a"),),
+    56: (HexAddress("0x92983687e672cA6d96530f9Dbe11a196cE905d72"),),
+    137: (HexAddress("0xa9c87daB340631C34BB738625C70499e29ddDC98"),),
+    143: (HexAddress("0x33f20973275B2F574488b18929cd7DCBf1AbF275"),),
+    999: (HexAddress("0xec051b19d654C48c357dC974376DeB6272f24e53"),),
+    8453: (
+        HexAddress("0xFf62A7c278C62eD665133147129245053Bbf5918"),
+        HexAddress("0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101"),
+    ),
+    42161: (HexAddress("0x878988f5f561081deEa117717052164ea1Ef0c82"),),
+    747474: (HexAddress("0x1c8De6889acee12257899BFeAa2b7e534de32E16"),),
+}
 
 
 class MorphoV1VaultHistoricalReader(ERC4626HistoricalReader):
@@ -164,16 +188,86 @@ class MorphoV1Vault(ERC4626Vault):
     for the newer adapter-based architecture.
     """
 
+    def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
+        """Read same-block withdrawal facts through the verified protocol path.
+
+        :param block_identifier: Resolved numeric source block.
+        :return: Primitive capacity, TVL and directional pause observation.
+        """
+        data = morpho_v1_observation(self, block_identifier)
+        return data
+
+    def get_deposit_manager(self) -> MorphoV1DepositManager:
+        """Use MetaMorpho's bounded redemption rounding preflight."""
+        return MorphoV1DepositManager(self)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Check the minimum for a vault from a reviewed MetaMorpho factory.
+
+        Morpho's `deployment registry <https://docs.morpho.org/developers/contracts/addresses/#morpho-vault-v1>`__
+        lists the factory routes reviewed here. The verified V1.0 factories
+        are on `Ethereum <https://etherscan.io/address/0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101#code>`__
+        and `Base <https://basescan.org/address/0xA9c3D3a366466Fa809d1Ae982Fb2c46E5fC41101#code>`__.
+        Verified V1.1 factories are on `Ethereum <https://etherscan.io/address/0x1897A8997241C1cD4bD0698647e4EB7213535c24#code>`__,
+        `Optimism <https://optimistic.etherscan.io/address/0x3Bb6A6A0Bc85b367EFE0A5bAc81C5E52C892839a#code>`__,
+        `BNB Chain <https://bscscan.com/address/0x92983687e672cA6d96530f9Dbe11a196cE905d72#code>`__,
+        `Polygon <https://polygonscan.com/address/0xa9c87daB340631C34BB738625C70499e29ddDC98#code>`__,
+        `Monad <https://monadscan.com/address/0x33f20973275B2F574488b18929cd7DCBf1AbF275#code>`__,
+        `HyperEVM <https://hyperevmscan.io/address/0xec051b19d654C48c357dC974376DeB6272f24e53#code>`__,
+        `Base <https://basescan.org/address/0xFf62A7c278C62eD665133147129245053Bbf5918#code>`__,
+        `Arbitrum <https://arbiscan.io/address/0x878988f5f561081deEa117717052164ea1Ef0c82#code>`__
+        and `Katana <https://katanascan.com/address/0x1c8De6889acee12257899BFeAa2b7e534de32E16#code>`__.
+        Their verified source families correspond to the protocol-maintained
+        `MetaMorpho V1.0 source <https://github.com/morpho-org/metamorpho/tree/c5e758da97d210ede921bf228d37d31e744bd5bf>`__
+        and `V1.1 source <https://github.com/morpho-org/metamorpho/tree/100244d55cff5084d1ca343c12abb03bae23299a/src/v1.1>`__.
+        Factories create direct vault contracts, not proxies.
+
+        ``deposit()`` accepts the vault's ERC-4626 asset, converts assets to
+        shares rounded down, then uses inherited ``_deposit()`` to transfer
+        the assets and mint the result. Neither path rejects zero shares.
+        The V1 hook supplies assets along the configured market queue. Cap
+        exhaustion can revert a transaction as a capacity condition, but
+        defines no lower deposit floor. The verified Ethereum
+        `Morpho Blue singleton source <https://sourcify.dev/server/v2/contract/1/0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb?fields=sources>`__,
+        protocol-maintained `Morpho Blue source <https://github.com/morpho-org/morpho-blue/tree/v1.0.0>`__
+        and `official deployments <https://docs.morpho.org/developers/contracts/addresses/#morpho-blue>`__
+        show supply-share conversion rounded down without a positive-share
+        requirement.
+
+        The ABI-backed ``isMetaMorpho()`` check pins factory membership to the
+        requested block. This excludes compatible MetaMorpho implementations
+        outside the listed, verified routes. Morpho labels on Soneium and Hemi
+        are not listed factory deployments and remain unresolved.
+
+        :param block_identifier: Block at which factory membership is read.
+        :return: Zero for a vault from a reviewed factory, otherwise ``None``.
+        """
+        addresses = METAMORPHO_MINIMUM_DEPOSIT_FACTORIES.get(self.chain_id)
+        if not addresses:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        for address in addresses:
+            factory = get_deployed_contract(self.web3, "morpho/MetaMorphoV1_1Factory.json", address)
+            try:
+                recognised = factory.functions.isMetaMorpho(self.address).call(block_identifier=block)
+            except BadFunctionCallOutput:
+                # The requested block may predate this factory.
+                continue
+            if recognised:
+                return Decimal(0)
+        return None
+
     def get_strategy_tags(self) -> set[StrategyTag]:
         """Return automatic lending plus any maintained Morpho tags.
 
         MetaMorpho vaults supply assets to Morpho lending markets. Address-
-        specific classifications are merged in by the Morpho tag registry.
+        and chain-specific classifications are merged in by the Morpho tag registry.
 
         :return:
             Strategy tags including :attr:`StrategyTag.lending`.
         """
-        return get_morpho_strategy_tags(self.vault_address)
+        return get_morpho_strategy_tags(self.vault_address, self.chain_id)
 
     def is_whitelisted_deposit(self) -> bool:
         """Report canonical MetaMorpho deposits as permissionless.
@@ -217,6 +311,30 @@ class MorphoV1Vault(ERC4626Vault):
     def manager_name(self) -> str | None:
         """Morpho curator name from the offchain GraphQL API."""
         return (self.morpho_offchain_data or {}).get("manager_name")
+
+    @property
+    def description(self) -> str | None:
+        """Return reviewed strategy copy for an address-scoped deployment.
+
+        The base ERC-4626 adapter has no description source. Reviewed entries
+        supply strategy explanations and source links, keyed by chain and
+        address so they remain available after an onchain rename.
+
+        :return: Reviewed description, or the base adapter's default.
+        """
+        metadata = get_handwritten_vault_metadata(self.chain_id, self.address)
+        return metadata.description if metadata else super().description
+
+    @property
+    def short_description(self) -> str | None:
+        """Return a reviewed one-sentence strategy summary.
+
+        The chain and address identify the product even after a rename.
+
+        :return: Reviewed summary, or the base adapter's default.
+        """
+        metadata = get_handwritten_vault_metadata(self.chain_id, self.address)
+        return metadata.short_description if metadata else super().short_description
 
     def get_morpho_vault_flags(self) -> set[str]:
         """Return warning type strings from vault-level Morpho API warnings.
@@ -320,7 +438,9 @@ class MorphoV1Vault(ERC4626Vault):
             },
         )
         try:
-            data = fee_call.call(self.web3, block_identifier)
+            data = self._get_metadata_input("fee", block_identifier)
+            if data is None:
+                data = fee_call.call(self.web3, block_identifier)
         except ValueError as e:
             logger.info(
                 "Performance read reverted on Morpho V1 vault %s: %s",
@@ -341,6 +461,17 @@ class MorphoV1Vault(ERC4626Vault):
     def get_link(self, referral: str | None = None) -> str:
         chain_name = get_chain_name(self.chain_id).lower()
         return f"https://app.morpho.org/{chain_name}/vault/{self.vault_address}"
+
+    def fetch_lending_snapshot(self, total_assets: Decimal, block_identifier: BlockIdentifier) -> tuple[Decimal | None, Percent | None]:
+        """Reuse TVL and one idle-balance read for Morpho v1 metadata.
+
+        This preserves the adapter's idle-assets liquidity definition.
+
+        :param total_assets: TVL already read at the supplied source block.
+        :param block_identifier: Common source block for both metrics.
+        :return: Idle liquidity and utilisation fraction.
+        """
+        return self.fetch_idle_lending_snapshot(total_assets, block_identifier)
 
     def fetch_available_liquidity(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Get the amount of denomination token available for immediate withdrawal.

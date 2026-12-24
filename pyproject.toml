@@ -29,6 +29,7 @@ keywords = [
 ]
 packages = [
   {include = "eth_defi"},
+  {include = "migration"},
 ]
 exclude = [
   "eth_defi/abi/**/*[Tt]est*.json",
@@ -50,7 +51,7 @@ Twitter = "https://twitter.com/tradingprotocol"
 Youtube = "https://www.youtube.com/@tradingstrategyprotocol"
 
 [tool.poetry.dependencies]
-python = ">=3.10,<4"
+python = ">=3.11,<4"
 
 # https://github.com/apache/arrow/pull/35412
 # Last checked 2023-07, still broken
@@ -60,7 +61,7 @@ urllib3 = ">=2.6.3"
 cachetools = ">=4" 
 eth-bloom = "^2.0.0" 
 futureproof = "^0.3.1" 
-orjson = ">=3.10.0" # Fast JSON decoding for JSON-RPC responses
+fastsimdjson = "^2.2" # JSON-RPC decoding and byte output for RPC replies and vault exports
 # Brotli compression for R2 JSON uploads (transparent browser decompression)
 brotli = {version = "^1.1.0", optional = true}
 psutil = "^5.9.0" 
@@ -78,11 +79,19 @@ numpy = {version = "<3", optional = true}
 pandas = {version = ">=1.4"}
 
 # Data
+# Rasterise canonical SVG sparklines into native 4:1 PNGs for blog/email tables;
+# also used by the development logo-processing scripts.
+cairosvg = {version = ">=2.7.0", optional = true}
 ffn = {version = "^1.1.2", optional = true}
+# Vault metadata loading imports the sparkline module through curator lookup;
+# its PNG encoder must be available even without the data extra.
+fpng = "^0.1.0"
 gql = {extras = ["requests"], version = "^3.3.0", optional = true}
 jupyter = {version = "^1.0.0", optional = true}
-kaleido = {version = "^1.0.0", optional = true}
+kaleido = {version = "^1.5.2", optional = true} # Uses a chart rendering stack without orjson
 matplotlib = {version = ">=3.5", optional = true}
+# eth_defi.research.sparkline also imports Pillow at module load time for PNG rendering.
+pillow = "^12.1.0"
 plotly = {version = ">6", optional = true}
 pyarrow = {version = "*", optional = true}
 pytest-xdist = {version = "^3.3.1", optional = true}
@@ -127,6 +136,8 @@ hypersync = {version = "^1.1", optional = true}
 
 atomicwrites = "^1.4.1"
 eth-account = "^0.13.7"
+# Encode unsigned transaction envelopes for the OP Stack fee oracle.
+rlp = "^4.1.0"
 eth-pydantic-types = "^0.2.0"
 eth-tester = "*"
 eth-typing = "^5.2.1"
@@ -143,10 +154,10 @@ zstandard = "^0.25.0"
 # Needed only for GMX CCXT API.
 # Very large dependency.
 boto3 = {version = "^1.41.0", optional = true}
-ccxt = {version = "^4.5.16", optional = true}
+ccxt = {version = ">=4.5.16,<4.5.65", optional = true} # CCXT 4.5.65 adds orjson on common CPython platforms
 
-# Timestamp cache
-duckdb = {version = "^1.4.2", optional = true}
+# DuckDB 2.0.1 fixes ApeX history aggregation after row-group pruning (issue #1880).
+duckdb = {version = "2.0.1", optional = true}
 # RSS and Atom parsing for vault post tracking
 feedparser = {version = "^6.0.11", optional = true}
 # X/Twitter API v2 client for tweet collection
@@ -165,6 +176,7 @@ tabulate = "^0.10.0"
 flaky = "^3.7.0"
 ipdb = "^0.13.9"
 pytest = "^8.2"
+pytest-timeout = "^2.4" # The GitHub test workflows pass pytest timeout flags.
 pytest-mock = "^3.7.0"
 ruff = "^0.11.13"
 # See discussion https://github.com/python-poetry/poetry/issues/3348#issuecomment-726534462
@@ -173,17 +185,13 @@ pytest-asyncio = ">=0.25,<2"
 # Logo processing dependencies for vault protocol logos
 # See .claude/skills/post-process-logo/SKILL.md
 google-generativeai = ">=0.8.0"
-# See .claude/skills/post-process-logo/SKILL.md
-cairosvg = ">=2.7.0"
 # rembg and onnxruntime are needed for background removal in logo processing
 onnxruntime = "^1.23.2"
 rembg = ">=2.0.50"
-# pillow and onnxruntime are needed for background removal in logo processing
-pillow = "^12.1.0"
 
 [tool.poetry.extras]
 # To install the web3py version based dependencies
-data = ["jupyter", "tqdm", "gql", "matplotlib", "plotly", "pyarrow", "numpy", "tenacity", "kaleido", "ffn"]
+data = ["jupyter", "tqdm", "gql", "matplotlib", "plotly", "pyarrow", "numpy", "tenacity", "kaleido", "ffn", "cairosvg"]
 docs = [
   "Sphinx",
   "sphinx-rtd-theme",
@@ -212,6 +220,8 @@ build-backend = "poetry.core.masonry.api"
 requires = ["poetry-core>=1.0.0"]
 
 [tool.pytest.ini_options]
+# Shared worktree virtualenvs must exercise this checkout, not the editable install.
+pythonpath = ["."]
 # --durations reports the slowest test phases at the end of every run so slow
 # tests stay visible; --durations-min hides sub-second noise. CI publishes this
 # table in the job summary (see "Report slowest tests" workflow steps and
@@ -348,6 +358,9 @@ skip-magic-trailing-comma = false # Respect trailing commas to force multi-line
 #convention = "sphinx"
 
 [tool.poetry.scripts]
-install-aave-for-testing = 'eth_defi.aave_v3.deployer:install_aave_for_testing'
+# Audited, numbered database repairs; scanner daemon must be stopped.
+vault-migrate = 'eth_defi.vault_protocols.migration:main'
+# Aave is unsupported until a reintegration with Aave v4 in the future.
+# install-aave-for-testing = 'eth_defi.aave_v3.deployer:install_aave_for_testing'
 # Incremental historical exchange rate scanner (eth_defi.currency_api)
 scan-currencies = 'eth_defi.currency_api.cli:main'

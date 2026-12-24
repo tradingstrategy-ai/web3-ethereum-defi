@@ -1,4 +1,16 @@
-"""IPOR vault reading implementation."""
+"""Read IPOR Fusion Plasma Vaults and resolve account-specific execution access.
+
+:class:`IPORVaultHistoricalReader` combines ERC-4626 prices with Fusion
+utilisation and fee reads. For execution, the vault may delegate admission
+to an AccessManager that checks the caller and function selector. A
+deployment can therefore implement synchronous deposits and redemptions
+while admitting only certain accounts.
+
+:meth:`IPORVault.get_deposit_manager` selects the IPOR manager when the
+AccessManager is available. Deployments without a readable AccessManager
+use the generic ERC-4626 manager. The simulator exercises that manager
+with its funded investor so the result reflects the account and fork block.
+"""
 
 import datetime
 from collections.abc import Iterable
@@ -12,7 +24,7 @@ from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract, get_function_selector
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_erc1167_implementation, get_deployed_contract, get_function_selector
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -31,8 +43,10 @@ from eth_defi.vault.base import (
 )
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
+from eth_defi.vault.withdrawal_capacity_readers import ipor_observation
 
 #: function getPerformanceFeeData() external view returns (PlasmaVaultStorageLib.PerformanceFeeData memory feeData);
 #: PlasmaVaultLib.sol
@@ -51,6 +65,16 @@ FEE_MANAGER_CALL_SIGNATURE = Web3.keccak(text="FEE_MANAGER()")[0:4]
 #: function getDepositFee() external view returns (uint256);
 #: FeeManager.sol
 DEPOSIT_FEE_CALL_SIGNATURE = Web3.keccak(text="getDepositFee()")[0:4]
+
+#: Ethereum restricted USDC clone and verified deposit route contracts.
+IPOR_RESTRICTED_USDC_VAULT: HexAddress = HexAddress("0x95b2ed8f821570f85fd0e3e6e7088c6296587088")
+IPOR_RESTRICTED_USDC_IMPLEMENTATION: HexAddress = HexAddress("0x967fe60231ea5133f2c6516a3a14ae341c115286")
+IPOR_RESTRICTED_USDC_BASE: HexAddress = HexAddress("0xc25bdd9099eb0dcd9ac1e7a566f4dfc0260043e7")
+IPOR_RESTRICTED_USDC_ASSET: HexAddress = HexAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+IPOR_RESTRICTED_USDC_FEE_ACCOUNT: HexAddress = HexAddress("0x833643119a4c1daaafa425cf861c8aeb3265f836")
+IPOR_RESTRICTED_USDC_FEE_MANAGER: HexAddress = HexAddress("0x12edd8d02d973769393c2e5e4e24f0d4513aabe1")
+#: Fixed-point denominator for a raw deposit fee rate.
+IPOR_DEPOSIT_FEE_SCALE = 10**18
 
 ABI_WORD_BYTES = 32
 ABI_ADDRESS_OFFSET_BYTES = 12
@@ -337,6 +361,14 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
     - `FeeAccount.sol <https://github.com/IPOR-Labs/ipor-fusion/blob/main/contracts/managers/fee/FeeAccount.sol>`__
     """
 
+    def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
+        """Read block-pinned assets while preserving unknown route constraints.
+
+        :param block_identifier: Numeric source block.
+        :return: Primitive buffer and TVL observation.
+        """
+        return ipor_observation(self, block_identifier)
+
     @cached_property
     def atomist(self) -> str | None:
         """IPOR Fusion atomist display name from cached IPOR metadata."""
@@ -364,11 +396,17 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
 
     @property
     def description(self) -> str | None:
-        """Full vault strategy description from IPOR's offchain customisation API.
+        """Full strategy description from reviewed copy or IPOR's API.
 
-        If the vault has a prospectus link, a markdown link is appended to the
-        description text.
+        Address-scoped handwritten copy takes precedence, including for legacy
+        deployments absent from the API. Otherwise the original customisation
+        description and optional prospectus link are retained.
+
+        :return: Reviewed or API-supplied strategy description, if available.
         """
+        handwritten = get_handwritten_vault_metadata(self.chain_id, self.address)
+        if handwritten:
+            return handwritten.description
         metadata = self.ipor_metadata
         if not metadata:
             return None
@@ -385,7 +423,15 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
 
     @property
     def short_description(self) -> str | None:
-        """Short vault summary derived from the first sentence of the description."""
+        """Return a reviewed summary or the first sentence of IPOR's description.
+
+        Handwritten summaries also cover legacy products without API metadata.
+
+        :return: One-sentence summary when strategy metadata is available.
+        """
+        handwritten = get_handwritten_vault_metadata(self.chain_id, self.address)
+        if handwritten:
+            return handwritten.short_description
         metadata = self.ipor_metadata
         if not metadata:
             return None
@@ -506,6 +552,24 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
         """
         access_manager = self.access_manager
         if access_manager is None:
+            # WrappedPlasmaVault has a public ERC-4626 entry point; its own
+            # address is the depositor into the underlying Plasma vault.
+            try:
+                wrapped = self.web3.eth.call({"to": self.address, "data": Web3.keccak(text="PLASMA_VAULT()")[:4]})
+            except (BadFunctionCallOutput, ContractLogicError, ExtraValueError):
+                wrapped = b""
+            if len(wrapped) == 32 and int.from_bytes(wrapped, "big") != 0:
+                try:
+                    authority = self.web3.eth.call({"to": self.address, "data": Web3.keccak(text="authority()")[:4]})
+                except (BadFunctionCallOutput, ContractLogicError, ExtraValueError) as error:
+                    response = error.args[0] if error.args and isinstance(error.args[0], dict) else {}
+                    if response.get("code") == 3 and "execution reverted" in str(response.get("message", "")).lower() and response.get("data") in (None, "0x"):
+                        authority = bytes(32)
+                    else:
+                        raise NotImplementedError(f"Unreadable IPOR wrapper authority for {self.address}") from error
+                if len(authority) == 32 and int.from_bytes(authority, "big") == 0:
+                    return False
+                raise NotImplementedError(f"IPOR wrapper {self.address} has an unreviewed authority")
             raise NotImplementedError(f"IPOR vault {self.address} has no readable access manager")
         role = access_manager.functions.getTargetFunctionRole(Web3.to_checksum_address(self.address), self.get_deposit_function_selector()).call()
         public_role = access_manager.functions.PUBLIC_ROLE().call()
@@ -559,6 +623,9 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
         """
         immediate, delay = self.fetch_selector_access(address, self.get_deposit_function_selector())
         return immediate or delay > 0
+
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        return self.get_redemption_delay_over(owner)
 
     def get_deposit_manager(self) -> IPORDepositManager | ERC4626DepositManager:
         """Create the IPOR manager with AccessManager admission pre-flights.
@@ -729,6 +796,68 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
         deposit_fee = int.from_bytes(data[:32], byteorder="big") / 10**18
         return deposit_fee
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Ethereum USDC vault.
+
+        The `restricted USDC clone <https://etherscan.io/address/0x95b2ed8f821570f85fd0e3e6e7088c6296587088#code>`__
+        uses verified `PlasmaVault <https://etherscan.io/address/0x967fe60231ea5133f2c6516a3a14ae341c115286#code>`__
+        and `PlasmaVaultBase <https://etherscan.io/address/0xc25bdd9099eb0dcd9ac1e7a566f4dfc0260043e7#code>`__.
+        Deposits require positive assets and positive net shares. The verified
+        `FeeAccount <https://etherscan.io/address/0x833643119a4c1daaafa425cf861c8aeb3265f836#code>`__
+        uses a `FeeManager <https://etherscan.io/address/0x12edd8d02d973769393c2e5e4e24f0d4513aabe1#code>`__
+        that rounds fee shares down. A rate below 100% leaves at least one
+        net share whenever gross shares are positive. ``previewMint(1)``
+        is then the upward-rounded asset cost of the first accepted raw share.
+
+        A deposit pre-hook or management fee mint can change the share rate
+        before the deposit. For example, the reviewed BDUSD vault uses a
+        `balance-updating hook <https://etherscan.io/address/0x0cf053385492fef81e538f849e1e5308befc1a5c#code>`__.
+        The reader measures the floor when those changes are absent and
+        no votes plugin can add a check during minting. IPOR's separate
+        AccessManager defines account admission.
+
+        :param block_identifier: Common block for route, fee and preview reads.
+        :return: Decimal USDC amount, or ``None`` for an unreviewed route.
+        """
+        if self.chain_id != 1 or self.vault_address_checksumless != IPOR_RESTRICTED_USDC_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_erc1167_implementation(self.web3, self.address, block) != IPOR_RESTRICTED_USDC_IMPLEMENTATION:
+            return None
+
+        vault = get_deployed_contract(self.web3, "ipor/PlasmaVault.json", self.address)
+        base = self.plasma_vault
+        if vault.functions.PLASMA_VAULT_BASE().call(block_identifier=block).lower() != IPOR_RESTRICTED_USDC_BASE:
+            return None
+        if vault.functions.PLASMA_VAULT_VOTES_PLUGIN().call(block_identifier=block) != ZERO_ADDRESS_STR:
+            return None
+        if vault.functions.asset().call(block_identifier=block).lower() != IPOR_RESTRICTED_USDC_ASSET:
+            return None
+
+        deposit_selector = self.get_deposit_function_selector()
+        if base.functions.getPreHookImplementation(deposit_selector).call(block_identifier=block) != ZERO_ADDRESS_STR:
+            return None
+        if base.functions.getManagementFeeData().call(block_identifier=block)[1] or vault.functions.getUnrealizedManagementFee().call(block_identifier=block):
+            return None
+
+        fee_account_address = base.functions.getPerformanceFeeData().call(block_identifier=block)[0]
+        if fee_account_address.lower() != IPOR_RESTRICTED_USDC_FEE_ACCOUNT:
+            return None
+        fee_account = get_deployed_contract(self.web3, "ipor/FeeAccount.json", fee_account_address)
+        fee_manager_address = fee_account.functions.FEE_MANAGER().call(block_identifier=block)
+        if fee_manager_address.lower() != IPOR_RESTRICTED_USDC_FEE_MANAGER:
+            return None
+        fee_manager = get_deployed_contract(self.web3, "ipor/FeeManager.json", fee_manager_address)
+        if fee_manager.functions.getDepositFee().call(block_identifier=block) >= IPOR_DEPOSIT_FEE_SCALE:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address.lower() != IPOR_RESTRICTED_USDC_ASSET:
+            return None
+        raw_minimum = vault.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum > 0 else None
+
     def get_redemption_delay(self) -> datetime.timedelta | None:
         """Get the redemption delay for the vault.
 
@@ -803,6 +932,17 @@ class IPORVault(ERC4626Vault):  # noqa: PLR0904
     def can_check_redeem(self) -> bool:
         """IPOR maxRedeem check is unreliable, so we skip it."""
         return False
+
+    def fetch_lending_snapshot(self, total_assets: Decimal, block_identifier: BlockIdentifier) -> tuple[Decimal | None, Percent | None]:
+        """Reuse TVL and one idle-balance read for IPOR metadata.
+
+        This preserves the adapter's idle-assets liquidity definition.
+
+        :param total_assets: TVL already read at the supplied source block.
+        :param block_identifier: Common source block for both metrics.
+        :return: Idle liquidity and utilisation fraction.
+        """
+        return self.fetch_idle_lending_snapshot(total_assets, block_identifier)
 
     def fetch_available_liquidity(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Get the amount of denomination token available for immediate withdrawal.

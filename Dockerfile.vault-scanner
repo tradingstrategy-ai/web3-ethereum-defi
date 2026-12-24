@@ -20,8 +20,16 @@
 #
 #   docker compose run --entrypoint /bin/bash vault-scanner
 #
+# Production database migrations use the installed console entrypoint:
+#
+#   source ../vault-rpc.env && docker compose run --rm --no-deps -e DRY_RUN=false --entrypoint vault-migrate vault-scanner-oneshot run
+#
+# Stop the looped scanner first. The image's git stamp supplies provenance. See
+# .claude/docs/migration-scripts.md#production-runbook and the Docker usage
+# section of scripts/erc-4626/README-vault-scripts.md.
 #
 
+FROM ghcr.io/foundry-rs/foundry:v1.8.6 AS foundry
 FROM python:3.14.4
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -30,7 +38,8 @@ ENV PYTHONUNBUFFERED=1
 # Needed for Pandas, etc.
 # 25.57     | src/gmpy2.h:77:10: fatal error: mpfr.h: No such file or directory
 # 25.57     |    77 | #include <mpfr.h>
-RUN apt-get update && apt-get install -y libmpfr-dev libmpc-dev && rm -rf /var/lib/apt/lists/*
+# CairoSVG rasterises the canonical website sparkline for blog/email tables.
+RUN apt-get update && apt-get install -y libmpfr-dev libmpc-dev libcairo2 && rm -rf /var/lib/apt/lists/*
 
 # Install Python Poetry - pinned version
 RUN curl -sSL https://install.python-poetry.org | python - --version 2.3.2
@@ -41,6 +50,7 @@ ENV PATH="/usr/src/web3-ethereum-defi/.venv/bin:/root/.local/bin:$PATH"
 # Copy over only the necesary minimal source code
 # (Exclude Solidity deps, etc.)
 COPY eth_defi eth_defi
+COPY migration migration
 COPY scripts scripts
 COPY pyproject.toml pyproject.toml
 COPY poetry.lock poetry.lock
@@ -64,6 +74,10 @@ RUN poetry cache clear pypi --all --no-interaction
 # Speed up Python process startup
 RUN python -m compileall -q /usr/local/lib/python3.14
 RUN python -m compileall -q eth_defi
+
+# The final vault cost stage runs investor transactions on a local fork.
+COPY --from=foundry /usr/local/bin/anvil /usr/local/bin/anvil
+RUN anvil --version
 
 # Passed from scripts/build-container.sh.
 #

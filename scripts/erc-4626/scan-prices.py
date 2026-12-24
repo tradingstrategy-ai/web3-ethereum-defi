@@ -106,8 +106,10 @@ except ImportError as e:
     raise ImportError("Install the library with optional HyperSync dependency to use this module") from e
 
 from eth_defi.chain import get_chain_name
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS, create_vault_instance
+from eth_defi.erc_4626.classification import create_vault_instance, is_hardcoded_vault
 from eth_defi.erc_4626.core import ERC4262VaultDetection, passes_price_scan_activity_filter
+from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID, get_multicall_batch_size_from_env
+from eth_defi.hyperliquid.constants import HYPEREVM_MULTICALL_GREYLIST
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_multi_provider_web3
 from eth_defi.provider.rpcdb import RPCRequestStats, RPCUsageDatabase, format_rpc_usage_report, resolve_rpc_tracking_database_path
 from eth_defi.token import TokenDiskCache
@@ -124,7 +126,7 @@ if JSON_RPC_URL is None:
     try:
         urlparse(JSON_RPC_URL)
     except ValueError as e:
-        raise ValueError(f"Invalid JSON_RPC URL: {JSON_RPC_URL}") from e
+        raise ValueError("Invalid JSON_RPC URL configuration") from e
 
 
 def _run_scan(stats: RPCRequestStats, metrics: dict) -> None:
@@ -167,6 +169,10 @@ def _run_scan(stats: RPCRequestStats, metrics: dict) -> None:
 
     chain_id = web3.eth.chain_id
     metrics["chain_id"] = chain_id
+    # This standalone entrypoint shares the all-chain policy. Select it here,
+    # after provider verification, so the generic writer and saved-row filter
+    # receive the same addresses without importing chain constants themselves.
+    greylist = HYPEREVM_MULTICALL_GREYLIST if chain_id == 999 else frozenset()
 
     output_folder = os.environ.get("OUTPUT_FOLDER")
     if output_folder is None:
@@ -227,11 +233,9 @@ def _run_scan(stats: RPCRequestStats, metrics: dict) -> None:
         detection = row["_detection_data"]
         address = detection.address
 
-        # Mellow Core Vault identities come from Factory.Created, while user
-        # flow events live on DepositQueue/RedeemQueue contracts. The metadata
-        # database stores zero counts for compatibility, so use the central
-        # feature-based exemption instead of looking at count field names.
-        if address.lower() not in HARDCODED_PROTOCOLS and not passes_price_scan_activity_filter(detection, min_deposit_threshold):
+        # Use the shared filter because some protocol features provide activity
+        # evidence without ERC-4626 deposit events at the canonical vault address.
+        if not is_hardcoded_vault(address, detection.chain) and not passes_price_scan_activity_filter(detection, min_deposit_threshold):
             # print(f"Vault does not have enough deposits: {address}, has: {detection.deposit_count}, threshold {min_deposit_threshold}")
             continue
 
@@ -276,12 +280,15 @@ def _run_scan(stats: RPCRequestStats, metrics: dict) -> None:
 
     try:
         scan_result = scan_historical_prices_to_parquet(
+            batch_size=get_multicall_batch_size_from_env(),
             output_fname=price_parquet_fname,
             web3=web3,
             web3factory=web3factory,
             vaults=vaults,
+            greylist=greylist,
             start_block=start_block,
             end_block=end_block,
+            include_latest=chain_id == HYPEREVM_CHAIN_ID and start_block is None and os.environ.get("END_BLOCK") is None,
             max_workers=max_workers,
             chunk_size=32,
             token_cache=token_cache,

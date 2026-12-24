@@ -293,6 +293,29 @@ class FranklinVault(TokenisedFundVault):
 
         return self.fetch_total_supply(block_identifier) * self.fetch_share_price(block_identifier)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301 - VaultBase override
+        """Report the minimum for Franklin's issuer-operated subscriptions.
+
+        The verified Ethereum V6 implementations for `BENJI
+        <https://sourcify.dev/server/v2/contract/1/0x20ca56F1215c3376B25bBa1f2F9D3701c5dEF4C5?fields=sources,compilation>`__
+        and `iBENJI
+        <https://sourcify.dev/server/v2/contract/1/0xa74372DFde0dF8a08a3Ac7b60c5379F90AC9C7DD?fields=sources,compilation>`__
+        restrict ``mintShares(account, shares)`` through an authorisation
+        module. The share tokens receive issuance instructions in share
+        units. Franklin handles payments and approvals through its
+        `subscription workflow
+        <https://digitalassets.franklintempleton.com/api-docs/docs/Deposit%20End%20to%20End%20Flow/transaction-lifecycle/>`__.
+        The `BENJI prospectus
+        <https://www.sec.gov/Archives/edgar/data/1786958/000165558926000970/c485bpos.htm>`__
+        describes the fund's offchain initial purchase terms.
+
+        :param block_identifier: Unused by this issuer-operated reader.
+        :return: ``None`` because these contracts store share issuance and the
+            fund applies subscription terms offchain.
+        """
+        del block_identifier
+        return None
+
     def fetch_nav(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
         """Return the adapter's USD TVL estimate.
 

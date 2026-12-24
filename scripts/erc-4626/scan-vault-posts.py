@@ -33,6 +33,14 @@ Environment variables:
 - ``TWITTER_ACCESS_TOKEN_SECRET``: Optional. OAuth 1.0a user access token secret.
 - ``X_LIST_ID``: Optional. X list ID override for the default list.
 - ``X_LIST_NAME``: Optional. X list name to resolve when X_LIST_ID is unset.
+- ``X_DEFAULT_LIST_ID``: Compose default list ID when both overrides are unset.
+- ``USE_X_RECENT_SEARCH``: Opt in to incremental Recent Search. Default is false.
+- ``X_SEARCH_EXCLUDE_REPLIES`` and ``X_SEARCH_EXCLUDE_REPOSTS``: Filter these posts at X.
+- ``X_SEARCH_NUMERIC_AUTHORS``: Use verified numeric author queries. Default is false.
+- ``X_SEARCH_PAGE_BUDGET``: Page limit per cycle. Default is 100.
+- ``X_SEARCH_BACKFILL_UNKNOWN``: Allow a seven-day lookback for existing sources with unknown coverage. Default is false.
+- ``X_SEARCH_OVERLAP_SECONDS`` and ``X_SEARCH_LAG_SECONDS``: Default to 600 and 120.
+- ``X_PROFILE_REFRESH_BUDGET`` and ``X_BOOTSTRAP_BUDGET``: Default to 10 and 5 accounts.
 - ``X_LIST_ADD_DELAY_SECONDS``: Optional. Delay between list member writes. Default: 1.
 - ``X_LIST_RATE_LIMIT_SLEEP_MAX_SECONDS``: Optional. Maximum automatic rate-limit sleep.
   Default: 1200.
@@ -68,10 +76,13 @@ from eth_defi.feed.constants import DEFAULT_X_LIST_NAME
 from eth_defi.feed.database import DEFAULT_VAULT_POST_DATABASE
 from eth_defi.feed.scanner import PostScanConfig, run_post_scan_cycle
 from eth_defi.feed.sources import FEEDS_DATA_DIR
+from eth_defi.feed.twitter_search import XSearchConfig
 from eth_defi.stablecoin_metadata import STABLECOINS_DATA_DIR
 from eth_defi.utils import setup_console_logging
 
 logger = logging.getLogger(__name__)
+
+_MIN_X_SEARCH_LAG_SECONDS = 30
 
 SECONDS_PER_MINUTE = 60
 
@@ -159,6 +170,7 @@ def _print_dashboard(summary) -> None:
     rows.extend(
         [
             ["Twitter method", summary.twitter_method or "-"],
+            ["X coverage issue", summary.x_issue or "-"],
             ["Duration: RSS", _format_duration(summary.rss_duration_seconds)],
             ["Duration: LinkedIn", _format_duration(summary.linkedin_duration_seconds)],
             ["Duration: Twitter", _format_duration(summary.twitter_duration_seconds)],
@@ -242,6 +254,27 @@ def _build_config() -> PostScanConfig:
     stablecoin_rate_gate_path_str = os.environ.get("STABLECOIN_RATE_GATE_PATH")
     currency_api_db_path_str = os.environ.get("CURRENCY_API_DB_PATH") or os.environ.get("CURRENCY_API_DATABASE_PATH")
     limit_str = os.environ.get("LIMIT")
+    x_list_name = os.environ.get("X_LIST_NAME")
+    x_list_id = os.environ.get("X_LIST_ID") or (os.environ.get("X_DEFAULT_LIST_ID") if not x_list_name else None)
+    x_search = XSearchConfig(
+        page_budget=int(os.environ.get("X_SEARCH_PAGE_BUDGET", "100")),
+        overlap_seconds=int(os.environ.get("X_SEARCH_OVERLAP_SECONDS", "600")),
+        lag_seconds=int(os.environ.get("X_SEARCH_LAG_SECONDS", "120")),
+        initial_lookback_seconds=int(os.environ.get("LOOP_INTERVAL_SECONDS", "28800")) or 28800,
+        backfill_unknown=os.environ.get("X_SEARCH_BACKFILL_UNKNOWN", "").lower() == "true",
+        numeric_authors=os.environ.get("X_SEARCH_NUMERIC_AUTHORS", "").lower() == "true",
+        exclude=tuple(kind for kind, setting in (("replies", "X_SEARCH_EXCLUDE_REPLIES"), ("retweets", "X_SEARCH_EXCLUDE_REPOSTS")) if os.environ.get(setting, "").lower() == "true"),
+    )
+    refresh_budget = int(os.environ.get("X_PROFILE_REFRESH_BUDGET", "10"))
+    bootstrap_budget = int(os.environ.get("X_BOOTSTRAP_BUDGET", "5"))
+    if x_search.page_budget < 1 or x_search.overlap_seconds < 0 or x_search.lag_seconds < _MIN_X_SEARCH_LAG_SECONDS:
+        message = "X search requires a positive page budget, a nonnegative overlap and at least 30 seconds of lag"
+        raise ValueError(message)
+    if min(refresh_budget, bootstrap_budget) < 0:
+        message = "X profile refresh and bootstrap budgets must be nonnegative"
+        raise ValueError(message)
+    if x_search.initial_lookback_seconds < 0:
+        x_search.initial_lookback_seconds = 28800
 
     return PostScanConfig(
         db_path=Path(db_path_str).expanduser() if db_path_str else DEFAULT_VAULT_POST_DATABASE,
@@ -257,12 +290,16 @@ def _build_config() -> PostScanConfig:
         twitter_consumer_secret=os.environ.get("TWITTER_SECRET_KEY"),
         twitter_access_token=os.environ.get("TWITTER_ACCESS_TOKEN"),
         twitter_access_token_secret=os.environ.get("TWITTER_ACCESS_TOKEN_SECRET"),
-        x_list_id=os.environ.get("X_LIST_ID"),
-        x_list_name=os.environ.get("X_LIST_NAME") or DEFAULT_X_LIST_NAME,
+        x_list_id=x_list_id,
+        x_list_name=x_list_name or DEFAULT_X_LIST_NAME,
         sync_x_list=os.environ.get("SYNC_X_LIST", "").lower() == "true",
         x_list_add_delay_seconds=float(os.environ.get("X_LIST_ADD_DELAY_SECONDS", "1")),
         x_list_rate_limit_sleep_max_seconds=float(os.environ.get("X_LIST_RATE_LIMIT_SLEEP_MAX_SECONDS", "1200")),
         use_x_list_timeline=os.environ.get("USE_X_LIST_TIMELINE", "true").lower() == "true",
+        use_x_recent_search=os.environ.get("USE_X_RECENT_SEARCH", "").lower() == "true",
+        x_search=x_search,
+        x_profile_refresh_budget=refresh_budget,
+        x_bootstrap_budget=bootstrap_budget,
         limit=int(limit_str) if limit_str else None,
         death_detection_days=int(os.environ.get("DEATH_DETECTION_PERIOD", "180")),
         twitter_rss_base_urls=_parse_csv(os.environ.get("TWITTER_RSS_BASE_URLS")),

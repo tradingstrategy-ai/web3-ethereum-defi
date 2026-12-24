@@ -16,6 +16,7 @@ flows back into the vault, increasing the share price.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/inverse-finance>`__
 - `Homepage <https://www.inverse.finance/>`__
 - `App <https://www.inverse.finance/firm>`__
 - `Documentation <https://docs.inverse.finance/>`__

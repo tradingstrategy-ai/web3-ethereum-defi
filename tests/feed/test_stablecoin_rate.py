@@ -11,7 +11,7 @@ from eth_defi.currency_api.client import DateRates
 from eth_defi.currency_api.database import CurrencyRateDatabase
 from eth_defi.feed import stablecoin_rate
 from eth_defi.feed.stablecoin_rate import StablecoinRateFeeder, build_depegged_stablecoin_lookups, iter_stablecoin_rate_targets, refresh_stablecoin_rates
-from eth_defi.stablecoin_metadata import STABLECOINS_DATA_DIR, build_stablecoin_metadata_json, get_stablecoin_available_logos, is_stablecoin_like
+from eth_defi.stablecoin_metadata import STABLECOINS_DATA_DIR, build_stablecoin_metadata_json, get_stablecoin_available_logos, is_stablecoin_like, load_all_stablecoin_metadata, normalise_token_symbol
 
 USDC_ADDRESS = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 USDX_ADDRESS = "0x1111111111111111111111111111111111111111"
@@ -23,6 +23,7 @@ AEGIS_YUSD_BINANCE_ADDRESS = "0xAB3dBcD9B096C3fF76275038bf58eAC10D22C61f"
 AEGIS_YUSD_AVALANCHE_ADDRESS = "0xca2671Dcd031a72359f456C212F62A9bDa737cD7"
 AEGIS_JUSD_ADDRESS = "0xc86168d2424d28942EE0866F043c1206bc9E4900"
 NOON_SUSN_ADDRESS = "0xE24a3DC889621612422A64E6388927901608B91D"
+AXIS_USDX_PLASMA_ADDRESS = "0xA1FA77779e6866fa3eF48FC0720657E042158387"
 
 
 @dataclass(slots=True)
@@ -138,6 +139,27 @@ slug: usdx
 """
     )
     return yaml_path
+
+
+def test_address_slug_lookup_keeps_axis_usdx_separate_from_kava_usdx(tmp_path: Path) -> None:
+    """Resolve Axis USDx by its contract address, never the shared ticker."""
+    _write_usdx_yaml(tmp_path)
+    (tmp_path / "usdx-axis.yaml").write_text(
+        f"""symbol: USDx
+name: Axis USDx
+slug: usdx-axis
+category: stablecoin
+ambiguous_symbol: true
+contract_addresses:
+  - chain: plasma
+    address: '{AXIS_USDX_PLASMA_ADDRESS}'
+"""
+    )
+
+    feeder = StablecoinRateFeeder(tmp_path)
+
+    assert feeder.get_denomination_token_slug(AXIS_USDX_PLASMA_ADDRESS) == "usdx-axis"
+    assert feeder.get_denomination_token_slug(USDX_ADDRESS) == "usdx"
 
 
 def _write_fiat_stablecoin_yaml(data_dir: Path, symbol: str, name: str, coingecko_id: str) -> Path:
@@ -693,6 +715,33 @@ def test_packaged_chf_stablecoins_have_chf_source_currency() -> None:
         assert rate.coingecko_id == "frankencoin"
 
 
+def test_packaged_circle_euro_symbol_aliases() -> None:
+    """Circle's EURC rebrand retains EUROC metadata and EUR accounting.
+
+    Liquid Euro accepts EURC on Optimism, whose address is absent from the
+    packaged Ethereum deployment list. Symbol fallback must still resolve the
+    reviewed EUR currency without inventing a USD exchange rate.
+    """
+    metadata = load_all_stablecoin_metadata()
+    exported = build_stablecoin_metadata_json(STABLECOINS_DATA_DIR / "euroc.yaml")[0]
+    feeder = StablecoinRateFeeder()
+    optimism_eurc_address = "0xDCB612005417Dc906fF72c87DF732e5a90D49e11"
+
+    assert metadata["EURC"] == metadata["EUROC"]
+    assert exported["symbol"] == "EUROC"
+    assert exported["slug"] == "euroc"
+    assert exported["source_currency"] == "eur"
+
+    legacy_rate = feeder.get_denomination_token_rate_section(10, optimism_eurc_address, "EUROC")
+    for symbol in ("EURC", "EUROC"):
+        assert is_stablecoin_like(symbol) is True
+        assert normalise_token_symbol(symbol) == "EUROC"
+        rate = feeder.get_denomination_token_rate_section(10, optimism_eurc_address, symbol)
+        assert rate == legacy_rate
+        assert rate.source_currency == "eur"
+        assert rate.usd_rate is None
+
+
 def test_packaged_usdu_metadata_and_rate_target() -> None:
     """USDU metadata preserves its verified contract and manual USD denomination.
 
@@ -777,6 +826,31 @@ def test_packaged_narausd_metadata_and_rate_target() -> None:
     assert metadata["contract_addresses"] == [{"chain": "ethereum", "address": NARAUSD_ADDRESS}]
     assert get_stablecoin_available_logos("narausd") == {"light": True}
     assert metadata["logos"] == {"light": "https://pub.example/stablecoin-metadata/narausd/light.png"}
+
+
+def test_packaged_trusd_classification_and_contract_rate_lookup() -> None:
+    """Recognise Tori in both cleaner and metrics paths without confusing issuers.
+
+    Cleaning uses the onchain symbol, while flow estimation checks the normalised
+    symbol. Rate lookup must require Tori's verified address because Reservoir
+    also describes a token named trUSD.
+    """
+    address = "0xd0580192E98eA6CEB9c7b6191Ed2E27560911697"
+    feeder = StablecoinRateFeeder()
+    metadata = load_all_stablecoin_metadata()
+
+    assert is_stablecoin_like("trUSD") is True
+    assert is_stablecoin_like(normalise_token_symbol("trUSD")) is True
+    assert metadata["TRUSD"] == metadata["trUSD"]
+
+    for symbol in ("trUSD", "TRUSD"):
+        rate = feeder.get_denomination_token_rate_section(1, address, symbol)
+        assert rate.coingecko_id == "tori-trusd"
+        assert rate.source_currency == "usd"
+
+        unrelated = feeder.get_denomination_token_rate_section(1, "0x0000000000000000000000000000000000000001", symbol)
+        assert unrelated.coingecko_id is None
+        assert unrelated.source_currency is None
 
 
 def test_packaged_pathusd_metadata_and_rate_target() -> None:
@@ -1495,3 +1569,70 @@ def test_packaged_apyusd_manual_depeg_blacklists_pinned_contracts() -> None:
 
     assert (1, "0x38eeb52f0771140d10c4e9a9a72349a329fe8a6a") in depegged_contracts
     assert (8453, "0x2c271ddf484ac0386d216eb7eb9ff02d4dc0f6aa") in depegged_contracts
+
+
+def test_stablecoin_yaml_metadata_parsed_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stablecoin YAML files are parsed once and cached in-process forever.
+
+    ``read_stablecoin_metadata`` is spied (not mocked) so the real strict YAML
+    parsing still runs; the spy only counts calls. The in-process edit
+    sub-check documents the accepted consequence of the forever cache: edits
+    are not picked up until the process restarts.
+
+    1. Write two real minimal stablecoin YAML files.
+    2. Build all three lookups and count parser calls: one parse per file, not
+       one per lookup.
+    3. Edit a YAML in place and rebuild: the cached value is served.
+    """
+    yaml_file_count = 2
+    stablecoin_rate.load_stablecoin_rate_targets.cache_clear()
+
+    usdc_address = "0x0000000000000000000000000000000000000001"
+    for slug, symbol in (("usdc", "USDC"), ("usdt", "USDT")):
+        (tmp_path / f"{slug}.yaml").write_text(
+            f"""symbol: {symbol}
+name: Test {symbol}
+short_description: Test {symbol}
+long_description: ''
+category: stablecoin
+source_currency: usd
+source_currency_source: manual
+links:
+  homepage: https://www.example.com
+slug: {slug}
+contract_addresses:
+  - chain: ethereum
+    address: '{usdc_address}'
+checks:
+  twitter_last_post_at: ''
+  domain_up_at: ''
+  marked_dead_at: ''
+  information_found_missing_at: ''
+""",
+            encoding="utf-8",
+        )
+
+    # 2
+    real_read = stablecoin_rate.read_stablecoin_metadata
+    call_count = 0
+
+    def counting_read(path):
+        nonlocal call_count
+        call_count += 1
+        return real_read(path)
+
+    monkeypatch.setattr(stablecoin_rate, "read_stablecoin_metadata", counting_read)
+    contract_rates, _symbol_rates = stablecoin_rate.build_stablecoin_rate_lookups(tmp_path)
+    stablecoin_rate.build_depegged_stablecoin_lookups(tmp_path)
+    address_slugs = stablecoin_rate.build_stablecoin_address_slug_lookup(tmp_path)
+    assert call_count == yaml_file_count
+    assert (1, usdc_address) in contract_rates
+    assert address_slugs[usdc_address] == "usdc"
+
+    # 3
+    (tmp_path / "usdc.yaml").write_text((tmp_path / "usdc.yaml").read_text(encoding="utf-8").replace("slug: usdc", "slug: usdc-renamed"), encoding="utf-8")
+    _, symbol_rates_after = stablecoin_rate.build_stablecoin_rate_lookups(tmp_path)
+    assert call_count == yaml_file_count
+    assert "USDC" in symbol_rates_after
+
+    stablecoin_rate.load_stablecoin_rate_targets.cache_clear()

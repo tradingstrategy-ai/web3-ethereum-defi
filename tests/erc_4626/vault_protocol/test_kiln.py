@@ -99,6 +99,7 @@ def test_kiln_omnivault_classification(web3: Web3) -> None:
     assert vault.get_performance_fee(KILN_FORK_BLOCK) == pytest.approx(0.20)
     assert vault.get_deposit_fee(KILN_FORK_BLOCK) is None
     assert vault.get_deposit_fee_amount(KILN_FORK_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(KILN_FORK_BLOCK) == Decimal("0.000002")
     assert vault.has_custom_fees() is True
     assert vault.get_estimated_lock_up() == datetime.timedelta(0)
 
@@ -115,6 +116,7 @@ def test_kiln_omnivault_reward_fee_uses_asset_decimals(ethereum_web3: Web3) -> N
     vault = create_vault_instance_autodetect(ethereum_web3, vault_address=KILN_ETHEREUM_VAULT_ADDRESS)
 
     assert isinstance(vault, KilnVault)
+    assert vault.fetch_minimum_deposit(KILN_ETHEREUM_FORK_BLOCK) == Decimal("2e-18")
     assert vault.denomination_token.decimals == DAI_DECIMALS
     assert vault.get_performance_fee(KILN_ETHEREUM_FORK_BLOCK) == pytest.approx(0.20)
 

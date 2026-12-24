@@ -2,7 +2,6 @@
 
 import os
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
@@ -42,10 +41,7 @@ def web3(anvil_fork_pool: AnvilForkPool) -> Web3:
 
 
 @flaky.flaky
-def test_truefi_protocol(
-    web3: Web3,
-    tmp_path: Path,
-):
+def test_truefi_protocol(web3: Web3) -> None:
     """TrueFI vault https://app.truefi.io/vault/aloc/42161/0x1fe806928Cf2dd6B917e10d3a8E7B631b4E4940c"""
 
     vault = create_vault_instance_autodetect(
@@ -58,6 +54,9 @@ def test_truefi_protocol(
     assert vault.get_protocol_name() == "TrueFi"
     assert vault.name == "Gravity Team LTD"
     assert vault.denomination_token.symbol == "USDC"
+    # One day before maturity, two raw USDC units mint one share.
+    assert vault.fetch_minimum_deposit(428_241_513) == Decimal("0.000002")
+    assert vault.fetch_minimum_deposit(ARBITRUM_MIDNIGHT_BLOCK) is None
 
     # Check maxDeposit/maxRedeem with address(0)
     max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()

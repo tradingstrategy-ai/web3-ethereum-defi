@@ -248,6 +248,7 @@ def test_frankencoin_ethereum_combined_savings_tvl_latest() -> None:
     block_number = web3.eth.block_number
     block = web3.eth.get_block(block_number)
     timestamp = datetime.datetime.fromtimestamp(block["timestamp"], datetime.UTC).replace(tzinfo=None)
+    assert vault.fetch_minimum_deposit(block_number) == Decimal(0)
     erc4626_assets = ERC4626Vault.fetch_total_assets(vault, block_number)
     savings_product_assets = vault.fetch_total_assets(block_number)
     share_price = vault.fetch_share_price(block_number)

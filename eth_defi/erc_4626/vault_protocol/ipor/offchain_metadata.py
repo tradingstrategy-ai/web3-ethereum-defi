@@ -68,14 +68,16 @@ DEFAULT_CACHE_DURATION = datetime.timedelta(days=2)
 #: cache refreshes depend only on stale disk data.
 FRONTEND_BUNDLE_RE = re.compile(r"""["'](?P<asset>https?://[^"']+/assets/[^"']+\.js|/assets/[^"']+\.js|assets/[^"']+\.js)["']""")
 
-#: Vault address pattern inside the minified frontend config.
-FRONTEND_ADDRESS_RE = re.compile(r'address:"(?P<address>0x[a-fA-F0-9]{40})"')
+#: Use a new cache because the old parser could assign another vault's manager.
+FRONTEND_ATOMIST_CACHE = "ipor_frontend_atomists_v2.json"
 
-#: Atomist field pattern inside the minified frontend config.
-#:
-#: The negative lookbehind keeps similarly named keys such as ``xatomist`` from
-#: being treated as the manager field.
-FRONTEND_ATOMIST_RE = re.compile(r'(?<![A-Za-z0-9_])atomist:"(?P<atomist>[^"]+)"')
+#: Track object boundaries and literal fields in IPOR's minified vault config.
+#: Ignore braces inside quoted descriptions when finding the end of an object.
+FRONTEND_CONFIG_RE = re.compile(
+    r'(?<![\w$])address:"(?P<address>0x[a-fA-F0-9]{40})"'
+    r'|(?<![\w$])atomist:"(?P<atomist>[^"\\]+)"'
+    r'|[{}]|:"(?:[^"\\]|\\.)*"'
+)
 
 logger = logging.getLogger(__name__)
 
@@ -334,12 +336,11 @@ def _extract_ipor_frontend_atomists(bundle: str) -> dict[str, str]:
 
     IPOR's public customisation API currently advertises optional
     ``curatorName`` fields, but the live endpoint often returns them as null.
-    The frontend fills the gap from a bundled vault config where each vault
-    object currently serialises ``address`` before ``atomist``. This parser
-    intentionally looks only inside the short text span between one ``address``
-    field and the next one: if IPOR changes the bundle shape, we prefer missing
-    metadata plus a warning over assigning the next vault's atomist to the
-    current vault.
+    The app also lists the strategy manager (atomist) for each configured
+    vault in its JavaScript bundle. The atomist field can
+    precede or follow the address, with nested chart settings in between.
+    Match fields only at the same level of the same object so adjacent
+    vaults cannot inherit one another's manager.
 
     :param bundle:
         Minified IPOR JavaScript bundle.
@@ -347,17 +348,18 @@ def _extract_ipor_frontend_atomists(bundle: str) -> dict[str, str]:
     :return:
         Dict keyed by lower-case vault address.
     """
-    address_matches = list(FRONTEND_ADDRESS_RE.finditer(bundle))
     atomists: dict[str, str] = {}
-
-    for idx, address_match in enumerate(address_matches):
-        address = address_match.group("address").lower()
-        next_address_start = address_matches[idx + 1].start() if idx + 1 < len(address_matches) else len(bundle)
-        segment = bundle[address_match.start() : next_address_start]
-        atomist_match = FRONTEND_ATOMIST_RE.search(segment)
-        if not atomist_match:
-            continue
-        atomists[address] = atomist_match.group("atomist")
+    objects: list[dict[str, str]] = []
+    for match in FRONTEND_CONFIG_RE.finditer(bundle):
+        token = match[0]
+        if token == "{":
+            objects.append({})
+        elif token == "}" and objects:
+            fields = objects.pop()
+            if "address" in fields and "atomist" in fields:
+                atomists[fields["address"].lower()] = fields["atomist"]
+        elif objects and match.lastgroup:
+            objects[-1][match.lastgroup] = match[match.lastgroup]
 
     return atomists
 
@@ -380,7 +382,7 @@ def _read_ipor_frontend_atomist_cache(
     """
     assert isinstance(cache_path, Path), "cache_path must be Path instance"
 
-    file = (cache_path / "ipor_frontend_atomists.json").resolve()
+    file = (cache_path / FRONTEND_ATOMIST_CACHE).resolve()
     if not file.exists() or file.stat().st_size == 0:
         return {}
     return _read_json_cache(file)
@@ -448,7 +450,7 @@ def fetch_ipor_frontend_atomists(
         return _cached_frontend_atomists[cache_key]
 
     cache_path.mkdir(parents=True, exist_ok=True)
-    file = (cache_path / "ipor_frontend_atomists.json").resolve()
+    file = (cache_path / FRONTEND_ATOMIST_CACHE).resolve()
 
     if not now_:
         now_ = native_datetime_utc_now()

@@ -11,18 +11,20 @@ from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
 
 import psutil
 from eth_typing import HexAddress, HexStr
 from filelock import FileLock
 
 from eth_defi.coloured_logging import setup_console_logging as setup_console_logging
+from eth_defi.rpc_url import get_url_domain as get_url_domain
+from eth_defi.rpc_url import redact_rpc_urls
+from eth_defi.solana import SOLANA_CHAIN_ID, is_solana_address, is_solana_vault_address
 
 logger = logging.getLogger(__name__)
 
 
-def is_good_multichain_address(address: str) -> bool:
+def is_good_multichain_address(address: str, chain_id: int | None = None) -> bool:
     """Check if a vault address has a recognised format.
 
     - EVM vaults use ``0x``-prefixed hex addresses
@@ -30,14 +32,28 @@ def is_good_multichain_address(address: str) -> bool:
     - Lighter pools use synthetic IDs (e.g. ``lighter-pool-281474976710654``)
     - Hibachi vaults use synthetic IDs (e.g. ``hibachi-vault-2``)
     - ApeX vaults use synthetic IDs (e.g. ``apex-vault-2044287989957394432``)
+    - Derive v3 vaults use synthetic IDs (e.g. ``derive-v3-vault-12345``)
+    - Solana uses canonical 32-byte base58 accounts or reversible storage keys.
+
+    Supply a chain ID when constructing an identity: Solana encodings require
+    the reserved native dataset, and EVM/pool identifiers are rejected there.
+    Without a chain ID, this only recognises supported address formats.
 
     :param address:
         The vault address string to validate.
+    :param chain_id:
+        Optional chain or native dataset ID, including :py:data:`eth_defi.solana.SOLANA_CHAIN_ID`.
     :return:
-        ``True`` if the address starts with a known prefix.
+        Whether the format is recognised and, when supplied, valid for the chain.
     """
+    if chain_id == SOLANA_CHAIN_ID:
+        return is_solana_vault_address(address) or is_solana_address(address)
     addr_lower = address.lower()
-    return addr_lower.startswith("0x") or addr_lower.startswith("vlt:") or addr_lower.startswith("lighter-pool-") or addr_lower.startswith("hibachi-vault-") or addr_lower.startswith("apex-vault-")
+    if addr_lower.startswith("solana-vault-"):
+        return chain_id is None and is_solana_vault_address(address)
+    if addr_lower.startswith(("0x", "vlt:", "lighter-pool-", "hibachi-vault-", "apex-vault-", "derive-v3-vault-")):
+        return True
+    return chain_id is None and is_solana_address(address)
 
 
 def sanitise_string(s: str, max_length: int | None = None) -> str:
@@ -176,20 +192,23 @@ def shutdown_hard(
         for line in process.stdout.readlines():
             stdout += line
             if log_level is not None:
-                logger._log(log_level, "stdout: %s", line.decode("utf-8").strip())
+                logger.log(log_level, "stdout: %s", redact_rpc_urls(line.decode("utf-8", errors="replace").strip()))
         process.stdout.close()
 
     if process.stderr is not None and not process.stderr.closed:
         for line in process.stderr.readlines():
             stderr += line
             if log_level is not None:
-                logger._log(log_level, "stderr: %s", line.decode("utf-8").strip())
+                logger.log(log_level, "stderr: %s", redact_rpc_urls(line.decode("utf-8", errors="replace").strip()))
         process.stderr.close()
 
     # Wait for the process to terminate to avoid ResourceWarning about
     # subprocess still running. Do this after reading stdout/stderr.
     if process.poll() is None:
         process.wait()
+
+    for thread in vars(process).get("_rpc_output_threads", ()):
+        thread.join(timeout=block_timeout)
 
     if block:
         assert check_port is not None, "Give check_port to block the execution"
@@ -239,27 +258,6 @@ def from_unix_timestamp(timestamp: float) -> datetime.datetime:
     """
     assert type(timestamp) in (int, float), f"Got {type(timestamp)}: {timestamp}"
     return datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).replace(tzinfo=None)
-
-
-def get_url_domain(url: str) -> str:
-    """Redact URL so that only domain is displayed.
-
-    Some services e.g. infura use path as an API key.
-
-    .. note::
-
-        Unlike other secrets, JSON-RPC API keys are **not** security critical:
-        they only meter/authorise read access to public blockchain data, so an
-        accidental exposure (e.g. a key leaking into a CI log via a raw
-        exception message) does no real harm. It should still be avoided —
-        prefer this redaction when logging provider URLs — but it is not an
-        incident on the level of a leaked private key or database credential.
-    """
-    parsed = urlparse(url)
-    if parsed.port in (80, 443, None):
-        return parsed.hostname
-    else:
-        return f"{parsed.hostname}:{parsed.port}"
 
 
 def chunked(iterable, chunk_size):

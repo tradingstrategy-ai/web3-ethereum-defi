@@ -37,12 +37,20 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
+import stat
+import tempfile
 import time
+from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
 
+import requests
 import tweepy
 
 from eth_defi.compat import native_datetime_utc_now
@@ -63,7 +71,53 @@ DEFAULT_TWITTER_USER_CACHE_PATH = Path("~/.tradingstrategy/vaults/feeds/twitter-
 
 
 class XApiError(RuntimeError):
-    """Raised when the X API returns an unrecoverable error."""
+    """An X request failed with its original HTTP status and problem type."""
+
+    def __init__(self, message: str, *, error: Exception | None = None) -> None:
+        super().__init__(message)
+        response = getattr(error, "response", None)
+        self.status = getattr(response, "status_code", None)
+        try:
+            self.problem_type = str(response.json().get("type") or "") if response is not None else ""
+        except (ValueError, AttributeError):
+            self.problem_type = ""
+
+    @property
+    def credits_depleted(self) -> bool:
+        """Return whether more requests would hit the same credit limit."""
+        return self.status == HTTPStatus.PAYMENT_REQUIRED or self.problem_type.rsplit("/", 1)[-1].lower() in {"creditsdepleted", "usage-capped", "usage-cap-exceeded"}
+
+
+#: Scanner-scoped resource counters. Standalone callers can omit accounting.
+x_api_usage: ContextVar[Counter[str] | None] = ContextVar("x_api_usage", default=None)
+
+#: Fields shared by the timeline and search reads.
+X_POST_FIELDS = ["id", "text", "note_tweet", "created_at", "author_id", "public_metrics", "entities", "referenced_tweets"]
+
+
+def _x_api_call(fn: Callable[[], Any], endpoint: str) -> Any:
+    """Count each attempt and every returned resource before local filtering."""
+    usage = x_api_usage.get()
+    if usage is not None:
+        usage[f"{endpoint}.requests"] += 1
+    try:
+        response = fn()
+    except (tweepy.TweepyException, requests.RequestException) as error:
+        if usage is not None and getattr(getattr(error, "response", None), "status_code", None) == HTTPStatus.PAYMENT_REQUIRED:
+            usage["http_402"] += 1
+        raise
+    if usage is not None:
+        data = getattr(response, "data", None)
+        if data and endpoint in {"list_posts", "user_posts", "search"}:
+            usage["posts_returned"] += len(data)
+        elif data and endpoint in {"lookup_users", "me"}:
+            usage["users_returned"] += len(data) if isinstance(data, list) else 1
+        elif data and endpoint == "owned_lists":
+            usage["lists_returned"] += len(data)
+        includes = getattr(response, "includes", None) or {}
+        usage["expanded_users"] += len(includes.get("users", []))
+        usage["expanded_posts"] += len(includes.get("tweets", []))
+    return response
 
 
 class XRateLimitError(XApiError):
@@ -152,28 +206,60 @@ class TwitterUserCache:
     Stored at ``~/.tradingstrategy/vaults/feeds/twitter-users.json``.
     """
 
-    def __init__(self, path: Path | None = None):
+    def __init__(self, path: Path | None = None) -> None:
         self.path = path or DEFAULT_TWITTER_USER_CACHE_PATH
         self._data: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
         if self.path.exists():
-            with open(self.path) as f:
+            with self.path.open(encoding="utf-8") as f:
                 self._data = json.load(f)
 
     def save(self) -> None:
         """Persist the cache to disk."""
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "w") as f:
-            json.dump(self._data, f, indent=2, sort_keys=True)
+        existing_mode = stat.S_IMODE(self.path.stat().st_mode) if self.path.exists() else None
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as handle:
+            temporary_path = Path(handle.name)
+            try:
+                json.dump(self._data, handle, indent=2, sort_keys=True)
+                handle.flush()
+                if existing_mode is not None:
+                    os.fchmod(handle.fileno(), existing_mode)
+                os.fsync(handle.fileno())
+                temporary_path.replace(self.path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+
+    def defer(self, handle: str, *, remove_mapping: bool = False) -> None:
+        """Delay a failed lookup for one day, optionally dropping an invalid mapping."""
+        key = handle.lower()
+        entry = {} if remove_mapping else self._data.get(key, {})
+        entry["retry_after"] = (native_datetime_utc_now() + datetime.timedelta(days=1)).isoformat()
+        self._data[key] = entry
+
+    def prioritise_revalidation(self, handles: set[str]) -> None:
+        """Queue cached accounts for a budgeted identity check next cycle."""
+        for handle in handles:
+            entry = self._data.get(handle.lower())
+            if entry and "user_id" in entry:
+                entry["fetched_at"] = "1970-01-01T00:00:00"
+                entry.pop("retry_after", None)
+        if handles:
+            self.save()
+
+    def lookup_due(self, handle: str) -> bool:
+        """Return whether the lookup's retry delay has elapsed."""
+        retry_after = self._data.get(handle.lower(), {}).get("retry_after")
+        return not retry_after or datetime.datetime.fromisoformat(retry_after) <= native_datetime_utc_now()
 
     def get(self, handle: str) -> CachedTwitterUser | None:
         """Look up a cached user entry by handle (case-insensitive)."""
 
         entry = self._data.get(handle.lower())
-        if entry is None:
+        if entry is None or "user_id" not in entry:
             return None
         return CachedTwitterUser(
             user_id=entry["user_id"],
@@ -186,22 +272,22 @@ class TwitterUserCache:
         """Look up a cached user entry by numeric user ID."""
 
         for handle, entry in self._data.items():
-            if entry["user_id"] == user_id:
+            if entry.get("user_id") == user_id:
                 return CachedTwitterUser(
                     user_id=entry["user_id"],
                     name=entry["name"],
-                    handle=handle,
+                    handle=entry.get("handle", handle),
                     fetched_at=entry["fetched_at"],
                 )
         return None
 
-    def put(self, handle: str, user_id: str, name: str) -> None:
+    def put(self, handle: str, user_id: str, name: str, *, current_handle: str | None = None) -> None:
         """Store or update a cache entry."""
 
         self._data[handle.lower()] = {
             "user_id": user_id,
             "name": name,
-            "handle": handle.lower(),
+            "handle": (current_handle or handle).lower(),
             "fetched_at": native_datetime_utc_now().isoformat(),
         }
 
@@ -217,7 +303,7 @@ class TwitterUserCache:
     def get_all_user_ids(self) -> dict[str, str]:
         """Return a mapping of handle → user_id for all cached entries."""
 
-        return {handle: entry["user_id"] for handle, entry in self._data.items()}
+        return {handle: entry["user_id"] for handle, entry in self._data.items() if "user_id" in entry}
 
 
 def resolve_twitter_handles(
@@ -226,61 +312,76 @@ def resolve_twitter_handles(
     cache: TwitterUserCache,
     *,
     max_age_days: int = 30,
+    max_refreshes: int | None = None,
+    missing_handles: set[str] | None = None,
 ) -> dict[str, str]:
-    """Resolve Twitter handles to user IDs, using the cache for known entries.
+    """Resolve missing handles first and revalidate the oldest cached profiles.
 
-    Only looks up handles that are missing from the cache or stale.
-    Returns a mapping of handle → user_id.
+    Save each successful response before fetching the next batch. Only explicit
+    per-handle resource-not-found responses populate ``missing_handles``.
+    The return mapping preserves the caller's original spelling.
 
-    The X API ``get_users`` response may include an ``errors`` list
-    describing why specific handles could not be resolved (suspended,
-    not found, renamed, etc.).  These reasons are logged so operators
-    can take corrective action on the corresponding YAML files.
+    :param max_age_days: Maximum age before a positive entry qualifies for refresh.
+    :param max_refreshes: Optional budget for refreshing positive entries.
+    :param missing_handles: Optional output set for confirmed missing handles.
+    :return: Available handle to numeric user ID mappings.
     """
 
-    stale = [h for h in handles if cache.is_stale(h, max_age_days)]
-    if not stale:
-        return {h: cache.get(h).user_id for h in handles}
+    unique = sorted({handle.lower() for handle in handles})
+    cached = {handle: cache.get(handle) for handle in unique if cache.lookup_due(handle)}
+    missing = [handle for handle, entry in cached.items() if entry is None]
+    stale = sorted(
+        ((entry.fetched_at, handle) for handle, entry in cached.items() if entry and cache.is_stale(handle, max_age_days)),
+    )
+    pending = missing + [handle for _, handle in stale[:max_refreshes]]
+    if pending:
+        client = tweepy.Client(bearer_token=bearer_token)
+        for offset in range(0, len(pending), 100):
+            batch = pending[offset : offset + 100]
+            response = _x_api_read_with_retry(
+                partial(client.get_users, usernames=batch, user_fields=["id", "name", "username"]),
+                description=f"resolving {len(batch)} handles",
+                endpoint="lookup_users",
+            )
+            returned = set()
+            for user in response.data or []:
+                handle = user.username.lower()
+                original = cached.get(handle)
+                if original and original.user_id != str(user.id):
+                    logger.warning("X handle @%s now resolves to a different account; verifying the original numeric ID", handle)
+                    continue
+                cache.put(handle, str(user.id), user.name)
+                returned.add(handle)
 
-    client = tweepy.Client(bearer_token=bearer_token)
+            # An old handle can be reassigned. Reconcile only the positive
+            # mappings already selected within the refresh budget.
+            original_ids = {cached[handle].user_id for handle in set(batch) - returned if cached[handle]}
+            originals = {}
+            if original_ids:
+                if returned:
+                    cache.save()
+                by_id = _x_api_read_with_retry(
+                    partial(client.get_users, ids=sorted(original_ids), user_fields=["id", "name", "username"]),
+                    description="verifying renamed X accounts",
+                    endpoint="lookup_users",
+                )
+                originals = {str(user.id): user for user in by_id.data or []}
+            for handle in set(batch) - returned:
+                original = cached[handle]
+                if original and (user := originals.get(original.user_id)) is not None:
+                    cache.put(handle, original.user_id, user.name, current_handle=user.username)
+                    logger.info("Tracked X account @%s now uses @%s", handle, user.username)
+                    returned.add(handle)
+            confirmed_missing = {str(error.get("value", "")).lower() for error in response.errors or [] if error.get("parameter") == "usernames" and str(error.get("type", "")).endswith("/resource-not-found")}
+            for handle in set(batch) - returned:
+                definite = handle in confirmed_missing and cached[handle] is None
+                logger.warning("X handle @%s was absent from the lookup response (confirmed missing=%s)", handle, definite)
+                cache.defer(handle, remove_mapping=definite)
+                if definite and missing_handles is not None:
+                    missing_handles.add(handle)
+            cache.save()
 
-    # Collect per-handle error reasons returned by the X API
-    error_reasons: dict[str, str] = {}
-
-    # Batch-resolve in groups of 100 (API limit)
-    for i in range(0, len(stale), 100):
-        batch = stale[i : i + 100]
-        response = _x_api_read_with_retry(
-            lambda: client.get_users(usernames=batch, user_fields=["id", "name", "username"]),
-            description=f"resolving handles {batch[:3]}...",
-        )
-
-        if response.data:
-            for user in response.data:
-                cache.put(user.username, str(user.id), user.name)
-
-        # Extract per-handle error details from the API response
-        if response.errors:
-            for err in response.errors:
-                # The ``value`` field contains the username that failed
-                err_handle = err.get("value", "").lower()
-                title = err.get("title", "Unknown error")
-                detail = err.get("detail", "")
-                reason = f"{title}: {detail}" if detail else title
-                if err_handle:
-                    error_reasons[err_handle] = reason
-
-    cache.save()
-
-    result = {}
-    for h in handles:
-        cached = cache.get(h)
-        if cached:
-            result[h] = cached.user_id
-        else:
-            reason = error_reasons.get(h.lower(), "handle not present in API response (may be suspended or deleted)")
-            logger.warning("Could not resolve Twitter handle @%s to user ID — %s", h, reason)
-    return result
+    return {handle: entry.user_id for handle in handles if (entry := cache.get(handle)) is not None}
 
 
 def resolve_x_list_id_by_name(
@@ -326,6 +427,7 @@ def resolve_x_list_id_by_name(
     me_response = _x_api_read_with_retry(
         lambda: client.get_me(user_auth=True),
         description="resolving authenticated X user",
+        endpoint="me",
     )
 
     if me_response.data is None:
@@ -345,8 +447,9 @@ def resolve_x_list_id_by_name(
             request_params["pagination_token"] = pagination_token
 
         response = _x_api_read_with_retry(
-            lambda: client.get_owned_lists(owner_id, **request_params),
+            partial(client.get_owned_lists, owner_id, **request_params),
             description=f"fetching owned X lists for user {owner_id}",
+            endpoint="owned_lists",
         )
 
         if response.data:
@@ -428,7 +531,7 @@ def _tweet_to_collected_post(tweet_data: dict, author_handle: str) -> CollectedP
     return CollectedPost(
         external_post_id=tweet_id,
         title=None,
-        post_url=f"https://x.com/{author_handle}/status/{tweet_id}",
+        post_url=f"https://x.com/{author_handle}/status/{tweet_id}" if author_handle else f"https://x.com/i/web/status/{tweet_id}",
         published_at=published_at,
         fetched_at=native_datetime_utc_now(),
         short_description=normalised_text[:200],
@@ -445,6 +548,9 @@ def fetch_tweets_from_x_list(
     *,
     max_tweets: int = 100,
     known_post_ids: set[str] | None = None,
+    coverage: list[bool] | None = None,
+    observed_ids: list[str] | None = None,
+    previous_list_ids: set[str] | None = None,
 ) -> dict[str, list[CollectedPost]]:
     """Fetch tweets from an X list timeline, grouped by author user_id.
 
@@ -463,60 +569,52 @@ def fetch_tweets_from_x_list(
 
     # ``note_tweet`` is required to receive the full body of tweets longer than
     # 280 chars — without it the X API returns only a truncated ``text`` field.
-    tweet_fields = ["id", "text", "note_tweet", "created_at", "author_id", "public_metrics", "entities", "referenced_tweets"]
-    expansions = ["author_id"]
-    user_fields = ["id", "username", "name"]
+    tweet_fields = X_POST_FIELDS
+    complete = False
+    verified_overlap = False
 
     while total_fetched < max_tweets:
         page_size = min(100, max_tweets - total_fetched)
         response = _x_api_read_with_retry(
-            lambda: client.get_list_tweets(
+            partial(
+                client.get_list_tweets,
                 list_id,
                 max_results=page_size,
                 tweet_fields=tweet_fields,
-                expansions=expansions,
-                user_fields=user_fields,
                 pagination_token=pagination_token,
             ),
             description=f"fetching list timeline for list {list_id}",
+            endpoint="list_posts",
         )
 
-        if not response.data:
-            break
-
-        # Build author_id → handle lookup from includes
-        author_map: dict[str, str] = {}
-        if response.includes and "users" in response.includes:
-            for user in response.includes["users"]:
-                author_map[str(user.id)] = user.username
-
-        hit_known = False
-        for tweet in response.data:
+        if getattr(response, "errors", None):
+            raise XApiError(f"Incomplete X list response for list {list_id}: {response.errors}")
+        if (usage := x_api_usage.get()) is not None:
+            usage["known_posts"] += sum(str(tweet.id) in known for tweet in response.data or [])
+        for tweet in response.data or []:
             tweet_id = str(tweet.id)
+            if observed_ids is not None and len(observed_ids) < 100:
+                observed_ids.append(tweet_id)
             if tweet_id in known:
-                hit_known = True
+                complete = True
+                verified_overlap = tweet_id in (previous_list_ids or ())
                 break
 
             author_id = str(tweet.author_id)
-            author_handle = author_map.get(author_id, "unknown")
-
-            # Update cache with author info from includes
             cached = user_cache.get_by_user_id(author_id)
-            if cached is None:
-                user_cache.put(author_handle, author_id, author_handle)
-
+            author_handle = cached.handle if cached else ""
             post = _tweet_to_collected_post(tweet.data, author_handle)
             result.setdefault(author_id, []).append(post)
             total_fetched += 1
 
-        if hit_known:
+        pagination_token = (response.meta or {}).get("next_token")
+        if complete:
             break
-
-        # Check for next page
-        meta = response.meta or {}
-        pagination_token = meta.get("next_token")
         if not pagination_token:
+            complete = verified_overlap = True
             break
+    if coverage is not None:
+        coverage.extend((complete, verified_overlap))
 
     logger.info("Fetched %d tweets from X list %s across %d authors", total_fetched, list_id, len(result))
     return result
@@ -529,6 +627,7 @@ def fetch_user_tweets(
     *,
     max_tweets: int = 10,
     since: datetime.datetime | None = None,
+    exclude: tuple[str, ...] = (),
 ) -> list[CollectedPost]:
     """Fetch recent tweets from a single user timeline.
 
@@ -539,9 +638,11 @@ def fetch_user_tweets(
     client = tweepy.Client(bearer_token=bearer_token)
     # ``note_tweet`` is required to receive the full body of tweets longer than
     # 280 chars — without it the X API returns only a truncated ``text`` field.
-    tweet_fields = ["id", "text", "note_tweet", "created_at", "author_id", "public_metrics", "entities", "referenced_tweets"]
+    tweet_fields = X_POST_FIELDS
 
     kwargs = {}
+    if exclude:
+        kwargs["exclude"] = list(exclude)
     if since is not None:
         # X API requires RFC 3339 format with Z suffix
         kwargs["start_time"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -554,8 +655,11 @@ def fetch_user_tweets(
             **kwargs,
         ),
         description=f"fetching tweets for user {user_id} (@{author_handle})",
+        endpoint="user_posts",
     )
 
+    if getattr(response, "errors", None):
+        raise XApiError(f"Incomplete X user timeline for @{author_handle}: {response.errors}")
     if not response.data:
         return []
 
@@ -628,6 +732,7 @@ def _x_api_read_with_retry(
     fn: Callable[[], Any],
     *,
     description: str,
+    endpoint: str = "read",
     rate_limit_sleep_max_seconds: float = 1200.0,
 ) -> Any:
     """Call an X API read operation, retrying transient failures.
@@ -666,11 +771,14 @@ def _x_api_read_with_retry(
 
     while True:
         try:
-            return fn()
+            return _x_api_call(fn, endpoint)
         except tweepy.TooManyRequests as e:
+            failure = XApiError(f"Failed while {description}: {e}", error=e)
+            if failure.credits_depleted:
+                raise failure from e
             wait_seconds = _get_rate_limit_sleep_seconds(e)
             if wait_seconds is None or wait_seconds > rate_limit_sleep_max_seconds:
-                raise XRateLimitError(f"X API rate limit hit while {description}.{_format_rate_limit_reset(e)} Rerun later to resume.") from e
+                raise XRateLimitError(f"X API rate limit hit while {description}.{_format_rate_limit_reset(e)} Rerun later to resume.", error=e) from e
             logger.warning("X API rate limit hit while %s; sleeping %.0f seconds before retrying", description, wait_seconds)
             time.sleep(wait_seconds)
         except tweepy.TwitterServerError as e:
@@ -680,7 +788,7 @@ def _x_api_read_with_retry(
             # hammers X while it is already failing.
             server_error_retries += 1
             if server_error_retries > X_SERVER_ERROR_MAX_RETRIES:
-                raise XApiError(f"X API still failing after {X_SERVER_ERROR_MAX_RETRIES} retries while {description}: {e}") from e
+                raise XApiError(f"X API still failing after {X_SERVER_ERROR_MAX_RETRIES} retries while {description}: {e}", error=e) from e
             backoff = X_SERVER_ERROR_BACKOFF_BASE_SECONDS * 2 ** (server_error_retries - 1)
             logger.warning(
                 "Transient X API server error (%s) while %s; retry %d/%d after %.0f seconds",
@@ -691,8 +799,8 @@ def _x_api_read_with_retry(
                 backoff,
             )
             time.sleep(backoff)
-        except tweepy.TweepyException as e:
-            raise XApiError(f"Failed while {description}: {e}") from e
+        except (tweepy.TweepyException, requests.RequestException) as e:
+            raise XApiError(f"Failed while {description}: {e}", error=e) from e
 
 
 def _load_known_member_ids(db: VaultPostDatabase, list_id: str) -> set[str]:
@@ -746,6 +854,7 @@ def sync_x_list_members(
     add_delay_seconds: float = 1.0,
     rate_limit_sleep_max_seconds: float = 1200.0,
     suspended_member_callback: Callable[[str, str], None] | None = None,
+    resolved_handles: dict[str, str] | None = None,
 ) -> int:
     """Sync X list membership with the provided Twitter handles.
 
@@ -761,7 +870,7 @@ def sync_x_list_members(
         ``twitter-handle-resolved-unknown-at`` YAML marker.
     """
 
-    current_hash = compute_handles_hash(twitter_handles)
+    current_hash = compute_handles_hash(twitter_handles if resolved_handles is None else [f"{handle}:{user_id}" for handle, user_id in resolved_handles.items()])
     stored_hash = db.get_sync_state(_handles_hash_state_key(list_id))
     if stored_hash == current_hash:
         logger.info("Twitter handles unchanged (hash=%s), skipping list sync", current_hash[:12])
@@ -770,7 +879,8 @@ def sync_x_list_members(
     logger.info("Twitter handles changed, syncing X list %s (%d handles)", list_id, len(twitter_handles))
 
     # Resolve handles → user IDs
-    handle_to_id = resolve_twitter_handles(twitter_handles, bearer_token, user_cache)
+    handle_to_id = resolved_handles if resolved_handles is not None else resolve_twitter_handles(twitter_handles, bearer_token, user_cache)
+    all_resolved = all(handle in handle_to_id for handle in twitter_handles)
 
     # Determine which resolved members still need adding.
     #
@@ -790,7 +900,8 @@ def sync_x_list_members(
 
     if not to_add:
         logger.info("All %d resolved handles already in X list %s (per local member cache)", len(resolved_ids), list_id)
-        db.set_sync_state(_handles_hash_state_key(list_id), current_hash)
+        if all_resolved:
+            db.set_sync_state(_handles_hash_state_key(list_id), current_hash)
         return 0
 
     client_write = tweepy.Client(
@@ -801,7 +912,6 @@ def sync_x_list_members(
     )
 
     added = 0
-    failed = 0
     suspended = 0
     id_to_handles: dict[str, list[str]] = {}
     for handle, user_id in handle_to_id.items():
@@ -812,11 +922,14 @@ def sync_x_list_members(
         first_handle = user_handles[0]
         while True:
             try:
-                client_write.add_list_member(list_id, user_id)
+                response = _x_api_call(partial(client_write.add_list_member, list_id, user_id), "add_member")
+                if getattr(response, "data", None) is not None and response.data.get("is_member") is not True:
+                    raise XApiError(f"X did not confirm list membership for @{first_handle}")
                 added += 1
                 # Record confirmed membership so we never re-add this member,
                 # even if a later add in this batch fails (see persistence below).
                 known_member_ids.add(user_id)
+                _save_known_member_ids(db, list_id, known_member_ids)
                 logger.info(
                     "Added @%s (%s) to X list %s (%d/%d missing members)",
                     first_handle,
@@ -829,11 +942,13 @@ def sync_x_list_members(
                     time.sleep(add_delay_seconds)
                 break
             except tweepy.TooManyRequests as e:
-                user_cache.save()
+                failure = XApiError(f"Failed adding @{first_handle} to X list {list_id}: {e}", error=e)
+                if failure.credits_depleted:
+                    raise failure from e
                 wait_seconds = _get_rate_limit_sleep_seconds(e)
                 if wait_seconds is None or wait_seconds > rate_limit_sleep_max_seconds:
                     message = f"X API rate limit hit while adding @{first_handle} ({user_id}) to list {list_id} after {added}/{len(to_add)} missing members were added.{_format_rate_limit_reset(e)} List sync state was not updated; rerun later to resume."
-                    raise XRateLimitError(message) from e
+                    raise XRateLimitError(message, error=e) from e
 
                 logger.warning(
                     "X API rate limit hit while adding @%s (%s) to list %s after %d/%d missing members; sleeping %.0f seconds before retrying",
@@ -845,61 +960,31 @@ def sync_x_list_members(
                     wait_seconds,
                 )
                 time.sleep(wait_seconds)
-            except (tweepy.Unauthorized, tweepy.Forbidden) as e:
-                user_cache.save()
-                message = f"X API rejected list member writes while adding @{first_handle} ({user_id}) to list {list_id}: {e}. Check OAuth 1.0a app permissions and access token ownership."
-                raise XApiError(message) from e
-            except tweepy.TweepyException as e:
-                if _is_suspended_list_member_error(e):
-                    suspended += 1
-                    logger.warning(
-                        "Skipping suspended X account @%s (%s) for list %s: %s",
-                        first_handle,
-                        user_id,
-                        list_id,
-                        e,
-                    )
-                    if suspended_member_callback is not None:
-                        for handle in user_handles:
-                            suspended_member_callback(handle, user_id)
-                    if add_delay_seconds > 0:
-                        time.sleep(add_delay_seconds)
-                    break
-
-                failed += 1
+            except (tweepy.TweepyException, requests.RequestException) as e:
+                if not isinstance(e, tweepy.TweepyException) or not _is_suspended_list_member_error(e):
+                    raise XApiError(f"Failed adding @{first_handle} to X list {list_id}: {e}", error=e) from e
+                suspended += 1
                 logger.warning(
-                    "Failed to add @%s (%s) to list %s: %s",
+                    "Skipping suspended X account @%s (%s) for list %s: %s",
                     first_handle,
                     user_id,
                     list_id,
                     e,
                 )
+                if suspended_member_callback is not None:
+                    for handle in user_handles:
+                        suspended_member_callback(handle, user_id)
                 if add_delay_seconds > 0:
                     time.sleep(add_delay_seconds)
                 break
 
-    # Persist confirmed membership even on partial failure so successfully
-    # added members are never re-added next cycle.
-    _save_known_member_ids(db, list_id, known_member_ids)
-
-    # Only persist the hash when every add succeeded.  When some fail due to
-    # transient API errors the next cycle will detect the mismatch and retry.
-    if failed == 0:
+    if all_resolved and (not suspended or resolved_handles is None):
         db.set_sync_state(_handles_hash_state_key(list_id), current_hash)
-    else:
-        logger.warning(
-            "Skipping hash update — %d/%d list member adds failed, will retry next cycle",
-            failed,
-            len(to_add),
-        )
-
-    user_cache.save()
     logger.info(
-        "Added %d members to X list %s (%d known members, %d failed)",
+        "Added %d members to X list %s (%d known members)",
         added,
         list_id,
         len(known_member_ids),
-        failed,
     )
     if suspended:
         logger.info("Skipped %d suspended X accounts while syncing list %s", suspended, list_id)

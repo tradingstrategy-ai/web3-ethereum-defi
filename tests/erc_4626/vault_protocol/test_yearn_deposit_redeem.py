@@ -7,7 +7,7 @@ import pytest
 from web3.exceptions import ContractLogicError
 
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
+from eth_defi.vault.deposit_redeem import DepositAcceptance, DepositAcceptanceStatus, VaultFlowUnavailable
 
 OWNER = "0x0000000000000000000000000000000000000001"
 VAULT_ADDRESS = "0x0000000000000000000000000000000000000002"
@@ -130,3 +130,46 @@ def test_yearn_deposit_request_raises_admission_rejection_before_common_flow(mon
 
     # 3. Verify the typed rejection is raised before the common request builder.
     assert exc_info.value is rejection
+
+
+@pytest.mark.parametrize(
+    "account_control,max_deposit,expect_rejection",
+    [
+        # A reviewed allow-list hook answers per receiver: zero is about this owner.
+        (True, 0, True),
+        # An unreviewed module may also answer per receiver.
+        (NotImplementedError("custom module"), 0, True),
+        # Positive capacity from a module is left to the ordinary capacity check.
+        (True, RAW_AMOUNT, False),
+        # No module or hook: a zero is the vault-wide limit, handled by the closure reader.
+        (False, 0, False),
+    ],
+)
+def test_yearn_module_zero_limit_is_admission_rejection_not_closure(monkeypatch: pytest.MonkeyPatch, *, account_control: bool | NotImplementedError, max_deposit: int, expect_rejection: bool) -> None:
+    """A zero limit from a per-account module must not be reported as a global closure.
+
+    1. Prepare an owner without allowance, so the exact-call simulation is skipped.
+    2. Configure the account-control policy and the owner's maxDeposit.
+    3. Check a module zero is an admission rejection and other cases reach the common builder.
+    """
+    # 1. Zero allowance: fetch_deposit_rejection() returns None without simulating.
+    manager = _create_manager(allowance=0, deposit_call=MagicMock())
+    monkeypatch.setattr(manager, "check_deposit_whitelist", lambda _owner: None)
+    monkeypatch.setattr(manager, "fetch_global_deposit_closure_reason", lambda _owner: None)
+    # 2. The vault reports its policy through is_whitelisted_deposit() and its limit through maxDeposit(owner).
+    manager.vault.chain_id = 8453
+    manager.vault.is_whitelisted_deposit = MagicMock(side_effect=account_control) if isinstance(account_control, Exception) else MagicMock(return_value=account_control)
+    manager.vault.vault_contract.functions.maxDeposit = MagicMock(return_value=SimpleNamespace(call=MagicMock(return_value=max_deposit)))
+    common_builder = MagicMock(return_value="request")
+    monkeypatch.setattr("eth_defi.erc_4626.deposit_redeem.ERC4626DepositManager.create_deposit_request", common_builder)
+    # 3. Only a zero under account control is refused here, with both amounts attached.
+    if expect_rejection:
+        with pytest.raises(VaultFlowUnavailable) as exc_info:
+            manager.create_deposit_request(OWNER, raw_amount=RAW_AMOUNT)
+        assert exc_info.value.deposit_acceptance == DepositAcceptance(DepositAcceptanceStatus.admission_rejected, "deposit_admission_rejected")
+        assert exc_info.value.requested_raw_amount == RAW_AMOUNT
+        assert exc_info.value.available_raw_amount == 0
+        common_builder.assert_not_called()
+    else:
+        assert manager.create_deposit_request(OWNER, raw_amount=RAW_AMOUNT) == "request"
+        common_builder.assert_called_once()

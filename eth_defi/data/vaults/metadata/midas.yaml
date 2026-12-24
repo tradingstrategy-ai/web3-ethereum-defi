@@ -26,7 +26,7 @@ links:
   defillama: https://defillama.com/protocol/midas-rwa
   audits: https://docs.midas.app/resources/audits
   fees: https://docs.midas.app/liquidity-and-composability/open-liquidity-architecture
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/midas
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/midas/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0xdd629e5241cbc5919847783e6c96b2de4754e438

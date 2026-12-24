@@ -97,6 +97,34 @@ Scan process is stateful
 
 The default scan is set to 1h interval.
 
+TVL limits and update cycle
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The `vault reader state <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/erc_4626/vault.py>`__
+converts denomination-token TVL to an estimated USD amount for polling. Peaked
+and faded vaults poll weekly regardless of TVL. Other vaults with at least
+$10,000 poll hourly; those from $1,000 to $10,000 poll daily. Vaults below
+$1,000 poll weekly after an initial two-week daily sampling period. The
+conversion uses the existing symbol-based estimate and protocol overrides.
+Unknown denominations are recorded separately and cannot be certified against
+the USD TVL limits. They can still receive real periodic rows, but do not
+enter the USD-qualified or overdue counts.
+
+The `live price scan <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/vault/historical.py>`__
+monitors row age once a vault reaches $1,500 estimated USD TVL. It remains
+eligible until TVL falls below $1,000. The reader retains an unchanged real
+observation once the previous retained row is seven days old; ordinary EVM
+readers also retain the first successful sample of each scan. A low-deposit-count
+vault is included when a current-state TVL probe finds it meaningful. Historical
+backfills keep their existing sparse sampling. At each successful live scan,
+the scanner reports eligible vaults whose latest real source ``timestamp`` is
+more than 14 days old. ``written_at`` records file publication and does not
+refresh old source data. Contextual readers can only retain observations their
+sources provide; native feeds receive the same source-time audit. Source gaps
+are reported as overdue rather than filled with copied values. If no new TVL is
+available, the audit keeps a vault eligible using its last observed TVL; this
+does not establish its current TVL.
+
 This will write
 
 - ``~/tradingstrategy/vaults/vault-prices-1h.parquet`` file with the historical prices
@@ -134,32 +162,52 @@ Cleaning data
 The raw vault data contains a lot of abnormalities like almost infinite profits,
 broken smart contracts, missing names and so on.
 
-- Cleaning only supports stablecoin-nominated vaults, i.e. vaults that have denomination token in stablecoin.
-  Cleaning process currently discards the data for other denonimations. If you need to access e.g.
-  ETH-nominated vaults, you need to clean the data yourselfs
-- Denormalise vault data to a single Parquet/Dataframe that can be handled without ``vault-db.pickle`` file,
-  in any programming environment
-- We calculate 1h returns for each vault
-- We calculate rolling returns and such performance metrics
+- The public hourly cleaning output supports stablecoin-denominated vaults. The
+  all-chain post-processing pipeline additionally writes a private
+  ``crypto-vaults`` bundle for stablecoin, reviewed ETH-like and reviewed
+  BTC-like denomination symbols. It preserves one actual observation per UTC
+  day and does not change the public stablecoin output or add columns to
+  ``CleanedVaultPriceRow``. ETH/BTC selection is symbol-whitelist based; token
+  contract addresses are reported by the audit command but do not decide
+  membership.
+- The private vault JSON metadata preserves the observed wrapper in the
+  existing ``denomination`` field and adds its mapped native underlying (for
+  example ``WBTC`` → ``BTC``). Its existing ``stablecoinish`` boolean is true
+  for records that reuse standard stablecoin history, and false for ETH/BTC
+  records cleaned in the private crypto bundle. The ``denomination`` field is
+  also the unit for native total-assets and qualification-threshold values.
+- Denormalise vault data to a single Parquet/DataFrame that can be handled
+  without a ``vault-db.pickle`` file in any programming environment.
+- Calculate observation-to-observation returns in the legacy ``returns_1h``
+  column. For the private daily crypto Parquet this is a sparse return between
+  consecutive exported observations, not an hourly or guaranteed one-day
+  return. Rows rejected by the existing TVL return filter remain zeroed.
+- Calculate rolling returns and other performance metrics.
+
+Crypto metadata leaves the shared period ranking fields unset. Comparing ranks
+across stablecoin, ETH and BTC native-unit TVL thresholds would be misleading;
+the bundle's lifetime return, CAGR and other per-vault metrics are still
+calculated normally.
 
 
-The script will
-- Read ``~/tradingstrategy/vaults/vault-prices-1h.parquet``
-- Write ``~/tradingstrategy/cleaned-vaults/vault-prices-1h.parquet``
+The script will:
+
+- read ``~/.tradingstrategy/vaults/vault-prices-1h.parquet``; and
+- write ``~/.tradingstrategy/vaults/cleaned-vault-prices-1h.parquet``.
 
 .. code-block:: shell
 
-   python scripts/erc-4626/clean-prices.py
+   poetry run python scripts/erc-4626/clean-prices.py
 
 Scanning all chains
 -------------------
 
-There is`scan-vaults-all-chains.sh <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/scripts/erc-4626/scan-vaults-all-chains.sh>`__
+There is a `scan-vaults-all-chains.sh <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/scripts/erc-4626/scan-vaults-all-chains.sh>`__
 shell script to scan vaults across multiple chains.
 
 You need to feed it multiple RPC endpoints like:
 
-.. code-block::
+.. code-block:: shell
 
     export JSON_RPC_ETHEREUM=...
     export JSON_RPC_BASE=...

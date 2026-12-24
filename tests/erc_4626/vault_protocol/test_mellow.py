@@ -63,6 +63,7 @@ def test_mellow_lido_earn_usd(web3: Web3) -> None:
     assert vault.features == {ERC4626Feature.mellow_like}
     assert vault.address == LIDO_EARN_USD_VAULT
     assert vault.vault_address == LIDO_EARN_USD_VAULT
+    assert vault.fetch_minimum_deposit(FORK_BLOCK) is None
 
     assert vault.name == "Lido Earn USD"
     assert vault.symbol == "earnUSD"
@@ -97,6 +98,7 @@ def test_mellow_lido_earn_usd(web3: Web3) -> None:
     assert fee_data.performance == 0.0
     assert fee_data.deposit == 0.0
     assert fee_data.withdraw == 0.0
+    assert vault.get_fee_data(FORK_BLOCK) == fee_data
 
     share_token = vault.share_token
     assert share_token.address == LIDO_EARN_USD_SHARE_MANAGER

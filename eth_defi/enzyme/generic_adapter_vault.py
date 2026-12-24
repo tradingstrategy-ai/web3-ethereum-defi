@@ -380,6 +380,16 @@ def deploy_guard(
         deployer.sync_nonce(web3)
         logger.info("UniswapLib deployed at %s", uniswap_lib.address)
 
+        vault_lib, _ = deploy_contract_with_forge(
+            web3,
+            CONTRACTS_ROOT / "guard",
+            "lib/ERC4626Lib.sol",
+            "ERC4626Lib",
+            deployer,
+            etherscan_api_key=etherscan_api_key,
+            contract_file_out="ERC4626Lib.sol",
+        )
+        deployer.sync_nonce(web3)
         guard, tx_hash = deploy_contract_with_forge(
             web3,
             CONTRACTS_ROOT / "guard",
@@ -387,10 +397,10 @@ def deploy_guard(
             f"GuardV0",
             deployer,
             etherscan_api_key=etherscan_api_key,
-            forge_libraries=build_guard_forge_libraries({"UniswapLib": uniswap_lib.address}),
+            forge_libraries=build_guard_forge_libraries({"UniswapLib": uniswap_lib.address, "ERC4626Lib": vault_lib.address}),
         )
         logger.info("GuardV0 is %s deployed at %s", guard.address, tx_hash.hex())
-        assert guard.functions.getInternalVersion().call() == 2
+        assert guard.functions.supportsGenericVaultGroup().call()
     else:
         # Unit testing path
         guard, tx_hash = deploy_contract_with_forge(

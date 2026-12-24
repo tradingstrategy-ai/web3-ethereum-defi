@@ -1,0 +1,1373 @@
+[
+  {
+    "inputs": [],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_AccountIsNotRegistered",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_AssetNotActive",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidAccountIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidApiKeyIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidAssetIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidConfigPeriod",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidCreateOrderParameters",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidExtensionMultiplier",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidFeeAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidFundingClampsOrInterestRate",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidIndexPriceDivider",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarginFraction",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarginParameters",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketAssets",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketDataLength",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketLimits",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketStatus",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMarketType",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMinAmounts",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMinL2TransferAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidMinL2WithdrawalAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidPubKey",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidQuoteMultiplier",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidShareAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_InvalidWithdrawAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_OnlyProxyCanCallInit",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_OnlyProxyCanCallUpgrade",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "L1CoreMessaging_ZeroAddress",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "accountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "masterAccountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "publicPoolIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "sharesAmount",
+        "type": "uint64"
+      }
+    ],
+    "name": "BurnShares",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "accountIndex",
+        "type": "uint48"
+      }
+    ],
+    "name": "CancelAllOrders",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "accountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "apiKeyIndex",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes",
+        "name": "pubKey",
+        "type": "bytes"
+      }
+    ],
+    "name": "ChangePubKey",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "marketIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "enum TxTypes.MarketType",
+            "name": "marketType",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes",
+            "name": "marketData",
+            "type": "bytes"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct TxTypes.CreateMarket",
+        "name": "params",
+        "type": "tuple"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "sizeDecimals",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "priceDecimals",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "symbol",
+        "type": "bytes32"
+      }
+    ],
+    "name": "CreateMarket",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "accountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "masterAccountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "publicMarketIndex",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "baseAmount",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "price",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "isAsk",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "orderType",
+        "type": "uint8"
+      }
+    ],
+    "name": "CreateOrder",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "version",
+        "type": "uint8"
+      }
+    ],
+    "name": "Initialized",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "assetIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint56",
+            "name": "extensionMultiplier",
+            "type": "uint56"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2TransferAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2WithdrawalAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "marginMode",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint16",
+            "name": "loanToValue",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationThreshold",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationFactor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "liquidationFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint56",
+            "name": "indexPriceDivider",
+            "type": "uint56"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct TxTypes.RegisterAsset",
+        "name": "params",
+        "type": "tuple"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "l1Decimals",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "l2Decimals",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "priceDecimals",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "symbol",
+        "type": "bytes32"
+      }
+    ],
+    "name": "RegisterAsset",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint48",
+            "name": "liquidityPoolIndex",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "stakingPoolIndex",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "liquidityPoolCooldownPeriod",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "stakingPoolLockupPeriod",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorPerpsTakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorPerpsMakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorSpotTakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorSpotMakerFee",
+            "type": "uint32"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct TxTypes.SetSystemConfig",
+        "name": "params",
+        "type": "tuple"
+      }
+    ],
+    "name": "SetSystemConfig",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "assetIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2TransferAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2WithdrawalAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "marginMode",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint16",
+            "name": "loanToValue",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationThreshold",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationFactor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "liquidationFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint56",
+            "name": "indexPriceDivider",
+            "type": "uint56"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct TxTypes.UpdateAsset",
+        "name": "params",
+        "type": "tuple"
+      }
+    ],
+    "name": "UpdateAsset",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "marketIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "enum TxTypes.MarketType",
+            "name": "marketType",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes",
+            "name": "marketData",
+            "type": "bytes"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct TxTypes.UpdateMarket",
+        "name": "params",
+        "type": "tuple"
+      }
+    ],
+    "name": "UpdateMarket",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "accountIndex",
+        "type": "uint48"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "assetIndex",
+        "type": "uint16"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum TxTypes.RouteType",
+        "name": "routeType",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "baseAmount",
+        "type": "uint64"
+      }
+    ],
+    "name": "Withdraw",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ACCOUNT_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_API_KEY_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint8",
+        "name": "",
+        "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ASSET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_BATCH_DEPOSIT_LENGTH",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_DEPOSIT_CAP_TICKS",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_MASTER_ACCOUNT_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ORDER_BASE_AMOUNT",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ORDER_PRICE",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ORDER_QUOTE_AMOUNT",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_PERPS_MARKET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_POOL_SHARES_TO_MINT_OR_BURN",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_PUBLIC_MARKET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_SPOT_MARKET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_STAKING_SHARES_TO_MINT_OR_BURN",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_TICK_SIZE",
+    "outputs": [
+      {
+        "internalType": "uint128",
+        "name": "",
+        "type": "uint128"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_ASSET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_ORDER_PRICE",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_POOL_SHARES_TO_MINT_OR_BURN",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_SPOT_MARKET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_STAKING_SHARES_TO_MINT_OR_BURN",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "NATIVE_ASSET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "NIL_ACCOUNT_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint48",
+        "name": "",
+        "type": "uint48"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "NIL_PUBLIC_MARKET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "PRIORITY_EXPIRATION",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "USDC_ASSET_INDEX",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint48",
+        "name": "_accountIndex",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint48",
+        "name": "_publicPoolIndex",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint64",
+        "name": "_shareAmount",
+        "type": "uint64"
+      }
+    ],
+    "name": "burnShares",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint48",
+        "name": "_accountIndex",
+        "type": "uint48"
+      }
+    ],
+    "name": "cancelAllOrders",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint48",
+        "name": "_accountIndex",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint8",
+        "name": "_apiKeyIndex",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes",
+        "name": "_pubKey",
+        "type": "bytes"
+      }
+    ],
+    "name": "changePubKey",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint8",
+        "name": "_size_decimals",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "_price_decimals",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "_symbol",
+        "type": "bytes32"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "marketIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "enum TxTypes.MarketType",
+            "name": "marketType",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes",
+            "name": "marketData",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct TxTypes.CreateMarket",
+        "name": "_params",
+        "type": "tuple"
+      }
+    ],
+    "name": "createMarket",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint48",
+        "name": "_accountIndex",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint64",
+        "name": "_publicMarketIndex",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint48",
+        "name": "_baseAmount",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint32",
+        "name": "_price",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint8",
+        "name": "_isAsk",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "_orderType",
+        "type": "uint8"
+      }
+    ],
+    "name": "createOrder",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "governance",
+    "outputs": [
+      {
+        "internalType": "contract IGovernance",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes",
+        "name": "initializationParameters",
+        "type": "bytes"
+      }
+    ],
+    "name": "initialize",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint8",
+        "name": "l1Decimals",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "l2Decimals",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "priceDecimals",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "symbol",
+        "type": "bytes32"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "assetIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint56",
+            "name": "extensionMultiplier",
+            "type": "uint56"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2TransferAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2WithdrawalAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "marginMode",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint16",
+            "name": "loanToValue",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationThreshold",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationFactor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "liquidationFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint56",
+            "name": "indexPriceDivider",
+            "type": "uint56"
+          }
+        ],
+        "internalType": "struct TxTypes.RegisterAsset",
+        "name": "_params",
+        "type": "tuple"
+      }
+    ],
+    "name": "registerAsset",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint48",
+            "name": "liquidityPoolIndex",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "stakingPoolIndex",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "liquidityPoolCooldownPeriod",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint48",
+            "name": "stakingPoolLockupPeriod",
+            "type": "uint48"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorPerpsTakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorPerpsMakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorSpotTakerFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "maxIntegratorSpotMakerFee",
+            "type": "uint32"
+          }
+        ],
+        "internalType": "struct TxTypes.SetSystemConfig",
+        "name": "_params",
+        "type": "tuple"
+      }
+    ],
+    "name": "setSystemConfig",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "assetIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2TransferAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "minL2WithdrawalAmount",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "marginMode",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint16",
+            "name": "loanToValue",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationThreshold",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "liquidationFactor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "liquidationFee",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint56",
+            "name": "indexPriceDivider",
+            "type": "uint56"
+          }
+        ],
+        "internalType": "struct TxTypes.UpdateAsset",
+        "name": "_params",
+        "type": "tuple"
+      }
+    ],
+    "name": "updateAsset",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "marketIndex",
+            "type": "uint16"
+          },
+          {
+            "internalType": "enum TxTypes.MarketType",
+            "name": "marketType",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes",
+            "name": "marketData",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct TxTypes.UpdateMarket",
+        "name": "_params",
+        "type": "tuple"
+      }
+    ],
+    "name": "updateMarket",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes",
+        "name": "upgradeParameters",
+        "type": "bytes"
+      }
+    ],
+    "name": "upgrade",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint48",
+        "name": "_accountIndex",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint16",
+        "name": "_assetIndex",
+        "type": "uint16"
+      },
+      {
+        "internalType": "enum TxTypes.RouteType",
+        "name": "_routeType",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint64",
+        "name": "_baseAmount",
+        "type": "uint64"
+      }
+    ],
+    "name": "withdraw",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "zkLighter",
+    "outputs": [
+      {
+        "internalType": "contract IZkLighterPublic",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  }
+]

@@ -22,6 +22,7 @@ from eth_defi.event_reader.conversion import convert_jsonrpc_value_to_int
 from eth_defi.middleware import http_retry_request_with_sleep_middleware
 from eth_defi.provider.named import get_provider_name
 from eth_defi.provider.rpc_failure import classify_rpc_failure
+from eth_defi.solana import SOLANA_CHAIN_ID
 
 #: List of chain ids that need to have proof-of-authority middleweare installed
 POA_MIDDLEWARE_NEEDED_CHAIN_IDS = {
@@ -135,9 +136,11 @@ SEQUENCERS: dict[int, dict[str, str]] = {
     },
 }
 
-#: Manually maintained shorthand names for different EVM chains
+#: Display names for EVM chains and reserved native dataset partitions.
 CHAIN_NAMES = {
     325: "Grvt",  # GRVT (Gravity Markets) decentralised perp DEX
+    SOLANA_CHAIN_ID: "Solana",  # In-house native mainnet dataset, not an EVM chain
+    9993: "Derive V3",  # Synthetic dataset ID for native Derive v3 vaults (not an EVM chain)
     9994: "Pacifica",  # Synthetic in-house ID for Pacifica/Solana native vaults (non-EVM)
     9995: "ApeX",  # Synthetic in-house ID for ApeX Omni native vaults (non-EVM)
     9997: "Hibachi",  # Synthetic in-house ID for Hibachi native vaults (non-EVM, not an EVM JSON-RPC chain ID)
@@ -154,6 +157,9 @@ CHAIN_NAMES = {
     146: "Sonic",
     34443: "Mode",
     5000: "Mantle",
+    5042: "Arc",
+    480: "Worldchain",
+    98866: "Plume",
     999: "Hyperliquid",  # HyperEVM, see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm
     998: "Hyperliquid_Testnet",  # HyperEVM testnet
     4217: "Tempo",
@@ -181,6 +187,48 @@ CHAIN_NAMES = {
     143: "Monad",
     957: "Derive",
     4326: "Megaeth",
+}
+
+#: Native gas token tickers for the EVM mainnets supported by
+#: :py:func:`~eth_defi.gasd_price.get_current_gas_token_price`.
+#:
+#: Tempo uses transaction-specific fee currencies. Testnets, retired IDs and
+#: native dataset IDs fall outside the mainnet price lookup.
+CHAIN_GAS_TOKEN_TICKERS: dict[int, str] = {
+    1: "ETH",  # Ethereum
+    10: "ETH",  # Optimism
+    56: "BNB",  # BNB Smart Chain
+    100: "xDAI",  # Gnosis
+    130: "ETH",  # Unichain
+    137: "POL",  # Polygon PoS
+    143: "MON",  # Monad
+    146: "S",  # Sonic
+    239: "TAC",  # TAC
+    324: "ETH",  # ZKsync Era
+    325: "ETH",  # GRVT
+    480: "ETH",  # World Chain
+    957: "ETH",  # Derive
+    999: "HYPE",  # HyperEVM
+    1868: "ETH",  # Soneium
+    2741: "ETH",  # Abstract
+    4326: "ETH",  # MegaETH
+    4663: "ETH",  # Robinhood
+    5000: "MNT",  # Mantle
+    5042: "USDC",  # Arc
+    8453: "ETH",  # Base
+    9745: "XPL",  # Plasma
+    34443: "ETH",  # Mode
+    42161: "ETH",  # Arbitrum One
+    42220: "CELO",  # Celo
+    43111: "ETH",  # Hemi
+    43114: "AVAX",  # Avalanche C-Chain
+    57073: "ETH",  # Ink
+    59144: "ETH",  # Linea
+    80094: "BERA",  # Berachain
+    81457: "ETH",  # Blast
+    98866: "PLUME",  # Plume
+    747474: "ETH",  # Katana
+    7777777: "ETH",  # Zora
 }
 
 #: Foundry / Anvil fork-cache network-directory names, keyed by chain id.
@@ -234,6 +282,8 @@ def get_foundry_network_name(chain_id: int) -> str | None:
 #: For linking on reports
 CHAIN_HOMEPAGES = {
     325: {"name": "GRVT", "homepage": "https://grvt.io"},
+    SOLANA_CHAIN_ID: {"name": "Solana", "homepage": "https://solana.com"},
+    9993: {"name": "Derive V3", "homepage": "https://www.derive.xyz"},
     9995: {"name": "ApeX", "homepage": "https://www.apex.exchange"},  # Synthetic in-house ID, not EVM RPC
     1: {"name": "Ethereum", "homepage": "https://ethereum.org"},
     56: {"name": "Binance", "homepage": "https://www.bnbchain.org"},
@@ -246,6 +296,7 @@ CHAIN_HOMEPAGES = {
     146: {"name": "Sonic", "homepage": "https://www.soniclabs.com/"},  # Formerly Fantom Sonic
     34443: {"name": "Mode", "homepage": "https://www.mode.network"},
     5000: {"name": "Mantle", "homepage": "https://www.mantle.xyz"},
+    5042: {"name": "Arc", "homepage": "https://arc.io"},
     999: {"name": "Hyperliquid", "homepage": "https://hyperliquid.xyz"},  # HyperEVM, see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm
     998: {"name": "Hyperliquid Testnet", "homepage": "https://hyperliquid.xyz"},  # HyperEVM testnet
     9997: {"name": "Hibachi", "homepage": "https://hibachi.xyz"},  # Synthetic in-house ID, not EVM RPC
@@ -296,6 +347,11 @@ EVM_BLOCK_TIMES = {
     146: 1,  # Sonic (estimated ~1 second, designed for speed; confirm with official sources)
     34443: 2,  # Mode (~2 seconds, typical for Optimistic rollups)
     5000: 2,  # Mantle (~2 seconds, based on its Ethereum L2 design)
+    # Measured from Arc blocks 22,406,355 to 22,506,355 on 2026-09-24:
+    # 50,769 seconds / 100,000 blocks = 0.50769 seconds per block.
+    5042: 0.5,  # Arc mainnet, EVM-compatible USDC-gas L1 with sub-second finality
+    480: 2,  # Worldchain, 20,000 seconds across 10,000 recent blocks measured 2026-10-06
+    98866: 0.4,  # Plume, 4,033 seconds across 10,000 recent blocks measured 2026-10-06
     #: HyperEVM uses a dual-block architecture: small blocks (2M gas, ~1s) and large blocks (30M gas, ~60s).
     #: Contract deployments >2M gas require opting in to large blocks via ``evmUserModify`` with ``usingBigBlocks``.
     #: See `HyperEVM dual-block architecture <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/dual-block-architecture>`__.

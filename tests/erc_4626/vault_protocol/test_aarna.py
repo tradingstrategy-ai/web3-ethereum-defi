@@ -1,6 +1,7 @@
 """Test aarnâ vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -54,6 +55,7 @@ def test_aarna(
     assert isinstance(vault, AarnaVault)
     assert vault.get_protocol_name() == "aarnâ"
     assert vault.features == {ERC4626Feature.aarna_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # Check vault name
     assert "aarnâ" in vault.name or "atv" in vault.name

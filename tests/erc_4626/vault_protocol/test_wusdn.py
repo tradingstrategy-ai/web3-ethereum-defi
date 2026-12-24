@@ -2,17 +2,20 @@
 
 import logging
 import os
+from decimal import Decimal
 
 import flaky
 import pytest
 from web3 import Web3
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.spectra.erc4626_wrapper_vault import SpectraERC4626WrapperVault
 from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 JSON_RPC_MONAD = os.environ.get("JSON_RPC_MONAD")
@@ -21,7 +24,7 @@ JSON_RPC_MONAD = os.environ.get("JSON_RPC_MONAD")
 @pytest.fixture(scope="module")
 def web3_ethereum(anvil_fork_pool: AnvilForkPool) -> Web3:
     """Share the read-only Spectra Ethereum fork and its warmed RPC cache."""
-    return anvil_fork_pool.get_web3(JSON_RPC_ETHEREUM, 21_757_000)
+    return anvil_fork_pool.get_web3(JSON_RPC_ETHEREUM, ETHEREUM_MIDNIGHT_BLOCK)
 
 
 @pytest.fixture(scope="module")
@@ -46,8 +49,8 @@ def web3_monad(anvil_monad_fork):
 
 @flaky.flaky
 @pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run this test")
-@pytest.mark.xdist_group("fork:ethereum:21757000")
-def test_spectra_usdn_wrapper_vault(web3_ethereum: Web3):
+@pytest.mark.xdist_group("fork:ethereum:midnight")
+def test_spectra_usdn_wrapper_vault(web3_ethereum: Web3) -> None:
     """Read Spectra USDN Wrapper vault metadata on Ethereum."""
 
     vault = create_vault_instance_autodetect(
@@ -58,6 +61,8 @@ def test_spectra_usdn_wrapper_vault(web3_ethereum: Web3):
     assert isinstance(vault, SpectraERC4626WrapperVault)
     assert vault.get_protocol_name() == "Spectra"
     assert vault.name == "USDN Wrapper"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000000000000000002")
+    assert vault.fetch_minimum_deposit(21_924_853) is None
 
     # Spectra USDN wrapper has no fees
     assert vault.get_management_fee("latest") == 0.0
@@ -73,7 +78,7 @@ def test_spectra_usdn_wrapper_vault(web3_ethereum: Web3):
 
 @flaky.flaky
 @pytest.mark.skipif(JSON_RPC_MONAD is None, reason="JSON_RPC_MONAD needed to run this test")
-def test_spectra_erc4626_wrapper_vault_monad(web3_monad: Web3):
+def test_spectra_erc4626_wrapper_vault_monad(web3_monad: Web3) -> None:
     """Read Spectra ERC4626 Wrapper vault metadata on Monad."""
 
     # sw-earn on Monad
@@ -85,6 +90,18 @@ def test_spectra_erc4626_wrapper_vault_monad(web3_monad: Web3):
     assert vault.features == {ERC4626Feature.spectra_erc4626_wrapper_like}
     assert isinstance(vault, SpectraERC4626WrapperVault)
     assert vault.get_protocol_name() == "Spectra"
+
+    # The underlying vault, whose AUSD ratio can change, requires at least one receipt share.
+    block = web3_monad.eth.block_number
+    minimum = vault.fetch_minimum_deposit(block)
+    assert minimum is not None
+    token = vault.denomination_token
+    raw_minimum = token.convert_to_raw(minimum)
+    wrapper = get_deployed_contract(web3_monad, "spectra/SpectraWrappedEarnAUSD.json", vault.address)
+    upshift_address = wrapper.functions.vault().call(block_identifier=block)
+    upshift = get_deployed_contract(web3_monad, "spectra/UpshiftTokenizedVaultMonad.json", upshift_address)
+    assert upshift.functions.previewDeposit(token.address, raw_minimum).call(block_identifier=block)[0] >= 1
+    assert upshift.functions.previewDeposit(token.address, raw_minimum - 1).call(block_identifier=block)[0] == 0
 
     # Spectra ERC4626 wrapper has no fees
     assert vault.get_management_fee("latest") == 0.0

@@ -1,6 +1,7 @@
 """Test Altura vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_altura(
     assert isinstance(vault, AlturaVault)
     assert vault.get_protocol_name() == "Altura"
     assert vault.features == {ERC4626Feature.altura_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
     # Check vault name and symbol
     assert vault.name == "Altura Vault Tokens"

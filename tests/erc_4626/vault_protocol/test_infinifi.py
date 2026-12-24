@@ -1,6 +1,7 @@
 """Test infiniFi vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -12,6 +13,7 @@ from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.infinifi.vault import InfiniFiVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.vault.base import VaultSpec
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 
@@ -19,6 +21,15 @@ pytestmark = [
     pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed to run these tests"),
     pytest.mark.xdist_group("fork:ethereum:24263313"),
 ]
+
+
+def test_infinifi_minimum_deposit_scope() -> None:
+    """Only publish a zero floor for the reviewed immutable siUSD deployment."""
+    spec = VaultSpec(1, "0xdbdc1ef57537e34680b898e1febd3d68c7389bcb")
+    vault = InfiniFiVault(Web3(), spec)
+
+    assert vault.fetch_minimum_deposit(22_540_415) is None
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
 
 
 @pytest.fixture(scope="module")

@@ -343,13 +343,11 @@ In practice:
    RSS or Atom document
 
 When `TWITTER_RSS_BASE_URLS` is not set, the collector uses
-`DEFAULT_TWITTER_URL_TEMPLATES` (xcancel.com and rss.xcancel.com).
+`DEFAULT_TWITTER_URL_TEMPLATES` (`nitter.cf`).
 
-Real live bridge examples that were verified during implementation on
-2026-04-03:
+Real live bridge example verified on 2026-09-14:
 
-- `https://xcancel.com/gauntlet_xyz/rss`
-- `https://rss.xcancel.com/gauntlet_xyz/rss`
+- `https://nitter.cf/gauntlet_xyz/rss`
 
 ### LinkedIn sources
 
@@ -370,12 +368,17 @@ The collector currently supports LinkedIn company feeds only. It does not yet
 support LinkedIn personal profiles or organisations that require a different
 route structure.
 
-Real live bridge examples that were verified during implementation on
-2026-04-03:
+Real live bridge example verified on 2026-10-26:
 
-- `https://rsshub.pseudoyu.com/linkedin/company/gauntlet-xyz/posts`
-- `https://rss.owo.nz/linkedin/company/gauntlet-xyz/posts`
-- `https://rsshub.umzzz.com/linkedin/company/gauntlet-xyz/posts`
+- `https://rsshub-balancer.virworks.moe/linkedin/company/gauntlet-xyz/posts`
+
+The bridges verified on 2026-04-03 (`rsshub.pseudoyu.com`, `rss.owo.nz` and
+`rsshub.umzzz.com`) stopped serving LinkedIn on 2026-10-10. Public RSSHub
+instances are community-run and change often; to find a replacement, probe the
+[public instance list](https://docs.rsshub.app/guide/instances) with a known
+company and override the default with `LINKEDIN_FEED_URL_TEMPLATES`.
+Self-hosting RSSHub on the production host does not help: LinkedIn redirects
+its datacenter IP to the login wall (HTTP 999).
 
 ### Feed parsing
 
@@ -572,7 +575,7 @@ non-retryable account-state failure and stamp the feeder YAML with
 `twitter-handle-resolved-unknown-at`. The sync stores the current handle hash so
 the same account is not retried every run.
 
-By default the script resolves the list named `Best builders in DeFi` from the
+By default the standalone sync script resolves the list named `Best builders in DeFi` from the
 authenticated X user's owned lists.  Set `X_LIST_ID` only when you want to
 override this automatic lookup with a numeric list ID from a URL like
 `https://x.com/i/lists/<id>`.
@@ -612,6 +615,52 @@ Optional environment variables:
 - `DB_PATH`: DuckDB path, default `~/.tradingstrategy/vaults/vault-post-database.duckdb`
 - `MAPPINGS_DIR`: feeder YAML root, default `eth_defi/data/feeds`
 - `LOG_LEVEL`: logging level, default `info` for this standalone script
+
+## X collection and credit controls
+
+The Compose post scanner pins the production list ID `2051667540674236789` when
+there is no explicit `X_LIST_ID` or custom `X_LIST_NAME`. Set `X_LIST_ID`
+for another deployment. Set `X_DEFAULT_LIST_ID` to an empty value to resume
+lookup by name. Apply changes at the next post-scanner recreation and check the
+effective list ID in the scanner log. The standalone list sync keeps its own
+name lookup and accepts an explicit `X_LIST_ID`.
+
+The scanner collects RSS, LinkedIn and stablecoin rates before X. A credit or
+request failure leaves the X stage incomplete and lets retention finish.
+A truncated list read leaves a coverage gap in the scanner log and database.
+Recent Search can catch up from the last verified list coverage within its
+seven-day window. Bulk failures trigger zero automatic individual timeline
+reads. After a successful
+bulk scan, `X_BOOTSTRAP_BUDGET` allows up to five new accounts per cycle by
+default, with up to five posts per account. A completed empty bootstrap is
+remembered. Cached profiles are reused. `X_PROFILE_REFRESH_BUDGET` limits
+routine refreshes of existing accounts to ten per cycle by default.
+
+Recent Search is an opt-in collection mode. Set `USE_X_RECENT_SEARCH=true` to
+enable it. `SYNC_X_LIST` controls membership independently. Use
+`X_SEARCH_EXCLUDE_REPLIES` or `X_SEARCH_EXCLUDE_REPOSTS` to filter at X.
+Excluding replies also drops thread continuations. Both switches default to
+off. Query by handle initially. Enable `X_SEARCH_NUMERIC_AUTHORS` after
+confirming numeric author queries on the deployed endpoint.
+
+Search stores completed coverage and pending pages in the post database
+alongside the deliveries. `X_SEARCH_PAGE_BUDGET` defaults to 100 pages per
+cycle. Existing sources with unknown coverage use one scan interval by default.
+Set `X_SEARCH_BACKFILL_UNKNOWN=true` to scan close to seven days for those
+sources. This can consume the full page budget for several cycles. Accounts
+with verified list coverage resume from that point.
+`X_SEARCH_OVERLAP_SECONDS` defaults to 600 and
+`X_SEARCH_LAG_SECONDS` to 120. The overlap recovers posts indexed shortly
+after a previous scan. Watch the oldest pending coverage time and reported
+gaps against the seven-day search window. Preserve the post database and
+profile cache when switching back to list collection.
+
+Collect seven full UTC days of list-mode API counts before trialling search.
+Compare the same coverage and filter policy over comparable days. The scanner
+logs returned resources, successful deliveries and distinct new posts. Use
+the X Developer Console to verify billed credits after daily deduplication.
+See the [rollout plan](../../docs/claude-plans/2026-12-07-post-scanner-x-credits.md)
+and [X pricing](https://docs.x.com/x-api/getting-started/pricing).
 
 ## Dashboard output
 

@@ -76,6 +76,7 @@ def test_libeara_ultra_adapter_blocks_public_flows_and_unknown_nav() -> None:
     with pytest.raises(NotImplementedError, match="No verified"):
         vault.fetch_share_price()
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
 
 def test_libeara_ultra_historical_reader_keeps_supply_without_nav() -> None:

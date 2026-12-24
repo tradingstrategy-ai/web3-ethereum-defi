@@ -96,6 +96,10 @@ def create_hibachi_vault_row(
     <https://data-api.hibachi.xyz/vault/info>`__ exposes no vault
     deposit-access field, so the shared deposit permission remains ``unknown``
     rather than assuming public metadata means permissionless deposits.
+    `Hibachi's vault rules
+    <https://docs.hibachi.xyz/hibachi-docs/vaults/how-vaults-work>`__
+    allow vault-specific deposit limits. The same public endpoint leaves out
+    the per-vault minimum, so the minimum is unknown.
 
     :param vault_id:
         Vault ID on the Hibachi platform (e.g. 2, 3).
@@ -153,6 +157,7 @@ def create_hibachi_vault_row(
         "Withdraw fee": 0.0,
         "Features": "",
         "_detection_data": detection,
+        "_minimum_deposit": None,
         "_denomination_token": {"address": "0x0000000000000000000000000000000000000000", "symbol": "USDT", "decimals": 6},
         "_share_token": None,
         "_fees": fee_data,

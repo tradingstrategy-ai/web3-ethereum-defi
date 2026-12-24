@@ -17,7 +17,7 @@ from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.yearn.deposit_redeem import YearnV3DepositManager
 from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
@@ -66,7 +66,7 @@ def test_closed_yearn_deposit_calldata_passes_guard_validation_without_broadcast
     manager = vault.get_deposit_manager()
     assert isinstance(manager, YearnV3DepositManager)
 
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer})
     assert_transaction_success_with_explanation(web3, initialise_hash)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())

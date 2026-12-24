@@ -1,0 +1,19 @@
+feeder-id: ensuro
+name: Ensuro
+role: curator
+ipor-atomist: Ensuro
+website: https://ensuro.co/
+twitter: Ensuroproject
+linkedin: ensuro
+short_description: Ensuro uses USDC to back insurance policies and earns interest by lending part of its reserves.
+long_description: |
+  [Ensuro](https://ensuro.co/) is a Bermuda-based insurer and reinsurer that uses investors’ USDC to cover claims, including [refunds on ski passes](https://lp.ensuro.co/#spot-ikon-pass-refund-programme).
+  Investors receive [part of the premiums](https://lp.ensuro.co/#premium-breakdown-on-chain) and [risk losing money](https://lp.ensuro.co/#loss-waterfall-for-the-spot-ikon-book) if claims exceed the funds set aside for refunds.
+
+  Ensuro invests part of its [reserves](https://lp.ensuro.co/#asset-management-multi-strategy-vault) through the [Ensuro IPOR Vault](https://tradingstrategy.ai/vaults/ensuro-ipor-vault).
+  The vault earns interest by lending USDC across several markets and limits how much it lends in each one.
+other-links:
+  - title: IPOR Fusion’s directory of vault managers
+    url: https://app.ipor.io/fusion
+  - title: Ensuro’s investment policy and limits on lending in individual markets
+    url: https://lp.ensuro.co/#asset-management-multi-strategy-vault

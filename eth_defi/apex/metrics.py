@@ -113,22 +113,25 @@ class ApexMetricsDatabase:
     affected Python 3.14/macOS ARM64 environments.
 
     ``vault_metadata`` columns contain one current record per ``vault_id``.
-    ``vault_prices`` contains actual naive UTC timestamps, source ``DOUBLE``
-    values and the source discriminator. ``history_sync`` tracks response and
-    canonical retained-history bounds separately.
+    ``vault_prices`` is keyed by vault ID and naive UTC observation time.
+    DuckDB retains microseconds for ranking observations. The shared raw
+    Parquet identifies a price for the same vault at millisecond precision.
+    Each price row also records the source and its ``DOUBLE`` values.
+    ``history_sync`` tracks response and retained-history bounds separately.
 
     :param path:
         File-backed DuckDB path.
     """
 
-    def __init__(self, path: Path = APEX_METRICS_DATABASE) -> None:
+    def __init__(self, path: Path = APEX_METRICS_DATABASE, *, read_only: bool = False) -> None:
         """Open or create an owner-thread ApeX metrics database.
 
         The parent directory is created as needed, automatic WAL checkpoints
-        are disabled and the forward-compatible schema is initialised.
+        are disabled and the forward-compatible schema is initialised for writers.
 
         :param path:
             File-backed DuckDB path.
+        :param read_only: Open an existing schema for export without running writer setup.
         """
         if not isinstance(path, Path):
             raise TypeError(f"Expected Path, got {type(path)}")
@@ -137,7 +140,9 @@ class ApexMetricsDatabase:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._owner_thread_id = threading.get_ident()
-        self.con: duckdb.DuckDBPyConnection | None = duckdb.connect(str(path))
+        self.con: duckdb.DuckDBPyConnection | None = duckdb.connect(str(path), read_only=read_only)
+        if read_only:
+            return
         self.con.execute("SET wal_autocheckpoint = '1TB'")
         self._init_schema()
 
@@ -196,6 +201,7 @@ class ApexMetricsDatabase:
             CREATE TABLE IF NOT EXISTS vault_prices (
                 vault_id VARCHAR NOT NULL,
                 synthetic_address VARCHAR NOT NULL,
+                -- Keep microseconds for metric joins. The Parquet merge derives its millisecond key from this value.
                 timestamp TIMESTAMP NOT NULL,
                 share_price DOUBLE,
                 total_assets DOUBLE,
@@ -809,7 +815,7 @@ class ApexMetricsDatabase:
             self._replace_sync([state])
 
     def record_history_error(self, vault_id: str, error: str, attempted_at: datetime.datetime) -> None:
-        """Record one retryable history API failure without touching prices.
+        """Record one retryable history fetch or write failure without touching prices.
 
         The isolated state transaction preserves every retained price row and
         non-empty response diagnostic.
@@ -817,7 +823,7 @@ class ApexMetricsDatabase:
         :param vault_id:
             Existing ApeX platform vault ID.
         :param error:
-            Human-readable bounded API failure.
+            Human-readable bounded failure message.
         :param attempted_at:
             Naive UTC failure timestamp.
         :return:
@@ -1200,12 +1206,22 @@ def _run_scan(  # noqa: PLR0914
     failed = 0
     for result in results:
         attempted_at = native_datetime_utc_now()
+        error = result.error
         if result.points is not None:
-            database.apply_history_success(result.vault_id, result.points, attempted_at)
-            successful += 1
-        else:
-            database.record_history_error(result.vault_id, result.error or "Unknown ApeX history error", attempted_at)
-            failed += 1
+            try:
+                database.apply_history_success(result.vault_id, result.points, attempted_at)
+            except duckdb.InternalException as exc:
+                # Issue #1880: DuckDB can fail to aggregate when it prunes every
+                # row group. The history transaction has already rolled back.
+                error = str(exc).partition("\n")[0]
+                if error != "INTERNAL Error: Attempted to access index 0 within vector of size 0":
+                    raise
+                logger.exception("Could not write ApeX history for vault %s", result.vault_id)
+            else:
+                successful += 1
+                continue
+        database.record_history_error(result.vault_id, error or "Unknown ApeX history error", attempted_at)
+        failed += 1
     database.checkpoint()
     return ApexScanResult(
         observed_at=observed_at,

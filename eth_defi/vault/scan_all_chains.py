@@ -1,7 +1,7 @@
 """Scan ERC-4626 vaults across all supported chains.
 
 Multi-chain vault scanning pipeline with retry logic, native protocol
-support (Hypercore, GRVT, Lighter, Hibachi, ApeX), looped scheduling, and
+support (Hypercore, GRVT, Lighter, Hibachi, ApeX, Derive v3), looped scheduling, and
 post-processing.  Extracted from the
 ``scripts/erc-4626/scan-vaults-all-chains.py`` CLI wrapper.
 
@@ -14,15 +14,35 @@ price scanning coordinate their API quota.
 Hypersync stream concurrency defaults to 1 (sequential) in this
 pipeline to avoid overwhelming the API when scanning many chains.
 Override with ``HYPERSYNC_CONCURRENCY`` for higher throughput.
+
+In :func:`run_scan_tick`, the stablecoin upload is the point at which the
+cost worker can use a refreshed chain inventory. The price manifest may
+already be visible while that inventory is still being published.
+
+.. code-block:: text
+
+    chain discovery -> catalogue refresh -> stablecoin metadata upload
+                                                       |
+                                               upload succeeds
+                                                       |
+                                        measure due vaults on forks
+                                                       |
+                                    SQLite observations -> next export
+
+:func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` runs in
+the final phase of the tick. Its fork jobs use the published candidates
+and can resume from saved attempts across scanner restarts.
 """
 
 import datetime
+import hashlib
 import json
 import logging
 import logging.handlers
 import os
 import pickle
 import re
+import sqlite3
 import sys
 import time
 import traceback
@@ -32,25 +52,26 @@ from pathlib import Path
 
 import duckdb
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from atomicwrites import atomic_write
+from eth_typing import HexAddress
 from filelock import Timeout as FileLockTimeout
-from web3.exceptions import Web3Exception
+from requests.exceptions import RequestException
+from tqdm_loggable.auto import tqdm
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
 from eth_defi.apex.constants import APEX_METRICS_DATABASE
 from eth_defi.apex.metrics import ApexMetricsDatabase
 from eth_defi.apex.metrics import run_scan as apex_run_scan
 from eth_defi.apex.session import create_apex_session_pool
 from eth_defi.apex.vault_data_export import merge_into_vault_database as apex_merge_vault_db
-from eth_defi.chain import get_chain_id_by_name, get_chain_name
+from eth_defi.chain import EVM_BLOCK_TIMES, get_chain_id_by_name, get_chain_name
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.core3.constants import resolve_core3_database_path
 from eth_defi.core3.mappings import CORE3_MAPPINGS
 from eth_defi.core3.scanner import scan_projects as core3_scan_projects
 from eth_defi.core3.session import create_core3_session
-from eth_defi.xerberus.constants import resolve_xerberus_api_email, resolve_xerberus_database_path
-from eth_defi.xerberus.scanner import scan_xerberus as xerberus_scan
-from eth_defi.xerberus.session import create_xerberus_session
 from eth_defi.currency_api.constants import (
     CURRENCY_API_DATABASE,
     DEFAULT_BASE_CURRENCY,
@@ -58,8 +79,12 @@ from eth_defi.currency_api.constants import (
     SOURCE_NAME,
 )
 from eth_defi.currency_api.scanner import run_incremental_scan as currency_run_incremental_scan
-from eth_defi.erc_4626.classification import HARDCODED_PROTOCOLS, create_vault_instance
-from eth_defi.erc_4626.core import MIN_PRICE_SCAN_DEPOSIT_COUNT, passes_price_scan_activity_filter
+from eth_defi.derive.v3_constants import DERIVE_V3_MAINNET_DATABASE
+from eth_defi.derive.v3_vault_data_export import merge_into_vault_database as derive_merge_vault_db
+from eth_defi.derive.v3_vault_metrics import DeriveV3VaultDatabase, scan_derive_v3_vaults
+from eth_defi.derive.v3_vaults import DeriveV3VaultClient
+from eth_defi.erc_4626.classification import create_vault_instance, is_hardcoded_vault
+from eth_defi.erc_4626.core import MIN_PRICE_SCAN_DEPOSIT_COUNT, ERC4262VaultDetection, ERC4626Feature, passes_price_scan_activity_filter
 from eth_defi.erc_4626.lead_discovery_state import (
     DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
     LeadDiscoveryState,
@@ -69,24 +94,51 @@ from eth_defi.erc_4626.lead_discovery_state import (
     save_lead_discovery_state,
     validate_lead_discovery_state,
 )
-from eth_defi.erc_4626.lead_scan_core import scan_leads
+from eth_defi.erc_4626.lead_scan_core import resume_pending_vault_metadata, scan_leads
 from eth_defi.erc_4626.settlement_scan import (
     fetch_and_store_vault_settlements_for_chain,
 )
+from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS
+from eth_defi.erc_4626.vault_protocol.antarctic.historical_context import AntarcticHistoricalContextStore, fetch_and_store_antarctic_history, get_antarctic_historical_context_path
+from eth_defi.erc_4626.vault_protocol.antarctic.vault import AntarcticVault
+from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_CURVE_CANONICAL_START_BLOCK
+from eth_defi.erc_4626.vault_protocol.flying_tulip.historical_context import FlyingTulipHistoricalContextStore, fetch_and_store_flying_tulip_source_history, fetch_flying_tulip_proxy_deployment_block
+from eth_defi.erc_4626.vault_protocol.flying_tulip.reward_price import fetch_and_store_flying_tulip_reward_prices
+from eth_defi.erc_4626.vault_protocol.flying_tulip.vault import get_flying_tulip_historical_context_path
+from eth_defi.erc_4626.vault_protocol.infinit.historical_context import InfinitHistoryCoverageError, fetch_and_store_infinit_history, fetch_infinit_timestamp_tail, get_infinit_historical_context_path, validate_infinit_price_coverage
+from eth_defi.erc_4626.vault_protocol.infinit.vault import InfinitVault
+from eth_defi.erc_4626.vault_protocol.rysk.historical_context import fetch_and_store_rysk_premium_history, get_rysk_historical_context_path
+from eth_defi.erc_4626.vault_protocol.shift_defi.historical import fetch_shift_defi_settlements, read_shift_defi_history_start
+from eth_defi.erc_4626.vault_protocol.shift_defi.vault import ShiftDeFiVault
+from eth_defi.event_reader.multicall_batcher import HYPEREVM_CHAIN_ID, get_multicall_batch_size_from_env
+from eth_defi.event_reader.webshare import refresh_stale_proxy_state
 from eth_defi.feed.database import resolve_feed_database_path
+from eth_defi.gmx.contracts import GMX_VENDORED_ABI_RELEASE, PINNED_CONTRACTS
+from eth_defi.gmx.historical_context import fetch_and_store_gmx_historical_share_prices, get_gmx_historical_context_path
+from eth_defi.gmx.vault_catalog import GMX_CHAIN_NAMES_BY_ID
+from eth_defi.gmx.vault_sync import GMXVaultCatalogueSyncResult, fetch_and_sync_gmx_vault_catalogue
 from eth_defi.grvt.daily_metrics import run_daily_scan as grvt_run_daily_scan
 from eth_defi.grvt.vault_data_export import merge_into_vault_database as grvt_merge_vault_db
 from eth_defi.hibachi.constants import HIBACHI_DAILY_METRICS_DATABASE
 from eth_defi.hibachi.daily_metrics import run_daily_scan as hibachi_run_daily_scan
 from eth_defi.hibachi.vault_data_export import merge_into_vault_database as hibachi_merge_vault_db
+from eth_defi.hyperliquid.constants import HYPEREVM_MULTICALL_GREYLIST
 from eth_defi.hyperliquid.daily_metrics import run_daily_scan as hyperliquid_run_daily_scan
 from eth_defi.hyperliquid.session import create_hyperliquid_session
+from eth_defi.hypersync.hypersync_timestamp import HypersyncFlaky, get_hypersync_block_height_with_retries
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.lighter.constants import LIGHTER_DAILY_METRICS_DATABASE, LIGHTER_DEPLOYMENTS, LIGHTER_ETHEREUM, LighterAPIConfig
 from eth_defi.lighter.daily_metrics import run_daily_scan as lighter_run_daily_scan
 from eth_defi.lighter.session import create_lighter_session
 from eth_defi.lighter.vault_data_export import merge_into_vault_database as lighter_merge_vault_db
-from eth_defi.provider.broken_provider import verify_archive_node
+from eth_defi.middleware import ProbablyNodeHasNoBlock
+from eth_defi.neutral_trade.constants import NEUTRAL_TRADE_DATABASE
+from eth_defi.neutral_trade.metrics import NeutralTradeDatabase
+from eth_defi.neutral_trade.metrics import run_scan as run_neutral_trade_scan
+from eth_defi.neutral_trade.vault_data_export import merge_into_vault_database as neutral_trade_merge_metadata
+from eth_defi.provider.broken_provider import get_almost_latest_block_number, verify_rpc_provider_capabilities
+from eth_defi.provider.env import read_json_rpc_url
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_multi_provider_web3
 from eth_defi.provider.rpcdb import RPCRequestStats, RPCUsageDatabase, format_rpc_usage_report, resolve_rpc_tracking_database_path
 from eth_defi.rate_limit import clear_sqlite_rate_limit_databases
@@ -94,6 +146,7 @@ from eth_defi.token import TokenDiskCache
 from eth_defi.tokenised_fund.scan import (
     TOKENISED_FUND_PRICE_DEFAULT_CYCLE,
     TOKENISED_FUND_PRICE_SCANNERS,
+    TOKENISED_FUND_SCAN_EXCEPTIONS,
     TokenisedFundPriceScanContext,
     TokenisedFundPriceScanSpec,
     load_tokenised_fund_last_timestamps,
@@ -102,24 +155,45 @@ from eth_defi.tokenised_fund.scan import (
     select_tokenised_fund_price_scanners,
 )
 from eth_defi.utils import setup_console_logging, wait_other_writers
-from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.historical import scan_historical_prices_to_parquet
+from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
+from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs, summarise_cost_coverage
+from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
+from eth_defi.vault.exception import UnsupportedVaultVersion
+from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
 from eth_defi.vault.post_processing import run_post_processing, validate_top_vaults_config
+from eth_defi.vault.publication_state import read_publication_state, write_publication_state
+from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
+from eth_defi.vault.rpc_batch import fetch_batched_tvl_probes
+from eth_defi.vault.rpc_batch import fetch_current_vault_tvl_usd as fetch_current_vault_tvl_usd
+from eth_defi.vault.rpc_scan_state import calculate_remaining_state_budget, classify_rpc_scan_failure, fetch_reader_publication_progress, is_contract_read_failure, is_pending_metadata_current, is_probe_due, load_rpc_scan_state, record_chain_backoff, record_probe_result, save_rpc_scan_state
+from eth_defi.vault.scan_timing import ScanTimings
+from eth_defi.vault.scanner_lock import ScannerDaemonRunning, acquire_scanner_lifecycle_guard
 from eth_defi.vault.settlement_data import (
     VAULT_SETTLEMENT_DATABASE_FILENAME,
     checkpoint_vault_settlement_database_if_exists,
     get_default_vault_settlement_database_path,
 )
 from eth_defi.vault.vaultdb import DEFAULT_READER_STATE_DATABASE, DEFAULT_UNCLEANED_PRICE_DATABASE, DEFAULT_VAULT_DATABASE, VaultDatabase, get_pipeline_data_dir
+from eth_defi.vault.withdrawal_capacity_refresh import refresh_withdrawal_capacity, select_due_capacity_vaults
 from eth_defi.version_info import VersionInfo
+from eth_defi.yield_basis.historical_context import fetch_and_store_yield_basis_historical_context, get_yield_basis_historical_context_path
+from eth_defi.yield_basis.vault_catalog import YieldBasisScanPreparation, fetch_yield_basis_scan_preparation
+from eth_defi.yield_basis.vault_sync import YieldBasisCatalogueSyncResult, fetch_and_sync_yield_basis_vault_catalogue
 
 #: How many days of backups to keep
 BACKUP_RETENTION_DAYS = int(os.environ.get("BACKUP_RETENTION_DAYS", "7"))
 
 CORE3_PROTOCOL_NAME = "Core3"
-XERBERUS_PROTOCOL_NAME = "Xerberus"
 CURRENCY_RATES_PROTOCOL_NAME = "CurrencyRates"
 CURRENCY_RATES_DEFAULT_CYCLE = datetime.timedelta(hours=24)
+
+#: Bound the first scheduled GMX observation fetch. Older history is introduced by
+#: the explicit backfill script rather than delaying an ordinary chain cycle.
+GMX_INITIAL_CONTEXT_LOOKBACK_BLOCKS = 100_000
+
+#: Bound the first scheduled YieldBasis observation fetch. The dedicated
+#: backfill script supplies older history without delaying normal chain scans.
+YIELD_BASIS_INITIAL_CONTEXT_LOOKBACK_BLOCKS = 100_000
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +285,7 @@ def ensure_default_scan_cycles(cycle_overrides: dict[str, datetime.timedelta]) -
     if legacy_lighter_cycle is not None:
         for deployment in LIGHTER_DEPLOYMENTS:
             result.setdefault(deployment.name, legacy_lighter_cycle)
+    result.setdefault("Neutral Trade", datetime.timedelta(hours=4))
     result.setdefault(CURRENCY_RATES_PROTOCOL_NAME, CURRENCY_RATES_DEFAULT_CYCLE)
     for scanner in TOKENISED_FUND_PRICE_SCANNERS:
         result.setdefault(scanner.dashboard_name, TOKENISED_FUND_PRICE_DEFAULT_CYCLE)
@@ -258,42 +333,6 @@ def should_scan_core3(skip_core3: bool, core3_api_key: str | None) -> bool:
     return True
 
 
-def should_scan_xerberus(
-    skip_xerberus: bool,
-    xerberus_api_key: str | None,
-    xerberus_api_email: str | None,
-) -> bool:
-    """Determine whether Xerberus enrichment scanning should run.
-
-    Xerberus is default-on enrichment when **both** the API key and the
-    registered email are configured. The email is part of the public REST
-    auth contract (``x-user-email``) and must be the address issued with the
-    key. Missing credentials degrade to a warning and disable Xerberus for
-    the current run. Agents must not invent or probe email values — only use
-    operator-supplied ``XERBERUS_API_EMAIL`` / explicit arguments.
-
-    :param skip_xerberus:
-        Whether the operator explicitly disabled Xerberus for this run.
-    :param xerberus_api_key:
-        API key from ``XERBERUS_API_KEY`` (or an explicit caller value).
-    :param xerberus_api_email:
-        Registered email from ``XERBERUS_API_EMAIL`` (or an explicit caller
-        value). Do not guess this string.
-    :return:
-        ``True`` if Xerberus should be scheduled.
-    """
-    if skip_xerberus:
-        logger.info("SKIP_XERBERUS=true - Xerberus enrichment scan disabled")
-        return False
-    if not xerberus_api_key:
-        logger.warning("XERBERUS_API_KEY is not set - Xerberus enrichment scan disabled for this run")
-        return False
-    if not xerberus_api_email:
-        logger.warning("XERBERUS_API_EMAIL is not set - Xerberus enrichment scan disabled for this run (set the email registered with the API key; do not invent candidates)")
-        return False
-    return True
-
-
 def should_scan_currency_rates(skip_currency_rates: bool) -> bool:
     """Determine whether currency rate scanning should run.
 
@@ -321,13 +360,14 @@ def build_active_protocols(
     scan_core3: bool,
     scan_currency_rates: bool,
     tokenised_fund_scanners: tuple[TokenisedFundPriceScanSpec, ...] = (),
-    scan_xerberus: bool = False,
+    scan_derive_v3: bool = False,
+    scan_neutral_trade: bool = False,
 ) -> list[str]:
     """Build scheduled non-EVM scan item names.
 
-    The existing cycle scheduler calls these items protocols. Core3 and
-    Xerberus reuse that path as cross-chain enrichment scans, not vault
-    sources, and therefore have no price merge step.
+    The existing cycle scheduler calls these items protocols. Core3 reuses
+    that path as a cross-chain enrichment scan, not a vault source, and
+    therefore has no price merge step.
 
     :param scan_hypercore:
         Include Hypercore native vaults.
@@ -339,14 +379,15 @@ def build_active_protocols(
         Include Hibachi native vaults.
     :param scan_apex:
         Include ApeX native vaults.
+    :param scan_neutral_trade: Include Neutral Trade native REST collection/merge.
+    :param scan_derive_v3:
+        Include Derive v3 mainnet native vaults.
     :param scan_core3:
         Include Core3 enrichment data.
     :param scan_currency_rates:
         Include daily currency exchange rates.
     :param tokenised_fund_scanners:
         Include ready recurring tokenised-fund price feeds.
-    :param scan_xerberus:
-        Include Xerberus enrichment data.
     :return:
         Scheduled non-EVM scan item names.
     """
@@ -361,10 +402,12 @@ def build_active_protocols(
         all_protocols.append("Hibachi")
     if scan_apex:
         all_protocols.append("ApeX")
+    if scan_neutral_trade:
+        all_protocols.append("Neutral Trade")
+    if scan_derive_v3:
+        all_protocols.append("Derive V3")
     if scan_core3:
         all_protocols.append(CORE3_PROTOCOL_NAME)
-    if scan_xerberus:
-        all_protocols.append(XERBERUS_PROTOCOL_NAME)
     if scan_currency_rates:
         all_protocols.append(CURRENCY_RATES_PROTOCOL_NAME)
     all_protocols.extend(scanner.dashboard_name for scanner in tokenised_fund_scanners)
@@ -488,7 +531,7 @@ def get_due_items(
 
 @dataclass(slots=True)
 class ChainConfig:
-    """Configuration for scanning a single chain"""
+    """Configuration for scanning a single EVM chain."""
 
     #: Chain name (e.g., "Ethereum")
     name: str
@@ -496,8 +539,15 @@ class ChainConfig:
     #: Environment variable name for RPC URL (e.g., "JSON_RPC_ETHEREUM")
     env_var: str
 
-    #: Whether to scan vaults (False only for Unichain)
-    scan_vaults: bool
+    #: Whether to discover vaults and refresh their metadata
+    scan_vaults: bool = True
+
+    #: Whether the global price-scan switch applies to this chain
+    scan_prices: bool = True
+
+    #: Caller-selected request isolation policy, populated by main per chain.
+    #: Empty by default so generic scan configurations do not enable exceptions.
+    greylist: frozenset[HexAddress] = frozenset()
 
 
 @dataclass(slots=True)
@@ -537,14 +587,23 @@ class ChainResult:
     #: Number of price rows written
     price_rows: int | None = None
 
+    #: Canonical vault keys touched by the historical EVM price writer.
+    changed_price_vaults: frozenset[str] = frozenset()
+
     #: Latest non-null data sample timestamp for protocol dashboard rows
     latest_data_timestamp: str | None = None
 
     #: Error message if failed
     error: str | None = None
 
+    #: Visible partial-source warning that does not trigger whole-chain backoff.
+    warning: str | None = None
+
     #: Full traceback string if failed
     traceback_str: str | None = None
+
+    #: Only transient transport/provider failures get immediate whole-chain retries.
+    error_category: str | None = None
 
     #: Scan duration in seconds
     duration: float | None = None
@@ -563,36 +622,52 @@ class ChainResult:
 
 
 def build_chain_configs() -> list[ChainConfig]:
-    """Build list of chain configurations.
+    """Build the EVM chain configurations used by the vault pipeline.
 
-    Returns chains in the same order as scan-vaults-all-chains.sh
+    The all-chain entrypoint uses this list before RPC verification and
+    scheduling discovery, prices and settlements. Unsupported chains are
+    omitted entirely so existing RPC environment variables cannot enable them.
+
+    :return:
+        Chain discovery and price-scan configuration in execution order.
     """
     return [
-        ChainConfig("Megaeth", "JSON_RPC_MEGAETH", True),
-        ChainConfig("Sonic", "JSON_RPC_SONIC", True),
-        ChainConfig("Monad", "JSON_RPC_MONAD", True),
-        ChainConfig("Hyperliquid", "JSON_RPC_HYPERLIQUID", True),
-        ChainConfig("Base", "JSON_RPC_BASE", True),
-        ChainConfig("Arbitrum", "JSON_RPC_ARBITRUM", True),
-        ChainConfig("Tempo", "JSON_RPC_TEMPO", True),
-        ChainConfig("Robinhood", "JSON_RPC_ROBINHOOD", True),
-        ChainConfig("Ethereum", "JSON_RPC_ETHEREUM", True),
-        ChainConfig("Linea", "JSON_RPC_LINEA", True),
-        ChainConfig("Gnosis", "JSON_RPC_GNOSIS", True),
-        ChainConfig("Zora", "JSON_RPC_ZORA", True),
-        ChainConfig("Polygon", "JSON_RPC_POLYGON", True),
-        ChainConfig("Avalanche", "JSON_RPC_AVALANCHE", True),
-        ChainConfig("Berachain", "JSON_RPC_BERACHAIN", True),
-        ChainConfig("Unichain", "JSON_RPC_UNICHAIN", False),  # Prices only
-        ChainConfig("Hemi", "JSON_RPC_HEMI", True),
-        ChainConfig("Plasma", "JSON_RPC_PLASMA", True),
-        ChainConfig("Binance", "JSON_RPC_BINANCE", True),
-        ChainConfig("Mantle", "JSON_RPC_MANTLE", True),
-        ChainConfig("Katana", "JSON_RPC_KATANA", True),
-        ChainConfig("Ink", "JSON_RPC_INK", True),
-        ChainConfig("Blast", "JSON_RPC_BLAST", True),
-        ChainConfig("Soneium", "JSON_RPC_SONEIUM", True),
-        ChainConfig("Optimism", "JSON_RPC_OPTIMISM", True),
+        ChainConfig("Megaeth", "JSON_RPC_MEGAETH"),
+        ChainConfig("Sonic", "JSON_RPC_SONIC"),
+        ChainConfig("Monad", "JSON_RPC_MONAD"),
+        ChainConfig("Hyperliquid", "JSON_RPC_HYPERLIQUID"),
+        ChainConfig("Base", "JSON_RPC_BASE"),
+        ChainConfig("Arbitrum", "JSON_RPC_ARBITRUM"),
+        ChainConfig("Tempo", "JSON_RPC_TEMPO"),
+        ChainConfig("Arc", "JSON_RPC_ARC"),
+        ChainConfig("Worldchain", "JSON_RPC_WORLDCHAIN"),
+        ChainConfig("Plume", "JSON_RPC_PLUME"),
+        ChainConfig("Robinhood", "JSON_RPC_ROBINHOOD"),
+        ChainConfig("Ethereum", "JSON_RPC_ETHEREUM"),
+        ChainConfig("Linea", "JSON_RPC_LINEA"),
+        ChainConfig("Gnosis", "JSON_RPC_GNOSIS"),
+        ChainConfig("Zora", "JSON_RPC_ZORA"),
+        ChainConfig("Polygon", "JSON_RPC_POLYGON"),
+        ChainConfig("Avalanche", "JSON_RPC_AVALANCHE"),
+        ChainConfig("Berachain", "JSON_RPC_BERACHAIN"),
+        ChainConfig("Unichain", "JSON_RPC_UNICHAIN", scan_vaults=False),
+        # Hemi is no longer supported: omit every scan phase, including RPC
+        # verification and settlements, rather than disabling discovery alone.
+        # ChainConfig("Hemi", "JSON_RPC_HEMI"),
+        ChainConfig("Plasma", "JSON_RPC_PLASMA"),
+        ChainConfig("Binance", "JSON_RPC_BINANCE"),
+        ChainConfig("Mantle", "JSON_RPC_MANTLE"),
+        # Mode is no longer supported; keep it outside the scheduler even when
+        # an operator retains JSON_RPC_MODE or includes Mode in CHAIN_ORDER.
+        # ChainConfig("Mode", "JSON_RPC_MODE"),
+        # No configured Hypersync endpoint: retain prices for known vaults.
+        ChainConfig("Katana", "JSON_RPC_KATANA", scan_vaults=False),
+        ChainConfig("Ink", "JSON_RPC_INK"),
+        # Blast is no longer supported: removing its scheduler entry prevents
+        # discovery, prices, settlements and provider checks from issuing reads.
+        # ChainConfig("Blast", "JSON_RPC_BLAST"),
+        ChainConfig("Soneium", "JSON_RPC_SONEIUM"),
+        ChainConfig("Optimism", "JSON_RPC_OPTIMISM"),
     ]
 
 
@@ -605,9 +680,13 @@ def scan_vaults_for_chain(
     *,
     lead_discovery_state_timeout: datetime.timedelta = DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
     force_lead_discovery: bool = False,
+    greylist: frozenset[HexAddress] = frozenset(),
 ) -> tuple[bool, dict]:
     """Scan vaults for a single chain by calling scan_leads() directly.
 
+    :param greylist:
+        Caller-selected targets isolated during strict feature classification.
+        Empty by default; adapter metadata reads retain their existing paths.
     :param rpc_url: RPC URL for the chain
     :param max_workers: Number of parallel workers
     :param vault_db_path: Path to the vault database pickle
@@ -619,14 +698,93 @@ def scan_vaults_for_chain(
     stats = rpc_request_stats or RPCRequestStats()
     if lead_discovery_state_timeout <= datetime.timedelta(0):
         raise ValueError(f"lead_discovery_state_timeout must be positive, got {lead_discovery_state_timeout}")
+    stats.operation = "discovery_preparation"
     chain_id = None
     items_scanned = 0
     try:
         web3 = create_multi_provider_web3(rpc_url, rpc_request_stats=stats)
         chain_id = web3.eth.chain_id
+
+        def fetch_and_sync_current_gmx_catalogue(block_number: int) -> GMXVaultCatalogueSyncResult | None:
+            """Refresh GMX products independently of generic lead discovery."""
+
+            # The live Reader must match the vendored ABI. Historical event readers cover more chains.
+            chain_name = GMX_CHAIN_NAMES_BY_ID.get(chain_id)
+            if chain_name not in PINNED_CONTRACTS[GMX_VENDORED_ABI_RELEASE]:
+                return None
+            current_db = VaultDatabase.read(vault_db_path)
+            gmx_token_cache = TokenDiskCache()
+            sync_result = fetch_and_sync_gmx_vault_catalogue(
+                web3=web3,
+                vault_db=current_db,
+                token_cache=gmx_token_cache,
+                block_number=block_number,
+                max_workers=max_workers,
+            )
+            gmx_token_cache.commit()
+            current_db.write(vault_db_path)
+            return sync_result
+
+        def fetch_and_sync_current_yield_basis_catalogue(preparation: YieldBasisScanPreparation) -> YieldBasisCatalogueSyncResult | None:
+            """Merge one validated YieldBasis pre-scan into current metadata.
+
+            YieldBasis LTs do not emit the generic ERC-4626 lead events used by
+            ``scan_leads``. Reusing the preparation lets the pre- and
+            post-discovery merges share one fixed set of Factory reads.
+
+            :param preparation:
+                Validated products from the current Ethereum chain cycle.
+            :return:
+                Reconciliation counts, or ``None`` after an isolated metadata
+                read failure.
+            """
+
+            assert chain_id == 1 and preparation.factory_valid
+            current_db = VaultDatabase.read(vault_db_path) if vault_db_path.exists() else VaultDatabase()
+            yb_token_cache = TokenDiskCache()
+            try:
+                sync_result = fetch_and_sync_yield_basis_vault_catalogue(
+                    web3=web3,
+                    vault_db=current_db,
+                    token_cache=yb_token_cache,
+                    preparation=preparation,
+                )
+                yb_token_cache.commit()
+                current_db.write(vault_db_path)
+                return sync_result
+            except (BadFunctionCallOutput, ContractLogicError, Web3Exception, RuntimeError, ValueError, TypeError, ArithmeticError) as error:
+                logger.warning("YieldBasis metadata reconciliation deferred to the next chain cycle: %s", error)
+                return None
+            finally:
+                yb_token_cache.close()
+
         enabled_chains = [(config.name, config.env_var) for config in build_chain_configs() if config.scan_vaults]
-        signature, signature_configuration = create_lead_discovery_signature(enabled_chains)
+        matching_chains = [entry for entry in enabled_chains if get_chain_id_by_name(entry[0]) == chain_id]
+        if matching_chains:
+            enabled_chains = matching_chains
+        signature, signature_configuration = create_lead_discovery_signature(enabled_chains, chain_id=chain_id)
         state_path = get_lead_discovery_state_path(vault_db_path.parent, chain_id)
+
+        # Factory-backed YieldBasis products need a narrow validation pass
+        # before the generic lead-cache decision: LT contracts do not provide
+        # the ERC-4626 event surface used by ordinary lead discovery.
+        yield_basis_preparation = None
+        yield_basis_sync = None
+        if chain_id == 1:
+            try:
+                safe_head = get_almost_latest_block_number(web3)
+                preparation = fetch_yield_basis_scan_preparation(web3, safe_head)
+            except (BadFunctionCallOutput, ContractLogicError, Web3Exception, RuntimeError, ValueError, TypeError, ArithmeticError) as error:
+                logger.warning("YieldBasis pre-scan deferred to the next chain cycle: %s", error)
+            else:
+                if not preparation.factory_valid:
+                    logger.warning("YieldBasis pre-scan rejected Ethereum Factory; keeping existing metadata: %s", "; ".join(preparation.review_required))
+                elif not preparation.products:
+                    logger.warning("YieldBasis pre-scan found no reviewed products; keeping existing metadata: %s", "; ".join(preparation.review_required))
+                else:
+                    yield_basis_preparation = preparation
+                    if preparation.review_required:
+                        logger.warning("YieldBasis pre-scan withheld some markets for review: %s", "; ".join(preparation.review_required))
 
         existing_db = VaultDatabase.read(vault_db_path) if vault_db_path.exists() else None
         existing_lead_addresses = set(existing_db.get_existing_leads_by_chain(chain_id)) if existing_db is not None else set()
@@ -646,13 +804,29 @@ def scan_vaults_for_chain(
                     now=cache_now,
                     timeout=lead_discovery_state_timeout,
                     has_metadata_cursor=has_metadata_cursor,
+                    signature_configuration=signature_configuration,
                 )
+                if cache_miss_reason is None and existing_db.last_scanned_block[chain_id] != state.completed_block:
+                    cache_miss_reason = "metadata cursor differs from discovery receipt (restored or interrupted state)"
+
+        if cache_miss_reason is None:
+            pending_path = vault_db_path.parent / f"rpc-pending-metadata-{chain_id}.json"
+            pending = load_rpc_scan_state(pending_path)
+            # Re-enter incremental discovery before retrying a candidate whose
+            # queued features were produced by a different scanner version.
+            if any(not is_pending_metadata_current(entry, signature_configuration["vault_classifier_signature"], signature_configuration["vault_metadata_refresh_version"]) for entry in pending.values()):
+                cache_miss_reason = "pending metadata needs current classification provenance"
 
         if cache_miss_reason is None:
             assert existing_db is not None
             assert state is not None
-            chain_rows = [row for row in existing_db.rows.values() if row["_detection_data"].chain == chain_id]
             last_block = existing_db.last_scanned_block[chain_id]
+            pending_candidates = resume_pending_vault_metadata(web3, rpc_url, vault_db_path, max_workers, stats, batch_size=get_multicall_batch_size_from_env())
+            gmx_sync = fetch_and_sync_current_gmx_catalogue(getattr(web3.eth, "block_number", last_block))
+            if yield_basis_preparation is not None:
+                yield_basis_sync = fetch_and_sync_current_yield_basis_catalogue(yield_basis_preparation)
+            existing_db = VaultDatabase.read(vault_db_path)
+            chain_rows = [row for row in existing_db.rows.values() if row["_detection_data"].chain == chain_id]
             logger.debug(
                 "Lead discovery cache hit for chain %d: state=%s, age=%s, last refresh block=%d, timeout=%s, signature=%s",
                 chain_id,
@@ -667,9 +841,13 @@ def scan_vaults_for_chain(
                 "start_block": last_block,
                 "end_block": last_block,
                 "vault_count": len(chain_rows),
-                "new_vaults": 0,
+                "new_vaults": (gmx_sync.inserted if gmx_sync else 0) + (yield_basis_sync.inserted if yield_basis_sync else 0),
+                "gmx_products": gmx_sync.products if gmx_sync else 0,
+                "yield_basis_products": yield_basis_sync.products if yield_basis_sync else 0,
+                "yield_basis_review_required": len(yield_basis_sync.review_required) if yield_basis_sync else 0,
                 "items_scanned": 0,
                 "lead_discovery_cache_hit": True,
+                "pending_candidates": pending_candidates,
             }
 
         logger.info(
@@ -679,6 +857,7 @@ def scan_vaults_for_chain(
             signature,
         )
         report = scan_leads(
+            batch_size=get_multicall_batch_size_from_env(),
             json_rpc_urls=rpc_url,
             vault_db_file=vault_db_path,
             max_workers=max_workers,
@@ -689,9 +868,18 @@ def scan_vaults_for_chain(
             max_display_entries=100,
             rpc_request_stats=stats,
             web3=web3,
+            force_metadata_refresh=force_lead_discovery,
+            force_classification_refresh=force_lead_discovery,
+            greylist=greylist,
         )
         items_scanned = report.items_scanned
+        pending_candidates = len(load_rpc_scan_state(vault_db_path.parent / f"rpc-pending-metadata-{chain_id}.json"))
 
+        gmx_sync = fetch_and_sync_current_gmx_catalogue(report.end_block)
+        # Reconcile after generic discovery so a broken ERC-4626 candidate
+        # cannot replace a reviewed Factory product in the same cycle.
+        if yield_basis_preparation is not None:
+            yield_basis_sync = fetch_and_sync_current_yield_basis_catalogue(yield_basis_preparation)
         refreshed_db = VaultDatabase.read(vault_db_path)
         refreshed_chain_rows = [row for row in refreshed_db.rows.values() if row["_detection_data"].chain == chain_id]
 
@@ -702,6 +890,7 @@ def scan_vaults_for_chain(
                 signature_configuration=signature_configuration,
                 completed_at=native_datetime_utc_now(),
                 completed_block=report.end_block,
+                next_metadata_refresh_at=report.next_metadata_refresh_at,
             ),
             state_path,
         )
@@ -711,19 +900,35 @@ def scan_vaults_for_chain(
             "start_block": report.start_block,
             "end_block": report.end_block,
             "vault_count": len(refreshed_chain_rows),
-            "new_vaults": len(set(report.leads) - existing_lead_addresses),
+            "new_vaults": len(set(report.leads) - existing_lead_addresses) + (gmx_sync.inserted if gmx_sync else 0) + (yield_basis_sync.inserted if yield_basis_sync else 0),
+            "gmx_products": gmx_sync.products if gmx_sync else 0,
+            "yield_basis_products": yield_basis_sync.products if yield_basis_sync else 0,
+            "yield_basis_review_required": len(yield_basis_sync.review_required) if yield_basis_sync else 0,
             "items_scanned": items_scanned,
             "lead_discovery_cache_hit": False,
+            "pending_candidates": pending_candidates,
+            "classification_cache_hits": report.classification_cache_hits,
         }
 
     except Exception as e:
-        logger.exception("Vault scan failed")
+        category = classify_rpc_scan_failure(e)
+        logger.log(logging.WARNING if category == "transient" else logging.ERROR, "Vault scan failed: %s", e, exc_info=category != "transient")
         return False, {
             "chain_id": chain_id,
             "items_scanned": items_scanned,
             "error": str(e),
             "traceback": traceback.format_exc(),
+            "error_category": category,
         }
+    finally:
+        if stats.metadata_calls:
+            # Both discovery and pending recovery merge worker counters into
+            # this phase. Emit the breakdown even if the phase later fails.
+            # Preparation and shared Multicalls keep their separate operation
+            # totals and are excluded from this direct-read profile.
+            attempts = sum(count for (operation, _, _), count in stats.operation_calls.items() if operation == "metadata")
+            profile = " ".join(f"{adapter}/{method}/{selector}={count}" for (adapter, method, selector), count in stats.metadata_calls.most_common())
+            logger.info("Vault metadata RPC profile chain=%s attempts=%d attributed=%d %s", chain_id, attempts, stats.metadata_calls.total(), profile)
 
 
 def scan_prices_for_chain(
@@ -736,8 +941,22 @@ def scan_prices_for_chain(
     hypersync_concurrency: int | None = None,
     rpc_request_stats: RPCRequestStats | None = None,
     excluded_specs: frozenset[VaultSpec] = frozenset(),
+    historical_context_path: Path | None = None,
+    start_block: int | None = None,
+    end_block: int | None = None,
+    vault_addresses: set[str] | None = None,
+    persist_reader_state: bool = True,
+    greylist: frozenset[HexAddress] = frozenset(),
 ) -> tuple[bool, dict]:
     """Scan historical prices for a single chain.
+
+    Routine live scans include low-activity vaults with at least $1,500
+    estimated USD TVL, retaining qualification down to $1,000. A successful
+    scan reports any qualified vault whose latest real source row is older
+    than 14 days. Each scheduled HyperEVM price scan also runs a point-in-time
+    pass for admitted vaults that value assets through live HyperCore reads.
+    Their observed head is independent of the archive range's continuation
+    point. Both passes share the price file, publication journal and writer.
 
     :param rpc_url: RPC URL for the chain
     :param max_workers: Number of parallel workers
@@ -749,9 +968,19 @@ def scan_prices_for_chain(
     :param excluded_specs:
         Exact products owned by ready dedicated tokenised-fund feeds. Disabled,
         unselected and product-filtered vaults remain under generic ownership.
+    :param historical_context_path: Optional shared contextual-reader DuckDB path.
+    :param start_block: Optional inclusive manual scan boundary.
+    :param end_block: Optional exclusive manual scan boundary. Defaults to the
+        chain head less the tip delay from :py:func:`~eth_defi.provider.broken_provider.get_almost_latest_block_number`.
+    :param vault_addresses: Optional lower-case address subset for a bounded repair.
+    :param greylist:
+        Caller-selected targets for this chain; passed unchanged to the atomic
+        price writer and its Multicall workers. Defaults to empty.
+    :param persist_reader_state: Persist scheduled reader state; disable for manual backfills.
     :return: Tuple of (success, metrics_dict)
     """
     stats = rpc_request_stats or RPCRequestStats()
+    stats.operation = "reader_preparation"
     metrics = {
         "chain_id": None,
         "items_scanned": 0,
@@ -777,87 +1006,629 @@ def scan_prices_for_chain(
 
         # Load reader states
         reader_states = {}
-        if reader_state_path.exists():
+        if persist_reader_state and reader_state_path.exists():
             reader_states = pickle.load(reader_state_path.open("rb"))
+
+        publication_journal = reader_state_path.with_suffix(".publication.pickle")
+        if persist_reader_state:
+            # The previous writer may have published prices before its caller
+            # saved the reader pickle. Recover only the journal tied to that
+            # exact output, and never regress a cursor already advanced by a
+            # later successful run. Persist recovery before consuming the proof.
+            recovered = fetch_reader_publication_progress(publication_journal, uncleaned_price_path)
+            for spec, state in recovered.items():
+                if (state.get("last_block") or 0) > (reader_states.get(spec, {}).get("last_block") or 0):
+                    reader_states[spec] = state
+            if recovered:
+                with atomic_write(str(reader_state_path), mode="wb", overwrite=True) as output:
+                    pickle.dump(reader_states, output)
+                publication_journal.unlink(missing_ok=True)
+        elif fetch_reader_publication_progress(publication_journal, uncleaned_price_path):
+            # A manual backfill must not replace the file identity required to
+            # recover committed progress. Run normal recovery first; otherwise
+            # the next live tick could replay and delete already published rows.
+            raise ValueError("Recover pending committed reader progress with a normal scan before a manual backfill")
 
         # Filter vaults for this chain
         chain_vaults = [v for v in vault_db.rows.values() if v["_detection_data"].chain == chain_id]
+        if vault_addresses is not None:
+            if not vault_addresses:
+                raise ValueError("vault_addresses cannot be empty")
+            vault_addresses = {address.lower() for address in vault_addresses}
+            blacklisted_addresses = vault_addresses & BROKEN_VAULT_CONTRACTS
+            if blacklisted_addresses:
+                raise ValueError(f"Selected vaults are blacklisted; refusing bounded deletion: {sorted(blacklisted_addresses)}")
+            chain_vaults = [row for row in chain_vaults if row["_detection_data"].address.lower() in vault_addresses]
+        # Keep only this chain's rows during network reads and price scanning;
+        # the all-chain metadata database otherwise needlessly raises peak RSS.
+        del vault_db
 
         if len(chain_vaults) == 0:
             logger.info("No vaults on chain %d, skipping price scan", chain_id)
             return True, {**metrics, "rows_written": 0}
 
+        gmx_features = {ERC4626Feature.gmx_gm, ERC4626Feature.gmx_glv}
+        # GMX context prefill uses catalogue rows independently of the selected
+        # historical adapters below. Exclude reviewed blacklisted markets here
+        # as well, so skipping their reader also stops their indexed source
+        # requests without deleting already stored context observations.
+        gmx_rows = [row for row in chain_vaults if row["_detection_data"].features & gmx_features and row["_detection_data"].address.lower() not in BROKEN_VAULT_CONTRACTS]
+        yield_basis_features = {ERC4626Feature.yield_basis_lt}
+        yield_basis_rows = [row for row in chain_vaults if row["_detection_data"].features & yield_basis_features]
+        flying_tulip_features = {ERC4626Feature.flying_tulip_like}
+        flying_tulip_rows = [row for row in chain_vaults if row["_detection_data"].features & flying_tulip_features]
+        rysk_rows = [row for row in chain_vaults if ERC4626Feature.rysk_premium_like in row["_detection_data"].features]
+
+        # Stay a chain-specific number of blocks behind the reported head, so a
+        # sample landing near the tip does not reach a provider that has not
+        # caught up yet. See DEFAULT_BLOCK_TIP_LATENCY_BY_CHAIN_ID.
+        current_end_block = end_block if end_block is not None else get_almost_latest_block_number(web3)
+        live_freshness = persist_reader_state and start_block is None
+        if chain_id == 143 and live_freshness:
+            # Measure a bounded recent window once per day/provider, independently
+            # of the incremental reader cursor. No genesis state scan is attempted.
+            boundary_path = vault_db_path.parent / "rpc-state-boundaries.json"
+            boundaries = load_rpc_scan_state(boundary_path)
+            previous_boundary = boundaries.get("143")
+            provider_identity = hashlib.sha256(rpc_url.encode()).hexdigest()
+            if not previous_boundary or previous_boundary.get("provider_identity") != provider_identity or native_datetime_utc_now() - datetime.datetime.fromisoformat(previous_boundary["checked_at"]) >= datetime.timedelta(days=1):
+                probe_start = max(1, current_end_block - int(datetime.timedelta(days=2).total_seconds() / EVM_BLOCK_TIMES[143]))
+                readable_start = fetch_monad_historical_state_start_block(web3, probe_start, current_end_block, report_irrecoverable_gap=False)
+                window = {"checked_at": native_datetime_utc_now().isoformat(), "readable_start_block": readable_start, "head_block": current_end_block, "retention_seconds": (current_end_block - readable_start) * EVM_BLOCK_TIMES[143], "provider_identity": provider_identity, "bounded_measurement": True}
+                web3._vault_historical_state_window = window
+                boundaries["143"] = window
+                save_rpc_scan_state(boundary_path, boundaries)
+                logger.info("Monad executable recent-state window: start=%d, head=%d, observed seconds=%s", readable_start, current_end_block, window["retention_seconds"])
+
         # Create vault instances with filtering
         vaults = []
-        min_deposit_threshold = MIN_PRICE_SCAN_DEPOSIT_COUNT
+        low_activity_qualified = 0
+        low_activity_unverified = 0
+        low_activity_qualified_addresses: set[str] = set()
+        # Each entry is (persisted_detection, instantiated_vault_adapter).
+        # Keep the catalogue evidence beside its adapter so admission results
+        # can select historical readers without losing discovery provenance.
+        low_activity_candidates: list[tuple[ERC4262VaultDetection, VaultBase]] = []
+        probe_state_path = vault_db_path.parent / f"rpc-tvl-probes-{chain_id}.json"
+        probe_entries = load_rpc_scan_state(probe_state_path) if live_freshness else {}
+        probe_now = native_datetime_utc_now()
+        cached_probes = 0
+        blacklisted_vaults = 0
+        # Explicit address-scoped repairs must visit every selected vault,
+        # even when routine admission would defer it. This protects the manual
+        # writer's bounded replacement window; batching remains enabled there.
+        use_admission_probe_cache = live_freshness and vault_addresses is None
 
-        for row in chain_vaults:
+        for row in tqdm(chain_vaults, desc=f"Selecting vaults on chain {chain_id}"):
             detection = row["_detection_data"]
+
+            # The historical writer excludes these contracts unconditionally.
+            # Apply the same policy before adapter construction and admission:
+            # legacy reader TVL must not turn an intentionally excluded test or
+            # broken vault into an overdue live reader and a degraded cycle.
+            # Its metadata, old price rows and reader state remain preserved.
+            if detection.address.lower() in BROKEN_VAULT_CONTRACTS:
+                blacklisted_vaults += 1
+                continue
 
             if VaultSpec(chain_id, detection.address.lower()) in excluded_specs:
                 continue
 
-            # Skip vaults with low activity while retaining hardcoded protocol
-            # vaults and protocol-specific alternative evidence. Mellow stores
-            # zero counts because its canonical Vault does not emit user flows;
-            # T3tris migration pools use a reviewed configuration event.
-            if detection.address.lower() not in HARDCODED_PROTOCOLS and not passes_price_scan_activity_filter(detection, min_deposit_threshold):
+            spec = VaultSpec(chain_id, detection.address.lower())
+            previous = reader_states.get(spec, {})
+            stored_symbol = (row.get("_denomination_token") or {}).get("symbol")
+            if stored_symbol and not previous.get("token_symbol"):
+                # Existing field only: previous-release readers remain able to
+                # load this state after rollback. Unknown-rate history is excluded.
+                previous["token_symbol"] = stored_symbol
+            # Qualification belongs to verified reader history, not the probe
+            # sidecar. Retain formerly meaningful vaults when activity falls or
+            # a token read fails, so admission savings cannot hide stale prices.
+            previously_qualified = bool(previous.get("token_symbol") and not previous.get("unsupported_token")) and is_meaningful_usd_tvl(previous.get("last_tvl"), previous.get("max_tvl"))
+
+            if previously_qualified:
+                low_activity_qualified_addresses.add(detection.address.lower())
+
+            active = is_hardcoded_vault(detection.address, detection.chain) or passes_price_scan_activity_filter(detection, MIN_PRICE_SCAN_DEPOSIT_COUNT)
+            if not active and not live_freshness:
                 continue
 
-            vault = create_vault_instance(web3, detection.address, detection.features, token_cache=token_cache)
+            if not active and previously_qualified:
+                active = True
+                low_activity_qualified_addresses.add(detection.address.lower())
+            elif not active and use_admission_probe_cache and not is_probe_due(probe_entries.get(detection.address.lower()), probe_now, previously_qualified):
+                # Decide before constructing the adapter: constructors themselves
+                # can make protocol/token RPC reads. Caching only totalAssets
+                # after construction would leave much of the admission cost.
+                cached_probes += 1
+                continue
+
+            try:
+                vault = create_vault_instance(web3, detection.address, detection.features, token_cache=token_cache)
+            except (UnsupportedVaultVersion, Web3Exception, RequestException, ExtraValueError, ProbablyNodeHasNoBlock) as error:
+                # Isolate known unsupported contracts and provisional-candidate
+                # outages. An active reader's transport failure must still fail
+                # the phase so retry/backoff and missing coverage remain visible;
+                # arbitrary adapter defects must not become quiet omissions.
+                candidate_transport_failure = not active and classify_rpc_scan_failure(error) == "transient"
+                if not isinstance(error, UnsupportedVaultVersion) and not is_contract_read_failure(error) and not candidate_transport_failure:
+                    raise
+                low_activity_unverified += 1
+                previous = reader_states.get(VaultSpec(chain_id, detection.address.lower()), {})
+                if previous.get("token_symbol") and not previous.get("unsupported_token") and is_meaningful_usd_tvl(previous.get("last_tvl"), previous.get("max_tvl")):
+                    low_activity_qualified_addresses.add(detection.address.lower())
+                logger.warning("Cannot instantiate vault %s on chain %d; deferred: %s", detection.address, chain_id, error)
+                if use_admission_probe_cache and not active:
+                    record_probe_result(probe_entries, detection.address.lower(), probe_now, detection.first_seen_at or probe_now, None, "constructor_unavailable")
+                continue
             if vault:
                 vault.first_seen_at_block = detection.first_seen_at_block
+                if detection.features & gmx_features:
+                    vault.historical_context_path = historical_context_path or get_gmx_historical_context_path()
+                elif detection.features & yield_basis_features:
+                    vault.historical_context_path = historical_context_path or get_yield_basis_historical_context_path()
+                elif detection.features & flying_tulip_features:
+                    vault.historical_context_path = historical_context_path or get_flying_tulip_historical_context_path()
+                elif ERC4626Feature.antarctic_like in detection.features:
+                    vault.historical_context_path = historical_context_path or get_antarctic_historical_context_path()
+                elif ERC4626Feature.infinit_like in detection.features:
+                    vault.historical_context_path = historical_context_path or get_infinit_historical_context_path()
+                elif ERC4626Feature.rysk_premium_like in detection.features:
+                    vault.historical_context_path = historical_context_path or get_rysk_historical_context_path()
+                if active:
+                    vaults.append(vault)
+                else:
+                    low_activity_candidates.append((detection, vault))
+
+        if low_activity_candidates:
+            # These observations select provisional readers, not historical
+            # checkpoints. Shared batches retain each adapter's denomination
+            # rules and specialised NAV paths, so reducing requests cannot
+            # change the meaning of reader eligibility.
+            stats.operation = "tvl_admission"
+            candidates_by_address = {vault.address.lower(): detection for detection, vault in low_activity_candidates}
+            probes = fetch_batched_tvl_probes([vault for _, vault in low_activity_candidates], web3factory, current_end_block, max_workers, batch_size=get_multicall_batch_size_from_env())
+            for vault, tvl_usd, unknown_conversion in tqdm(probes, total=len(low_activity_candidates), desc=f"Checking low-activity TVL on chain {chain_id}"):
+                detection = candidates_by_address[vault.address.lower()]
+                spec = VaultSpec(chain_id, detection.address.lower())
+                if use_admission_probe_cache:
+                    record_probe_result(probe_entries, detection.address.lower(), probe_now, detection.first_seen_at or probe_now, str(tvl_usd) if tvl_usd is not None else None, "conversion_unverified" if unknown_conversion else "read_failed" if tvl_usd is None else None)
+                    probe_entries[detection.address.lower()]["source_block"] = current_end_block if chain_id != 999 else None
+                if unknown_conversion:
+                    low_activity_unverified += 1
+                    logger.info("Sampling low-activity vault %s on chain %d with unknown USD conversion", detection.address, chain_id)
+                elif tvl_usd is None:
+                    low_activity_unverified += 1
+                    continue
+                elif not is_meaningful_usd_tvl(tvl_usd, reader_states.get(spec, {}).get("max_tvl")):
+                    continue
+                else:
+                    low_activity_qualified += 1
+                    low_activity_qualified_addresses.add(detection.address.lower())
+                # A live TVL probe does not justify deployment-to-head reads.
+                # Bound newly admitted candidates to the freshness horizon;
+                # existing qualified readers above keep their durable cursors.
+                lookback_blocks = int(datetime.timedelta(days=14) / datetime.timedelta(seconds=EVM_BLOCK_TIMES[chain_id]))
+                vault.first_seen_at_block = max(vault.first_seen_at_block, current_end_block - lookback_blocks)
                 vaults.append(vault)
 
+        if use_admission_probe_cache:
+            save_rpc_scan_state(probe_state_path, probe_entries)
+        metrics["tvl_probe_candidates"] = len(low_activity_candidates) + cached_probes
+        metrics["tvl_probes_due"] = len(low_activity_candidates)
+        metrics["tvl_probes_cached"] = cached_probes
+        metrics["blacklisted_vaults"] = blacklisted_vaults
+        logger.info("Admission probes on chain %d: due=%d, cached=%d, qualified=%d, unverified=%d, blacklisted=%d", chain_id, len(low_activity_candidates), cached_probes, low_activity_qualified, low_activity_unverified, blacklisted_vaults)
+
+        if vault_addresses is not None:
+            instantiated_addresses = {vault.address.lower() for vault in vaults}
+            if instantiated_addresses != vault_addresses:
+                missing = sorted(vault_addresses - instantiated_addresses)
+                message = f"Could not instantiate every selected vault; refusing bounded deletion: {missing}"
+                raise ValueError(message)
+
+        metrics["low_activity_unverified"] = low_activity_unverified
+        instantiated_addresses = {vault.address.lower() for vault in vaults}
+        metrics["reader_unavailable"] = sorted(low_activity_qualified_addresses - instantiated_addresses)
         if len(vaults) == 0:
             logger.info("No vaults to scan on chain %d after filtering", chain_id)
+            metrics["reader_unavailable"] = sorted(low_activity_qualified_addresses)
             return True, {**metrics, "rows_written": 0}
-
-        metrics["items_scanned"] = len(vaults)
-
-        # Dedicated or activity-filtered vault states must not move this
-        # batch's continuation point. Merge the updated subset back into the
-        # complete shared mapping after the scan.
-        scanned_specs = {vault.get_spec() for vault in vaults}
-        scanned_reader_states = {vault_spec: state for vault_spec, state in reader_states.items() if vault_spec in scanned_specs}
 
         # Configure HyperSync (shares throttle with vault lead discovery)
         hypersync_config = configure_hypersync_from_env(web3, concurrency=hypersync_concurrency)
+        metrics["low_activity_qualified"] = low_activity_qualified
+        metrics["low_activity_unverified"] = low_activity_unverified
+
+        if yield_basis_rows:
+            # The metadata phase may have been skipped, failed, or run against
+            # a different head from this price phase. Revalidate the small
+            # Factory catalogue before touching the YieldBasis context or
+            # selecting its adapters. If it is unavailable, withhold those
+            # adapters while unrelated vaults continue through the shared
+            # writer. Rows before the writer's current replacement window are
+            # preserved.
+            try:
+                yield_basis_preparation = fetch_yield_basis_scan_preparation(web3, current_end_block)
+            except (BadFunctionCallOutput, ContractLogicError, Web3Exception, RuntimeError, ValueError, TypeError, ArithmeticError) as error:
+                logger.warning("YieldBasis price pre-scan deferred; withholding YieldBasis adapters from this writer cycle: %s", error)
+                yield_basis_preparation = None
+            valid_yield_basis_addresses = {product.lt_address.lower() for product in yield_basis_preparation.products} if yield_basis_preparation and yield_basis_preparation.factory_valid else set()
+            invalid_yield_basis_addresses = {row["_detection_data"].address.lower() for row in yield_basis_rows} - valid_yield_basis_addresses
+            if invalid_yield_basis_addresses:
+                logger.warning("YieldBasis price scan withheld unvalidated products: %s", ", ".join(sorted(invalid_yield_basis_addresses)))
+                yield_basis_rows = [row for row in yield_basis_rows if row["_detection_data"].address.lower() in valid_yield_basis_addresses]
+                vaults = [vault for vault in vaults if vault.address.lower() not in invalid_yield_basis_addresses]
+                if not vaults:
+                    logger.info("No validated vaults remain on chain %d after YieldBasis price pre-scan", chain_id)
+                    return True, {**metrics, "rows_written": 0, "yield_basis_observations_inserted": 0}
+
+        gmx_prefill = None
+        if gmx_rows:
+            context_path = historical_context_path or get_gmx_historical_context_path()
+            context_path.parent.mkdir(parents=True, exist_ok=True)
+            initial_lookback = int(os.environ.get("GMX_INITIAL_CONTEXT_LOOKBACK_BLOCKS", GMX_INITIAL_CONTEXT_LOOKBACK_BLOCKS))
+            chain_reader_start = max(((state["last_block"] or 0) for spec, state in (reader_states or {}).items() if spec.chain_id == chain_id), default=0)
+            if start_block is not None:
+                gmx_start_block = start_block
+            elif chain_reader_start:
+                gmx_start_block = chain_reader_start
+            else:
+                gmx_start_block = max(0, current_end_block - initial_lookback)
+            if gmx_start_block < current_end_block:
+                gmx_prefill = fetch_and_store_gmx_historical_share_prices(
+                    web3=web3,
+                    hypersync_client=hypersync_config.hypersync_client,
+                    start_block=gmx_start_block,
+                    end_block=current_end_block,
+                    context_path=context_path,
+                    product_addresses=(row["_detection_data"].address for row in gmx_rows),
+                )
+
+        yield_basis_prefill = None
+        if yield_basis_rows:
+            context_path = historical_context_path or get_yield_basis_historical_context_path()
+            context_path.parent.mkdir(parents=True, exist_ok=True)
+            block_time = EVM_BLOCK_TIMES.get(chain_id)
+            if block_time is None:
+                raise ValueError(f"No configured block time for YieldBasis chain {chain_id}")
+            context_step = int((datetime.timedelta(days=1) if frequency == "1d" else datetime.timedelta(hours=1)) / datetime.timedelta(seconds=block_time))
+            if context_step <= 0:
+                context_step = 1
+            # Contextual readers do not own reader-state entries. Follow the
+            # common per-chain writer position, as GMX does, so routine cycles
+            # fetch only the range that the shared writer is about to consume.
+            chain_reader_start = max(((state["last_block"] or 0) for spec, state in (reader_states or {}).items() if spec.chain_id == chain_id), default=0)
+            first_seen_block = min(row["_detection_data"].first_seen_at_block for row in yield_basis_rows)
+            if start_block is not None:
+                yield_basis_start_block = max(start_block, first_seen_block)
+            elif chain_reader_start:
+                yield_basis_start_block = max(chain_reader_start, first_seen_block)
+            else:
+                yield_basis_start_block = max(
+                    first_seen_block,
+                    current_end_block - int(os.environ.get("YIELD_BASIS_INITIAL_CONTEXT_LOOKBACK_BLOCKS", YIELD_BASIS_INITIAL_CONTEXT_LOOKBACK_BLOCKS)),
+                )
+            if yield_basis_start_block < current_end_block:
+                yield_basis_addresses = {row["_detection_data"].address.lower() for row in yield_basis_rows}
+                yield_basis_vaults = [vault for vault in vaults if vault.address.lower() in yield_basis_addresses]
+                try:
+                    yield_basis_prefill = fetch_and_store_yield_basis_historical_context(
+                        web3=web3,
+                        vaults=yield_basis_vaults,
+                        start_block=yield_basis_start_block,
+                        end_block=current_end_block,
+                        step=context_step,
+                        max_workers=max_workers,
+                        context_path=context_path,
+                        hypersync_client=hypersync_config.hypersync_client,
+                    )
+                except (BadFunctionCallOutput, ContractLogicError, Web3Exception, RuntimeError, ValueError, TypeError, ArithmeticError) as error:
+                    logger.warning("YieldBasis context prefill deferred; withholding YieldBasis adapters while unrelated vaults continue: %s", error)
+                    vaults = [vault for vault in vaults if vault.address.lower() not in yield_basis_addresses]
+                    if not vaults:
+                        logger.info("No vaults remain on chain %d after YieldBasis context prefill was deferred", chain_id)
+                        return True, {**metrics, "rows_written": 0, "yield_basis_observations_inserted": 0}
+
+        flying_tulip_source_rows_inserted = 0
+        if flying_tulip_rows:
+            if hypersync_config.hypersync_client is None:
+                raise RuntimeError(f"Flying Tulip history on chain {chain_id} requires a configured Hypersync client")
+            context_path = historical_context_path or get_flying_tulip_historical_context_path()
+            context_path.parent.mkdir(parents=True, exist_ok=True)
+            # Keep the contextual event cache clear of the reorg-prone head.
+            # The dedicated Flying Tulip backfill uses the same safe boundary.
+            flying_tulip_source_end_block = min(current_end_block, get_almost_latest_block_number(web3))
+            for row in flying_tulip_rows:
+                detection = row["_detection_data"]
+                with FlyingTulipHistoricalContextStore(context_path) as store:
+                    source_start = store.fetch_next_source_block(chain_id, detection.address)
+                if source_start is None:
+                    source_start = fetch_flying_tulip_proxy_deployment_block(web3, detection.address, flying_tulip_source_end_block)
+                if source_start < flying_tulip_source_end_block:
+                    prefill = fetch_and_store_flying_tulip_source_history(
+                        web3=web3,
+                        hypersync_client=hypersync_config.hypersync_client,
+                        start_block=source_start,
+                        end_block=flying_tulip_source_end_block,
+                        context_path=context_path,
+                    )
+                    flying_tulip_source_rows_inserted += prefill.rows_inserted
+            if chain_id == 1:
+                ethereum_web3 = web3
+                ethereum_hypersync = hypersync_config.hypersync_client
+            else:
+                ethereum_web3 = create_multi_provider_web3(read_json_rpc_url(1))
+                ethereum_hypersync = configure_hypersync_from_env(ethereum_web3, concurrency=hypersync_concurrency).hypersync_client
+            if ethereum_hypersync is None:
+                raise RuntimeError("Flying Tulip reward-price mapping requires a configured Ethereum Hypersync client")
+            else:
+                ethereum_end_block = flying_tulip_source_end_block if chain_id == 1 else get_almost_latest_block_number(ethereum_web3)
+                fetch_and_store_flying_tulip_reward_prices(
+                    ethereum_web3=ethereum_web3,
+                    ethereum_hypersync_client=ethereum_hypersync,
+                    chain_id=chain_id,
+                    ethereum_start_block=FLYING_TULIP_CURVE_CANONICAL_START_BLOCK,
+                    ethereum_end_block=ethereum_end_block,
+                    context_path=context_path,
+                )
+
+        rysk_prefill = None
+        if rysk_rows:
+            if hypersync_config.hypersync_client is None:
+                raise RuntimeError(f"Rysk Premium history on chain {chain_id} requires a configured Hypersync client")
+            context_path = historical_context_path or get_rysk_historical_context_path()
+            rysk_source_end_block = min(current_end_block, get_almost_latest_block_number(web3))
+            rysk_prefill = fetch_and_store_rysk_premium_history(
+                web3=web3,
+                hypersync_client=hypersync_config.hypersync_client,
+                pool_start_blocks={row["_detection_data"].address: row["_detection_data"].first_seen_at_block for row in rysk_rows},
+                end_block=rysk_source_end_block,
+                context_path=context_path,
+            )
+
+        # Antarctic owns independent event cursors, including quiet ranges.
+        # Only instantiated/selected LP tokens may trigger source reads or repair.
+        antarctic_vaults = [vault for vault in vaults if isinstance(vault, AntarcticVault)]
+        antarctic_prefill = None
+        antarctic_repair_rows = 0
+        if antarctic_vaults:
+            if hypersync_config.hypersync_client is None:
+                raise RuntimeError("Antarctic history requires a configured Hypersync client")
+            current_end_block = min(current_end_block, get_almost_latest_block_number(web3))
+            context_path = historical_context_path or get_antarctic_historical_context_path()
+            antarctic_prefill = fetch_and_store_antarctic_history(
+                web3=web3,
+                hypersync_client=hypersync_config.hypersync_client,
+                pool_start_blocks={vault.address: max(ANTARCTIC_BY_ADDRESS[vault.address.lower()].manager_deployment_block, start_block or 0) for vault in antarctic_vaults},
+                end_block=current_end_block,
+                context_path=context_path,
+            )
+            if antarctic_prefill.repair_from_blocks:
+                # Commit pending late/reorg repairs before the mixed-chain scan.
+                # Keep them pending if the atomic writer fails, including deletions
+                # where an orphaned subscription has no replacement event.
+                repair_vaults = [vault for vault in antarctic_vaults if vault.address in antarctic_prefill.repair_from_blocks]
+                repair = scan_historical_prices_to_parquet(
+                    batch_size=get_multicall_batch_size_from_env(),
+                    output_fname=uncleaned_price_path,
+                    web3=web3,
+                    web3factory=web3factory,
+                    vaults=repair_vaults,
+                    greylist=greylist,
+                    token_cache=token_cache,
+                    start_block=min(antarctic_prefill.repair_from_blocks.values()),
+                    end_block=current_end_block,
+                    max_workers=max_workers,
+                    frequency=frequency,
+                    hypersync_client=hypersync_config.hypersync_client,
+                    vault_addresses={vault.address.lower() for vault in repair_vaults},
+                )
+                antarctic_repair_rows = repair["rows_written"]
+                with AntarcticHistoricalContextStore(context_path) as context:
+                    for vault in repair_vaults:
+                        context.acknowledge_repair(vault.address, current_end_block)
+            if len(antarctic_vaults) == len(vaults) and start_block is None:
+                # Context cursors and address-scoped repairs fully own this batch.
+                # An empty cycle must neither restart at deployment nor rewrite it.
+                return True, {**metrics, "items_scanned": len(vaults), "rows_written": antarctic_repair_rows, "end_block": current_end_block, "antarctic_observations_inserted": antarctic_prefill.observations_inserted}
+
+        shift_defi = next((vault for vault in vaults if isinstance(vault, ShiftDeFiVault)), None)
+        shift_defi_scoped = start_block is None and end_block is None
+        shift_defi_rows = 0
+        if shift_defi is not None:
+            shift_defi.historical_hypersync_client = hypersync_config.hypersync_client
+            if shift_defi_scoped:
+                # The sparse settlement series owns its resume point. Index
+                # lag must neither slow other Ethereum vaults nor skip events.
+                vaults.remove(shift_defi)
+                source_start = read_shift_defi_history_start(uncleaned_price_path)
+                try:
+                    client = shift_defi.historical_hypersync_client
+                    if client is None:
+                        message = "Shift DeFi settlement history requires Hypersync"
+                        raise RuntimeError(message)
+                    indexed_end = get_hypersync_block_height_with_retries(client) + 1
+                    source_end = min(current_end_block, indexed_end, get_almost_latest_block_number(web3))
+                    shift_defi.historical_settlements = fetch_shift_defi_settlements(client, source_start, source_end) if source_start < source_end else ()
+                    if shift_defi.historical_settlements:
+                        shift_result = scan_historical_prices_to_parquet(
+                            output_fname=uncleaned_price_path,
+                            web3=web3,
+                            web3factory=web3factory,
+                            vaults=[shift_defi],
+                            token_cache=token_cache,
+                            start_block=source_start,
+                            end_block=source_end,
+                            max_workers=max_workers,
+                            frequency=frequency,
+                            hypersync_client=client,
+                            vault_addresses={shift_defi.address.lower()},
+                        )
+                        shift_defi_rows = shift_result["rows_written"]
+                except (HypersyncFlaky, OSError, RequestException, RuntimeError, ValueError, Web3Exception, duckdb.Error) as error:
+                    metrics["shift_defi_deferred"] = True
+                    metrics["warning"] = "Shift DeFi settlement scan deferred"
+                    logger.log(logging.ERROR if isinstance(error, ValueError) else logging.WARNING, "Shift DeFi settlement scan deferred", exc_info=True)
+
+        # The application can publish observations behind the EVM reader cursor.
+        # Replay this small retained history by address, independently of the
+        # mixed-chain continuation point, including on recovery after failure.
+        infinit_rows_written = 0
+        infinit_scanned = 0
+        infinit_overdue = {}
+        metrics["infinit_deferred"] = []
+        for vault in tuple(vaults):
+            if not isinstance(vault, InfinitVault):
+                continue
+            vaults.remove(vault)
+            try:
+                if hypersync_config.hypersync_client is None:
+                    message = "Infinit indexed supply requires Hypersync"
+                    raise ValueError(message)
+                source_end = min(current_end_block, get_almost_latest_block_number(web3))
+                fetch_infinit_timestamp_tail(hypersync_config.hypersync_client, vault.product, source_end)
+                fetch_and_store_infinit_history(web3=web3, hypersync_client=hypersync_config.hypersync_client, product=vault.product, end_block=source_end, context_path=vault.historical_context_path)
+                source_start = max(vault.product.deployment_block, start_block or 0)
+                validate_infinit_price_coverage(uncleaned_price_path, vault.historical_context_path, vault.product, source_start, source_end)
+                infinit_result = scan_historical_prices_to_parquet(
+                    batch_size=get_multicall_batch_size_from_env(),
+                    output_fname=uncleaned_price_path,
+                    web3=web3,
+                    web3factory=web3factory,
+                    vaults=[vault],
+                    greylist=greylist,
+                    token_cache=token_cache,
+                    start_block=source_start,
+                    end_block=source_end,
+                    max_workers=max_workers,
+                    frequency=frequency,
+                    hypersync_client=hypersync_config.hypersync_client,
+                    vault_addresses={vault.address.lower()},
+                    enforce_live_freshness=live_freshness,
+                )
+            except InfinitHistoryCoverageError as error:
+                logger.exception("Infinit history requires context restoration for %s: %s", vault.address, error)
+                metrics["infinit_deferred"].append(vault.address.lower())
+                continue
+            except (OSError, ValueError, RuntimeError, Web3Exception, HypersyncFlaky, duckdb.Error) as error:
+                logger.warning("Infinit history deferred for %s: %s", vault.address, error)
+                metrics["infinit_deferred"].append(vault.address.lower())
+                continue
+            infinit_rows_written += infinit_result["rows_written"]
+            infinit_overdue.update(infinit_result.get("overdue_vaults", {}))
+            if infinit_result.get("audit_error"):
+                metrics["infinit_deferred"].append(vault.address.lower())
+            infinit_scanned += 1
+            try:
+                validation = vault.fetch_valuation_validation()
+                logger.info("Infinit current valuation check for %s: %s", vault.address, validation)
+            except (OSError, ValueError, KeyError, ArithmeticError, Web3Exception) as error:
+                logger.warning("Infinit current account validation deferred for %s: %s", vault.address, error)
+        if metrics["infinit_deferred"]:
+            metrics["warning"] = f"Infinit history deferred for {', '.join(metrics['infinit_deferred'])}; inspect source/context diagnostics"
+        elif infinit_overdue:
+            metrics["warning"] = "Infinit source prices are overdue; replayed rows retain their original dates"
+
+        shift_defi_changes = {shift_defi.address.lower()} if shift_defi is not None and shift_defi_rows else set()
+        scoped_rows_written = antarctic_repair_rows + shift_defi_rows + infinit_rows_written
+        metrics["items_scanned"] = len(vaults) + int(shift_defi is not None and shift_defi_scoped) + infinit_scanned
+        if not vaults:
+            return not metrics.get("shift_defi_deferred"), {
+                **metrics,
+                "rows_written": scoped_rows_written,
+                "changed_price_vaults": frozenset(VaultSpec(chain_id, address).as_string_id() for address in shift_defi_changes),
+                "end_block": current_end_block,
+                "overdue_vaults": infinit_overdue,
+            }
+
+        # Dedicated, activity-filtered or context-withheld vault states must
+        # not move this batch's continuation point. Merge the updated subset
+        # back into the complete shared mapping after the scan.
+        scanned_specs = {vault.get_spec() for vault in vaults}
+        scanned_reader_states = {vault_spec: state for vault_spec, state in reader_states.items() if vault_spec in scanned_specs} if persist_reader_state else None
 
         # Scan historical prices
+        stats.operation = "historical_multicall"
         result = scan_historical_prices_to_parquet(
+            batch_size=get_multicall_batch_size_from_env(),
             output_fname=uncleaned_price_path,
             web3=web3,
             web3factory=web3factory,
             vaults=vaults,
-            start_block=None,
-            end_block=web3.eth.block_number,
+            greylist=greylist,
+            start_block=start_block,
+            end_block=current_end_block,
             max_workers=max_workers,
             chunk_size=32,
             token_cache=token_cache,
             frequency=frequency,
             reader_states=scanned_reader_states,
+            enforce_live_freshness=live_freshness,
+            # Manual address selection and bounded repairs require complete
+            # coverage even when they happen to request freshness checks.
+            allow_unavailable_price_tokens=live_freshness and vault_addresses is None and end_block is None,
+            # Explicit range repairs must never stamp a current HyperCore NAV
+            # onto a past block. Only a routine live price cycle requests both passes.
+            include_latest=chain_id == HYPEREVM_CHAIN_ID and live_freshness and end_block is None,
+            expected_live_vaults=low_activity_qualified_addresses,
             hypersync_client=hypersync_config.hypersync_client,
             rpc_request_stats=stats,
             vault_addresses={vault.address.lower() for vault in vaults},
+            reader_state_journal_path=publication_journal if persist_reader_state else None,
         )
 
-        # Save reader states atomically to avoid corruption on interruption
-        if result["reader_states"]:
+        if chain_id == 143 and result.get("historical_state_window"):
+            boundary_path = vault_db_path.parent / "rpc-state-boundaries.json"
+            boundaries = load_rpc_scan_state(boundary_path)
+            boundaries["143"] = {**boundaries.get("143", {}), **result["historical_state_window"]}
+            save_rpc_scan_state(boundary_path, boundaries)
+
+        # Prices are already published. Persist the complete legacy state map
+        # (including readers excluded from this batch) before consuming the
+        # publication journal. A failure here leaves the journal recoverable on
+        # the next normal scan instead of forcing historical RPC replay.
+        if persist_reader_state and result["reader_states"]:
             reader_states.update(result["reader_states"])
             with atomic_write(str(reader_state_path), mode="wb", overwrite=True) as f:
                 pickle.dump(reader_states, f)
+        if persist_reader_state:
+            publication_journal.unlink(missing_ok=True)
 
-        return True, {
+        changed_addresses = result.get("rows_written_by_vault", {}).keys() | result.get("replaced_vault_addresses", set()) | shift_defi_changes
+        # Include both construction failures and later scale failures in
+        # degraded coverage. Keep the token and role with this attempt's
+        # block range so a recovered contract can be repaired by address.
+        unavailable_tokens = result.get("unavailable_price_tokens", {})
+        if unavailable_tokens:
+            warning = f"Deferred {len(unavailable_tokens)} vaults with unusable token scales in blocks [{result['start_block']}, {result['end_block']})"
+            metrics["warning"] = f"{metrics['warning']}. {warning}" if metrics.get("warning") else warning
+        return not result.get("audit_error"), {
             **metrics,
-            "rows_written": result["rows_written"],
+            "reader_unavailable": sorted(set(metrics["reader_unavailable"]) | unavailable_tokens.keys()),
+            "unavailable_price_tokens": unavailable_tokens,
+            "error": result.get("audit_error"),
+            "error_category": "internal" if result.get("audit_error") else None,
+            "rows_written": result["rows_written"] + scoped_rows_written,
+            "changed_price_vaults": frozenset(VaultSpec(chain_id, address).as_string_id() for address in changed_addresses),
+            "freshness_rows_written": result["freshness_rows_written"],
+            "freshness_eligible_vaults": result["freshness_eligible_vaults"],
+            "overdue_vaults": result["overdue_vaults"] | infinit_overdue,
+            "unknown_conversion_vaults": result["unknown_conversion_vaults"],
+            "denomination_unavailable_vaults": result.get("denomination_unavailable_vaults", []),
             "start_block": result["start_block"],
             "end_block": result["end_block"],
+            "gmx_observations_inserted": gmx_prefill.observations_inserted if gmx_prefill else 0,
+            "yield_basis_observations_inserted": yield_basis_prefill.observations_inserted if yield_basis_prefill else 0,
+            "flying_tulip_source_rows_inserted": flying_tulip_source_rows_inserted,
+            "rysk_observations_inserted": rysk_prefill.observations_inserted if rysk_prefill else 0,
+            "antarctic_observations_inserted": antarctic_prefill.observations_inserted if antarctic_prefill else 0,
         }
 
     except Exception as e:
-        logger.exception("Price scan failed")
-        return False, {**metrics, "error": str(e), "traceback": traceback.format_exc()}
+        category = classify_rpc_scan_failure(e)
+        logger.log(logging.WARNING if category == "transient" else logging.ERROR, "Price scan failed: %s", e, exc_info=category != "transient")
+        return False, {**metrics, "error": str(e), "traceback": traceback.format_exc(), "error_category": category}
 
 
 def scan_chain(
@@ -874,14 +1645,18 @@ def scan_chain(
     rpc_cycle_started: datetime.date | None = None,
     rpc_cycle_number: int | None = None,
     excluded_price_specs: frozenset[VaultSpec] = frozenset(),
+    historical_context_path: Path | None = None,
     *,
     lead_discovery_state_timeout: datetime.timedelta = DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
     force_lead_discovery: bool = False,
 ) -> ChainResult:
     """Scan a single chain (vaults and optionally prices).
 
-    :param config: Chain configuration
-    :param scan_prices: Whether to scan prices
+    :param config:
+        Chain configuration, including the caller-selected generic greylist.
+        This is the sole policy source for both discovery and price reads.
+    :param scan_prices: Whether price scanning is globally enabled. The chain
+        configuration may still disable it during a staged rollout.
     :param max_workers: Number of parallel workers
     :param frequency: Scan frequency
     :param retry_attempt: Retry attempt number (0 for first)
@@ -892,12 +1667,36 @@ def scan_chain(
     :param excluded_price_specs: Vaults owned by a dedicated price scanner.
     :param lead_discovery_state_timeout: Maximum age of a successful incremental lead and metadata refresh.
     :param force_lead_discovery: Bypass a valid discovery cache on this scan.
+    :param historical_context_path: Shared contextual-reader DuckDB path
     :return: Scan result
     """
     result = ChainResult(name=config.name, status="running", retry_attempt=retry_attempt)
+    backoff_path = vault_db_path.parent / "rpc-chain-backoff.json"
+    backoff = load_rpc_scan_state(backoff_path).get(config.name)
+    # Backoff is independent of successful scheduler timestamps. An early
+    # deferral is a skipped tick, not another failed attempt; increasing its
+    # failure count here would postpone recovery without making any RPC request.
+    if retry_attempt == 0 and not force_lead_discovery and os.environ.get("FORCE_RPC_RETRY", "false").lower() != "true" and backoff and native_datetime_utc_now() < datetime.datetime.fromisoformat(backoff["next_retry_at"]):
+        result.status = "skipped"
+        result.error = "RPC failure backoff until " + backoff["next_retry_at"]
+        logger.warning("%s: %s", config.name, result.error)
+        return result
+    price_scan_enabled = scan_prices and config.scan_prices
+    if scan_prices and not config.scan_prices:
+        logger.info("%s: historical price readers are disabled by the per-chain rollout gate", config.name)
 
     def record_rpc_usage(phase: str, stats: RPCRequestStats, metrics: dict) -> None:
-        """Persist one phase attempt without turning observability into a retry."""
+        """Persist one phase attempt without turning observability into a retry.
+
+        Called after lead/price phase boundaries, including failed attempts.
+        Accounting failures are reported but cannot rerun an otherwise completed
+        scan: that would incur more provider cost and risk replaying writes.
+
+        :param phase: Stable phase label for the legacy accounting table.
+        :param stats: Physical attempts collected by this invocation only.
+        :param metrics: Phase outcome, coverage and diagnostic counts.
+        :return: None; unavailable accounting is logged for the operator.
+        """
 
         if rpc_usage_database is None or rpc_cycle_started is None or rpc_cycle_number is None:
             return
@@ -913,6 +1712,7 @@ def scan_chain(
                 cycle_number=rpc_cycle_number,
                 stats=stats,
                 items_scanned=int(metrics.get("items_scanned", 0)),
+                metrics=metrics,
             )
         except (duckdb.Error, RuntimeError, AssertionError, TypeError, ValueError):
             logger.exception("Could not persist %s RPC usage for %s", phase, config.name)
@@ -926,7 +1726,8 @@ def scan_chain(
         return result
 
     logger.info("%s: Starting scan (retry %d)", config.name, retry_attempt)
-    start_time = time.time()
+    start_time = time.monotonic()
+    timings = ScanTimings()
 
     # No explicit limiter — configure_hypersync_from_env() creates one
     # lazily only when a Hypersync client is actually needed.  Multiple
@@ -934,17 +1735,23 @@ def scan_chain(
 
     # Verify RPC providers and filter out broken ones
     try:
-        rpc_url, latest_block = verify_archive_node(rpc_url, config.name)
+        rpc_url, latest_block = verify_rpc_provider_capabilities(rpc_url, config.name)
         logger.info("%s: RPC capability verification passed, latest block %s", config.name, f"{latest_block:,}")
         result.rpc_url = rpc_url
     except RuntimeError as e:
-        logger.error("%s: All RPC providers failed capability verification: %s", config.name, e)
+        result.duration = time.monotonic() - start_time
+        logger.error("%s: All RPC providers failed capability verification after %.2fs: %s", config.name, result.duration, e)
         result.status = "failed"
         result.error = str(e)
-        result.duration = time.time() - start_time
+        result.error_category = "transient"
+        if retry_attempt == 0:
+            record_chain_backoff(backoff_path, config.name, result.error_category)
         return result
 
+    timings.finish("rpc_check")
     # Scan vaults
+    if not config.scan_vaults:
+        logger.info("%s: lead discovery disabled; price scanning uses known vaults", config.name)
     if config.scan_vaults:
         vault_stats = RPCRequestStats()
         vault_success, vault_metrics = scan_vaults_for_chain(
@@ -955,6 +1762,7 @@ def scan_chain(
             rpc_request_stats=vault_stats,
             lead_discovery_state_timeout=lead_discovery_state_timeout,
             force_lead_discovery=force_lead_discovery,
+            greylist=config.greylist,
         )
         record_rpc_usage("lead_discovery", vault_stats, vault_metrics)
         result.vault_scan_ok = vault_success
@@ -969,9 +1777,11 @@ def scan_chain(
         else:
             result.error = vault_metrics.get("error", "Unknown error")
             result.traceback_str = vault_metrics.get("traceback")
+            result.error_category = vault_metrics.get("error_category", "internal")
 
+    timings.finish("discovery")
     # Scan prices
-    if scan_prices:
+    if price_scan_enabled:
         price_stats = RPCRequestStats()
         price_success, price_metrics = scan_prices_for_chain(
             rpc_url,
@@ -980,13 +1790,17 @@ def scan_chain(
             vault_db_path=vault_db_path,
             uncleaned_price_path=uncleaned_price_path,
             reader_state_path=reader_state_path,
+            historical_context_path=historical_context_path,
             hypersync_concurrency=hypersync_concurrency,
             rpc_request_stats=price_stats,
             excluded_specs=excluded_price_specs,
+            greylist=config.greylist,
         )
         record_rpc_usage("price_scan", price_stats, price_metrics)
         result.price_scan_ok = price_success
         result.chain_id = price_metrics.get("chain_id") or result.chain_id
+        result.warning = price_metrics.get("warning")
+        result.changed_price_vaults = price_metrics.get("changed_price_vaults", frozenset())
 
         if price_success:
             result.price_rows = price_metrics.get("rows_written")
@@ -997,6 +1811,8 @@ def scan_chain(
                 result.end_block = price_metrics.get("end_block")
         else:
             price_error = price_metrics.get("error", "Unknown error")
+            category = price_metrics.get("error_category", "internal")
+            result.error_category = "internal" if "internal" in (result.error_category, category) else category
             price_tb = price_metrics.get("traceback")
             if result.error:
                 result.error += "; " + price_error
@@ -1006,18 +1822,40 @@ def scan_chain(
                 result.error = price_error
                 result.traceback_str = price_tb
 
-    # Calculate duration
-    result.duration = time.time() - start_time
+    timings.finish("prices")
+    result.duration = time.monotonic() - start_time
 
     # Determine overall status
     vault_ok = result.vault_scan_ok if config.scan_vaults else True
-    price_ok = result.price_scan_ok if scan_prices else True
+    price_ok = result.price_scan_ok if price_scan_enabled else True
 
     if vault_ok and price_ok:
         result.status = "success"
     else:
         result.status = "failed"
 
+    retention_seconds = None
+    if config.name == "Monad":
+        boundary = load_rpc_scan_state(vault_db_path.parent / "rpc-state-boundaries.json").get("143")
+        if boundary:
+            persisted_states = {}
+            if reader_state_path.exists():
+                with reader_state_path.open("rb") as source:
+                    persisted_states = pickle.load(source)
+            committed_block = max((state.get("last_block") or 0 for spec, state in persisted_states.items() if spec.chain_id == 143), default=0)
+            # Anchor the margin to durable progress, not this tick's new head.
+            # Refreshing provider capability cannot renew already unread state.
+            # The head fallback is only for a chain with no committed history.
+            remaining = calculate_remaining_state_budget(boundary, committed_block or boundary["head_block"], EVM_BLOCK_TIMES[143], native_datetime_utc_now())
+            retention_seconds = max(60, remaining)
+            if remaining <= 0:
+                logger.warning("Monad unread history has exhausted its observed state window; checking for irrecoverable gaps is urgent")
+    if result.status != "failed" or retry_attempt == 0:
+        # Immediate retries belong to one scheduler attempt. Count its failure
+        # once, while any successful retry clears the persistent delay.
+        record_chain_backoff(backoff_path, config.name, result.error_category if result.status == "failed" else None, retention_seconds=retention_seconds)
+
+    logger.info("EVM scan timing chain=%s attempt=%d status=%s price_rows=%s writer_vaults=%d %s", config.name, retry_attempt + 1, result.status, result.price_rows, len(result.changed_price_vaults), timings)
     return result
 
 
@@ -1059,7 +1897,7 @@ def scan_chain_vault_settlements(
     :return:
         Settlement scan result wrapped for dashboard/logging use.
     """
-    start_time = time.time()
+    start_time = time.monotonic()
     result_name = f"{chain.name} settlements"
     try:
         settlement_result = fetch_and_store_vault_settlements_for_chain(
@@ -1078,13 +1916,14 @@ def scan_chain_vault_settlements(
             error = f"{settlement_result.failed_chains} settlement chain batch failed"
 
         logger.info(
-            "%s: settlement scan %s - %d candidate supported vaults, %d scanned, %d skipped, %d rows written",
+            "%s: settlement scan %s - %d candidate supported vaults, %d scanned, %d skipped, %d rows written in %.2fs",
             chain.name,
             status.upper(),
             settlement_result.candidate_vaults,
             settlement_result.scanned_vaults,
             settlement_result.skipped_vaults,
             settlement_result.rows_written,
+            time.monotonic() - start_time,
         )
         return ChainResult(
             name=result_name,
@@ -1094,16 +1933,16 @@ def scan_chain_vault_settlements(
             vault_count=settlement_result.candidate_vaults,
             price_rows=settlement_result.rows_written,
             error=error,
-            duration=time.time() - start_time,
+            duration=time.monotonic() - start_time,
         )
     except Exception as e:
-        logger.exception("%s: settlement scan failed", chain.name)
+        logger.exception("%s: settlement scan failed after %.2fs", chain.name, time.monotonic() - start_time)
         return ChainResult(
             name=result_name,
             status="failed",
             error=str(e),
             traceback_str=traceback.format_exc(),
-            duration=time.time() - start_time,
+            duration=time.monotonic() - start_time,
         )
 
 
@@ -1615,6 +2454,62 @@ def scan_apex_fn(
     return result
 
 
+def scan_neutral_trade_fn(db_path: Path, vault_db_path: Path, max_workers: int = 2) -> ChainResult:
+    """Run one bounded native source tick under the scanner's writer lock.
+
+    Page exhaustion is pending work, while actual provider failures keep the
+    scheduled item due. The source database owns its additional writer lock.
+
+    :param db_path: Private source archive.
+    :param vault_db_path: Shared metadata pickle.
+    :param max_workers: Concurrent HTTP page readers.
+    :return: Existing scanner dashboard result.
+    """
+    started = time.monotonic()
+    key = os.environ.get("NEUTRAL_TRADE_API_KEY")
+    if not key:
+        raise ValueError("SCAN_NEUTRAL_TRADE requires NEUTRAL_TRADE_API_KEY")
+    with NeutralTradeDatabase(db_path) as database:
+        collected = run_neutral_trade_scan(database, key, max_workers=max_workers)
+        neutral_trade_merge_metadata(database, vault_db_path)
+    return ChainResult(name="Neutral Trade", status="failed" if collected.failures else "success", vault_count=collected.leads, price_rows=collected.pages, vault_scan_ok=True, price_scan_ok=not collected.failures, duration=time.monotonic() - started, error=f"{collected.failures} deferred operations" if collected.failures else None)
+
+
+def scan_derive_v3_fn(db_path: Path = DERIVE_V3_MAINNET_DATABASE, vault_db_path: Path = DEFAULT_VAULT_DATABASE) -> ChainResult:
+    """Scan public Derive v3 mainnet vaults and merge shared metadata.
+
+    Always queries mainnet, regardless of the standalone scanner's network
+    setting. An empty listing succeeds with zero counts and retains stored
+    data. API and storage errors are reported as a failed scan result.
+
+    :param db_path: Mainnet Derive DuckDB destination.
+    :param vault_db_path: Shared vault metadata pickle.
+    :return: Native scan result.
+    """
+    result = ChainResult(name="Derive V3", status="running")
+    start_time = time.time()
+    client = DeriveV3VaultClient(network="mainnet")
+    try:
+        result.vault_count, result.price_rows = scan_derive_v3_vaults(client, db_path)
+        db = DeriveV3VaultDatabase(db_path)
+        try:
+            derive_merge_vault_db(db, vault_db_path)
+        finally:
+            db.close()
+        result.vault_scan_ok = True
+        result.price_scan_ok = True
+        result.status = "success"
+    except Exception as exc:
+        logger.exception("Derive v3 mainnet scan failed")
+        result.status = "failed"
+        result.error = str(exc)
+        result.traceback_str = traceback.format_exc()
+    finally:
+        client.close()
+    result.duration = time.time() - start_time
+    return result
+
+
 def scan_core3_fn(
     core3_db_path: Path,
     max_workers: int = 8,
@@ -1659,68 +2554,6 @@ def scan_core3_fn(
         result.status = "success"
     except Exception as e:
         logger.exception("Core3 scan failed")
-        result.status = "failed"
-        result.error = str(e)
-        result.traceback_str = traceback.format_exc()
-    finally:
-        if db is not None:
-            db.close()
-
-    result.duration = time.time() - start_time
-    return result
-
-
-def scan_xerberus_fn(
-    xerberus_db_path: Path,
-    fetch_vault_lists: bool = True,
-    fetch_reports: bool = True,
-    api_key: str | None = None,
-    api_email: str | None = None,
-) -> ChainResult:
-    """Scan Xerberus risk intelligence enrichment data.
-
-    Xerberus is not a vault source. It refreshes the DuckDB database
-    consumed by the top-vaults JSON export during post-processing.
-    The database handle is always closed before return.
-
-    Credentials may be passed explicitly via ``api_key`` / ``api_email``,
-    or read from ``XERBERUS_API_KEY`` and ``XERBERUS_API_EMAIL``. Do not
-    invent the email; only use operator-supplied values.
-
-    :param xerberus_db_path:
-        Path to the Xerberus DuckDB file.
-    :param fetch_vault_lists:
-        Whether to poll platform vault list endpoints.
-    :param fetch_reports:
-        Whether to backfill dendrogram report URLs.
-    :param api_key:
-        Optional explicit API key (else env ``XERBERUS_API_KEY``).
-    :param api_email:
-        Optional explicit registered email (else env ``XERBERUS_API_EMAIL``).
-        Required for authenticated API calls; do not guess.
-    :return:
-        Scan result with entity count and duration.
-    """
-    result = ChainResult(name=XERBERUS_PROTOCOL_NAME, status="running")
-    start_time = time.time()
-    db = None
-
-    try:
-        session = create_xerberus_session(api_key=api_key, api_email=api_email)
-        db = xerberus_scan(
-            session=session,
-            db_path=xerberus_db_path,
-            fetch_vault_lists=fetch_vault_lists,
-            fetch_reports=fetch_reports,
-        )
-        assert db is not None
-        counts = db.get_entity_counts()
-        result.vault_count = counts.get("distinct_pools", 0) + counts.get("distinct_protocols", 0)
-        result.vault_scan_ok = True
-        result.price_scan_ok = None
-        result.status = "success"
-    except Exception as e:
-        logger.exception("Xerberus scan failed")
         result.status = "failed"
         result.error = str(e)
         result.traceback_str = traceback.format_exc()
@@ -1883,12 +2716,14 @@ def _load_last_timestamps(
 ) -> dict[str, str]:
     """Load the last data timestamp per chain from the uncleaned parquet.
 
-    Reads only the ``chain`` and ``timestamp`` columns for efficiency.
+    Reads only the ``chain`` and ``timestamp`` columns for efficiency, plus
+    ``address`` for the shared Lighter chain.
 
     :param uncleaned_price_path:
         Path to the uncleaned parquet.  ``None`` uses the default.
     :return:
         Mapping of chain name to formatted date string (YYYY-MM-DD HH:MM).
+        Lighter deployments are additionally keyed by their dashboard names.
     """
     path = uncleaned_price_path or DEFAULT_UNCLEANED_PRICE_DATABASE
     if not path.exists():
@@ -1910,10 +2745,25 @@ def _load_last_timestamps(
                 name = str(chain_id)
             # Use lowercase keys so dashboard lookup is case-insensitive
             result[name.lower()] = timestamp.strftime("%Y-%m-%d %H:%M")
-        return result
+
     except (OSError, ValueError, pa.ArrowException) as e:
         logger.warning("Could not read last timestamps from parquet: %s", e)
         return {}
+
+    # Lighter deployments share one synthetic chain but have one dashboard
+    # row each, so split that chain's rows by synthetic address prefix.
+    # A failure here must not blank the other chains' timestamps.
+    try:
+        lighter_chain_ids = sorted({deployment.chain_id for deployment in LIGHTER_DEPLOYMENTS})
+        lighter_table = pq.read_table(path, columns=["address", "timestamp"], filters=[("chain", "in", lighter_chain_ids)])
+        for deployment in LIGHTER_DEPLOYMENTS:
+            mask = pc.match_substring_regex(lighter_table["address"], deployment.pool_address_pattern)
+            timestamp = pc.max(pc.filter(lighter_table["timestamp"], mask)).as_py()
+            if timestamp is not None:
+                result[deployment.name.lower()] = timestamp.strftime("%Y-%m-%d %H:%M")
+    except (OSError, ValueError, pa.ArrowException) as e:
+        logger.warning("Could not read Lighter last timestamps from parquet: %s", e)
+    return result
 
 
 def _append_result_error(result: ChainResult, error: str, traceback_str: str | None = None) -> None:
@@ -1953,9 +2803,10 @@ def print_dashboard(
     :param display_order: Optional list of chain names specifying display order
     :param uncleaned_price_path: Path to the uncleaned parquet for timestamps
     """
-    # Chain timestamps need only two Arrow columns. Protocol freshness is
-    # resolved once per tick and stored on ``ChainResult`` to avoid repeatedly
-    # materialising the much larger address column on every dashboard redraw.
+    # Chain timestamps need only two Arrow columns, plus addresses for the
+    # shared Lighter chain. Protocol freshness is resolved once per tick and
+    # stored on ``ChainResult`` to avoid materialising every address on each
+    # dashboard redraw.
     last_timestamps = _load_last_timestamps(uncleaned_price_path)
 
     # Clear screen (simple approach)
@@ -1997,6 +2848,8 @@ def print_dashboard(
             # Truncate long error messages to fit the dashboard
             error_msg = result.error[:40]
             line += f"  {error_msg}"
+        elif result.warning:
+            line += f"  WARNING: {result.warning}"
         lines.append(line)
 
     # Summary
@@ -2022,13 +2875,15 @@ def print_dashboard(
     print(dashboard)
     logger.info(dashboard)
 
-    # Print full error messages below the dashboard
+    # Print full error messages below the dashboard. The table is printed
+    # after every chain, so reasons for disabled or skipped chains stay at
+    # INFO; a skip is warned about once where it is decided.
     error_results = [r for r in ordered_results if r.error]
     for r in error_results:
         if r.status == "failed":
             logger.error("%s: %s", r.name, r.error)
         else:
-            logger.warning("%s: %s", r.name, r.error)
+            logger.info("%s: %s", r.name, r.error)
 
 
 def backup_pipeline_files(backup_files: list[Path] | None = None, backup_dir: Path | None = None):
@@ -2056,10 +2911,12 @@ def backup_pipeline_files(backup_files: list[Path] | None = None, backup_dir: Pa
             DEFAULT_UNCLEANED_PRICE_DATABASE,
             DEFAULT_READER_STATE_DATABASE,
             DEFAULT_VAULT_DATABASE,
+            get_gmx_historical_context_path(),
             HYPERLIQUID_DAILY_METRICS_DATABASE,
             GRVT_DAILY_METRICS_DATABASE,
             LIGHTER_DAILY_METRICS_DATABASE,
             HIBACHI_DAILY_METRICS_DATABASE,
+            DERIVE_V3_MAINNET_DATABASE,
         ]
 
     if backup_dir is None:
@@ -2102,6 +2959,50 @@ def backup_pipeline_files(backup_files: list[Path] | None = None, backup_dir: Pa
                 logger.info("Purged old backup: %s", entry)
 
 
+def refresh_withdrawal_capacity_for_chains(chains: list[ChainConfig], vault_db_path: Path, *, max_workers: int, database: VaultDatabase | None = None) -> int:
+    """Refresh local observations without triggering the publication pipeline.
+
+    Both completed scan ticks and idle loop ticks call this under the pipeline
+    writer lock. Only normal scan ticks proceed to post-processing and uploads.
+    A supplied catalogue is reused and updated in place, without reading disk.
+    It must reflect completed metadata writers: persisting a stale snapshot
+    would overwrite their updates when the whole catalogue is replaced.
+
+    :param chains: All configured chains, independent of discovery due times.
+    :param vault_db_path: Catalogue persistence path; no price or export files are touched.
+    :param max_workers: Scanner concurrency, capped at four capacity RPC workers.
+    :param database: Optional fresh, complete catalogue loaded under the writer lock after
+        metadata workers join. If omitted, load the current catalogue once.
+    :return: Number of observations refreshed across successful chains.
+    """
+    try:
+        if database is None:
+            if not vault_db_path.exists():
+                return 0
+            database = VaultDatabase.read(vault_db_path)
+        now = native_datetime_utc_now()
+        limit = int(os.environ.get("WITHDRAWAL_CAPACITY_MAX_VAULTS_PER_CHAIN") or "100")
+        due = select_due_capacity_vaults(database, now=now, max_vaults_per_chain=limit)
+    except Exception as error:
+        # Optional scheduling and catalogue reads must not stop publication.
+        logger.error("Withdrawal capacity selection failed (%s)", type(error).__name__)
+        return 0
+    refreshed = 0
+    for config in chains:
+        chain_id = get_chain_id_by_name(config.name)
+        targets = due.get(chain_id, [])
+        if not targets:
+            continue
+        rpc = os.environ.get(config.env_var)
+        if rpc:
+            try:
+                refreshed += refresh_withdrawal_capacity(create_multi_provider_web3(rpc), vault_db_path, max_workers=min(max_workers, 4), now=now, database=database, targets=targets)
+            except Exception as error:
+                # Optional observations must not suppress other chains or exports.
+                logger.error("Withdrawal capacity refresh failed for %s (%s)", config.name, type(error).__name__)
+    return refreshed
+
+
 def run_scan_tick(
     chains: list[ChainConfig],
     active_protocols: list[str],
@@ -2136,10 +3037,15 @@ def run_scan_tick(
     apex_db_path: Path,
     bkp_files: list[Path],
     bkp_dir: Path,
+    scan_derive_v3: bool = False,
+    scan_neutral_trade: bool = False,
+    derive_v3_db_path: Path | None = None,
+    neutral_trade_db_path: Path | None = None,
     cleaned_price_path: Path | None = None,
     excluded_chains: list[str] | None = None,
     hypercore_mode: str = "daily",
     not_due_items: dict[str, float] | None = None,
+    capacity_chains: list[ChainConfig] | None = None,
     cycle_intervals: dict[str, str] | None = None,
     on_item_success: Callable[[str], None] | None = None,
     core3_db_path: Path | None = None,
@@ -2158,18 +3064,22 @@ def run_scan_tick(
     tokenised_fund_scheduling_enabled: bool = False,
     tokenised_fund_enabled_chain_ids: frozenset[int] = frozenset(),
     disabled_items: dict[str, str] | None = None,
+    historical_context_path: Path | None = None,
     *,
+    incremental_post_processing: bool = True,
+    incremental_cleaning: bool = True,
+    publication_retry: bool = False,
     lead_discovery_state_timeout: datetime.timedelta = DEFAULT_LEAD_DISCOVERY_STATE_TIMEOUT,
     force_lead_discovery: bool = False,
-    xerberus_db_path: Path | None = None,
-    xerberus_fetch_vault_list: bool = True,
-    xerberus_fetch_reports: bool = True,
-    scan_xerberus: bool = False,
+    price_scan_state_path: Path | None = None,
+    on_price_scan_success: Callable[[str], None] | None = None,
 ) -> dict[str, ChainResult]:
-    """Execute one scan tick: EVM chains + native protocols + post-processing.
+    """Scan the scheduled chains and native protocols, then publish their data.
 
-    Returns a tick-local results dict containing only the items scanned
-    during this tick.
+    After the top-vaults upload succeeds,
+    :func:`~eth_defi.vault.cost_worker.simulate_published_vault_costs` measures
+    due vaults for the next export. The result dictionary covers collectors
+    that ran during this tick.
 
     :param on_item_success:
         Optional callback invoked after each successful chain or protocol
@@ -2177,6 +3087,12 @@ def run_scan_tick(
         an interrupted scan does not re-fetch already-completed items on
         restart.  Not related to post-processing — post-processing always
         runs after all data fetches complete.
+    :param on_price_scan_success:
+        Optional callback invoked only after a successful price scan. This is
+        separate from generic cycle state so metadata-only scans cannot advance
+        price freshness in the published manifest.
+    :param price_scan_state_path:
+        Optional price-only provenance path passed to post-processing.
 
     :param core3_db_path:
         Path to the Core3 risk intelligence DuckDB. Forwarded to
@@ -2188,6 +3104,8 @@ def run_scan_tick(
     :param core3_scan_scope:
         ``"mapped"`` limits Core3 API detail and history calls to projects
         used by the vault export. ``"all"`` refreshes the complete catalogue.
+    :param historical_context_path:
+        Shared contextual-reader DuckDB used by GMX price scans.
 
     :param feed_db_path:
         Path to the vault post feed DuckDB used to enrich the top-vaults
@@ -2221,7 +3139,20 @@ def run_scan_tick(
 
     :param force_lead_discovery:
         Bypass a valid lead-discovery cache in this tick.
+    :param incremental_post_processing:
+        Reuse verified native publication state and retain work across restarts.
+    :param incremental_cleaning:
+        Reuse cleaned histories when incremental post-processing is enabled.
+    :param publication_retry: Resume an interrupted tick with no collectors due.
     """
+    timings = ScanTimings()
+    pending_publication = vault_db_path.parent / "post-processing-pending.json"
+    if incremental_post_processing:
+        # Mark before collection so a crash after any producer commits can
+        # resume publication even when every collector is already up to date.
+        previous = read_publication_state(pending_publication)
+        pending = {"since": previous.get("since", time.time()), "attempts": previous.get("attempts", 0) + 1}
+        write_publication_state(pending_publication, pending)
     # Back up critical pipeline files before any scanning
     rpc_tracking_database_path = rpc_tracking_database_path or resolve_rpc_tracking_database_path()
     backup_pipeline_files(backup_files=[*bkp_files, rpc_tracking_database_path], backup_dir=bkp_dir)
@@ -2254,6 +3185,32 @@ def run_scan_tick(
     _ci = cycle_intervals or {}
     excluded_price_specs = frozenset(load_tokenised_fund_target_specs(vault_db_path, tokenised_fund_scanners)) if tokenised_fund_scheduling_enabled else frozenset()
     settlement_vault_db: VaultDatabase | None = None
+
+    def record_chain_success(chain: ChainConfig, result: ChainResult) -> None:
+        """Record the completed discovery pass before advancing the chain schedule so a restart can publish it."""
+        chain_id = result.chain_id or get_chain_id_by_name(chain.name)
+        if chain_id is not None and chain.scan_vaults and result.vault_scan_ok:
+            # Inventories follow catalogue refreshes. A cache hit only seeds a
+            # missing first inventory so a new deployment or chain is measured
+            # without waiting for its lead discovery cache to expire.
+            cache_hit = result.lead_discovery_cache_hit is True
+            try:
+                recorded = record_refresh(vault_db_path.parent, chain_id, only_if_missing=cache_hit)
+            except (OSError, sqlite3.Error):
+                # Cost estimation must not interrupt scanner bookkeeping.
+                logger.exception("Cost inventory not recorded for %s: store error", chain.name)
+            else:
+                if not cache_hit:
+                    logger.info("Cost inventory recorded for %s: catalogue refreshed", chain.name)
+                elif recorded:
+                    logger.info("Cost inventory recorded for %s: first inventory seeded on lead discovery cache hit", chain.name)
+                else:
+                    logger.info("Cost inventory not refreshed for %s: lead discovery cache hit", chain.name)
+        if on_item_success:
+            on_item_success(chain.name)
+        if scan_prices and result.price_scan_ok and on_price_scan_success and chain_id is not None:
+            on_price_scan_success(str(chain_id))
+        update_chain_settlement_result(chain, chain_result=result)
 
     def update_chain_settlement_result(
         chain: ChainConfig,
@@ -2331,6 +3288,7 @@ def run_scan_tick(
     print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
     # First pass - scan EVM chains
+    timings.finish("setup_and_backup")
     if chains:
         logger.info("Scanning %d EVM chains", len(chains))
     for chain in chains:
@@ -2344,6 +3302,7 @@ def run_scan_tick(
                 vault_db_path=vault_db_path,
                 uncleaned_price_path=uncleaned_price_path,
                 reader_state_path=reader_state_path,
+                historical_context_path=historical_context_path,
                 hypersync_concurrency=hypersync_concurrency,
                 rpc_usage_database=rpc_usage_database,
                 rpc_cycle_started=rpc_cycle_started,
@@ -2360,7 +3319,12 @@ def run_scan_tick(
                 error=str(e),
                 traceback_str=traceback.format_exc(),
                 retry_attempt=0,
+                error_category=classify_rpc_scan_failure(e),
             )
+            try:
+                record_chain_backoff(vault_db_path.parent / "rpc-chain-backoff.json", chain.name, results[chain.name].error_category)
+            except (ValueError, OSError):
+                logger.exception("Cannot persist chain backoff for %s; existing sidecar is preserved", chain.name)
 
         r = results[chain.name]
         if r.status == "success":
@@ -2373,10 +3337,7 @@ def run_scan_tick(
                 r.new_vaults or 0,
                 r.price_rows or 0,
             )
-            # Save cycle state for data fetching progress — not related to post-processing
-            if on_item_success:
-                on_item_success(chain.name)
-            update_chain_settlement_result(chain, chain_result=r)
+            record_chain_success(chain, r)
         elif r.status == "failed":
             logger.error("%s: FAILED - %s", chain.name, r.error)
             update_chain_settlement_result(chain, skip_reason=f"Skipped because {chain.name} scan failed")
@@ -2387,6 +3348,7 @@ def run_scan_tick(
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
     # Native protocol scans
+    timings.finish("evm_and_settlements")
     if scan_hypercore and "Hypercore" in active_protocols:
         if hypercore_mode == "high_freq":
             logger.info("Scanning Hypercore (Hyperliquid HF mode)")
@@ -2408,6 +3370,8 @@ def run_scan_tick(
             # Save cycle state for data fetching progress — not related to post-processing
             if on_item_success:
                 on_item_success("Hypercore")
+            if r.price_scan_ok and on_price_scan_success:
+                on_price_scan_success(str(get_chain_id_by_name("Hypercore")))
         elif r.status == "failed":
             logger.error("Hypercore: FAILED - %s", r.error)
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
@@ -2499,6 +3463,27 @@ def run_scan_tick(
             logger.error("ApeX: FAILED - %s", apex_result.error)
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
+    if scan_neutral_trade and "Neutral Trade" in active_protocols:
+        try:
+            results["Neutral Trade"] = scan_neutral_trade_fn(neutral_trade_db_path or NEUTRAL_TRADE_DATABASE, vault_db_path, min(max_workers, 2))
+        except Exception as exc:
+            logger.exception("Neutral Trade source failed")
+            results["Neutral Trade"] = ChainResult(name="Neutral Trade", status="failed", error=str(exc), traceback_str=traceback.format_exc())
+        if results["Neutral Trade"].status == "success" and on_item_success:
+            on_item_success("Neutral Trade")
+        print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
+
+    if scan_derive_v3 and "Derive V3" in active_protocols:
+        logger.info("Scanning Derive v3 mainnet native vaults")
+        results["Derive V3"] = scan_derive_v3_fn(
+            db_path=derive_v3_db_path or DERIVE_V3_MAINNET_DATABASE,
+            vault_db_path=vault_db_path,
+        )
+        derive_result = results["Derive V3"]
+        if derive_result.status == "success" and on_item_success:
+            on_item_success("Derive V3")
+        print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
+
     if scan_core3 and CORE3_PROTOCOL_NAME in active_protocols:
         logger.info("Scanning Core3 (risk intelligence enrichment)")
         results[CORE3_PROTOCOL_NAME] = scan_core3_fn(
@@ -2514,22 +3499,6 @@ def run_scan_tick(
                 on_item_success(CORE3_PROTOCOL_NAME)
         elif r.status == "failed":
             logger.error("Core3: FAILED - %s", r.error)
-        print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
-
-    if scan_xerberus and XERBERUS_PROTOCOL_NAME in active_protocols:
-        logger.info("Scanning Xerberus (risk intelligence enrichment)")
-        results[XERBERUS_PROTOCOL_NAME] = scan_xerberus_fn(
-            xerberus_db_path=xerberus_db_path or resolve_xerberus_database_path(),
-            fetch_vault_lists=xerberus_fetch_vault_list,
-            fetch_reports=xerberus_fetch_reports,
-        )
-        r = results[XERBERUS_PROTOCOL_NAME]
-        if r.status == "success":
-            logger.info("Xerberus: SUCCESS - %d entities", r.vault_count or 0)
-            if on_item_success:
-                on_item_success(XERBERUS_PROTOCOL_NAME)
-        elif r.status == "failed":
-            logger.error("Xerberus: FAILED - %s", r.error)
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
     if scan_currency_rates and CURRENCY_RATES_PROTOCOL_NAME in active_protocols:
@@ -2590,7 +3559,7 @@ def run_scan_tick(
                 end_block=scan_result.end_block,
                 duration=time.monotonic() - started_at,
             )
-        except (RuntimeError, ValueError, OSError, pa.ArrowException, Web3Exception) as exc:
+        except TOKENISED_FUND_SCAN_EXCEPTIONS as exc:
             logger.exception("%s tokenised-fund price scan failed", scanner.dashboard_name)
             results[scanner.dashboard_name] = ChainResult(
                 name=scanner.dashboard_name,
@@ -2611,9 +3580,10 @@ def run_scan_tick(
         print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
 
     # Retry passes - retry failed EVM chains (native protocols are not retried)
+    timings.finish("protocol_collectors")
     evm_chain_names = {c.name for c in chains}
     for attempt in range(1, retry_count + 1):
-        failed_chain_names = [name for name, r in results.items() if r.status == "failed" and name in evm_chain_names]
+        failed_chain_names = [name for name, r in results.items() if r.status == "failed" and r.error_category == "transient" and name in evm_chain_names]
         if not failed_chain_names:
             logger.info("No failed chains to retry")
             break
@@ -2631,6 +3601,7 @@ def run_scan_tick(
                     vault_db_path=vault_db_path,
                     uncleaned_price_path=uncleaned_price_path,
                     reader_state_path=reader_state_path,
+                    historical_context_path=historical_context_path,
                     hypersync_concurrency=hypersync_concurrency,
                     rpc_usage_database=rpc_usage_database,
                     rpc_cycle_started=rpc_cycle_started,
@@ -2642,13 +3613,11 @@ def run_scan_tick(
             except Exception as e:
                 logger.exception("Chain %s crashed with unhandled exception (retry %d)", chain.name, attempt)
                 result = ChainResult(name=chain.name, status="failed", error=str(e), traceback_str=traceback.format_exc(), retry_attempt=attempt)
+            result.changed_price_vaults |= results[chain.name].changed_price_vaults
             results[chain.name] = result
             if result.status == "success":
                 logger.info("%s (retry %d): SUCCESS - blocks %s-%s, %d vaults (%d new)", chain.name, attempt, result.start_block or "?", result.end_block or "?", result.vault_count or 0, result.new_vaults or 0)
-                # Save cycle state for data fetching progress — not related to post-processing
-                if on_item_success:
-                    on_item_success(chain.name)
-                update_chain_settlement_result(chain, chain_result=result)
+                record_chain_success(chain, result)
             else:
                 logger.error("%s (retry %d): FAILED - %s", chain.name, attempt, result.error)
                 update_chain_settlement_result(chain, skip_reason=f"Skipped because {chain.name} retry failed")
@@ -2661,6 +3630,13 @@ def run_scan_tick(
         except duckdb.Error:
             logger.exception("Could not close JSON-RPC usage database %s", rpc_tracking_database_path)
 
+    # All chain writers have joined: optional capacity refresh must not race
+    # catalogue replacement in parallel metadata workers.
+    timings.finish("retries_and_accounting")
+    configured_chains = capacity_chains if capacity_chains is not None else chains
+    refreshed = refresh_withdrawal_capacity_for_chains(configured_chains, vault_db_path, max_workers=max_workers)
+    timings.finish("capacity")
+
     # Post-processing
     if skip_post_processing:
         logger.info("Skipping post-processing (SKIP_POST_PROCESSING=true)")
@@ -2671,13 +3647,18 @@ def run_scan_tick(
         # Core3 DuckDB is safe to export in the normal sequential pipeline:
         # scan_projects() checkpoints with db.save(), scan_core3_fn() closes
         # the DuckDB handle, and only then can post-processing upload files.
-        logger.info("All scans complete, starting post-processing")
+        touched_vaults = set().union(*(result.changed_price_vaults for result in results.values()))
+        logger.info("All scans complete, starting post-processing after the EVM price writer touched %d vaults", len(touched_vaults))
         post_results = run_post_processing(
             scan_hypercore=scan_hypercore,
             scan_grvt=scan_grvt,
             scan_lighter=scan_lighter,
             scan_hibachi=scan_hibachi,
             scan_apex=scan_apex,
+            scan_derive_v3=scan_derive_v3,
+            scan_neutral_trade=scan_neutral_trade,
+            derive_v3_db_path=derive_v3_db_path,
+            neutral_trade_db_path=neutral_trade_db_path,
             skip_cleaning=skip_cleaning,
             skip_top_vaults=skip_top_vaults,
             skip_sparklines=skip_sparklines,
@@ -2696,9 +3677,51 @@ def run_scan_tick(
             settlement_db_path=settlement_db_path,
             core3_db_path=core3_db_path,
             feed_db_path=feed_db_path,
+            crypto_vaults_dir=vault_db_path.parent / CRYPTO_VAULTS_BUNDLE_NAME,
+            price_scan_state_path=price_scan_state_path or ((cleaned_price_path or uncleaned_price_path).parent / "vault-price-scan-state.json"),
+            incremental=incremental_post_processing,
+            incremental_cleaning=incremental_cleaning,
+            publication_retry=publication_retry,
+            publish_cost_inventory=True,
         )
-        for step, success in post_results.items():
-            logger.info("Post-processing %s: %s", step, "SUCCESS" if success else "FAILED")
+        required_publications = {
+            "clean-prices",
+            "clean-crypto-vault-prices",
+            "export-top-vaults-json",
+            "export-data-files",
+            "publish-vault-scan-manifest",
+            "publish-hypercore-permission-manifest",
+        }
+        if os.environ.get("R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME"):
+            required_publications.add("export-crypto-vault-bundle")
+        if incremental_post_processing and not skip_cleaning:
+            failures = sorted(step for step, success in post_results.items() if not success and (step.endswith("-price-merge") or step in required_publications))
+            if failures:
+                write_publication_state(pending_publication, pending | {"failed": failures})
+                logger.warning("Publication pending for %.0f minutes after %d attempts: %s", (time.time() - pending["since"]) / 60, pending["attempts"], ", ".join(failures))
+            else:
+                pending_publication.unlink(missing_ok=True)
+        timings.finish("post_processing")
+        if post_results.get("export-top-vaults-json"):
+            # A restart during simulation should resume the saved measurements
+            # without forcing another upload of an already published inventory.
+            cost_chains = {chain_id: chain.name for chain in configured_chains if chain.scan_vaults and (chain_id := get_chain_id_by_name(chain.name)) is not None}
+            try:
+                simulate_published_vault_costs(vault_db_path.parent, set(cost_chains))
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("Could not start vault cost simulation after publication")
+            timings.finish("vault_costs")
+            # One line per chain, including chains without an inventory, so a
+            # chain without gas estimates shows up in the log.
+            try:
+                coverage = summarise_cost_coverage(vault_db_path.parent, sorted(cost_chains))
+            except (OSError, sqlite3.Error, ValueError, KeyError):
+                logger.exception("Could not summarise vault cost coverage")
+            else:
+                for chain_id, summary in coverage.items():
+                    logger.info("Vault cost coverage chain=%s %s", cost_chains[chain_id], " ".join(f"{key}={value}" for key, value in summary.items()))
+        else:
+            logger.info("Vault cost coverage not updated: the top-vaults JSON was not uploaded in this tick")
 
     # Final summary
     success_count = sum(1 for r in results.values() if r.status == "success")
@@ -2706,7 +3729,6 @@ def run_scan_tick(
     skipped_count = sum(1 for r in results.values() if r.status == "skipped")
 
     logger.debug("=" * 80)
-    logger.info("Final summary: %d success, %d failed, %d skipped", success_count, failed_count, skipped_count)
     if failed_count > 0:
         logger.warning("Failed chains:")
         for name, r in results.items():
@@ -2726,10 +3748,34 @@ def run_scan_tick(
         print("=" * 100)
 
     print_dashboard(results, display_order, uncleaned_price_path=uncleaned_price_path)
+    timings.finish("reporting")
+    logger.info("Scan tick timing chains=%s protocols=%d success=%d failed=%d skipped=%d capacity_observations=%d %s", ",".join(chain.name for chain in chains) or "none", len(active_protocols), success_count, failed_count, skipped_count, refreshed, timings)
     return results
 
 
-def main():
+def main() -> None:
+    """Hold daemon exclusion across initialisation, scans and sleeping ticks.
+
+    A Compose service marker also guards a looped service accidentally set to
+    a zero interval. One-shot scans retain their existing pipeline writer lock.
+
+    :return: ``None`` when scanning finishes; exits non-zero if maintenance owns the guard.
+    """
+    daemon = os.environ.get("VAULT_SCANNER_DAEMON", "false").lower() == "true" or int(os.environ.get("LOOP_INTERVAL_SECONDS", "0")) > 0
+    if not daemon:
+        _main()
+        return
+    directory = get_pipeline_data_dir().expanduser().resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        with acquire_scanner_lifecycle_guard(directory):
+            _main()
+    except ScannerDaemonRunning as exc:
+        logger.error("%s", exc)
+        raise SystemExit(1) from None
+
+
+def _main() -> None:
     """Main execution function.
 
     Supports two modes:
@@ -2772,14 +3818,12 @@ def main():
     scan_lighter = os.environ.get("SCAN_LIGHTER", "false").lower() == "true"
     scan_hibachi = os.environ.get("SCAN_HIBACHI", "false").lower() == "true"
     scan_apex = os.environ.get("SCAN_APEX", "false").lower() == "true"
+    scan_neutral_trade = os.environ.get("SCAN_NEUTRAL_TRADE", "false").lower() == "true"
+    if scan_neutral_trade and not os.environ.get("NEUTRAL_TRADE_API_KEY"):
+        raise ValueError("SCAN_NEUTRAL_TRADE requires NEUTRAL_TRADE_API_KEY")
+    scan_derive_v3 = os.environ.get("SCAN_DERIVE_V3", "true").lower() == "true"
     skip_core3 = os.environ.get("SKIP_CORE3", "false").lower() == "true"
     scan_core3 = should_scan_core3(skip_core3=skip_core3, core3_api_key=os.environ.get("CORE3_API_KEY"))
-    skip_xerberus = os.environ.get("SKIP_XERBERUS", "false").lower() == "true"
-    scan_xerberus = should_scan_xerberus(
-        skip_xerberus=skip_xerberus,
-        xerberus_api_key=os.environ.get("XERBERUS_API_KEY"),
-        xerberus_api_email=resolve_xerberus_api_email(),
-    )
     skip_currency_rates = os.environ.get("SKIP_CURRENCY_RATES", "false").lower() == "true"
     scan_currency_rates = should_scan_currency_rates(skip_currency_rates=skip_currency_rates)
     skip_tokenised_funds = os.environ.get("SKIP_TOKENISED_FUNDS", "false").lower() == "true"
@@ -2809,11 +3853,16 @@ def main():
     core3_fetch_sections = os.environ.get("CORE3_FETCH_SECTIONS", "false").lower() == "true"
     core3_scan_scope = os.environ.get("CORE3_SCAN_SCOPE", "mapped").strip().lower()
     resolve_core3_scan_scope(core3_scan_scope)
-    xerberus_fetch_vault_list = os.environ.get("XERBERUS_FETCH_VAULT_LIST", "true").lower() == "true"
-    xerberus_fetch_reports = os.environ.get("XERBERUS_FETCH_REPORTS", "true").lower() == "true"
     currency_api_max_workers = int(os.environ.get("CURRENCY_API_MAX_WORKERS", "8"))
     frequency = os.environ.get("FREQUENCY", "1h")
     skip_post_processing = os.environ.get("SKIP_POST_PROCESSING", "false").lower() == "true"
+    incremental_post_processing = os.environ.get("INCREMENTAL_POST_PROCESSING", "true").lower() == "true"
+    incremental_cleaning = os.environ.get("INCREMENTAL_CLEANING", "true").lower() == "true"
+    # Keep cleaning enabled for scheduled scans. Incremental cleaning already
+    # reuses unchanged vault histories and recalculates the ones that changed.
+    # Enable this only for a manual export retry from an already-cleaned snapshot.
+    # The crypto cleaner still runs using the existing cleaned stablecoin prices,
+    # so downstream exports, including sparklines, can use older observations.
     skip_cleaning = os.environ.get("SKIP_CLEANING", "false").lower() == "true"
     skip_top_vaults = os.environ.get("SKIP_TOP_VAULTS", "false").lower() == "true"
     skip_sparklines = os.environ.get("SKIP_SPARKLINES", "false").lower() == "true"
@@ -2852,11 +3901,15 @@ def main():
     cleaned_price_path = data_dir / "cleaned-vault-prices-1h.parquet"
     reader_state_path = data_dir / "vault-reader-state-1h.pickle"
     cycle_state_path = data_dir / "scan-cycle-state.json"
+    price_scan_state_path = data_dir / "vault-price-scan-state.json"
     pipeline_lock_path = data_dir / "scan-pipeline"
     backup_dir = data_dir / "backups"
     lighter_db_path = data_dir / "lighter-pools.duckdb"
     hibachi_db_path = data_dir / "hibachi-vaults.duckdb"
     apex_db_path = data_dir / "apex-vaults.duckdb"
+    neutral_trade_db_path = Path(os.environ.get("NEUTRAL_TRADE_DB_PATH", str(data_dir / "neutral-trade-vaults.duckdb")))
+    derive_v3_db_path = data_dir / "derive-v3-mainnet-vaults.duckdb"
+    historical_context_db_path = data_dir / "vault-historical-context.duckdb"
     hypercore_mode = os.environ.get("HYPERCORE_MODE", "daily").strip().lower()
     hyperliquid_db_path = data_dir / "hyperliquid-vaults.duckdb"
     hyperliquid_hf_db_path = data_dir / "hyperliquid-vaults-hf.duckdb"
@@ -2866,14 +3919,13 @@ def main():
 
     # Core3 risk intelligence database path — resolved from env var or default constant.
     core3_db_path = resolve_core3_database_path()
-    # Xerberus risk intelligence database path.
-    xerberus_db_path = resolve_xerberus_database_path()
 
     # Vault post feed database path — resolved the same way as the post scanner
     # (FEED_DB_PATH/DB_PATH env var or default constant) so the top-vaults JSON
     # export reads the same database the feed collector writes.
     feed_db_path = resolve_feed_database_path()
 
+    crypto_paths = resolve_crypto_vault_paths(data_dir)
     bkp_files = [
         uncleaned_price_path,
         reader_state_path,
@@ -2884,10 +3936,18 @@ def main():
         lighter_db_path,
         hibachi_db_path,
         apex_db_path,
+        derive_v3_db_path,
+        neutral_trade_db_path,
+        historical_context_db_path,
         settlement_db_path,
         core3_db_path,
-        xerberus_db_path,
         currency_api_db_path,
+        crypto_paths.cleaned_price_path,
+        crypto_paths.metadata_path,
+        crypto_paths.compressed_metadata_path,
+        crypto_paths.manifest_path,
+        crypto_paths.sticky_state_path,
+        data_dir / "sparkline-export-state.json",
     ]
 
     # Test mode - filter chains if TEST_CHAINS is set
@@ -2904,17 +3964,16 @@ def main():
     version_info = VersionInfo.read_docker_version()
     logger.info("Docker image version: tag=%s, commit=%s", version_info.tag, version_info.commit_hash)
     logger.info(
-        "SCAN_PRICES: %s, SCAN_HYPERCORE: %s, SCAN_GRVT: %s, SCAN_LIGHTER: %s, SCAN_HIBACHI: %s, SCAN_APEX: %s, SKIP_CORE3: %s, CORE3: %s, SKIP_XERBERUS: %s, XERBERUS: %s, SKIP_CURRENCY_RATES: %s, CURRENCY_RATES: %s, RETRY_COUNT: %d, MAX_WORKERS: %d, CORE3_MAX_WORKERS: %d, CURRENCY_API_MAX_WORKERS: %d, FREQUENCY: %s",
+        "SCAN_PRICES: %s, SCAN_HYPERCORE: %s, SCAN_GRVT: %s, SCAN_LIGHTER: %s, SCAN_HIBACHI: %s, SCAN_APEX: %s, SCAN_DERIVE_V3: %s, SKIP_CORE3: %s, CORE3: %s, SKIP_CURRENCY_RATES: %s, CURRENCY_RATES: %s, RETRY_COUNT: %d, MAX_WORKERS: %d, CORE3_MAX_WORKERS: %d, CURRENCY_API_MAX_WORKERS: %d, FREQUENCY: %s",
         scan_prices,
         scan_hypercore,
         scan_grvt,
         scan_lighter,
         scan_hibachi,
         scan_apex,
+        scan_derive_v3,
         skip_core3,
         scan_core3,
-        skip_xerberus,
-        scan_xerberus,
         skip_currency_rates,
         scan_currency_rates,
         retry_count,
@@ -2953,6 +4012,10 @@ def main():
     # Build chain configurations
     all_chains = build_chain_configs()
     chain_by_name = {c.name: c for c in all_chains}
+    # Chain policy is selected only at the application boundary. The generic
+    # coordinator, price writer and workers receive addresses as parameters,
+    # so library users and other chains never inherit HyperEVM exceptions.
+    chain_by_name["Hyperliquid"].greylist = HYPEREVM_MULTICALL_GREYLIST
 
     # Reorder and filter chains if CHAIN_ORDER is set
     chain_order_str = os.environ.get("CHAIN_ORDER")
@@ -3006,10 +4069,11 @@ def main():
         scan_lighter=scan_lighter,
         scan_hibachi=scan_hibachi,
         scan_apex=scan_apex,
+        scan_derive_v3=scan_derive_v3,
+        scan_neutral_trade=scan_neutral_trade,
         scan_core3=scan_core3,
         scan_currency_rates=scan_currency_rates,
         tokenised_fund_scanners=ready_tokenised_fund_scanners,
-        scan_xerberus=scan_xerberus,
     )
 
     # Pre-compute human-readable cycle intervals for all items
@@ -3033,6 +4097,8 @@ def main():
         scan_lighter=scan_lighter,
         scan_hibachi=scan_hibachi,
         scan_apex=scan_apex,
+        scan_derive_v3=scan_derive_v3,
+        scan_neutral_trade=scan_neutral_trade,
         scan_core3=scan_core3,
         scan_currency_rates=scan_currency_rates,
         tokenised_fund_scanners=ready_tokenised_fund_scanners,
@@ -3040,7 +4106,6 @@ def main():
         tokenised_fund_scheduling_enabled=tokenised_fund_scheduling_enabled,
         tokenised_fund_enabled_chain_ids=frozenset(chain_id for chain in chains if (chain_id := get_chain_id_by_name(chain.name)) is not None),
         disabled_items=tokenised_fund_disabled_items,
-        scan_xerberus=scan_xerberus,
         max_workers=max_workers,
         hypersync_concurrency=hypersync_concurrency,
         core3_max_workers=core3_max_workers,
@@ -3048,6 +4113,8 @@ def main():
         frequency=frequency,
         retry_count=retry_count,
         skip_post_processing=skip_post_processing,
+        incremental_post_processing=incremental_post_processing,
+        incremental_cleaning=incremental_cleaning,
         skip_cleaning=skip_cleaning,
         skip_top_vaults=skip_top_vaults,
         skip_sparklines=skip_sparklines,
@@ -3057,23 +4124,24 @@ def main():
         vault_db_path=vault_db_path,
         uncleaned_price_path=uncleaned_price_path,
         reader_state_path=reader_state_path,
+        historical_context_path=historical_context_db_path,
         hyperliquid_db_path=hyperliquid_db_path,
         hyperliquid_hf_db_path=hyperliquid_hf_db_path,
         grvt_db_path=grvt_db_path,
         lighter_db_path=lighter_db_path,
         hibachi_db_path=hibachi_db_path,
         apex_db_path=apex_db_path,
+        derive_v3_db_path=derive_v3_db_path,
+        neutral_trade_db_path=neutral_trade_db_path,
         bkp_files=bkp_files,
         bkp_dir=backup_dir,
         cleaned_price_path=cleaned_price_path,
+        price_scan_state_path=price_scan_state_path,
         excluded_chains=[c.name for c in skipped_by_order + disabled_chains],
         hypercore_mode=hypercore_mode,
         core3_db_path=core3_db_path,
         core3_fetch_sections=core3_fetch_sections,
         core3_scan_scope=core3_scan_scope,
-        xerberus_db_path=xerberus_db_path,
-        xerberus_fetch_vault_list=xerberus_fetch_vault_list,
-        xerberus_fetch_reports=xerberus_fetch_reports,
         feed_db_path=feed_db_path,
         currency_api_db_path=currency_api_db_path,
         settlement_db_path=settlement_db_path,
@@ -3083,6 +4151,24 @@ def main():
         lead_discovery_state_timeout=lead_discovery_state_timeout,
         force_lead_discovery=force_lead_discovery,
     )
+
+    # Price provenance is intentionally separate from generic scan-cycle state:
+    # metadata-only scans must never make the readiness manifest look fresher.
+    price_scan_state = load_cycle_state(price_scan_state_path)
+
+    def _save_price_scan(name: str) -> None:
+        """Persist price provenance when ``run_scan_tick`` reports success.
+
+        This callback deliberately does not share generic cycle state: a
+        metadata refresh must not make the published price receipt fresher.
+
+        :param name: Decimal chain-ID key supplied by the successful scan.
+        :return: None; the price-only JSON state is updated on disc.
+        """
+        price_scan_state[name] = native_datetime_utc_now().isoformat()
+        save_cycle_state(price_scan_state, price_scan_state_path)
+
+    tick_kwargs["on_price_scan_success"] = _save_price_scan
 
     # Clear cycle state on disc so the first tick rescans everything.
     # Subsequent cycles use normal cycle logic because incremental saves
@@ -3107,6 +4193,8 @@ def main():
 
         try:
             with wait_other_writers(pipeline_lock_path, timeout=60):
+                if looped_mode:
+                    refresh_stale_proxy_state()
                 if not rate_limit_databases_cleared:
                     cleared_databases = clear_sqlite_rate_limit_databases()
                     logger.info("Cleared %d SQLite rate-limit databases before scanning", len(cleared_databases))
@@ -3167,6 +4255,7 @@ def main():
 
                         tick_results = run_scan_tick(
                             chains=due_chains,
+                            capacity_chains=chains,
                             active_protocols=due_protocols,
                             not_due_items=not_due_items,
                             cycle_intervals=cycle_intervals,
@@ -3176,8 +4265,18 @@ def main():
                         if tick_kwargs["force_lead_discovery"]:
                             logger.info("FORCE_LEAD_DISCOVERY was applied; restoring normal cache behaviour for later loop cycles")
                             tick_kwargs["force_lead_discovery"] = False
+                    elif incremental_post_processing and not skip_post_processing and not skip_cleaning and (vault_db_path.parent / "post-processing-pending.json").is_file():
+                        pending = read_publication_state(vault_db_path.parent / "post-processing-pending.json")
+                        failures = pending.get("failed", [])
+                        if not failures or any(step.endswith("-price-merge") or step in {"clean-prices", "clean-crypto-vault-prices"} for step in failures):
+                            logger.info("Cycle %d: no scans due; retrying pending post-processing", cycle)
+                            tick_results = run_scan_tick(chains=[], capacity_chains=chains, active_protocols=[], publication_retry=True, **tick_kwargs)
+                        else:
+                            logger.warning("Cycle %d: export retry pending since %s for %s; resuming on the next scheduled publication", cycle, pending.get("since"), ", ".join(failures))
+                            refresh_withdrawal_capacity_for_chains(chains, vault_db_path, max_workers=max_workers)
                     else:
-                        logger.info("Cycle %d: nothing due, sleeping", cycle)
+                        refreshed = refresh_withdrawal_capacity_for_chains(chains, vault_db_path, max_workers=max_workers)
+                        logger.info("Cycle %d: no scans due; refreshed %d local capacity observations, sleeping without publication", cycle, refreshed)
                 else:
                     # Single-run: scan everything once, ignore cycle state
                     tick_results = run_scan_tick(
@@ -3193,6 +4292,7 @@ def main():
                 logger.error("Pipeline locked by another process, exiting")
                 sys.exit(1)
 
+        logger.info("Vault scanner cycle %d completed in %.2fs", cycle, time.monotonic() - tick_start)
         if loop_interval <= 0:
             break
         if max_cycles > 0 and cycle >= max_cycles:

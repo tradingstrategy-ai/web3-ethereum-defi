@@ -1,0 +1,29 @@
+name: Derive
+slug: derive
+short_description: Derive is an onchain options exchange that also offers perpetual futures and spot trading.
+long_description: |
+  [Derive](https://www.derive.xyz/) is an onchain exchange focused on **[options](https://tradingstrategy.ai/glossary/options)** on assets such as bitcoin and ether.
+  An option pays out to its buyer if the asset's price at expiry is above or below an agreed price, depending on the type of option.
+  The exchange also offers [perpetual futures and spot markets](https://docs.derive.xyz/trading/instrument-names), where spot trades exchange the assets directly.
+
+  Each [vault](https://docs.derive.xyz/vaults/create-a-vault) is a Derive trading account run by a curator, and depositors receive shares in it.
+  The curator chooses how to trade or lend the pooled assets and processes deposits and withdrawals.
+  Derive reports each vault's share price and net value in US dollars.
+fee_description: |
+  Each vault configures [management and performance fees](https://docs.derive.xyz/vaults/fees)
+  in basis points.
+  At deposit and withdrawal settlement, the protocol pays fees by issuing
+  shares, reducing other holders' proportional ownership. The live simulated
+  share price includes pending fees; the historical series records sampled
+  prices and reflects fee settlement when it occurs.
+links:
+  homepage: https://www.derive.xyz
+  app: https://app.derive.xyz/v3
+  twitter: https://x.com/derivexyz
+  github: https://github.com/derivexyz
+  documentation: https://docs.derive.xyz/vaults/create-a-vault
+  defillama:
+  audits:
+  fees: https://docs.derive.xyz/vaults/fees
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/derive
+  integration_documentation: https://web3-ethereum-defi.readthedocs.io/api/derive/index.html

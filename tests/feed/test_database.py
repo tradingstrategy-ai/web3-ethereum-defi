@@ -33,7 +33,7 @@ def test_migrate_legacy_database_to_latest_storage_with_zstd_post_content(tmp_pa
     full_text = "Full note tweet body. " * 1_000
     raw_payload = json.dumps({"data": "Raw API payload. " * 1_000})
 
-    legacy = duckdb.connect(str(database_path))
+    legacy = duckdb.connect(str(database_path), config={"storage_compatibility_version": "v1.4.0"})
     try:
         legacy.execute("CREATE SEQUENCE tracked_sources_id_seq START 1")
         legacy.execute("""
@@ -149,7 +149,7 @@ def test_migration_refuses_unrecognised_source_columns(tmp_path: Path) -> None:
         Pytest-provided directory for the legacy database file.
     """
     database_path = tmp_path / "unknown-column-vault-posts.duckdb"
-    legacy = duckdb.connect(str(database_path))
+    legacy = duckdb.connect(str(database_path), config={"storage_compatibility_version": "v1.4.0"})
     try:
         legacy.execute("""
             CREATE TABLE posts (

@@ -1,22 +1,39 @@
 """Umami gmUSDC vault support."""
 
 import datetime
+import logging
 from decimal import Decimal
 from functools import cached_property
-import logging
 
+from eth_typing import BlockIdentifier, HexAddress
+from web3 import Web3
 from web3.contract import Contract
+from web3.exceptions import ContractLogicError
 
-from eth_typing import BlockIdentifier
-from eth_typing import HexAddress
-
+from eth_defi.abi import fetch_eip1967_implementation
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest
 from eth_defi.erc_4626.flow import deposit_4626
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.vault.base import VaultTechnicalRisk
+from eth_defi.vault.rpc_scan_state import is_contract_read_failure
 
 logger = logging.getLogger(__name__)
+
+#: Verified BTC-backed Arbitrum AssetVault.
+UMAMI_BTC_USDC_VAULT = HexAddress("0x5f851f67d24419982ecd7b7765defd64fbb50a97")
+
+#: Exact direct AssetVault runtime for the reviewed deposit route.
+_BTC_USDC_VAULT_CODE_HASH = bytes.fromhex("ace735dd1ded2e4c550eff9e51074b15c3cd2ab4e33db6e4e8c2ce7855ced875")
+
+#: Reviewed aggregate proxy and implementation for the BTC-backed route.
+_BTC_USDC_AGGREGATE = HexAddress("0x1e914730b4cd343ae14530f0bbf6b350d83b833d")
+_BTC_USDC_AGGREGATE_IMPLEMENTATION = HexAddress("0x36803b5d886898a1e8e90e37b3d63d1693d1ca67")
+
+#: Verified storage word and bit for the optional deposit hook.
+_AGGREGATE_HOOKS_CONFIG_SLOT = (int.from_bytes(Web3.keccak(text="AggregateVault.storage"), "big") + 40).to_bytes(32, "big")
+_DEPOSIT_HOOK_ENABLED_MASK = 2
 
 
 class UmamiVault(ERC4626Vault):
@@ -42,8 +59,13 @@ class UmamiVault(ERC4626Vault):
             abi_fname="umami/AssetVault.json",
         )
 
-    def fetch_aggregate_vault(self) -> Contract:
-        addr = self.vault_contract.functions.aggregateVault().call()
+    def fetch_aggregate_vault(self, block_identifier: BlockIdentifier = "latest") -> Contract:
+        """Bind the aggregate vault that processes deposit and withdrawal requests.
+
+        :param block_identifier: Observation block for the active aggregate address.
+        :return: ABI-backed aggregate vault contract.
+        """
+        addr = self.vault_contract.functions.aggregateVault().call(block_identifier=block_identifier)
         return get_deployed_erc_4626_contract(
             self.web3,
             addr,
@@ -67,6 +89,66 @@ class UmamiVault(ERC4626Vault):
         https://umami.finance/vaults/arbitrum/gm/gmusdc
         """
         return 0.20
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the proven USDC floor for the reviewed BTC-backed route.
+
+        The `AssetVault <https://arbiscan.io/address/0x5f851f67d24419982ecd7b7765defd64fbb50a97#code>`__
+        rejects deposits whose fee-aware ``previewDeposit()`` returns zero.
+        Its floor-rounded share conversion gives a lower bound before fees.
+        A positive preview at that bound proves it is the exact minimum,
+        because deducting fees can only reduce the resulting shares.
+
+        The reviewed `AggregateVault implementation
+        <https://arbiscan.io/address/0x36803b5d886898a1e8e90e37b3d63d1693d1ca67#code>`__
+        requires a positive deposit and can run a configurable deposit hook.
+        The result is unknown when that hook is enabled, deposits are paused
+        or the fee raises the floor above the proven bound. The reviewed
+        `ETH-backed route <https://arbiscan.io/address/0x959f3807f0aa7921e18c78b00b2819ba91e52fef#code>`__
+        returned a reverting preview and stays unknown.
+
+        :param block_identifier: Block for the route, hook and share calculations.
+        :return: Minimum in USDC units, or ``None`` for an unresolved route or amount.
+        """
+        if self.chain_id != 42161 or self.vault_address_checksumless != UMAMI_BTC_USDC_VAULT or block_identifier == "pending":
+            return None
+
+        block = block_identifier
+        if block == "latest":
+            block = self.web3.eth.block_number
+        elif block in {"safe", "finalized"}:
+            block = self.web3.eth.get_block(block)["number"]
+        runtime = self.web3.eth.get_code(self.address, block_identifier=block)
+        if Web3.keccak(runtime) != _BTC_USDC_VAULT_CODE_HASH:
+            return None
+
+        functions = self.vault_contract.functions
+        if functions.depositPaused().call(block_identifier=block):
+            return None
+        aggregate = self.fetch_aggregate_vault(block)
+        if aggregate.address.lower() != _BTC_USDC_AGGREGATE or fetch_eip1967_implementation(self.web3, aggregate.address, block) != _BTC_USDC_AGGREGATE_IMPLEMENTATION:
+            return None
+        (hook_config,) = aggregate.functions.readStorageSlots([_AGGREGATE_HOOKS_CONFIG_SLOT]).call(block_identifier=block)
+        if int.from_bytes(hook_config, "big") & _DEPOSIT_HOOK_ENABLED_MASK:
+            return None
+
+        try:
+            raw_minimum = 1
+            if functions.totalSupply().call(block_identifier=block):
+                price_per_share = functions.pps().call(block_identifier=block)
+                if price_per_share == 0:
+                    return None
+                share_precision = 10 ** functions.decimals().call(block_identifier=block)
+                raw_minimum = (price_per_share + share_precision - 1) // share_precision
+            if functions.previewDeposit(raw_minimum).call(block_identifier=block) == 0:
+                return None
+        except (ContractLogicError, ExtraValueError) as error:
+            if not is_contract_read_failure(error):
+                raise
+            return None
+
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
 
     def get_estimated_lock_up(self) -> datetime.timedelta:
         return datetime.timedelta(days=3)

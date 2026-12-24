@@ -39,6 +39,7 @@ More info
    eth_defi.erc_4626.estimate
    eth_defi.erc_4626.profit_and_loss
    eth_defi.erc_4626.discovery_base
+   eth_defi.erc_4626.lead_discovery_state
    eth_defi.erc_4626.lead_scan_core
    eth_defi.erc_4626.rpc_discovery
    eth_defi.erc_4626.settlement_events
@@ -46,9 +47,16 @@ More info
    eth_defi.erc_4626.warmup
    eth_defi.erc_4626.vault_protocol.lagoon.settlement
    eth_defi.erc_4626.vault_protocol.d2.settlement
+   eth_defi.erc_4626.vault_protocol.t3tris.settlement
    eth_defi.erc_4626.vault_protocol.ember.deposit_redeem
    eth_defi.erc_4626.vault_protocol.ember.settlement
    eth_defi.erc_4626.vault_protocol.accountable.deposit_redeem
+   eth_defi.erc_4626.vault_protocol.accountable.tags
    eth_defi.erc_4626.vault_protocol.accountable.settlement
    eth_defi.erc_4626.vault_protocol.csigma.deposit_redeem
+   eth_defi.erc_4626.vault_protocol.t3tris.deposit_redeem
    eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem
+   eth_defi.erc_4626.vault_protocol.euler.deposit_redeem
+   eth_defi.erc_4626.vault_protocol.yearn.endorsement
+   eth_defi.erc_4626.vault_protocol.yearn.tags
+   eth_defi.erc_4626.vault_protocol.gains.metadata

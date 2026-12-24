@@ -12,7 +12,7 @@ links:
   homepage: https://www.sygnum.com/
   documentation: https://www.sygnum.com/filq/
   github: https://github.com/sygnumbank/solidity-equity-token-contracts
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/sygnum
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/sygnum/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0x54a4fc78431f9201824643e99bec891bb7462a1d

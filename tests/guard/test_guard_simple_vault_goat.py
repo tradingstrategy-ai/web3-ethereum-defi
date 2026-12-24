@@ -13,7 +13,7 @@ from web3.contract.contract import ContractFunction
 from web3.logs import DISCARD
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.goat.deposit_redeem import GoatDepositManager
 from eth_defi.erc_4626.vault_protocol.goat.vault import GoatVault
@@ -68,7 +68,7 @@ def guarded_simple_vault(web3: Web3, goat_vault: GoatVault) -> tuple[Contract, H
     asset_manager = HexAddress(web3.eth.accounts[1])
     set_balance(web3, deployer, Web3.to_wei(1, "ether"))
     set_balance(web3, asset_manager, Web3.to_wei(1, "ether"))
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     assert_transaction_success_with_explanation(web3, simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer}))
 
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())

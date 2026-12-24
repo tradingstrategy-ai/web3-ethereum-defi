@@ -2,13 +2,14 @@
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 from typing import TYPE_CHECKING
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import ZERO_ADDRESS, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.yieldnest.tags import STRATEGY_TAGS
@@ -26,6 +27,12 @@ logger = logging.getLogger(__name__)
 #: This vault has a fixed maturity date of 15 Oct 2026.
 YNRWAX_VAULT_ADDRESS: HexAddress = "0x01ba69727e2860b37bc1a2bd56999c1afb4c15d8"
 
+#: Verified implementation resolved for the ynRWAx transparent proxy.
+_YNRWAX_MINIMUM_DEPOSIT_IMPLEMENTATION: HexAddress = "0xb46d7014c1a29b6a82d8ecde5ad29d5b09ac7a1b"
+
+#: The verified ynRWAx circuit breaker only pauses or enables whole operations.
+_YNRWAX_PAUSER_HOOK_ADDRESS: HexAddress = "0x0adfbfc315b32c0ceab33a47d1b34f697c9780a5"
+
 #: ynRWAx fixed maturity date
 YNRWAX_MATURITY_DATE = datetime.datetime(2026, 10, 15)
 
@@ -40,7 +47,7 @@ class YieldNestVault(ERC4626Vault):
     - Docs: https://docs.yieldnest.finance
     - Github: https://github.com/yieldnest
     - Example vault (ynRWAx): https://etherscan.io/address/0x01ba69727e2860b37bc1a2bd56999c1afb4c15d8#readProxyContract
-    - Implementation: https://etherscan.io/address/0xc1C5B18774d0282949331b719b5EA4A21CbC62C8#code
+    - Implementation: https://sourcify.dev/server/v2/contract/1/0xb46d7014c1a29b6a82d8ecde5ad29d5b09ac7a1b?fields=all
     - Fees: Withdrawal fees are dynamically calculated based on buffer availability, see baseWithdrawalFee() function
     """
 
@@ -61,6 +68,37 @@ class YieldNestVault(ERC4626Vault):
             classified.
         """
         return lookup_strategy_tags(STRATEGY_TAGS, self.vault_address)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Report the amount floor for the reviewed ynRWAx proxy and deposit hook.
+
+        Sourcify resolves the `Ethereum proxy <https://sourcify.dev/server/v2/contract/1/0x01ba69727e2860b37bc1a2bd56999c1afb4c15d8?fields=abi%2CproxyResolution%2Ccompilation>`__
+        to the verified `Vault implementation <https://sourcify.dev/server/v2/contract/1/0xb46d7014c1a29b6a82d8ecde5ad29d5b09ac7a1b?fields=sources>`__.
+        Its ``BaseVault.deposit()`` passes ``asset()`` to ``_depositAsset()``,
+        which rounds shares down, runs enabled ``beforeDeposit`` and
+        ``afterDeposit`` hooks, then checks that the asset is active before
+        transferring and minting. The base route has no amount floor. The
+        verified `PauserHook <https://sourcify.dev/server/v2/contract/1/0x0adfbfc315b32c0ceab33a47d1b34f697c9780a5?fields=sources>`__
+        checks whether the deposit operation is paused and does not inspect
+        the amount. The role-gated ``setHooks()`` can install other callbacks,
+        so an unreviewed hook leaves the floor unknown.
+
+        :param block_identifier: Block for both the proxy implementation and hook reads.
+        :return: ``Decimal(0)`` for the reviewed routes, otherwise ``None``.
+        """
+        if self.chain_id != 1 or self.vault_address.lower() != YNRWAX_VAULT_ADDRESS:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        if implementation != _YNRWAX_MINIMUM_DEPOSIT_IMPLEMENTATION:
+            return None
+
+        hook_address = self.vault_contract.functions.hooks().call(block_identifier=block)
+        if hook_address.lower() not in (ZERO_ADDRESS, _YNRWAX_PAUSER_HOOK_ADDRESS):
+            return None
+
+        return Decimal(0)
 
     def get_withdrawal_fee(self, block_identifier: BlockIdentifier) -> float:
         """Get the current withdrawal fee as a percent.

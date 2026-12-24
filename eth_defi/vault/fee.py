@@ -2,39 +2,40 @@
 
 import enum
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Real
 
 from eth_typing import HexAddress
 
 
 class VaultFeeMode(enum.Enum):
-    """How vault protocol account its fees.
+    """How a vault protocol accounts for its fees.
 
-    - Externalised fees: fees are deducted from the redemption amount when user withdraws.
-    - Internalised fees: fees are baked into the share price (asset amount) and continuously taken from the profit.
-      There are no fees on withdraw.
+    - Externalised fees: fees are charged to individual holdings, periodically or at entry/exit.
+    - Internalised fees: management and performance fees are reflected in the
+      share price. Separate entry or exit fees can still apply.
     """
 
     #: Vault fees are baked into the share price (asset amount).
     #:
     #: Fees are taken from the profit at the moment profit is made,
-    #: and send to another address.
+    #: and sent to another address.
     #:
     #: Example protocols: Yearn, Harvest Finance, USDAi.
     internalised_skimming = "internalised_skimming"
 
     #: Vault fees are baked into the share price (asset amount).
     #:
-    #: Fees are taken from the profit at the moment profit is made.
-    #: and corresponding number of shares is minted to the vault owner.
+    #: The vault mints shares to fee recipients, diluting existing shares.
+    #: For Lagoon's settlement calculations across contract versions, see
+    #: :py:meth:`~eth_defi.erc_4626.vault_protocol.lagoon.vault.LagoonVault.get_fee_data`.
     #:
-    #: Example protocols: AUTO Finance
+    #: Example protocols: AUTO Finance, Lagoon Finance.
     internalised_minting = "internalised_minting"
 
-    #: Vault fees are taken from the user explicitly at the redemption time.
+    #: Vault fees are taken from individual holdings, periodically or at deposit/redemption.
     #:
-    #: Example protocols: Lagoon Finance.
+    #: Example protocols: Pear.
     externalised = "externalised"
 
     #: This protocol has no fees.
@@ -45,23 +46,87 @@ class VaultFeeMode(enum.Enum):
         return self != VaultFeeMode.externalised
 
 
+class HighWaterMark(enum.StrEnum):
+    """Identify whose gains determine the performance fee.
+
+    The exported value describes the accounting scope. The contract determines
+    when the fee crystallises, meaning when an eligible gain becomes a fee.
+
+    .. list-table::
+       :header-rows: 1
+
+       * - Fee accounting
+         - Pear
+         - Lagoon
+       * - Crystallisation
+         - When an immediate withdrawal executes or a queued withdrawal settles.
+         - When the curator settles a valuation, even without investor exits.
+       * - Profit basis
+         - Gain above the exiting investor's proportional deposit cost.
+         - Vault gains above the shared high-water mark per share.
+       * - Fee payment
+         - USDC deducted from the investor's payout, alongside the withdrawal fee.
+         - Fee shares minted at settlement. The extra shares dilute existing
+           holders and the settled price per share reflects the fee.
+
+    See the `Pear vault review <https://github.com/shieldify-security/audits-portfolio/blob/main/reports/PearProtocol-Vault-V2-Upgrade-Security-Review.pdf>`__,
+    a `Pear withdrawal settlement <https://hyperevmscan.io/tx/0xc1dafe5f89f7bfb7831dff83fb88a198e052dffba408457a45754bcf5a310a5b>`__,
+    and the `Lagoon fee documentation <https://docs.lagoon.finance/vault/fees>`__.
+    """
+
+    #: Each investor's cost basis determines the gain on their redemption.
+    investor_level = "investor_level"
+
+    #: The vault maintains one high-water mark per share for all investors.
+    vault_shared = "vault_shared"
+
+
 #: Different vault fee extraction methods by different protocols
 #:
 #: See :py:func:`eth_defi.erc_4626.core.get_vault_protocol_name` for the names list.
 #:
 VAULT_PROTOCOL_FEE_MATRIX = {
+    "K3": None,
+    # Native Solana user fees deduct shares from individual holdings; withdrawal
+    # fees reduce proceeds. They are not internalised in the common PPS.
+    # All-zero schedules are resolved as feeless by the native exporter.
+    # EVM Accountable products retain their separate protocol classification.
+    # https://docs.neutral.trade/additional-info/fees-+-redemption-period
+    # https://github.com/neutral-trade/sdk/blob/7d8b41044e757c378d9a20eddfafa507ee2ec15c/src/extensions/fees.ts
+    "Neutral Trade": VaultFeeMode.externalised,
+    # Verified Buoy high-water-mark fees mint shares; fixed HYPE request fees are separate.
+    "Buoy": VaultFeeMode.internalised_minting,
+    # Withdrawal charges reduce the payout rather than the quoted share price.
+    # https://docs.veranta.xyz/liquidity-providers/risk-management
+    "Veranta": VaultFeeMode.externalised,
+    # Compatibility for cached metadata written under the former name.
+    "Avantis": VaultFeeMode.externalised,
+    # Verified contracts have no strategy-fee accounting. Operator settlement
+    # and published API prices do not establish fee internalisation; see
+    # eth_defi/abi/infinit/README.md.
+    "Infinit": None,
+    # Direct sftUSD/ssftUSD staking is fee-free, but both adapters model the
+    # USDC -> ftUSD acquisition and ftUSD -> USDC redemption fees so its
+    # investor-return fields are comparable with USDC-denominated vaults.
+    "Flying Tulip": VaultFeeMode.externalised,
+    # Like Hyperliquid's HLP, GM and GLV have no manager-level depositor fees.
+    # Trading revenue and trader PnL are already reflected in their equity curve.
+    "GMX": VaultFeeMode.feeless,
+    # YieldBasis mints LT shares for product fees, internalising them in PPS.
+    # Deposit and withdrawal separately model stablecoin conversion costs.
+    "YieldBasis": VaultFeeMode.internalised_minting,
     "Euler": VaultFeeMode.internalised_skimming,
     "Morpho": VaultFeeMode.internalised_skimming,
     "Enzyme": VaultFeeMode.internalised_skimming,
-    # ``get_vault_protocol_name()`` returns this display name for
-    # ``lagoon_like`` vaults. Keep the historical short matrix key as a
-    # compatibility alias for callers of ``get_vault_fee_mode()``.
-    "Lagoon Finance": VaultFeeMode.externalised,
-    "Lagoon": VaultFeeMode.externalised,
+    # Settlement mints management and performance fee shares, diluting the
+    # share price. Entry and exit charges are separate from that dilution.
+    # https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.6.0/src/v0.6.0/libraries/FeeLib.sol#L178-L225
+    "Lagoon Finance": VaultFeeMode.internalised_minting,
+    "Lagoon": VaultFeeMode.internalised_minting,  # Legacy scanner name.
     # T3tris fees are represented as fee shares. Entry/exit fees reduce the
     # user's net deposit/redeem, while management and high-water-mark
     # performance fees accrue as shares for the fee recipient.
-    # https://github.com/t3tris-finance/mdoc-t3tris/blob/main/docs/en/02-liquidity-providers/05-understanding-fees.md
+    # https://docs.t3tris.finance/curators/operations
     "T3tris": VaultFeeMode.internalised_minting,
     # Bulla Factoring's V2.1 reconciliation adds only LP net interest to its
     # capital account; administrator fees and invoice-specific underwriting
@@ -80,6 +145,13 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "Midas": VaultFeeMode.internalised_skimming,
     # Fund fees are internalised in NAV; request fees are read from AoABTManager.
     "Asseto": VaultFeeMode.internalised_skimming,
+    # Premium option-premium fees are not universal LP management,
+    # performance, deposit or withdrawal fees.
+    "Antarctic": None,
+    "Rysk": None,
+    # Lenders pay no fees: the borrower pays the protocol fee on top of lender interest.
+    # https://github.com/wildcat-finance/wildcat-docs/blob/main/using-wildcat/protocol-usage-fees.md
+    "Wildcat": VaultFeeMode.feeless,
     # Benji token contracts do not expose a fund fee schedule.
     "Franklin Templeton": None,
     # Product fee schedules are not published by the reviewed CMTAT token contracts.
@@ -117,10 +189,18 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "Peapods": None,
     "Ostium": VaultFeeMode.feeless,
     "Gains": VaultFeeMode.feeless,
+    # The reviewed Conviction Pool runtime matches the Gains GToken fee paths:
+    # no depositor fees; trading rewards and PnL accrue in the share price.
+    # Nova's flat platform-funding charge is outside the direct vault route.
+    # See vault_protocol/nova_markets/README-Nova-Markets.md for the source proof.
+    "Nova Markets": VaultFeeMode.feeless,
     "KiloEx": None,
     # Shift's performance and maintenance fees are realised by minting shares
     # to its fee collector; per-vault rates are read by ShiftVault.
     "Shift": VaultFeeMode.internalised_minting,
+    # Strategies pay the treasury from harvested rewards, reducing reinvested NAV.
+    # https://docs.shiftdefi.com/user-docs/invest-with-confidence/the-platform/fees
+    "Shift DeFi": VaultFeeMode.internalised_skimming,
     # Pallas accrues management and high-water-mark performance fees by minting
     # fee-recipient shares. Rates are read from each vault's BPS getters.
     # https://hyperevmscan.io/address/0xe324e4a5C9f8ea9Db2F957702d4Bb164DE3caF17#code
@@ -139,6 +219,10 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "USDai": VaultFeeMode.internalised_skimming,
     "AUTO Finance": VaultFeeMode.internalised_minting,
     "NashPoint": VaultFeeMode.internalised_skimming,
+    # Management and performance fees accrue in accruedFees, which
+    # totalAssets() excludes, so the share price is net of both.
+    # https://arbiscan.io/address/0x4e2DC401A2c825bDE8e8352De7b068d6fa7758c2#code
+    "AlphaPrimer": VaultFeeMode.internalised_skimming,
     # The reviewed Barker H1 deployment does not expose or publish a fee
     # schedule, so its accounting mode cannot be determined safely.
     "Barker": None,
@@ -152,6 +236,10 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # internalised in the share price (https://docs.3jane.xyz/usd3-susd3/suppliers)
     "3Jane": VaultFeeMode.internalised_skimming,
     "Ethena": VaultFeeMode.feeless,
+    # Retained trading income is deducted before rewards reach strUSD holders.
+    # The mechanism is known even though the retained percentage is not.
+    # https://docs.tori.finance/products/strusd
+    "Tori Finance": VaultFeeMode.internalised_skimming,
     "Term Finance": VaultFeeMode.internalised_skimming,
     "Royco": None,
     "ETH Strategy": VaultFeeMode.feeless,
@@ -191,16 +279,16 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "USDX Money": VaultFeeMode.internalised_skimming,
     # NaraUSD+ does not publish a universal management or performance fee schedule.
     "Nara": None,
-    # No pToken-specific fee schedule has been verified for reviewed Arcus
-    # products.
-    "Arcus": None,
+    # Arcus pTokens charge their entry fee explicitly instead of incorporating
+    # it into NAV per share.
+    "Arcus": VaultFeeMode.externalised,
     # Hyperlend WHLP - 10% performance fee on yield, internalised in share price
     "Hyperlend": VaultFeeMode.internalised_skimming,
     # Sentiment SuperPools - fees taken from interest earned
     "Sentiment": VaultFeeMode.internalised_skimming,
     # infiniFi - fees are internalised via epoch-based reward distribution
     "infiniFi": None,
-    # Renalta - unverified contract, fee mode unknown
+    # Renalta - fee mode unknown
     "Renalta": None,
     # Avant - no explicit fees, yield distributed through rewards vesting
     "Avant": VaultFeeMode.feeless,
@@ -217,9 +305,9 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     "Frax": VaultFeeMode.internalised_minting,
     # Hyperdrive - fee mode unknown (unverified contracts)
     "Hyperdrive": None,
-    # Axis's StakedUSDx rewards vest into the share price; its management,
-    # performance, deposit and withdrawal fees are all set to 0%.
-    "Axis": VaultFeeMode.internalised_skimming,
+    # Reviewed Axis StakedUSDx implementations do not deduct explicit
+    # management, performance, deposit or withdrawal fees.
+    "Axis": VaultFeeMode.feeless,
     # BaseVol - fee mode unknown
     "BaseVol": None,
     # sBOLD - yield accrues through stability pool rewards, no external fees
@@ -236,13 +324,18 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # https://help.grvt.io/en/articles/11424466-grvt-strategies-core-concepts
     # https://help.grvt.io/en/articles/11640733-strategy-setup-guide-how-to-configure-fees-redemptions-and-rewards-on-grvt
     "GRVT": VaultFeeMode.externalised,
-    # Lighter pools - operator fee is a performance fee taken from PnL,
-    # already reflected in share prices (internalised skimming).
-    # Per-pool operator fees range from 0% (LLP) to variable amounts for user pools.
-    "Lighter": VaultFeeMode.internalised_skimming,
+    # Lighter operator fees are charged on participant profits upon withdrawal,
+    # separately from share-price returns. LLP has a 0% operator fee.
+    # https://docs.lighter.xyz/trading/public-pools
+    # https://cipher-intelligence.io/blog/lighter-dex-lp-staking-guide/
+    "Lighter": VaultFeeMode.externalised,
     # Hibachi - all vault-level fees are zero (management, performance, deposit, withdrawal)
     # Platform charges trading taker fees and deposit/withdrawal fees at exchange level
     "Hibachi": VaultFeeMode.feeless,
+    # Derive v3 curator fees settle through dilutive share mints. Historical
+    # mark-to-market share prices include the actual settlement when it occurs.
+    # https://docs.derive.xyz/vaults/fees
+    "Derive": VaultFeeMode.internalised_minting,
     # ApeX exposes raw fee-like fields, but their units and application are
     # not documented authoritatively by the public vault API.
     "ApeX": None,
@@ -265,6 +358,8 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # CrystalClear - 20% performance fee charged at redemption (externalised)
     # Fee is deducted from withdrawal proceeds via WithdrawalClaimed event
     "CrystalClear": VaultFeeMode.externalised,
+    # Both performance and withdrawal fees reduce the investor's exit proceeds.
+    "Pear": VaultFeeMode.externalised,
     # Aave - v4 Tokenization Spoke has no explicit deposit/withdrawal or performance fee.
     # Suppliers earn the Hub interest spread; Aave protocol revenue is taken as a reserve
     # factor on borrow interest, so yield is internalised in the Hub-derived share price.
@@ -290,27 +385,21 @@ VAULT_PROTOCOL_FEE_MATRIX = {
 
 @dataclass
 class FeeData:
-    """Track vault fee parameters
+    """Vault fee rates expressed as fractions of one.
 
-    - Offer methods to calculate gross/net fees based on the vault fee mode
-    - `None` means fee unknown: protocol not recognized, or fee data not available
+    In vault JSON, ``gross_fees`` reports the configured rates. The
+    ``net_fees`` schedule gives the rates still to apply when calculating an
+    investor's return from share prices. For example, Lagoon's settled price
+    already reflects management and performance fees. Only its separate
+    entry and exit fees affect that calculation.
 
-    **How fees are presented**:
-
-    - **Gross fees** are what vaults track internally. They are not exposed to an investor,
-      and only useful for internal profit calculations of the vault. Gross fees have
-      already been deducted when the vault share price is updated.
-
-    - **Net fees** are deduced at a redemption. A vault investor receives less than the value of their shares back.
-
-    - For comparing the profitability of vaults, you need to reduce the net fees of an investment period
-      from the vault share price.
-
-    - Common vault fee mechanisms implementations are: externalised (net fees, deducted from an investor at a redemption),
-       skimming (redirected from profits at the time of trade) and minting (new shares minted to the vault owner at the time of trade).
+    Use ``0.0`` for a known zero rate and ``None`` for an unknown rate.
+    In ``net_fees``, ``None`` also covers rates that depend on the position.
+    Pear's performance charge depends on the investor's cost basis and
+    its withdrawal charge has a fixed minimum.
     """
 
-    #: Determines is the vault share price is fees-net or fees-gross
+    #: How the vault accounts for fees in this schedule.
     fee_mode: VaultFeeMode | None
 
     #: Fee for this class
@@ -325,11 +414,13 @@ class FeeData:
     #: Fee for this class
     withdraw: float | None
 
-    #: Protocol-level fee charged in addition to vault-manager fees.
+    #: Protocol-level component of the exported fee schedule.
     #:
     #: Most protocols do not expose a separate protocol charge, so this is
-    #: optional. Adapters can retain it alongside a user-facing aggregate
-    #: management fee when their protocol charges it on top of manager fees.
+    #: optional. An adapter can retain it alongside an aggregate management
+    #: fee, allowing consumers to calculate a manager-only breakdown. Charging
+    #: bases are protocol-specific: Buoy includes its referral component in
+    #: performance instead. Never add an included component a second time.
     protocol: float | None = None
 
     def __post_init__(self) -> None:
@@ -363,11 +454,22 @@ class FeeData:
 
         return self.fee_mode.is_internalised() if self.fee_mode else None
 
-    def get_net_fees(self) -> "FeeData":
-        """Get net fees paid by the user on deposit/withdraw.
+    def get_net_fees(self, *, vault_protocol_name: str | None = None) -> "FeeData":
+        """Return the fees still to apply to a share-price return.
 
-        - Determined by the vault fee mode
+        :param vault_protocol_name: The scanner's protocol name when known.
+            Pear's withdrawal minimum needs a redemption amount, and its
+            performance fee needs the investor's cost basis. Percentage rates
+            alone cannot determine that return.
+        :return: For internalised fees, a new schedule with only the entry
+            and exit rates retained. For Pear, a copy with the fee mode
+            retained and the investor-specific rates unset. Otherwise, the
+            original schedule.
         """
+        if vault_protocol_name == "Pear":
+            # Keep the known accounting mode for display. Only gross_fees
+            # carries the advertised rates for charges that need investor inputs.
+            return replace(self, performance=None, withdraw=None)
         if self.internalised:
             return FeeData(
                 fee_mode=self.fee_mode,
@@ -417,6 +519,9 @@ def get_vault_fee_mode(vault_protocol_name: str, address: HexAddress | str) -> V
     :return:
         None if unknown
     """
-    del address
+    # IP Vault's conditional exit fees and fund costs remain under verification.
+    # Do not inherit the existing Asseto AoABT fee assessment for this product.
+    if vault_protocol_name == "Asseto" and address.lower() == "0x2ba3fc5bdbbe7be2630fb71e759739625246bcd9":
+        return None
 
     return VAULT_PROTOCOL_FEE_MATRIX.get(vault_protocol_name)

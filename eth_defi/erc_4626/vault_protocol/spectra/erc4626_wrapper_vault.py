@@ -43,9 +43,11 @@ Example vaults:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
@@ -57,6 +59,27 @@ SPECTRA_VAULT_NAMES: dict[str, str] = {
     "0x06a491e3efee37eb191d0434f54be6e42509f9d3": "USDN Wrapper",
     "0x28e60b466a075cecef930d29f7f1b0facf48f950": "Staked USR Wrapper",
 }
+
+#: Verified, directly deployed Ethereum USDN wrapper.
+_ETHEREUM_USDN_WRAPPER = HexAddress("0x06a491e3efee37eb191d0434f54be6e42509f9d3")
+
+#: First block with the Ethereum wrapper's deployed bytecode.
+_ETHEREUM_USDN_WRAPPER_CREATION_BLOCK = 21_924_854
+
+#: Monad EarnAUSD wrapper whose underlying deposit route was verified.
+_MONAD_EARNAUSD_WRAPPER = HexAddress("0x28e60b466a075cecef930d29f7f1b0facf48f950")
+
+#: Wrapper implementation that delegates deposits to Upshift.
+_MONAD_EARNAUSD_WRAPPER_IMPLEMENTATION = HexAddress("0xe55e6887c794f489e6df0b7692f6c84239a2cabb")
+
+#: Upshift implementation that rejects deposits yielding zero receipt shares.
+_MONAD_UPSHIFT_VAULT_IMPLEMENTATION = HexAddress("0x7a5606730b4c7f40b0f2079d873232034560e718")
+
+#: Receipt implementation with a standard mint after issuer authorisation.
+_MONAD_UPSHIFT_RECEIPT_IMPLEMENTATION = HexAddress("0x2255359e8bf4d2dbff52da3379b1d1ecac90dbf3")
+
+#: Directly deployed Upshift asset whitelist that handles the share conversion.
+_MONAD_UPSHIFT_WHITELIST = HexAddress("0xe53b3aab50079f1e012169fb2dd442e810096603")
 
 
 class SpectraERC4626WrapperVault(ERC4626Vault):
@@ -127,6 +150,104 @@ class SpectraERC4626WrapperVault(ERC4626Vault):
 
     def get_withdrawal_period(self) -> WithdrawalPeriod:
         return INSTANT_WITHDRAWAL_PERIOD
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the minimum for the reviewed Ethereum and Monad deposit routes.
+
+        The verified, directly deployed `Spectra USDN wrapper source
+        <https://routescan.io/address/0x06a491e3efee37eb191d0434f54be6e42509f9d3#code>`__
+        takes USDN and calls WUSDN.wrap(). Verified `WUSDN source
+        <https://routescan.io/address/0x99999999999999cc837c997b882957dafdcb1af9#code>`__
+        rejects a wrap when its share conversion rounds to zero. The verified
+        `USDN conversion source
+        <https://etherscan.io/address/0xde17a000ba631c5d7c2bd9fb692efea52d90dee2#code>`__
+        multiplies raw USDN units by its current divisor, while WUSDN fixes its
+        share ratio to USDN.MAX_DIVISOR. The raw floor therefore changes with
+        rebases: ``ceil(SHARES_RATIO / USDN.divisor())``. The wrapper's
+        ``convertToAssets(1)`` gives the rounded-down candidate. Calling
+        ``previewDeposit()`` at that candidate distinguishes an exact division
+        from the next raw token unit. Both calls use the same block and
+        ``previewDeposit()`` uses the same
+        conversion that makes WUSDN.wrap revert when it rounds to zero.
+        previewMint(1) returns zero on this deployment, so it cannot establish
+        the floor.
+
+        The `Monad EarnAUSD wrapper implementation
+        <https://sourcify-api-monad.blockvision.org/v2/contract/143/0xe55e6887c794f489e6df0b7692f6c84239a2cabb?fields=sources,compilation,proxyResolution>`__
+        delegates to an `Upshift vault implementation
+        <https://monadscan.com/address/0x7a5606730b4c7f40b0f2079d873232034560e718#code>`__
+        that rejects amounts converting to zero underlying shares before
+        transferring the input tokens. The verified
+        `asset whitelist <https://monadscan.com/address/0xe53b3aab50079f1e012169fb2dd442e810096603#code>`__
+        calculates those shares by multiplying the raw reference-asset amount
+        by the `receipt token <https://monadscan.com/address/0x2255359e8bf4d2dbff52da3379b1d1ecac90dbf3#code>`__
+        supply and dividing by gross asset valuation, rounding down. The floor
+        is the ceiling of the inverse ratio. With zero receipt supply the
+        contract uses the input amount as the share count.
+
+        :param block_identifier: Block for the conversion and implementation
+            reads. ``latest`` is resolved once before making those calls.
+        :return: Minimum in denomination-token units, or ``None`` without a
+            denomination token or for an unreviewed deployment.
+        """
+        if self.chain_id == 143 and self.address.lower() == _MONAD_EARNAUSD_WRAPPER:
+            return self._fetch_earnausd_minimum_deposit(block_identifier)
+
+        if self.chain_id != 1 or self.address.lower() != _ETHEREUM_USDN_WRAPPER:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if isinstance(block, int) and block < _ETHEREUM_USDN_WRAPPER_CREATION_BLOCK:
+            return None
+        functions = self.vault_contract.functions
+        rounded_down_candidate = functions.convertToAssets(1).call(block_identifier=block)
+        candidate_shares = functions.previewDeposit(rounded_down_candidate).call(block_identifier=block)
+        raw_minimum = rounded_down_candidate if candidate_shares > 0 else rounded_down_candidate + 1
+
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination else None
+
+    def _fetch_earnausd_minimum_deposit(self, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Read the gross valuation used by the verified Upshift conversion.
+
+        :param block_identifier: Block for the wrapper and underlying vault reads.
+        :return: Minimum in AUSD, or ``None`` for an unreviewed route or invalid ratio.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != _MONAD_EARNAUSD_WRAPPER_IMPLEMENTATION:
+            return None
+
+        wrapper = get_deployed_contract(self.web3, "spectra/SpectraWrappedEarnAUSD.json", self.address)
+        upshift_address = wrapper.functions.vault().call(block_identifier=block)
+        if fetch_eip1967_implementation(self.web3, upshift_address, block) != _MONAD_UPSHIFT_VAULT_IMPLEMENTATION:
+            return None
+
+        upshift = get_deployed_contract(self.web3, "spectra/UpshiftTokenizedVaultMonad.json", upshift_address).functions
+        whitelist_address = upshift.assetsWhitelistAddress().call(block_identifier=block)
+        receipt_address = upshift.lpTokenAddress().call(block_identifier=block)
+        if whitelist_address.lower() != _MONAD_UPSHIFT_WHITELIST:
+            return None
+        if fetch_eip1967_implementation(self.web3, receipt_address, block) != _MONAD_UPSHIFT_RECEIPT_IMPLEMENTATION:
+            return None
+
+        whitelist = get_deployed_contract(self.web3, "spectra/UpshiftEnableOnlyAssetsWhitelistMonad.json", whitelist_address).functions
+        denomination = self.denomination_token
+        if denomination is None or denomination.address.lower() != whitelist.REFERENCE_ASSET().call(block_identifier=block).lower():
+            return None
+
+        receipt = get_deployed_contract(self.web3, "lagoon/IERC20.json", receipt_address)
+        supply = receipt.functions.totalSupply().call(block_identifier=block)
+        if supply == 0:
+            return denomination.convert_to_decimals(1)
+
+        external_assets = upshift.externalAssets().call(block_identifier=block)
+        # The whitelist values the caller's balances. A vault's getTotalAssets()
+        # subtracts fees, while the actual deposit conversion uses gross assets.
+        valuation = whitelist.getTotalAssetsValuation(external_assets).call({"from": upshift_address}, block_identifier=block)
+        if valuation == 0:
+            return None
+        raw_minimum = (valuation + supply - 1) // supply
+        return denomination.convert_to_decimals(raw_minimum)
 
     def get_link(self, referral: str | None = None) -> str:
         """Get the vault's web UI link.

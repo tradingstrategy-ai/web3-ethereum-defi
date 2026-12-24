@@ -11,18 +11,19 @@ import logging
 import os
 import warnings
 from collections import OrderedDict, defaultdict
-from dataclasses import asdict, dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterable, Optional, TypeAlias, TypedDict, Union
 
 import cachetools
+from eth_abi.exceptions import DecodingError
 from web3.contract.contract import ContractFunction, ContractFunctions
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.event_reader.conversion import convert_int256_bytes_to_int, convert_solidity_bytes_to_string
-from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult, read_multicall_chunked
+from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE, EncodedCall, EncodedCallResult, read_multicall_chunked
 from eth_defi.event_reader.web3factory import Web3Factory
 from eth_defi.provider.named import get_provider_name
 from eth_defi.sqlite_cache import PersistentKeyValueStore
@@ -39,7 +40,7 @@ with warnings.catch_warnings():
             pass
 
 
-from eth_typing import HexAddress
+from eth_typing import BlockIdentifier, HexAddress
 from requests.exceptions import ReadTimeout
 from web3 import Web3
 from web3.contract import Contract
@@ -66,6 +67,10 @@ DEFAULT_TOKEN_CACHE = cachetools.LRUCache(1024)
 
 #: ERC-20 address, 0x prefixed string
 TokenAddress: TypeAlias = str
+
+
+#: ERC-7528 address returned by vaults denominated in the chain's native asset.
+NATIVE_ASSET_ADDRESS = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 
 #: Addresses of wrapped native token (WETH9) of different chains
@@ -97,6 +102,8 @@ WRAPPED_NATIVE_TOKEN: dict[int, HexAddress | str] = {
 
 #: Addresses of USDC of different chains
 USDC_NATIVE_TOKEN: dict[int, HexAddress | str] = {
+    # OP Mainnet native USDC, Circle official contract directory.
+    10: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
     # Mainnet
     1: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
     # Base
@@ -200,16 +207,29 @@ HONEY_NATIVE_TOKEN: dict[int, HexAddress] = {
 # Re-export stablecoin classification from dedicated module for backward compatibility.
 # The actual data now lives in YAML files under eth_defi/data/stablecoins/.
 from eth_defi.stablecoin_metadata import (  # noqa: E402
-    ALL_STABLECOIN_LIKE,
-    STABLECOIN_LIKE,
-    WRAPPED_STABLECOIN_LIKE,
-    YIELD_BEARING_STABLES,
-    StablecoinInfo,
-    is_stablecoin_like,
-    load_all_stablecoin_metadata,
-    normalise_token_symbol,
+    ALL_STABLECOIN_LIKE as ALL_STABLECOIN_LIKE,
 )
-
+from eth_defi.stablecoin_metadata import (
+    STABLECOIN_LIKE as STABLECOIN_LIKE,
+)
+from eth_defi.stablecoin_metadata import (
+    WRAPPED_STABLECOIN_LIKE as WRAPPED_STABLECOIN_LIKE,
+)
+from eth_defi.stablecoin_metadata import (
+    YIELD_BEARING_STABLES as YIELD_BEARING_STABLES,
+)
+from eth_defi.stablecoin_metadata import (
+    StablecoinInfo as StablecoinInfo,
+)
+from eth_defi.stablecoin_metadata import (
+    is_stablecoin_like as is_stablecoin_like,
+)
+from eth_defi.stablecoin_metadata import (
+    load_all_stablecoin_metadata as load_all_stablecoin_metadata,
+)
+from eth_defi.stablecoin_metadata import (
+    normalise_token_symbol as normalise_token_symbol,
+)
 
 #: Some test accounts with funded USDC for Anvil mainnet forking
 #:
@@ -324,22 +344,41 @@ class TokenDetails:
         return self.contract.functions
 
     def convert_to_decimals(self, raw_amount: int) -> Decimal:
-        """Convert raw token units to decimals.
+        """Convert integer token units without rounding a large balance.
+
+        Temporarily use enough Decimal precision for every input digit. This
+        preserves the balance when converted back to integer units, even if the
+        caller uses a lower precision. The caller's precision is unchanged.
+
+        :param raw_amount: Balance in the token's smallest integer units.
+        :return: Token amount scaled by this token's decimal places.
 
         Example:
 
         .. code-block:: python
 
             details = fetch_erc20_details(web3, token_address)
-            # Convert 1 wei units to edcimals
-            assert details.convert_to_decimals(1) == Decimal("0.0000000000000001")
+            # The smallest unit depends on this token's decimal places.
+            assert details.convert_to_decimals(1) == Decimal(1) / 10**details.decimals
 
         """
         assert type(raw_amount) == int, f"Got {type(raw_amount)}, expected int: {raw_amount}"
-        return Decimal(raw_amount) / Decimal(10**self.decimals)
+        with localcontext() as context:
+            context.prec = max(context.prec, len(str(abs(raw_amount))))
+            return Decimal(raw_amount) / Decimal(10**self.decimals)
 
     def convert_to_raw(self, decimal_amount: Decimal) -> int:
-        """Convert decimalised token amount to raw uint256.
+        """Convert a token amount to integer units, preserving Decimal precision.
+
+        Increase local precision for Decimal inputs before scaling, so a large
+        share balance cannot round up into a withdrawal larger than the balance.
+        Fractions smaller than one token unit are truncated towards zero without
+        changing the caller's precision. Other numeric types remain supported;
+        float inputs can lose precision both before this call and during scaling.
+        Use Decimal or integer inputs when quantities must remain exact.
+
+        :param decimal_amount: Token amount; use Decimal to preserve exact digits.
+        :return: Amount in the token's smallest integer units.
 
         Example:
 
@@ -350,6 +389,10 @@ class TokenDetails:
             assert details.convert_to_raw(1) == 1_000_000
 
         """
+        if isinstance(decimal_amount, Decimal):
+            with localcontext() as context:
+                context.prec = max(context.prec, len(decimal_amount.as_tuple().digits))
+                return int(decimal_amount * 10**self.decimals)
         return int(decimal_amount * 10**self.decimals)
 
     def fetch_balance_of(self, address: HexAddress | str, block_identifier="latest") -> Decimal:
@@ -441,6 +484,24 @@ class TokenDetails:
         assert type(address) == str
         assert address.startswith("0x"), f"Bad token address: {address}"
         return f"{chain_id}-{address.lower()}"
+
+    @classmethod
+    def from_cache_entry(cls, contract: Contract, chain_id: int, entry: dict) -> "TokenDetails":
+        """Bind cached ERC-20 metadata to the caller's Web3 connection.
+
+        Both strict metadata reads and historical pricing use this conversion
+        after checking the fields required by their own consumers. No network
+        call is made and a missing optional field stays unknown.
+
+        :param contract: ERC-20 contract for the cached address.
+        :param chain_id: Chain namespace of the entry.
+        :param entry: Decoded token cache record, owned by the caller.
+        :return: Token with the same symbol overrides as a direct read.
+        """
+        # The Arbitrum bridge token reports USDC onchain. Preserve the
+        # distinction from native USDC even when Multicall supplied the name.
+        bridged_usdc = chain_id == 42161 and contract.address.lower() == BRIDGED_USDC_TOKEN[42161]
+        return cls(contract, entry.get("name"), "USDC.e" if bridged_usdc else entry.get("symbol"), entry.get("supply"), entry["decimals"], extra_data={"cached": True})
 
     def export(self) -> dict:
         """Create a serialisable entry of this class.
@@ -536,18 +597,17 @@ def fetch_erc20_details(
     web3: Web3,
     token_address: Union[HexAddress, str],
     max_str_length: int = 256,
-    raise_on_error=True,
-    contract_name="ERC20MockDecimals.json",
+    raise_on_error: bool = True,
+    contract_name: str = "ERC20MockDecimals.json",
     cache: dict | None = DEFAULT_TOKEN_CACHE,
-    chain_id: int = None,
+    chain_id: int | None = None,
     cause_diagnostics_message: str | None = None,
+    native_vault_asset: bool = False,
 ) -> TokenDetails:
-    """Read token details from on-chain data.
+    """Read token details from onchain data.
 
-    Connect to Web3 node and do RPC calls to extract the token info.
-    We apply some sanitazation for incoming data, like length checks and removal of null bytes.
-
-    The function should not raise an exception as long as the underlying node connection does not fail.
+    Read the ERC-20 metadata through Web3 and sanitise token names and symbols.
+    The optional native vault denomination uses the chain-defined HYPE units.
 
     .. note ::
 
@@ -565,13 +625,16 @@ def fetch_erc20_details(
         Web3 instance
 
     :param token_address:
-        ERC-20 contract address:
+        ERC-20 contract address or supported native denomination marker.
 
     :param max_str_length:
         For input sanitisation
 
     :param raise_on_error:
-        If set, raise `TokenDetailError` on any error instead of silently ignoring in and setting details to None.
+        Raise :py:class:`TokenDetailError` for missing ERC-20 metadata. Transport
+        failures can also interrupt a read when this option is disabled.
+        A strict read rechecks cached decimal scales that could come from a
+        failed or capped lookup.
 
     :param contract_name:
         Contract ABI file to use.
@@ -598,6 +661,12 @@ def fetch_erc20_details(
     :param cause_diagnostics_message:
         Log in Python logging subsystem why this fetch was done to debug RPC overuse.
 
+    :param native_vault_asset:
+        Permit the HyperEVM native HYPE marker as a valuation denomination.
+        Its descriptor supplies units and identity only. Native transfers use
+        the EVM balance, and ERC-20 methods do not exist at the marker address.
+        See the `ERC-7528 native asset convention <https://eips.ethereum.org/EIPS/eip-7528>`__.
+
     :return:
         Sanitised token info
     """
@@ -609,20 +678,44 @@ def fetch_erc20_details(
         chain_id_given = True
 
     erc_20 = get_erc20_contract(web3, token_address, contract_name)
+    if native_vault_asset and chain_id == 999 and token_address.lower() == NATIVE_ASSET_ADDRESS:
+        # Older caches can contain zero decimals from calling decimals() on
+        # this empty address. HyperEVM vaults return native HYPE in wei.
+        return TokenDetails(erc_20, name="Hyperliquid", symbol="HYPE", decimals=18)
 
     key = TokenDetails.generate_cache_key(chain_id, token_address)
+    # The Arbitrum bridge token reports USDC onchain. Keep its established
+    # display symbol on both direct reads and hits from Multicall warmup.
+    bridged_usdc = chain_id == 42161 and token_address.lower() == BRIDGED_USDC_TOKEN[42161]
 
     if cache is not None:
         cached = cache.get(key)
+        if raise_on_error and cached is not None:
+            # A failed decimals() call could leave a zero in either cache
+            # format. Older bulk entries have a chain_id, but direct entries
+            # also stored this fallback and cannot be identified by that field.
+            decimals = cached.get("decimals")
+            verified_scale = cached.get("decimals_verified") is True
+            unverified_zero = decimals == 0 and not verified_scale
+            # Bulk warmup used 99 as a cap and could cache missing metadata
+            # alongside a successful symbol. Preserve direct fallback for these
+            # entries. Verified scales include a token's genuine zero or 99.
+            bulk_entry = "chain_id" in cached
+            possibly_capped = bulk_entry and decimals == 99 and not verified_scale
+            incomplete_bulk = bulk_entry and (not cached.get("symbol") or not cached.get("name") or cached.get("supply") is None)
+            if decimals is None or unverified_zero or possibly_capped or incomplete_bulk:
+                # Read through the contract ABI. Keep the existing entry until
+                # a successful read can replace it for all cache consumers.
+                cached = None
+        if cached is not None and not cached.get("symbol"):
+            # A missing symbol can be a temporary RPC/contract-read failure.
+            # Bound negative reuse so token metadata can recover without wiping
+            # the shared cache; existing positive entries keep their old policy.
+            checked_at = cached.get("checked_at")
+            if checked_at is None or native_datetime_utc_now() - datetime.datetime.fromisoformat(checked_at) >= datetime.timedelta(days=1):
+                cached = None
         if cached is not None:
-            return TokenDetails(
-                erc_20,
-                cached["name"],
-                cached["symbol"],
-                cached["supply"],
-                cached["decimals"],
-                extra_data={"cached": True},
-            )
+            return TokenDetails.from_cache_entry(erc_20, chain_id, cached)
 
     logger.info(
         "Fetching uncached token, chain %s, address %s, chain id given: %s, reason: %s, token cache %s has %d entries",
@@ -636,10 +729,7 @@ def fetch_erc20_details(
 
     try:
         try:
-            if chain_id == 42161 and token_address.lower() == "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8":
-                # Legacy USDC on Arbitrum.
-                # The contract still returns the old symbol, but Arbiscan and others show USDC.e,
-                # and because this is widespread we do this hack override here.
+            if bridged_usdc:
                 symbol = "USDC.e"
             else:
                 raw_resp = erc_20.functions.symbol().call()
@@ -703,12 +793,16 @@ def fetch_erc20_details(
         # https://etherscan.io/address/0x89d24a6b4ccb1b6faa2625fe562bdd9a23260359#readContract
         name = None
 
+    decimals_verified = True
     try:
         decimals = erc_20.functions.decimals().call()
     except _call_missing_exceptions as e:
         if raise_on_error:
             raise TokenDetailError(f"Token {token_address} missing decimals") from e
+        # Permissive callers keep their historical fallback. Record how it
+        # arose so a strict valuation does not interpret it as a real scale.
         decimals = 0
+        decimals_verified = False
 
     try:
         supply = erc_20.functions.totalSupply().call()
@@ -724,6 +818,8 @@ def fetch_erc20_details(
             "symbol": symbol,
             "supply": supply,
             "decimals": decimals,
+            "decimals_verified": decimals_verified,
+            "checked_at": native_datetime_utc_now().isoformat(),
         }
     return token_details
 
@@ -806,7 +902,12 @@ def get_weth_contract(web3: Web3, name: str = "1delta/IWETH9.json") -> Contract:
 
 
 class TokenCacheWarmupResult(TypedDict):
+    """Metadata warmup counts; physical attempts come from RPCRequestStats."""
+
+    #: Token records written, including negative metadata observations.
     tokens_read: int
+
+    #: Legacy field name: encoded subcalls, not Multicall batches or RPC attempts.
     multicalls_done: int
 
 
@@ -949,35 +1050,60 @@ class TokenDiskCache(PersistentKeyValueStore):
         yield total_supply
 
     def generate_calls(self, chain_id: int, addresses: list[HexAddress]) -> Iterable[EncodedCall]:
+        """Encode metadata reads only for missing or expired negative entries.
+
+        Bulk warmup follows the same daily negative retry policy as individual
+        fetch_erc20_details calls. Timeless legacy negatives refresh once; valid
+        positive metadata remains reusable across scanner phases and vaults.
+
+        :param chain_id: Chain namespace of the shared token cache.
+        :param addresses: Token contracts selected by the warmup caller.
+        :return: Lazy encoded subcalls for entries that need a network read.
+        """
         for address in addresses:
             cache_key = TokenDetails.generate_cache_key(chain_id, address)
-            if cache_key not in self:
+            entry = self.get(cache_key)
+            negative_expired = entry is not None and not entry.get("symbol") and (not entry.get("checked_at") or native_datetime_utc_now() - datetime.datetime.fromisoformat(entry["checked_at"]) >= datetime.timedelta(days=1))
+            if entry is None or negative_expired:
                 yield from self.encode_multicalls(address)
             else:
                 logger.debug("Was already cached: %s", address)
 
     def create_cache_entry(self, call_results: dict[str, EncodedCallResult]) -> dict:
-        """Map multicall results to token details data for one address"""
+        """Decode one token's Multicall results into a reusable cache record.
+
+        Preserve unavailable fields instead of inventing valid token metadata.
+        checked_at bounds retry of negative symbols; it does not make cached
+        supply a current observation. Numeric caps below defend serialisation
+        against malformed contracts, not validation of economic token values.
+
+        :param call_results: symbol/name/decimals/totalSupply results for one token.
+        :return: Address, decoded metadata and naive UTC observation timestamp.
+        """
         entry = {}
+        entry["checked_at"] = native_datetime_utc_now().isoformat()
 
-        symbol_result = call_results["symbol"]
-        entry["address"] = symbol_result.call.address
-        if symbol_result.success and len(symbol_result.result) > 0:
-            entry["symbol"] = convert_solidity_bytes_to_string(symbol_result.result, self.max_str_length)
-        else:
-            entry["symbol"] = None
-
-        name_result = call_results["name"]
-        if name_result.success and len(name_result.result) > 0:
-            entry["name"] = convert_solidity_bytes_to_string(name_result.result, self.max_str_length)
-        else:
-            entry["name"] = None
+        entry["address"] = call_results["symbol"].call.address
+        for field in ("symbol", "name"):
+            result = call_results[field]
+            entry[field] = None
+            if result.success and result.result:
+                # A successful EVM call can still return truncated ABI data.
+                # Decode the optional strings independently so a broken name
+                # cannot discard the scale needed for historical valuation.
+                try:
+                    entry[field] = convert_solidity_bytes_to_string(result.result, self.max_str_length) or None
+                except (DecodingError, OverflowError) as error:
+                    logger.warning("Malformed ERC-20 %s for %s (%s)", field, entry["address"], type(error).__name__)
 
         decimals_result = call_results["decimals"]
-        if decimals_result.success:
-            entry["decimals"] = convert_int256_bytes_to_int(decimals_result.result)
-        else:
-            entry["decimals"] = 0
+        # A Solidity integer occupies a complete 32-byte ABI word, even
+        # when the declared type is uint8. Empty data from an address with
+        # no code must never certify a genuine zero-decimal token.
+        valid_word = decimals_result.success and len(decimals_result.result) == 32
+        decimals = convert_int256_bytes_to_int(decimals_result.result) if valid_word else 0
+        entry["decimals"] = decimals
+        entry["decimals_verified"] = valid_word and decimals <= 99
 
         total_supply_result = call_results["totalSupply"]
         if total_supply_result.success:
@@ -1004,11 +1130,33 @@ class TokenDiskCache(PersistentKeyValueStore):
         web3factory: Web3Factory,
         addresses: list[HexAddress],
         display_progress: str | bool = False,
-        max_workers=8,
-        block_identifier="latest",
+        max_workers: int = 8,
+        block_identifier: BlockIdentifier = "latest",
         checkpoint: int = 32,
+        batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
+        *,
+        require_complete: bool = False,
     ) -> TokenCacheWarmupResult:
-        """Warm up cache and load token details for multiple"""
+        """Populate the shared token cache with bounded concurrent Multicalls.
+
+        Lead metadata and historical reader preparation use this to amortise
+        repeated ERC-20 reads across vaults. The cache stores metadata rather
+        than historical observations, so warming it requests no block timestamps.
+
+        :param chain_id: Chain namespace for cache entries.
+        :param web3factory: Worker connection factory with optional RPC counters.
+        :param addresses: Token addresses whose metadata may need warming.
+        :param display_progress: Whether to display warmup progress.
+        :param max_workers: Maximum threaded request concurrency.
+        :param block_identifier: Source block for uncached metadata reads.
+        :param batch_size: Regular encoded-subcall limit, including cold-cache reads.
+        :param checkpoint: Number of entries between cache syncs.
+        :param require_complete: Skip tokens with missing or malformed
+            results so the vault adapter can apply its direct-read policy.
+            Record verified decimals, including a genuine zero scale. Other
+            callers retain the existing negative-cache behaviour.
+        :return: Token and encoded-subcall counts as a TokenCacheWarmupResult.
+        """
 
         assert type(chain_id) == int, "chain_id must be an integer"
         assert type(addresses) == list, "addresses must be a list of HexAddress"
@@ -1018,10 +1166,12 @@ class TokenDiskCache(PersistentKeyValueStore):
         else:
             progress_bar_desc = f"Loading token metadata for {len(addresses)} addresses using {max_workers} workers"
 
-        logger.info(f"Loading token metadata for {len(addresses)} addresses using {max_workers} workers")
+        logger.info("Loading token metadata for %d addresses using %d workers", len(addresses), max_workers)
 
         encoded_calls = list(self.generate_calls(chain_id, addresses))
-        multicalls_done = len(encoded_calls)
+        # Preserve the public result key for existing callers, but count/name
+        # this correctly: four token reads can share one physical Multicall RPC.
+        subcalls_encoded = len(encoded_calls)
 
         # Temporary work buffer were we count that all calls to the address have been made,
         # because results are dropping in one by one
@@ -1034,14 +1184,37 @@ class TokenDiskCache(PersistentKeyValueStore):
             block_identifier=block_identifier,
             progress_bar_desc=progress_bar_desc,
             max_workers=max_workers,
+            chunk_size=batch_size,
+            batch_size=batch_size,
+            timestamped_results=False,
+            backend="threading",
         ):
             results_per_address[call_result.call.address][call_result.call.func_name] = call_result
 
         tokens_read = 0
 
         for address, result_per_address in results_per_address.items():
+            if require_complete:
+                # The permissive decoder substitutes zero for failed decimals
+                # and caps large values. Neither is evidence of a token's unit.
+                if any(name not in result_per_address or not result_per_address[name].success or not result_per_address[name].result for name in ("symbol", "name", "decimals", "totalSupply")):
+                    continue
+                if any(len(result_per_address[name].result) != 32 for name in ("decimals", "totalSupply")) or convert_int256_bytes_to_int(result_per_address["decimals"].result) > 99:
+                    continue
             cache_entry = self.create_cache_entry(result_per_address)
+            if require_complete and (not cache_entry["symbol"] or not cache_entry["name"]):
+                # Empty, malformed and undecodable strings all leave the
+                # adapter free to retry using its own direct ABI policy.
+                continue
             key = TokenDetails.generate_cache_key(chain_id, address)
+            if not cache_entry["decimals_verified"]:
+                # An expired negative symbol triggers a refresh of all four
+                # fields. A failed scale subcall during that refresh must not
+                # overwrite a previously confirmed unit with the fallback.
+                previous = self.get(key)
+                if previous and previous.get("decimals_verified") is True:
+                    cache_entry["decimals"] = previous["decimals"]
+                    cache_entry["decimals_verified"] = True
             cache_entry["chain_id"] = chain_id
             try:
                 self[key] = cache_entry
@@ -1053,15 +1226,15 @@ class TokenDiskCache(PersistentKeyValueStore):
                 self.commit()
 
         logger.info(
-            "Read %d tokens for chain %d with %d multicalls ",
+            "Read %d tokens for chain %d with %d encoded subcalls",
             tokens_read,
             chain_id,
-            multicalls_done,
+            subcalls_encoded,
         )
 
         self.commit()
 
         return TokenCacheWarmupResult(
             tokens_read=tokens_read,
-            multicalls_done=multicalls_done,
+            multicalls_done=subcalls_encoded,
         )

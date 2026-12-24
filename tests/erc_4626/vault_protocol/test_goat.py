@@ -9,7 +9,7 @@ import pytest
 from web3 import Web3
 
 from eth_defi.abi import ZERO_ADDRESS_STR
-from eth_defi.erc_4626.classification import create_vault_instance_autodetect
+from eth_defi.erc_4626.classification import create_vault_instance, create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.goat.vault import GoatVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
@@ -55,6 +55,7 @@ def test_goat_protocol(
     assert vault.features == {ERC4626Feature.goat_like}
     assert isinstance(vault, GoatVault)
     assert vault.get_protocol_name() == "Goat Protocol"
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     assert vault.name == "Yield Chasing Silo USDC"
     assert vault.denomination_token.address == "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8"
     assert vault.denomination_token.symbol == "USDC.e"
@@ -73,3 +74,16 @@ def test_goat_protocol(
 
     # Goat doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+
+def test_goat_reaper_minimum_deposit(web3: Web3) -> None:
+    """Expose the Reaper deposit floor through the protocol dispatcher."""
+    vault = create_vault_instance(
+        web3,
+        Web3.to_checksum_address("0x06b5f3dbf5f0483e533421cd7c48b28ea1cfed34"),
+        features={ERC4626Feature.goat_like},
+    )
+
+    assert isinstance(vault, GoatVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
+    assert vault.fetch_minimum_deposit(103_508_428) is None

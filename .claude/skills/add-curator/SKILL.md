@@ -43,6 +43,24 @@ before reading these mappings.
 If the candidate was produced by `find-new-curators`, open its result
 file first and keep the evidence trail in mind.
 
+## Persisted metadata refresh
+
+If curator or strategy changes require refreshing existing cached metadata,
+read the [migration documentation](../../docs/migration-scripts.md) and add a
+new numbered migration. Standalone curator/tag repair scripts are **legacy
+format and must not be created or run** for these tasks. Reuse maintained
+resolvers through the supplied context, with a reviewed scope and reporting.
+When export-time resolution already picks up the change, document that no
+migration is needed. Include the production launcher reminder when a PR with
+a migration is requested; keep authoring separate from production execution.
+
+Curator research often surfaces a curator's vaults whose price history starts
+weeks after they launched, because the scanner did not read them earlier.
+Compare each newly attributed vault's first-seen block with its first price
+row. When the gap matters, propose a price backfill for those vaults only, as
+described in the [historical price backfills](../../docs/migration-scripts.md#historical-price-backfills) section of the
+migration guide.
+
 ## Naming policy
 
 Use one clean, organisation-level public name for a curator. Prefer the main
@@ -65,8 +83,11 @@ example `China Asset Management`, not `China Asset Management (Hong Kong)`.
 
 ## Website descriptions
 
+Read and follow the shared [description writing style](../../docs/description-writing-style.md)
+before writing or editing public descriptions.
+
 The YAML `short_description` and `long_description` fields are public website
-copy for DeFi professionals, not repository notes.
+copy for a general audience, not repository notes.
 
 - Use clear, neutral language to explain the curator's organisation, investment
   remit and the protocols, strategies or stablecoins it oversees when those are
@@ -205,6 +226,12 @@ Curator logos should follow the same repository logo conventions as
 vault protocol logos unless a curator-specific logo location has been
 introduced later.
 
+Every curator with a formatted logo needs
+`eth_defi/data/vaults/formatted_logos/{curator-slug}/generic.png` for the
+curator page header. If the folder has `light.png` and lacks `generic.png`,
+copy `light.png` to `generic.png`. Keep an existing dedicated generic
+brandmark. See the [vault logo conventions](../../../eth_defi/data/vaults/README.md#formatted-logos).
+
 When the runtime supports subagents and the user has asked for or
 allowed delegated work, use subagents for the logo workflow:
 
@@ -222,7 +249,10 @@ documented in the logo folder when the extraction skill creates a
 report.
 
 For alias curators, reuse the canonical feeder logo unless the product
-has a distinct curator brand.
+has a distinct curator brand. If the canonical feeder only publishes
+protocol metadata, copy its formatted logo files into the alias folder
+so the curator export can publish them. Apply the same `generic.png`
+rule to the alias folder.
 
 When the curator is also a vault protocol, add the logo using the
 protocol slug so vault metadata and curator metadata share the same
@@ -256,6 +286,9 @@ For protocol-managed curators:
 - Make sure the returned slug matches the feeder slug used elsewhere.
 
 ## Step 6: Verify
+
+When adding or updating a logo, check that the curator metadata export has
+a `logos.generic` URL for the selected brandmark.
 
 Run the curator inventory:
 

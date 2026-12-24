@@ -1,6 +1,7 @@
 """Test ETH Strategy vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -49,6 +50,9 @@ def test_eth_strategy_vault(
     assert vault.features == {ERC4626Feature.eth_strategy_like}
     assert isinstance(vault, EthStrategyVault)
     assert vault.get_protocol_name() == "ETH Strategy"
+    assert vault.denomination_token.symbol == "USDS"
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(23_182_878) is None  # One block before deployment.
 
     # ETH Strategy vaults have no fees
     assert vault.get_management_fee("latest") == 0.0

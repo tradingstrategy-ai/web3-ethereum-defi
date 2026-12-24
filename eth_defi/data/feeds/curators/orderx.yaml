@@ -1,0 +1,20 @@
+feeder-id: orderx
+name: OrderX
+role: curator
+website: https://orderx.com/
+# The official homepage links both social profiles.
+twitter: orderx
+linkedin: orderxtrading
+short_description: OrderX runs two vaults on Derive that trade options on cryptoassets and traditional assets.
+long_description: |
+  [OrderX](https://orderx.com/) builds software that sets buy and sell prices for [options](https://tradingstrategy.ai/glossary/options) on [Derive](https://www.derive.xyz/).
+  Options give buyers the right to buy or sell an asset at an agreed price. OrderX's two vaults aim to earn the difference between their buy and sell prices.
+
+  The [Altcoin Options MM vault](https://tradingstrategy.ai/vaults/orderx-altcoin-options-mm) prices options using [live estimates](https://insights.derive.xyz/options-vaults-are-back/) of how much token prices may move.
+  The [RWA Options MM vault](https://tradingstrategy.ai/vaults/orderx-rwa-options-mm) prices options on traditional assets using market data from the New York Stock Exchange and Chicago Mercantile Exchange.
+  In both vaults, the software automatically adjusts other trades to reduce losses if the price of the underlying asset moves against the vault.
+other-links:
+  - title: OrderX launches its options strategy on Derive
+    url: https://x.com/orderx/status/2127434768908275752
+  - title: How OrderX prices options on Derive
+    url: https://insights.derive.xyz/options-vaults-are-back/

@@ -9,15 +9,15 @@
 import logging
 import os
 
+import flaky
 import pytest
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
-from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.cctp.constants import CHAIN_ID_TO_CCTP_DOMAIN
 from eth_defi.cctp.whitelist import CCTPDeployment
-from eth_defi.cow.constants import COWSWAP_SETTLEMENT, COWSWAP_VAULT_RELAYER
+from eth_defi.cow.constants import COWSWAP_SETTLEMENT
 from eth_defi.erc_4626.vault_protocol.lagoon.config_event_scanner import (
     ChainGuardConfig,
     DecodedGuardEvent,
@@ -43,10 +43,10 @@ from eth_defi.gmx.whitelist import GMX_ARBITRUM_ADDRESSES, GMX_POPULAR_MARKETS, 
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK, BASE_MIDNIGHT_BLOCK
 from eth_defi.token import USDC_NATIVE_TOKEN, USDC_WHALE, WRAPPED_NATIVE_TOKEN
 from eth_defi.uniswap_v3.constants import UNISWAP_V3_DEPLOYMENTS
 from eth_defi.uniswap_v3.deployment import fetch_deployment as fetch_deployment_uni_v3
-from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK, BASE_MIDNIGHT_BLOCK
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +173,7 @@ def multichain_deployment(
         any_asset=True,
         safe_salt_nonce=salt_nonce,
         cctp_deployment=arb_cctp,
+        group_generic_vaults=True,
     )
 
     # Base: satellite chain with CCTP back to Arbitrum + Uniswap V3
@@ -188,6 +189,8 @@ def multichain_deployment(
         satellite_chain=True,
         uniswap_v3=uniswap_v3_base,
         cctp_deployment=base_cctp,
+        group_generic_vaults=True,
+        link_erc4626_lib=True,  # Reserve support for external vaults on Base alone.
     )
 
     chain_web3 = {"arbitrum": web3_arbitrum, "base": web3_base}
@@ -201,11 +204,16 @@ def multichain_deployment(
 
     assert isinstance(result.deployments["arbitrum"].vault, LagoonVault)
     assert isinstance(result.deployments["base"].vault, LagoonSatelliteVault)
+    assert not result.deployments["arbitrum"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
+    assert result.deployments["base"].trading_strategy_module.functions.supportsGenericVaultGroup().call()
 
     return result
 
 
 @pytest.mark.timeout(600)
+# 2026-10-27: the Base fork account reads intermittently failed with the upstream
+# error "MPP HTTP request to https://lb.drpc.org/ failed"; the test passed on rerun.
+@flaky.flaky
 @pytest.mark.skipif(CI, reason="Long-running test. Run locally.")
 def test_resolve_trading_strategy_module(
     multichain_deployment,
@@ -631,3 +639,20 @@ def test_symbolic_address_resolution(
     assert "Arbitrum" in full_report
     assert "<our multisig>" in full_report
     assert "<unknown>" not in full_report
+
+
+def test_generic_group_replay_preserves_explicit_deposit() -> None:
+    vault = "0x1111111111111111111111111111111111111111"
+    deposit = "0x6e553f65"
+    events = [
+        DecodedGuardEvent("CallSiteApproved", {"target": vault, "selector": deposit}, 1, "0x01", 0),
+        DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 1, "enabled": True}, 1, "0x01", 1),
+    ]
+    grouped = build_multichain_guard_config({1: events}, vault, {1: vault}).chains[1]
+    assert (vault, "0xba087652") in grouped.call_sites
+    events.append(DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 1, "enabled": False}, 2, "0x02", 0))
+    removed = build_multichain_guard_config({1: events}, vault, {1: vault}).chains[1]
+    assert removed.call_sites == ((vault, deposit),)
+    events.append(DecodedGuardEvent("GenericVaultMembershipSet", {"vault": vault, "policyId": 2, "enabled": True}, 3, "0x03", 0))
+    with pytest.raises(ValueError, match="Unknown generic vault policy"):
+        build_multichain_guard_config({1: events}, vault, {1: vault})

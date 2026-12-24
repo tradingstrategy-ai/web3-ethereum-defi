@@ -4,6 +4,9 @@ A [CCXT](https://docs.ccxt.com/)-compatible adapter enabling Python trading bots
 
 **Note:** No API keys required - uses Web3 wallet authentication directly with GMX smart contracts.
 
+For the separate GM and GLV liquidity-provider vault dataset integration, see
+[GMX liquidity-provider vaults](README-GMX-Vaults.md).
+
 For a complete trading bot example with Freqtrade, see the [gmx-ccxt-freqtrade tutorial](https://github.com/tradingstrategy-ai/gmx-ccxt-freqtrade).
 
 ## Key features
@@ -654,7 +657,7 @@ Run `scripts/gmx/gmx_market_depth.py` for a full overview with three tables:
 # Quick REST-only overview (no RPC needed)
 poetry run python scripts/gmx/gmx_market_depth.py
 
-# With on-chain price impact params and custom portfolio
+# With onchain price impact params and custom portfolio
 JSON_RPC_ARBITRUM=<url> FETCH_ONCHAIN_PARAMS=1 PORTFOLIO_USD=100000 MAX_OI_PCT=0.025 \
     poetry run python scripts/gmx/gmx_market_depth.py
 ```

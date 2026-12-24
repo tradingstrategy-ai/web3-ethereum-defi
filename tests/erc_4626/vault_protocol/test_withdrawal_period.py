@@ -27,6 +27,7 @@ from eth_defi.erc_4626.vault_protocol.hypurrfi.vault import HypurrFiVault
 from eth_defi.erc_4626.vault_protocol.inverse_finance.vault import InverseFinanceVault
 from eth_defi.erc_4626.vault_protocol.kiln.vault import KilnVault
 from eth_defi.erc_4626.vault_protocol.kiloex.vault import KiloExVault
+from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LagoonMetadataSnapshot
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.erc_4626.vault_protocol.llama_lend.vault import LlamaLendVault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
@@ -69,6 +70,8 @@ def test_gains_withdrawal_period_covers_collateralisation_delay(monkeypatch: pyt
     assert period.delay_type is WithdrawalDelayType.delay
 
 
+# 2026-10-03: Ostium is unsupported after the hack.
+@pytest.mark.skip(reason="Ostium unsupported after the hack")
 def test_ostium_v15_withdrawal_period_uses_settlement_configuration() -> None:
     """Ostium V1.5 includes its onchain delay and scheduling interval."""
     vault = object.__new__(OstiumVault)
@@ -160,7 +163,7 @@ def test_zero_legacy_lockup_can_use_a_non_instant_lifecycle(monkeypatch: pytest.
 def test_lagoon_withdrawal_period_exports_non_binding_settlement_estimate() -> None:
     """Lagoon leaves contractual timing empty and exports curator cadence only."""
     vault = object.__new__(LagoonVault)
-    vault.__dict__["lagoon_metadata"] = {"average_settlement": 86_400}
+    vault.__dict__["_lagoon_scan_snapshot"] = LagoonMetadataSnapshot({"average_settlement": 86_400}, True, "success", None)
 
     period = vault.get_withdrawal_period()
 

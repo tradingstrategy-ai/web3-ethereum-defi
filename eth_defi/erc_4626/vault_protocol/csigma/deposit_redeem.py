@@ -28,7 +28,7 @@ from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
-from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, VaultRedemptionPreflight
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, VaultFlowUnavailable, VaultRedemptionPreflight
 
 logger = logging.getLogger(__name__)
 
@@ -274,17 +274,10 @@ class CsigmaDepositManager(ERC4626DepositManager):
             available_raw_assets = self.fetch_depositable_raw_assets(owner)
             if raw_amount > available_raw_assets:
                 reason = "cSigma deposit exceeds immediate asset capacity"
-                raise VaultFlowUnavailable(
-                    reason,
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_closed",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=available_raw_assets,
-                )
+                # Known limitation: an amount above a positive capacity is stated as closed,
+                # not capacity_limited; the vault-trade CLI's closure probe keys on closed.
+                # To be tackled in the future if necessary.
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", requested_raw_amount=raw_amount, available_raw_amount=available_raw_assets)
 
         return super().create_deposit_request(
             owner=owner,

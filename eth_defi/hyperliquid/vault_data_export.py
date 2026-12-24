@@ -37,14 +37,22 @@ from eth_typing import HexAddress
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID, HYPERLIQUID_DAILY_METRICS_DATABASE, HYPERLIQUID_HIGH_FREQ_METRICS_DATABASE, HYPERLIQUID_PROTOCOL_VAULT_LOCKUP, HYPERLIQUID_USER_VAULT_LOCKUP, HYPERLIQUID_VAULT_FEE_MODE, HYPERLIQUID_VAULT_PERFORMANCE_FEE
+from eth_defi.hyperliquid.core_writer import MINIMUM_VAULT_DEPOSIT
 from eth_defi.hyperliquid.daily_metrics import HyperliquidDailyMetricsDatabase
 from eth_defi.hyperliquid.high_freq_metrics import HyperliquidHighFreqMetricsDatabase
+from eth_defi.hyperliquid.permission import PERMISSION_FILENAME, export_permission_history, project_permission_prices
 from eth_defi.hyperliquid.tags import get_strategy_tags
+from eth_defi.hyperliquid.vault import (
+    LEADER_FRACTION_DEPOSIT_WARNING,
+    LEADER_FRACTION_NO_BUY_THRESHOLD,
+    classify_hyperliquid_vault_deposit,
+)
 from eth_defi.hyperliquid.vault_review_sync import ReviewStatus
 from eth_defi.perp_dex.vault import PerpVaultDepositAccess, classify_perp_vault_deposit_access
-from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
+from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.fee import FeeData
-from eth_defi.vault.flag import VaultFlag
+from eth_defi.vault.flag import VaultFlag, get_notes
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.vaultdb import VaultDatabase, VaultRow
@@ -52,22 +60,11 @@ from eth_defi.vault.vaultdb import VaultDatabase, VaultRow
 logger = logging.getLogger(__name__)
 
 
-#: If the leader's share of vault capital drops below this threshold,
-#: we warn that new deposits may not be accepted because the leader
-#: must maintain at least 5% of total vault capital.
-#:
-#: The threshold is set 0.5% above the Hyperliquid minimum (5%) to
-#: give an early warning before deposits are actually blocked.
-#:
-#: Source: https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/vaults/for-vault-leaders-legacy
-#: Verified: 2026-03-09
-LEADER_FRACTION_WARNING_THRESHOLD: float = 0.055
+#: Existing import name for the shared conservative no-buy boundary.
+LEADER_FRACTION_WARNING_THRESHOLD = LEADER_FRACTION_NO_BUY_THRESHOLD
 
-#: Availability warning which does not prove that deposits are closed.
-LEADER_FRACTION_DEPOSIT_WARNING = "Leader share of the vault capital near allowed Hyperliquid minimum and new capital may not be accepted"
-
-#: Stored reason when source deposit flags are incomplete.
-PUBLIC_DEPOSIT_STATUS_UNAVAILABLE = "Hyperliquid public deposit status is unavailable"
+#: The official investor form raises its minimum above this vault TVL in USD.
+_LARGE_VAULT_TVL_THRESHOLD = 100_000_000
 
 #: Last-known deposit reasons that mean public deposits were explicitly closed.
 _PUBLIC_DEPOSIT_CLOSED_REASONS = {
@@ -76,85 +73,43 @@ _PUBLIC_DEPOSIT_CLOSED_REASONS = {
 }
 
 
-def _get_deposit_closed_reason(
-    is_closed: bool | None,
-    allow_deposits: bool | None,
-    leader_fraction: float | None = None,
-    relationship_type: str = "normal",
-) -> str | None:
-    """Return a deposit-availability reason or warning.
-
-    Permanent closure and disabled deposits are blocking reasons. A low leader
-    fraction is retained as a non-blocking warning and does not change the
-    public-deposit permission classification.
-
-    :param is_closed:
-        Whether the vault is permanently closed, or ``None`` when the source
-        field is unavailable.
-    :param allow_deposits:
-        Whether the vault currently accepts deposits, or ``None`` when the
-        source field is unavailable.
-    :param leader_fraction:
-        Leader's fraction of total vault capital (e.g. 0.10 = 10%).
-        If below :py:data:`LEADER_FRACTION_WARNING_THRESHOLD`, a warning
-        is returned even when the vault nominally accepts deposits.
-    :param relationship_type:
-        Vault relationship type: ``"normal"``, ``"parent"`` (HLP), or ``"child"``.
-        For an HLP parent, the integration preserves its existing behaviour and
-        treats ``allow_deposits`` as non-authoritative.
-    :return:
-        Closure reason, non-blocking warning, unavailable marker, or ``None``
-        when public deposits are open.
-    """
-    if is_closed is True:
-        return "Vault is permanently closed"
-    if is_closed is None:
-        return PUBLIC_DEPOSIT_STATUS_UNAVAILABLE
-    # The integration's existing HLP-parent exception treats this API field as
-    # non-authoritative.
-    if relationship_type == "parent":
-        return None
-    if allow_deposits is None:
-        return PUBLIC_DEPOSIT_STATUS_UNAVAILABLE
-    if allow_deposits is False:
-        return "Vault deposits disabled by leader"
-    if leader_fraction is not None and leader_fraction < LEADER_FRACTION_WARNING_THRESHOLD:
-        return LEADER_FRACTION_DEPOSIT_WARNING
-    return None
-
-
 def _classify_public_deposits_from_reason(deposit_closed_reason: str | None) -> bool | None:
-    """Classify public deposit availability from a generated source reason.
+    """Recover permission from the reason stored by an older exporter.
+
+    Retained metadata may have a reason but no original API flags. The old
+    exporter emitted the leader-share warning only after checking that
+    deposits were open. An absent reason is ambiguous: it can also come from
+    incomplete source data.
 
     :param deposit_closed_reason:
-        Source-backed closure reason, non-blocking warning, or ``None``.
+        Stored closure reason, legacy leader-share warning, or ``None``.
     :return:
         ``True`` for open, ``False`` for explicitly closed, or ``None`` for an
         unrecognised or incomplete source state.
     """
     if deposit_closed_reason in _PUBLIC_DEPOSIT_CLOSED_REASONS:
         return False
-    if deposit_closed_reason in {None, LEADER_FRACTION_DEPOSIT_WARNING}:
+    if deposit_closed_reason == LEADER_FRACTION_DEPOSIT_WARNING:
         return True
     return None
 
 
 def classify_hyperliquid_vault_deposit_access(deposit_closed_reason: str | None) -> PerpVaultDepositAccess:
-    """Classify one Hyperliquid vault from its persisted availability reason.
+    """Convert a legacy Hyperliquid reason into the shared deposit-access format.
 
-    The `Hyperliquid vault-details response
-    <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint>`__
-    provides the source flags used to generate this reason. Keeping the final
-    mapping as a pure function lets current and retained metadata rows use the
-    same compatibility classification.
+    The metadata normaliser and migration script use this when a retained row
+    lacks ``_hyperliquid_deposits_open``. New rows should be classified from
+    their API flags with :func:`classify_hyperliquid_vault_deposit`. A missing
+    or unrecognised legacy reason returns unknown permission.
 
     :param deposit_closed_reason:
-        Source-backed closure reason, non-blocking warning, or unavailable
-        status marker.
+        Stored closure reason, leader-share warning, or unavailable marker.
     :return:
         Shared native-perp deposit-access classification.
     """
     public_deposits_open = _classify_public_deposits_from_reason(deposit_closed_reason)
+    if deposit_closed_reason == LEADER_FRACTION_DEPOSIT_WARNING:
+        deposit_closed_reason = None
     return classify_perp_vault_deposit_access(public_deposits_open=public_deposits_open, closed_reason=deposit_closed_reason)
 
 
@@ -205,15 +160,35 @@ def _attach_relationship_type_from_metadata(
     return prices_df.merge(relationship_df, on="vault_address", how="left")
 
 
+def get_hyperliquid_vault_minimum_deposit(tvl: Decimal | None, *, is_subvault: bool) -> Decimal | None:
+    """Return the minimum for the Hyperliquid native vault deposit form.
+
+    The `official vault deposit form
+    <https://app.hyperliquid.xyz/assets/VaultWithdrawModal-BSZuC2yf.js>`__
+    uses 5 USDC and raises the minimum to 10 USDC once the vault's account
+    value exceeds 100 million USD. The saved TVL is a snapshot of that value
+    and can differ from the live account value near the threshold.
+
+    :param tvl: Last observed total vault value in USD.
+    :param is_subvault: Whether this is an internal HLP child vault.
+    :return: USDC amount, or ``None`` for child vaults and unavailable TVL.
+    """
+    if is_subvault or tvl is None or not tvl.is_finite():
+        return None
+    if tvl > _LARGE_VAULT_TVL_THRESHOLD:
+        return Decimal(10)
+    return Decimal(MINIMUM_VAULT_DEPOSIT).scaleb(-6)
+
+
 def create_hyperliquid_vault_row(
     vault_address: HexAddress,
     name: str,
     description: str | None,
-    tvl: float,
+    tvl: float | None,
     create_time: datetime.datetime | None,
     follower_count: int | None = None,
-    is_closed: bool | None = False,
-    allow_deposits: bool | None = True,
+    is_closed: bool | None = None,
+    allow_deposits: bool | None = None,
     relationship_type: str = "normal",
     leader_fraction: float | None = None,
     manual_review_status: ReviewStatus | None = None,
@@ -237,6 +212,8 @@ def create_hyperliquid_vault_row(
     a qualification note; it does not assert that selected accounts can still
     deposit. For HLP parent vaults, the integration treats ``allow_deposits`` as
     non-authoritative and preserves its existing public classification.
+    The amount floor comes from
+    :py:func:`~eth_defi.hyperliquid.vault_data_export.get_hyperliquid_vault_minimum_deposit`.
 
     :param vault_address:
         Vault hex address (will be lowercased).
@@ -245,7 +222,7 @@ def create_hyperliquid_vault_row(
     :param description:
         Vault description text.
     :param tvl:
-        Current TVL in USD.
+        Current TVL in USD, if available.
     :param create_time:
         Vault creation timestamp.
     :param follower_count:
@@ -260,8 +237,9 @@ def create_hyperliquid_vault_row(
         vaults, ``"parent"`` for HLP, ``"child"`` for HLP sub-vaults.
     :param leader_fraction:
         Leader's fraction of total vault capital (e.g. 0.10 = 10%).
-        Used for :py:func:`_get_deposit_closed_reason` to warn when
-        close to the Hyperliquid 5% minimum.
+        Ignored; retained for existing metadata callers.
+        The raw price exporter applies the no-buy policy to timestamped
+        observations; shared metadata must not label it as closure.
     :param manual_review_status:
         Manual review decision for this vault captured from the Hyperliquid
         review Google Sheet. Stored on the row so downstream exports
@@ -309,16 +287,20 @@ def create_hyperliquid_vault_row(
         withdraw=0.0,
     )
 
-    deposit_closed_reason = _get_deposit_closed_reason(is_closed, allow_deposits, leader_fraction, relationship_type)
-    deposit_access = classify_hyperliquid_vault_deposit_access(deposit_closed_reason)
+    status = classify_hyperliquid_vault_deposit(is_closed, allow_deposits, relationship_type)
+    deposit_closed_reason = status.closed_reason
+    deposit_access = classify_perp_vault_deposit_access(public_deposits_open=status.deposits_open, closed_reason=deposit_closed_reason)
+    # Reviewed address/chain overrides supersede immutable provider launch copy.
+    handwritten_metadata = get_handwritten_vault_metadata(chain_id, address)
 
+    nav = Decimal(str(tvl)) if tvl is not None else None
     row: VaultRow = {
         "Symbol": (name or "")[:10],
         "Name": name or "",
         "Address": address,
         "Denomination": "USDC",
         "Share token": (name or "")[:10],
-        "NAV": Decimal(str(tvl)),
+        "NAV": nav if nav is not None else Decimal(0),
         "Shares": Decimal("0"),
         "Protocol": "Hyperliquid",
         "Link": f"https://app.hyperliquid.xyz/vaults/{address}",
@@ -330,13 +312,14 @@ def create_hyperliquid_vault_row(
         "Features": "",
         "_detection_data": detection,
         "_denomination_token": {"address": "0x2000000000000000000000000000000000000000", "symbol": "USDC", "decimals": 6},
+        "_minimum_deposit": get_hyperliquid_vault_minimum_deposit(nav, is_subvault=relationship_type == "child"),
         "_share_token": None,
         "_fees": fee_data,
         "_flags": flags,
         "_strategy_tags": get_strategy_tags(address),
         "_lockup": lockup,
-        "_description": None,
-        "_short_description": description,
+        "_description": handwritten_metadata.description if handwritten_metadata else None,
+        "_short_description": handwritten_metadata.short_description if handwritten_metadata else description,
         "_available_liquidity": None,
         "_utilisation": None,
         "_deposit_closed_reason": deposit_closed_reason,
@@ -346,24 +329,29 @@ def create_hyperliquid_vault_row(
         "_risk": risk,
         "_manual_review_status": manual_review_status,
         "_deposit_permission": deposit_access.permission.value,
+        "_hyperliquid_deposits_open": status.deposits_open,
         "_whitelist_notes": deposit_access.whitelist_notes,
         "_share_price_source": PriceSource.approximation,
     }
+
+    if manual_notes := get_notes(address, chain_id=chain_id, protocol_name="Hyperliquid", include_defaults=False):
+        row["_notes"] = manual_notes
 
     spec = VaultSpec(chain_id=chain_id, vault_address=address)
     return spec, row
 
 
 def normalise_hyperliquid_deposit_permissions(vault_db: VaultDatabase) -> int:
-    """Normalise Hyperliquid rows from their last observed deposit state.
+    """Refresh exported permissions after merging scanner metadata.
 
-    Current rows have just been rebuilt from source state. Older retained rows
-    may no longer be present in the scanner database, but still contain their
-    last deposit-closure reason. Reclassifying both sets makes the migration
-    idempotent and also repairs metadata written by earlier exporter versions.
-    Explicit closure reasons map to the qualified native-perp ``whitelisted``
-    compatibility value; an open state or leader-share warning maps to
-    ``permissionless``. Unrecognised retained reasons map to ``unknown``.
+    Read ``_hyperliquid_deposits_open`` on current rows. For retained rows
+    without that marker, recognise the older closure and leader-share reason
+    strings; leave missing or unrecognised reasons as unknown. Repeated calls
+    leave already-correct rows unchanged.
+
+    The shared native-perp schema represents disabled public deposits as
+    ``whitelisted`` with an explanatory note. That value does not imply that
+    Hyperliquid exposes an address whitelist.
 
     :param vault_db:
         Shared vault metadata database being migrated in place.
@@ -375,81 +363,96 @@ def normalise_hyperliquid_deposit_permissions(vault_db: VaultDatabase) -> int:
         if row.get("Protocol") != "Hyperliquid":
             continue
         deposit_closed_reason = row.get("_deposit_closed_reason")
-        deposit_access = classify_hyperliquid_vault_deposit_access(deposit_closed_reason)
-        if row.get("_deposit_permission") != deposit_access.permission.value or row.get("_whitelist_notes") != deposit_access.whitelist_notes:
+        if deposit_closed_reason == LEADER_FRACTION_DEPOSIT_WARNING:
+            # The old exporter wrote this warning only after checking flags.
+            # Retain that evidence before removing the misleading reason.
+            row.setdefault("_hyperliquid_deposits_open", True)
+            deposit_closed_reason = None
+        if "_hyperliquid_deposits_open" in row:
+            deposit_access = classify_perp_vault_deposit_access(
+                public_deposits_open=row["_hyperliquid_deposits_open"],
+                closed_reason=deposit_closed_reason,
+            )
+        else:
+            deposit_access = classify_hyperliquid_vault_deposit_access(deposit_closed_reason)
+        if row.get("_deposit_permission") != deposit_access.permission.value or row.get("_whitelist_notes") != deposit_access.whitelist_notes or row.get("_deposit_closed_reason") != deposit_access.deposit_closed_reason:
             row["_deposit_permission"] = deposit_access.permission.value
             row["_whitelist_notes"] = deposit_access.whitelist_notes
+            row["_deposit_closed_reason"] = deposit_access.deposit_closed_reason
             changed += 1
     return changed
 
 
-def _compute_deposit_closed_reason_column(prices_df: pd.DataFrame) -> pd.Series:
-    """Compute per-row deposit_closed_reason from forward-filled vault state columns.
+def _compute_deposit_state_columns(
+    prices_df: pd.DataFrame,
+    observed_leader_fraction: pd.Series,
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Build the three deposit-state columns used by the raw price export.
 
-    Uses :py:func:`_get_deposit_closed_reason` with an explicit NaN guard:
-    rows where ``is_closed`` or ``allow_deposits`` are still missing after
-    forward-fill get ``None`` (unknown state) instead of being misclassified.
+    Daily and high-frequency exports classify the already selected coherent
+    permission snapshot, including explicit unknowns. Recorded leader shares
+    remain usable across price-only updates. An explicit archived policy cap
+    is preserved even when its leader-share input is unavailable.
 
     :param prices_df:
-        DataFrame with ``is_closed``, ``allow_deposits``, ``leader_fraction``
-        columns (forward-filled within each vault group).
+        Price rows with nullable ``is_closed`` and ``allow_deposits`` flags,
+        optional ``relationship_type``, and independently selected snapshot inputs.
+    :param observed_leader_fraction:
+        Original leader-fraction values, indexed like ``prices_df``. Each
+        value is a recorded fraction or missing; a separate capacity clock
+        is not required to retain a historical value.
     :return:
-        Series of ``str | None`` — reason string when deposits are closed,
-        ``None`` when deposits are open or state is unknown.
+        Series with the input index: permission as ``"true"``, ``"false"``
+        or ``None``; closure reason as text or ``None``; and the policy deposit
+        limit in USDC as ``0.0`` or ``NaN``. A missing limit does not establish
+        permission to deposit.
     """
-    has_is_closed = "is_closed" in prices_df.columns
-    has_allow_deposits = "allow_deposits" in prices_df.columns
-
-    if not has_is_closed or not has_allow_deposits:
-        return pd.Series([None] * len(prices_df), index=prices_df.index)
-
+    open_values = []
     reasons = []
-    for _, row in prices_df.iterrows():
+    caps = []
+    for index, row in prices_df.iterrows():
         is_closed = row.get("is_closed")
         allow_deposits = row.get("allow_deposits")
-
-        # NaN is truthy in bool context — guard against missing state
-        if pd.isna(is_closed) or pd.isna(allow_deposits):
-            reasons.append(None)
-            continue
-
-        lf = row.get("leader_fraction")
         relationship_type = row.get("relationship_type", "normal")
-        reasons.append(
-            _get_deposit_closed_reason(
-                is_closed=bool(is_closed),
-                allow_deposits=bool(allow_deposits),
-                leader_fraction=float(lf) if pd.notna(lf) else None,
-                relationship_type=str(relationship_type) if pd.notna(relationship_type) else "normal",
-            )
+        observed_fraction = observed_leader_fraction.loc[index]
+        status = classify_hyperliquid_vault_deposit(
+            is_closed=_normalise_optional_bool(is_closed),
+            allow_deposits=_normalise_optional_bool(allow_deposits),
+            relationship_type=str(relationship_type) if pd.notna(relationship_type) else "normal",
+            leader_fraction=float(observed_fraction) if pd.notna(observed_fraction) else None,
         )
-
-    return pd.Series(reasons, index=prices_df.index)
+        open_values.append(None if status.deposits_open is None else str(status.deposits_open).lower())
+        reasons.append(status.closed_reason)
+        recorded_cap = row.get("max_deposit")
+        cap = recorded_cap if pd.notna(recorded_cap) else status.max_deposit
+        caps.append(float(cap) if cap is not None else np.nan)
+    return (
+        pd.Series(open_values, index=prices_df.index, dtype=object),
+        pd.Series(reasons, index=prices_df.index, dtype=object),
+        pd.Series(caps, index=prices_df.index, dtype=float),
+    )
 
 
 def _prepare_hypercore_export(
     prices_df: pd.DataFrame,
-    timestamp_values,
+    timestamp_column: str,
     flow_col_map: dict[str, str],
-    sort_columns: list[str],
     hypercore_source: str,
 ) -> pd.DataFrame:
     """Shared helper for building Hypercore export DataFrames.
 
-    Handles forward-filling sparse snapshot columns, computing deposit
-    status, and constructing the EVM-compatible output schema.
+    Carries sparse economic metrics forwards, classifies independently selected
+    permission state and constructs the EVM-compatible output schema.
 
     :param prices_df:
         Raw price data from DuckDB (daily or HF).
-    :param timestamp_values:
-        Array of timestamp values for the output ``timestamp`` column.
+    :param timestamp_column:
+        Source datetime column, ``date`` or ``timestamp``. Sort it with the
+        vault address before deriving output arrays so timestamps stay aligned.
     :param flow_col_map:
         Mapping from output column name to source column name in
         ``prices_df`` (e.g. ``{"daily_deposit_count": "daily_deposit_count"}``
         for daily, ``{"daily_deposit_count": "deposit_count"}`` for HF).
-    :param sort_columns:
-        Columns to sort by before forward-filling (e.g.
-        ``["vault_address", "date"]`` or ``["vault_address", "timestamp"]``).
     :param hypercore_source:
         Provenance label for the exported observations: ``"daily"`` or
         ``"hf"``. This remains in the raw parquet so the wrangle step can
@@ -457,45 +460,40 @@ def _prepare_hypercore_export(
     :return:
         DataFrame matching the uncleaned Parquet schema.
     """
-    # Forward-fill sparse snapshot columns within each vault.
-    #
-    # The HF scanner intentionally records metadata snapshots only on the
-    # latest row of each fetch. Export forwards these values within the
-    # observed history so raw and cleaned consumers do not need to
-    # reimplement "last non-null per vault" logic. Rows before the first
-    # observed snapshot remain NULL.
+    # Permission flags and their clocks are selected before this helper. Only
+    # sparse economic metrics are carried forwards; unknown state stays null.
+    prices_df = prices_df.sort_values(["vault_address", timestamp_column]).reset_index(drop=True)
+    observed_leader_fraction = prices_df.get("leader_fraction", pd.Series(np.nan, index=prices_df.index)).copy()
     snapshot_cols = [
-        "is_closed",
-        "allow_deposits",
-        "leader_fraction",
         "leader_commission",
         "follower_count",
         "cumulative_volume",
     ]
     existing_snapshot_cols = [c for c in snapshot_cols if c in prices_df.columns]
     if existing_snapshot_cols:
-        prices_df = prices_df.sort_values(sort_columns)
         prices_df[existing_snapshot_cols] = prices_df.groupby("vault_address")[existing_snapshot_cols].ffill()
 
-    # Compute deposit_closed_reason per row from forward-filled state.
-    deposit_reasons = _compute_deposit_closed_reason_column(prices_df)
-
-    # Derive deposits_open string for backwards compatibility with ERC-4626 column.
-    has_state = prices_df["is_closed"].notna() if "is_closed" in prices_df.columns else pd.Series(False, index=prices_df.index)
-    deposits_open = pd.Series([None] * len(prices_df), index=prices_df.index, dtype=object)
-    deposits_open[has_state & deposit_reasons.isna()] = "true"
-    deposits_open[has_state & deposit_reasons.notna()] = "false"
+    deposits_open, deposit_reasons, max_deposit = _compute_deposit_state_columns(prices_df, observed_leader_fraction)
 
     chain_id = HYPERCORE_CHAIN_ID
 
-    def _col(name: str, default=np.nan):
+    def _col(name: str, default: object = np.nan) -> object:
+        """Return an optional column's array, or a scalar to broadcast on export.
+
+        :param name: Source column in the sorted price frame.
+        :param default: Missing-field value for all output rows.
+        :return: Source values or the supplied scalar default.
+        """
         return prices_df[name].values if name in prices_df.columns else default
 
     # Normal Hyperliquid vaults charge the fixed 10% leader profit share.
     # HLP and its child vaults are protocol-operated and do not charge it.
     relationship_type = prices_df.get(
-        "relationship_type",
-        pd.Series(index=prices_df.index, dtype=object),
+        "_fee_relationship_type",
+        prices_df.get(
+            "relationship_type",
+            pd.Series(index=prices_df.index, dtype=object),
+        ),
     )
     is_protocol_vault = relationship_type.isin(("parent", "child"))
     performance_fee = np.where(
@@ -509,7 +507,7 @@ def _prepare_hypercore_export(
             "chain": chain_id,
             "address": prices_df["vault_address"].values,
             "block_number": 0,
-            "timestamp": timestamp_values,
+            "timestamp": pd.to_datetime(prices_df[timestamp_column]).values,
             "share_price": prices_df["share_price"].values,
             "total_assets": prices_df["tvl"].values,
             "account_pnl": _col("cumulative_pnl"),
@@ -521,12 +519,17 @@ def _prepare_hypercore_export(
             "errors": "",
             "deposits_open": deposits_open.values,
             "deposit_closed_reason": deposit_reasons.values,
+            "max_deposit": max_deposit.values,
             "leader_fraction": _col("leader_fraction"),
             "leader_commission": _col("leader_commission"),
             "daily_deposit_count": _col(flow_col_map.get("daily_deposit_count", "daily_deposit_count")),
             "daily_withdrawal_count": _col(flow_col_map.get("daily_withdrawal_count", "daily_withdrawal_count")),
             "daily_deposit_usd": _col(flow_col_map.get("daily_deposit_usd", "daily_deposit_usd")),
             "daily_withdrawal_usd": _col(flow_col_map.get("daily_withdrawal_usd", "daily_withdrawal_usd")),
+            "permission_provenance": _col("provenance", default="legacy_unverified"),
+            "permission_observed_at": _col("permission_observed_at", default=pd.NaT),
+            "permission_observation_id": _col("observation_id", default=None),
+            "capacity_observed_at": _col("capacity_observed_at", default=pd.NaT),
             "hypercore_source": hypercore_source,
             "epoch_reset": _col("epoch_reset", default=False),
             "written_at": _col("written_at", default=pd.NaT),
@@ -551,10 +554,11 @@ def build_raw_prices_dataframe(db: HyperliquidDailyMetricsDatabase) -> pd.DataFr
     The output has ``timestamp`` as a column (not index), matching
     the raw uncleaned Parquet format.
 
-    Includes per-row ``deposit_closed_reason`` (str or None) and
-    ``deposits_open`` (str "true"/"false" or None) columns derived
-    from forward-filled ``is_closed``, ``allow_deposits``, and
-    ``leader_fraction`` state columns in the DuckDB.
+    Permission comes from the last observed ``is_closed`` and
+    ``allow_deposits`` flags. ``deposit_closed_reason`` contains only explicit
+    closure; an observed low leader share instead sets ``max_deposit`` to zero.
+    See :func:`_compute_deposit_state_columns` for column types and the rule
+    for carrying sparse observations forward.
 
     Also exposes Hyperliquid's raw cumulative account PnL as
     ``account_pnl`` so downstream consumers can compare the website-style
@@ -571,22 +575,24 @@ def build_raw_prices_dataframe(db: HyperliquidDailyMetricsDatabase) -> pd.DataFr
     if prices_df.empty:
         return pd.DataFrame()
 
-    prices_df = _attach_relationship_type_from_metadata(prices_df, db.get_all_vault_metadata())
+    prices_df = _attach_relationship_type_from_metadata(prices_df, db.get_all_vault_metadata()).rename(columns={"relationship_type": "_fee_relationship_type"})
+    prices_df = project_permission_prices(prices_df, db.get_permission_observations(), "date")
 
     result = _prepare_hypercore_export(
         prices_df,
-        timestamp_values=pd.to_datetime(prices_df["date"]).values,
+        timestamp_column="date",
         flow_col_map={},  # Daily columns already named daily_*
-        sort_columns=["vault_address", "date"],
         hypercore_source="daily",
     )
     return result
 
 
 def merge_into_vault_database(
-    db: HyperliquidDailyMetricsDatabase,
+    db: HyperliquidDailyMetricsDatabase | HyperliquidHighFreqMetricsDatabase,
     vault_db_path: Path,
     review_statuses: Mapping[HexAddress, ReviewStatus | None] | None = None,
+    *,
+    only_missing: bool = False,
 ) -> VaultDatabase:
     """Merge Hyperliquid vault metadata into an existing VaultDatabase pickle.
 
@@ -618,12 +624,15 @@ def merge_into_vault_database(
       mapping fall back to the carry-forward path above.
 
     :param db:
-        The Hyperliquid daily metrics database.
+        The Hyperliquid daily or HF metrics database.
     :param vault_db_path:
         Path to the VaultDatabase pickle file.
     :param review_statuses:
         Optional mapping from lowercased vault address to the latest
         manual review decision read from the Google Sheet.
+    :param only_missing:
+        Restore catalogue entries needed by retained prices without changing
+        existing metadata or manual reviews. Used before price cleaning.
     :return:
         The updated VaultDatabase.
     """
@@ -635,13 +644,17 @@ def merge_into_vault_database(
         vault_db = VaultDatabase()
 
     metadata_df = db.get_all_vault_metadata()
-    leader_fractions = db.get_latest_leader_fractions()
+    # DuckDB's nullable integers and timestamps become pd.NA and NaT.
+    # The row builder expects optional Python scalars, not truth-tested NA.
+    metadata_df = metadata_df.astype(object).where(metadata_df.notna(), None)
 
     added = 0
     updated = 0
     for _, row in metadata_df.iterrows():
         address = row["vault_address"].lower()
         spec = VaultSpec(chain_id=HYPERCORE_CHAIN_ID, vault_address=address)
+        if only_missing and spec in vault_db.rows:
+            continue
 
         # Resolve the manual review status for this vault. Mapping wins,
         # pickle carry-forward is the fallback, and "no data" is ``None``.
@@ -655,13 +668,12 @@ def merge_into_vault_database(
             vault_address=row["vault_address"],
             name=row["name"],
             description=row.get("description"),
-            tvl=row.get("tvl", 0.0) or 0.0,
+            tvl=row.get("tvl"),
             create_time=row.get("create_time"),
             follower_count=row.get("follower_count"),
             is_closed=_normalise_optional_bool(row.get("is_closed")),
             allow_deposits=_normalise_optional_bool(row.get("allow_deposits")),
             relationship_type=row.get("relationship_type", "normal") or "normal",
-            leader_fraction=leader_fractions.get(address),
             manual_review_status=manual_review_status,
         )
 
@@ -672,7 +684,10 @@ def merge_into_vault_database(
 
         vault_db.rows[spec] = vault_row
 
-    permission_rows_normalised = normalise_hyperliquid_deposit_permissions(vault_db)
+    if only_missing and added == 0:
+        return vault_db
+
+    permission_rows_normalised = 0 if only_missing else normalise_hyperliquid_deposit_permissions(vault_db)
     vault_db.write(vault_db_path)
 
     logger.info(
@@ -685,6 +700,23 @@ def merge_into_vault_database(
     )
 
     return vault_db
+
+
+def _merge_hypercore_frame_to_parquet(parquet_path: Path, prices: pd.DataFrame) -> pd.DataFrame:
+    """Replace the Hypercore partition without rewriting retained values through Pandas.
+
+    The shared Arrow merger preserves historical EVM NaNs, nulls and extra
+    column types. The deferred import resolves the coordinator's reverse import
+    of this module; the returned DataFrame retains the existing public API.
+
+    :param parquet_path: Raw price Parquet to atomically replace.
+    :param prices: Non-empty raw Hypercore rows with canonical price columns.
+    :return: Combined EVM and Hypercore rows read after verified publication.
+    """
+    from eth_defi.vault.post_processing import _write_native_partitions_to_uncleaned_parquet  # noqa: PLC0415 - resolves coordinator/exporter import cycle
+
+    _write_native_partitions_to_uncleaned_parquet(parquet_path, {HYPERCORE_CHAIN_ID: prices})
+    return pd.read_parquet(parquet_path)
 
 
 def merge_into_uncleaned_parquet(
@@ -720,24 +752,7 @@ def merge_into_uncleaned_parquet(
             return pd.read_parquet(parquet_path)
         return pd.DataFrame()
 
-    if parquet_path.exists():
-        existing_df = pd.read_parquet(parquet_path)
-
-        # Remove any existing Hypercore rows
-        existing_df = existing_df[existing_df["chain"] != HYPERCORE_CHAIN_ID]
-
-        combined = pd.concat([existing_df, hl_df], ignore_index=True)
-    else:
-        parquet_path.parent.mkdir(parents=True, exist_ok=True)
-        combined = hl_df
-
-    # Sort for compression efficiency
-    combined = combined.sort_values(["chain", "address", "timestamp"])
-
-    # Use PyArrow writer to preserve canonical schema types.
-    # pandas.to_parquet() promotes types (e.g. timestamp[ms] -> timestamp[us])
-    # which breaks migrate_parquet_schema() on the next EVM scan run.
-    VaultHistoricalRead.write_uncleaned_parquet(combined, parquet_path)
+    combined = _merge_hypercore_frame_to_parquet(parquet_path, hl_df)
 
     hl_vault_count = hl_df["address"].nunique()
     logger.info(
@@ -778,20 +793,20 @@ def build_raw_prices_dataframe_hf(db: HyperliquidHighFreqMetricsDatabase) -> pd.
     if prices_df.empty:
         return pd.DataFrame()
 
-    prices_df = _attach_relationship_type_from_metadata(prices_df, db.get_all_vault_metadata())
+    prices_df = _attach_relationship_type_from_metadata(prices_df, db.get_all_vault_metadata()).rename(columns={"relationship_type": "_fee_relationship_type"})
+    prices_df = project_permission_prices(prices_df, db.get_permission_observations(), "timestamp")
 
     # Map HF column names (deposit_count etc.) back to daily_* names
     # for downstream compatibility.
     result = _prepare_hypercore_export(
         prices_df,
-        timestamp_values=prices_df["timestamp"].values,
+        timestamp_column="timestamp",
         flow_col_map={
             "daily_deposit_count": "deposit_count",
             "daily_withdrawal_count": "withdrawal_count",
             "daily_deposit_usd": "deposit_usd",
             "daily_withdrawal_usd": "withdrawal_usd",
         },
-        sort_columns=["vault_address", "timestamp"],
         hypercore_source="hf",
     )
     return result
@@ -879,18 +894,7 @@ def merge_hypercore_prices_to_parquet(
             return pd.read_parquet(parquet_path)
         return pd.DataFrame()
 
-    if parquet_path.exists():
-        existing_df = pd.read_parquet(parquet_path)
-        # Remove any existing Hypercore rows — we replace them all
-        existing_df = existing_df[existing_df["chain"] != HYPERCORE_CHAIN_ID]
-        combined = pd.concat([existing_df, hl_df], ignore_index=True)
-    else:
-        parquet_path.parent.mkdir(parents=True, exist_ok=True)
-        combined = hl_df
-
-    combined = combined.sort_values(["chain", "address", "timestamp"])
-
-    VaultHistoricalRead.write_uncleaned_parquet(combined, parquet_path)
+    combined = _merge_hypercore_frame_to_parquet(parquet_path, hl_df)
 
     hl_vault_count = hl_df["address"].nunique()
     logger.info(
@@ -903,6 +907,30 @@ def merge_hypercore_prices_to_parquet(
     return combined
 
 
+def export_hypercore_permission_history(
+    destination: Path,
+    *,
+    daily_db: HyperliquidDailyMetricsDatabase | None = None,
+    hf_db: HyperliquidHighFreqMetricsDatabase | None = None,
+) -> pd.DataFrame:
+    """Export independent permission history from the open scanner owners.
+
+    Daily and HF observations retain their original receipt or inferred price
+    clocks, including changes between price samples. Reading through the
+    existing owners avoids incompatible DuckDB connection configurations.
+
+    :param destination: Atomically replaced permission-history Parquet file.
+    :param daily_db: Open daily scanner, when available.
+    :param hf_db: Open HF scanner, when available.
+    :return: Deduplicated frame using :class:`~eth_defi.hyperliquid.permission.PermissionObservation` columns.
+    """
+    frames = [owner.get_permission_observations() for owner in (daily_db, hf_db) if owner is not None]
+    observations = pd.concat(frames, ignore_index=True) if frames else None
+    result = export_permission_history([], destination, observations=observations)
+    logger.info("Exported %d independent Hypercore permission records to %s", len(result), destination)
+    return result
+
+
 def open_and_merge_hypercore_prices(
     parquet_path: Path,
     daily_db_path: Path | None = None,
@@ -912,7 +940,8 @@ def open_and_merge_hypercore_prices(
 
     Convenience wrapper around :py:func:`merge_hypercore_prices_to_parquet`
     that handles opening and closing both databases.  Used by standalone
-    scripts and post-processing to avoid duplicating the open/close pattern.
+    scripts. The batched post-processing pipeline uses the same permission
+    exporter while collecting all native price sources for one Parquet write.
 
     :param parquet_path:
         Path to the uncleaned Parquet file.
@@ -944,7 +973,8 @@ def open_and_merge_hypercore_prices(
         return pd.DataFrame()
 
     try:
-        return merge_hypercore_prices_to_parquet(
+        export_hypercore_permission_history(parquet_path.parent / PERMISSION_FILENAME, daily_db=daily_db, hf_db=hf_db)
+        result = merge_hypercore_prices_to_parquet(
             parquet_path,
             daily_db=daily_db,
             hf_db=hf_db,
@@ -954,3 +984,4 @@ def open_and_merge_hypercore_prices(
             daily_db.close()
         if hf_db is not None:
             hf_db.close()
+    return result

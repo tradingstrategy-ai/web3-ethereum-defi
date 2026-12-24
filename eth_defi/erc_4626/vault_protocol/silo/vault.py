@@ -9,6 +9,7 @@ from typing import Iterable
 from eth_typing import BlockIdentifier
 from web3.contract import Contract
 
+from eth_defi.abi import fetch_erc1167_implementation
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
@@ -17,6 +18,13 @@ from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, VaultHistoricalRead, VaultHistoricalReader, VaultTechnicalRisk, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Verified Arbitrum Silo implementation for borrowable collateral deposits.
+SILO_MINIMUM_DEPOSIT_IMPLEMENTATION = "0x9b550bf0351986342959d4447c5851e570766238"
+
+#: Hook action bitmaps for deposits and share mints on the borrowable collateral route.
+SILO_COLLATERAL_DEPOSIT_ACTION = (1 << 1) | (1 << 11)
+SILO_COLLATERAL_SHARE_ACTION = (1 << 10) | (1 << 11)
 
 
 class SiloVault(ERC4626Vault):
@@ -58,6 +66,42 @@ class SiloVault(ERC4626Vault):
     def has_custom_fees(self) -> bool:
         """Deposit/withdrawal fees."""
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the minimum for a Silo with the reviewed borrowable deposit path.
+
+        The `verified Arbitrum Silo implementation <https://sourcify.dev/server/v2/contract/42161/0x9b550bf0351986342959d4447c5851e570766238?fields=sources>`__
+        routes ``Silo.deposit()`` through ``Actions.deposit()``.
+        ``SiloMathLib.convertToAssetsOrToShares()`` rejects deposits that mint
+        zero shares. ``previewMint(1)`` uses the upward-rounded conversion
+        with accrued interest to find the corresponding asset amount.
+
+        The same source defines the ``Hook.sol`` action bitmaps. A custom
+        hook enabled for deposit or share minting can add another amount
+        rule, so that route's minimum is unresolved.
+
+        :param block_identifier: Block shared by the clone, hook and rate reads.
+        :return: Decimal denomination-token amount, or ``None`` for an
+            unresolved route.
+        """
+        if self.chain_id != 42161:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_erc1167_implementation(self.web3, self.address, block) != SILO_MINIMUM_DEPOSIT_IMPLEMENTATION:
+            return None
+
+        functions = self.vault_contract.functions
+        _, before, after, _ = functions.hookSetup().call(block_identifier=block)
+        if any(bitmap & SILO_COLLATERAL_DEPOSIT_ACTION == SILO_COLLATERAL_DEPOSIT_ACTION for bitmap in (before, after)):
+            return None
+        if after & SILO_COLLATERAL_SHARE_ACTION == SILO_COLLATERAL_SHARE_ACTION:
+            return None
+
+        token = self.denomination_token
+        if token is None:
+            return None
+        raw_minimum = functions.previewMint(1).call(block_identifier=block)
+        return token.convert_to_decimals(max(1, raw_minimum))
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
         """Fees are taken from AUM.

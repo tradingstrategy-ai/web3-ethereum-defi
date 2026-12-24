@@ -164,6 +164,32 @@ class USYCVault(TokenisedFundVault):
         """
         return fetch_erc20_details(self.web3, self.fetch_denomination_token_address(), chain_id=self.chain_id, raise_on_error=False, cache=self.token_cache, cause_diagnostics_message=f"USYC denomination token for vault {self.address}")
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no account-independent minimum for the registered USYC Teller.
+
+        The issuer's
+        `deployment registry <https://usyc.docs.hashnote.com/overview/smart-contracts>`__
+        lists the Ethereum USDC Teller. Its
+        `Teller proxy <https://sourcify.dev/server/v2/contract/1/0xee35f963bfc71b51ec95147f26c030d674ea30e6?fields=sources,proxyResolution,compilation>`__
+        currently resolves to the exact-match
+        `Teller implementation <https://sourcify.dev/server/v2/contract/1/0xb69ecb156dc0028198028c501340d5367845ca72?fields=sources>`__.
+        Its deposit rejects a zero-share result. ``previewDepositData`` floors
+        ``(assets - fee) * oracleScale / mintPrice()``. ``mintPrice()`` can
+        select the latest or next oracle price based on its after-hours
+        setting and timestamp. The verified
+        `TellerFeeManager source <https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api?module=contract&action=getsourcecode&address=0x41ecf227a4ce2564e8fd1a01082cb56bb8e1344f>`__
+        calculates that fee from the account's fee schedule and daily
+        subscription/redemption volumes. The shared accessor has no account
+        argument, so it cannot reproduce this caller-specific acceptance
+        boundary. This scope covers the registered Ethereum USDC Teller.
+
+        :param block_identifier: Requested observation block.
+        :return: ``None`` because the accepted amount depends on the caller's
+            fee state and oracle price.
+        """
+        del block_identifier
+        return None
+
     def convert_raw_share_price(self, raw_price: int) -> Decimal:
         """Convert an oracle answer to USDC NAV per USYC.
 

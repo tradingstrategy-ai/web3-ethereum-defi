@@ -20,9 +20,10 @@ from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.contract import Contract
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.token import TokenDetails, fetch_erc20_details
-from eth_defi.tokenised_fund.asseto.constants import ASSETO_CURATORS, ASSETO_PRODUCTS, ASSETO_USD_DENOMINATIONS, AssetoProduct
+from eth_defi.tokenised_fund.asseto.constants import ASSETO_AOABT_HASHKEY, ASSETO_CURATORS, ASSETO_PRODUCTS, ASSETO_USD_DENOMINATIONS, AssetoProduct
 from eth_defi.tokenised_fund.asseto.historical import AssetoVaultHistoricalReader
 from eth_defi.tokenised_fund.asseto.offchain_api import AssetoAPIError, AssetoPricePoint, AssetoRoleInfo, fetch_asseto_price_history, fetch_asseto_product_roles
 from eth_defi.tokenised_fund.vault import TokenisedFundVault
@@ -268,6 +269,42 @@ class AssetoVault(TokenisedFundVault):
         if self.product.manager is None:
             raise RuntimeError(f"Asseto product {self.product.symbol} has no published manager contract")
         return self.web3.eth.contract(address=Web3.to_checksum_address(self.product.manager), abi=ASSETO_MANAGER_FEE_ABI)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the reviewed HashKey AoABT subscription floor in USDT.
+
+        The verified `AoABTManager <https://hsk.blockscout.com/address/0x6dB7eA55c94fb0F4b22D6b384C18CdAa3B33d746#code>`__
+        inherits ``RWAHub.requestSubscription()``. It rejects amounts below
+        ``minimumDepositAmount()`` in raw collateral units before charging
+        fees. The manager's constructor binds the collateral and fund token.
+        Its administrator can update the threshold. Pause, account checks
+        and epoch capacity are checked separately.
+
+        :param block_identifier: Common block for the manager configuration.
+        :return: Decimal USDT amount, or ``None`` for an unreviewed product.
+        """
+        verified_product = ASSETO_AOABT_HASHKEY
+        if self.chain_id != verified_product.chain_id or self.address.lower() != verified_product.token:
+            return None
+        product = self.product
+        if product.manager != verified_product.manager or product.collateral != verified_product.collateral:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        manager = get_deployed_contract(self.web3, "asseto/AoABTManager.json", product.manager)
+        if not self.web3.eth.get_code(manager.address, block_identifier=block):
+            return None
+
+        collateral = manager.functions.collateral().call(block_identifier=block)
+        if collateral.lower() != product.collateral or manager.functions.rwa().call(block_identifier=block) != self.address:
+            return None
+        denomination = self.denomination_token
+        if denomination is None or denomination.address != collateral:
+            return None
+        if denomination.contract.functions.decimals().call(block_identifier=block) != denomination.decimals:
+            return None
+        raw_minimum = manager.functions.minimumDepositAmount().call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum)
 
     @property
     def name(self) -> str:

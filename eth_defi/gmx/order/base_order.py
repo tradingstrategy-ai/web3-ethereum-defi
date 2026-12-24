@@ -18,6 +18,7 @@ from web3.types import TxParams
 from eth_defi.gmx.config import GMXConfig
 from eth_defi.gmx.contracts import get_contract_addresses, get_exchange_router_contract, NETWORK_TOKENS, get_datastore_contract, TESTNET_TO_MAINNET_ORACLE_TOKENS, get_reader_contract
 from eth_defi.gmx.constants import PRECISION, OrderType, DECREASE_POSITION_SWAP_TYPES, GAS_LIMITS, ETH_ZERO_ADDRESS
+from eth_defi.gmx.core.abi_named import reader_named_output
 from eth_defi.gmx.core.markets import Markets
 from eth_defi.gmx.core.oracle import OraclePrices
 from eth_defi.gas import estimate_gas_fees
@@ -150,6 +151,21 @@ class OrderParams:
     # Execution parameters
     slippage_percent: float = 0.005
     swap_path: list[str] = field(default_factory=list)
+
+    #: How GMX should handle the PnL token on a decrease order. Defaults to
+    #: swapping any profit paid in the market's PnL token (e.g. WETH for a
+    #: long) into the position's collateral token (e.g. USDC), so a
+    #: collateral/PnL-token mismatch never leaks value out of collateral-only
+    #: NAV accounting. Ignored by GMX on increase orders. See
+    #: ``DECREASE_POSITION_SWAP_TYPES`` in :mod:`eth_defi.gmx.constants`.
+    decrease_position_swap_type: int = DECREASE_POSITION_SWAP_TYPES["swap_pnl_token_to_collateral_token"]
+
+    #: Whether a native-token (e.g. WETH) payout should be unwrapped to the
+    #: chain's native currency (e.g. ETH) before delivery. Defaults to
+    #: ``False`` so payouts stay as the ERC-20, which keeps them visible to
+    #: token-balance-based NAV accounting instead of landing as untracked
+    #: native currency.
+    should_unwrap_native_token: bool = False
 
     # Optional parameters
     max_fee_per_gas: Optional[int] = None
@@ -370,7 +386,10 @@ class BaseOrder:
 
         # Get execution fee
         gas_price = self.web3.eth.gas_price
-        gas_limits = self._determine_gas_limits(is_open, is_close, is_swap)
+        # Increase/decrease orders pay singleSwapGasLimit per swapPath hop on
+        # top of the order gas (GMX GasUtils.estimateExecute*OrderGasLimit).
+        swap_count = 0 if is_swap else len(params.swap_path or [])
+        gas_limits = self._determine_gas_limits(is_open, is_close, is_swap, swap_count=swap_count)
         base_execution_fee = int(gas_limits["total"] * gas_price)
         execution_fee = apply_execution_buffer(base_execution_fee, params.execution_buffer)
 
@@ -426,6 +445,7 @@ class BaseOrder:
             order_type,
             acceptable_price_val,
             mark_price,
+            is_close,
         )
 
         # Build multicall
@@ -477,12 +497,15 @@ class BaseOrder:
             price_sanity_check=sanity_result,
         )
 
-    def _determine_gas_limits(self, is_open: bool, is_close: bool, is_swap: bool) -> dict[str, int]:
+    def _determine_gas_limits(self, is_open: bool, is_close: bool, is_swap: bool, swap_count: int = 0) -> dict[str, int]:
         """Determine gas limits based on operation type.
 
         :param is_open: Whether opening a position
         :param is_close: Whether closing a position
         :param is_swap: Whether performing a swap
+        :param swap_count: Number of ``swapPath`` hops on an increase/decrease order;
+            each adds the DataStore ``single_swap`` gas limit, as GMX does when it
+            validates the execution fee.
         :return: Dictionary with execution and total gas limits
         """
         if is_open:
@@ -493,6 +516,9 @@ class BaseOrder:
             execution_gas = self._gas_limits.get("swap_order", 1500000)
         else:
             execution_gas = self._gas_limits.get("increase_order", 2000000)
+
+        if swap_count > 0:
+            execution_gas += swap_count * self._gas_limits.get("single_swap", 1000000)
 
         return {
             "execution": execution_gas,
@@ -649,6 +675,7 @@ class BaseOrder:
         order_type: int,
         acceptable_price: int,
         mark_price: int,
+        is_close: bool = False,
     ) -> tuple:
         """Build order arguments tuple.
 
@@ -659,6 +686,9 @@ class BaseOrder:
         :param order_type: GMX order type constant
         :param acceptable_price: Acceptable execution price
         :param mark_price: Current mark/trigger price
+        :param is_close: Whether this is a decrease/close order. Gates
+            ``decreasePositionSwapType``/``shouldUnwrapNativeToken`` -- see
+            the inline comment at the return tuple for why.
         :return: Tuple of order arguments for contract call
         """
         user_wallet_address = self.config.get_wallet_address()
@@ -704,9 +734,16 @@ class BaseOrder:
                 params.valid_from_time,  # Use param instead of hardcoded 0
             ),
             order_type,  # orderType
-            DECREASE_POSITION_SWAP_TYPES["no_swap"],  # decreasePositionSwapType
+            # decreasePositionSwapType/shouldUnwrapNativeToken are only meaningful
+            # on a decrease (close). GMX ignores decreasePositionSwapType on an
+            # increase/swap regardless, but shouldUnwrapNativeToken is NOT ignored
+            # there -- it controls whether e.g. an execution-fee refund or a WETH
+            # swap output arrives as native ETH. Opens/swaps keep the pre-fix
+            # behaviour (always no-op swap type, always unwrap) so this fix stays
+            # scoped to closes, per the plan's "leave increase orders alone".
+            params.decrease_position_swap_type if is_close else DECREASE_POSITION_SWAP_TYPES["no_swap"],  # decreasePositionSwapType
             params.is_long,  # isLong
-            True,  # shouldUnwrapNativeToken
+            params.should_unwrap_native_token if is_close else True,  # shouldUnwrapNativeToken
             params.auto_cancel,  # autoCancel
             referral_code,  # referralCode
             params.data_list,  # dataList
@@ -1053,7 +1090,7 @@ class BaseOrder:
 
             # Result is ExecutionPriceResult struct (v2.2):
             # (priceImpactUsd, executionPrice, balanceWasImproved, proportionalPendingImpactUsd, totalImpactUsd, priceImpactDiffUsd)
-            price_impact_usd = result[0] / (10**PRECISION)
+            price_impact_usd = reader_named_output(result, "getExecutionPrice")["priceImpactUsd"] / (10**PRECISION)
 
             return price_impact_usd
 

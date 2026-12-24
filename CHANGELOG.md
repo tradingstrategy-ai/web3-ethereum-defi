@@ -1,6 +1,338 @@
 # 1.2
 
-- feat: Add complete short and long offchain listing descriptions for every Enzyme Blue and Onyx vault, with neutral per-architecture fallback copy when a manager has not published strategy details, replace the horizontal wordmark listing artwork with the official standalone Enzyme brand mark, add direct address-specific vault links, and add a resumable current-metadata migration plus current handler-indexed Onyx and PolicyManager-based Blue deposit-permission auditing with an optional official Enzyme API comparison (2026-08-21)
+- feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
+
+- feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
+
+- feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 143 to publish the text and strategy tags (2026-12-21, [#1908](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908)).
+
+- fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
+
+- feat: Add AlphaPrimer DeFi Autopilot vault protocol support on Arbitrum with fee reading, deposits and redemptions, descriptions and strategy tags (2026-12-15, [#1900](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1900)).
+
+- feat: Add IPOR Fusion curator profiles and vault mappings, correct manager attribution and classify eight vault strategies (2026-12-14, [#1898](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1898)).
+
+- fix: Attribute the Derive RWA Options MM vault to OrderX and the live Flippening.money vault to its existing curator profile, and classify both strategies (2026-12-14).
+
+- feat: Improve vault report links and Ghost search metadata, add long/short and protocol yield charts, and support annual CAGR rankings for vaults with at least six months of price history (2026-12-14, [#1896](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1896)).
+
+- fix: Classify the Pallas Basis & Funding and Alpha Factor vaults on Arbitrum, which showed as an unknown protocol without fees, report the shared Pallas performance-fee high-water mark, rate Pallas's technical risk as Dangerous, and add migration 133 to repair the stored rows (2026-12-11, [#1894](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1894)).
+
+- fix: Replace upstream `orjson` with `fastsimdjson` for JSON-RPC reads and JSON output, and update the optional chart and exchange dependencies (2026-12-10).
+
+- fix: State deposit refusals more precisely and document what each `DepositAcceptanceStatus` means: an Ember pause is `paused` rather than `closed`, a missing IPOR AccessManager role raises `WhitelistingRequired`, an IPOR delayed-execution rule and a Yearn deposit-limit module or hook reporting zero for the owner are `admission_rejected`, and Atoma and queued Ember refusals carry the raw amounts they compared (2026-12-10, [#1892](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1892)).
+
+- feat: Check before any transaction whether a vault's deposit preflight and a guarded account's `validateCall()` would accept a deposit, share the deposit call assembly with executors, and have every deposit manager state its refusals as a typed `DepositAcceptance` (2026-12-10, [#1891](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1891)).
+
+- feat: Warn automatically when the Fluid Lite USD vault's fUSDC withdrawal buffer falls below the capacity threshold (2026-12-10).
+
+- chore: Remove the legacy Derive Chain open interest collector, its `scan-open-interest.py` script and tutorial notebook, v2 LightAccount wallet resolution, the unused Derive Chain constants and the unused v2 `api.lyra.finance` endpoint constants, after Derive retired the chain's public RPC with its v3 migration. `DeriveFundingRateDatabase` keeps funding rates only; existing `open_interest` tables are left untouched (2026-12-10).
+
+- fix: Retry a transient eRPC "block not available" refusal on the next configured RPC provider instead of failing the chain's vault price scan, and apply the chain tip delay to routine numbered vault price scans, with a 20-block default on HyperEVM and Arbitrum One (2026-12-09, [#1885](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1885)).
+
+- fix: Drop Python 3.10 support and fix DuckDB 2 connection errors in the block timestamp cache, Infinit history and Lighter daily scan (2026-12-09).
+
+- feat: Add guarded Shift deposit and withdrawal requests and estimate gas for wrapped vault transactions (2026-12-07).
+
+- fix: Mark Pear deposits and withdrawals as unsupported while the deployed transaction ABI remains unverified (2026-12-07).
+
+- feat: Export complete native vault fee estimates with their source block and fee basis, and retain the last usable fee when a refresh cannot price the route (2026-12-07).
+
+- feat: Reduce post-scanner X API usage with bounded profile refreshes and opt-in incremental Recent Search (2026-12-07).
+
+- feat: Publish structured vault cost outcomes, apply the current TVL floor, and measure reviewed Ember queue and HyperEVM Lagoon routes (2026-12-07, [#1872](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872)).
+
+- feat: Classify Barker H1 as a 3x HYPE carry strategy and publish Basis trade as a Carry trade alias (2026-12-07).
+
+- feat: List every supported vault protocol, integration, data source and chain with icons in the README and documentation landing page, and link each vault protocol documentation page to its Trading Strategy vault listing (2026-12-06).
+
+- fix: Measure vault costs for a chain from its first successful scan instead of waiting for its lead discovery cache to expire, and log per chain whether a cost inventory was recorded (2026-12-06, [#1864](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1864)).
+
+- chore: Remove the Xerberus integration after Xerberus discontinued its public REST API. Drops the `eth_defi.xerberus` module, the scanner step, the per-vault `xerberus` field and the `xerberus_protocols` and `xerberus_stats` keys from the vault JSON export (2026-12-06, [#1862](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1862)).
+
+- feat: Extend vault cost simulations to supported EVM vaults, including Morpho V1 and V2, with reusable Anvil workers and chain-by-protocol smoke reports (2026-12-06, [#1860](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1860)).
+
+- feat: Look up the current USD market price of native gas tokens on 34 EVM mainnets (2026-12-05).
+
+- feat: Publish simulated vault entry and exit costs as the final stage of the all-chains vault scan (2026-12-05, [#1857](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1857)).
+
+- feat: Classify FuturAI Labs - High Sharpe, Medium Volatility as a leveraged long-short Hyperliquid portfolio with daily rebalancing (2026-12-05, [#1856](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1856)).
+
+- feat: Attribute BTC DCA - Regime Vault on Base to ark2042 in vault exports (2026-12-04, [#1853](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1853)).
+
+- feat: Detect Ember vaults across EVM chains and restore catalogue data and early price history for seven reviewed deployments (2026-12-02, [#1845](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1845)).
+
+- feat: Identify the curators of five Derive mainnet vaults in catalogue exports (2026-12-02, [#1843](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1843)).
+
+- feat: Add reviewed strategy tags and descriptions for six Derive mainnet vaults (2026-12-02, [#1842](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1842)).
+
+- feat: Export source-backed minimum deposits and exact raw amounts, including Hyperliquid and Lighter investor app minimums. Cache onchain reads for 30 days and refresh existing catalogue rows with migration 112 (2026-12-01, [#1841](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1841)).
+
+- feat: Expose the minimum deposit through the vault deposit manager and vault JSON, with onchain support for Atoma (2026-12-01).
+
+- feat: Add onchain settlement pricing for Shift DeFi Liquid USDC (2026-12-01).
+
+- feat: Add grouped ERC-4626 registration on Lagoon guards and link vault calldata validation through ERC4626Lib (2026-12-01).
+
+- feat: Measure Staked USDS withdrawal capacity on Ethereum and surface low liquidity through the shared catalogue warning (2026-11-27).
+
+- feat: Publish a withdrawal notice and measure immediate USDC capacity for the Harvest 40 Acres vault on Base (2026-11-26).
+
+- feat: Pin GMX to the v2.2.1 contracts and vendored ABIs, read Reader results by field name, decode v2.2.1 custom errors, refuse orders when the resolved ExchangeRouter is not whitelisted on the vault guard, and run GMX fork tests at a fixed post-deployment Arbitrum block (2026-11-17, [#1789](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1789)).
+
+- fix: Install the sparkline PNG encoder and Pillow with core eth-defi so vault metadata loading works without the data extra (2026-11-24).
+
+- feat: Reduce sparkline R2 requests for changed images, use 16 upload workers by default, and log upload wall time (2026-11-24).
+
+- fix: Decode the Lagoon Safe trading module's Solidity version string when selecting its `performCall` signature (2026-11-24, [#1823](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1823)).
+
+- feat: Export the performance-fee high-water mark scope for Pear and Lagoon, and correct Lagoon net returns to account for fees already reflected in its share price (2026-11-24, [#1823](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1823)).
+
+- fix: Restore inline vault sparkline publishing, speed up square PNG downsampling and encoding, and reduce state writes (2026-11-23).
+
+- feat: Publish vault sparklines in the background and skip chart preparation for unchanged vault inputs (2026-11-23).
+
+- feat: Load an optional `../vault-rpc.env` at Docker Compose scanner startup while preserving exported shell overrides (2026-11-23, [#1811](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1811)).
+
+- fix: Match ApeX replays at stored millisecond precision, preserve same-second EVM block observations and repair historical ApeX duplicates with migration 106 (2026-11-23).
+- feat: Surface Morpho vault liquidity warnings through the withdrawal-capacity flag in vault JSON exports (2026-11-23).
+- feat: Make the vault scanner skip unchanged native price merges and recalculate only affected vault histories by default (2026-11-23).
+
+- feat: Complete σ-Labs curator attribution, descriptions and strategy tags for seven vaults, and add migrations to refresh metadata and backfill early hourly prices (2026-11-20).
+
+- fix: Preserve reported protocol fee components in vault JSON exports when normalising fee metadata; complete Buoy fee fields and document HYPE request charges outside read-only analytics (2026-11-20, [#1801](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1801)).
+- feat: Add read-only Buoy vault discovery, published onchain NAV provenance and optional descriptive metadata (2026-11-20, [#1801](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1801)).
+- feat: Add HyperEVM Pear vault discovery, curator attribution and a one-off historical NAV import from Pear’s API. Capture point-in-time ERC-4626 valuations for Pear and Hyperdrive HYPED during HyperEVM price scans (2026-11-20).
+
+- Add the Podcast available tag to 25 vault deployments covered in the first 16 Trading Strategy podcast episodes (2026-11-20).
+
+- Add the Staff pick tag to 15 vaults selected by Trading Strategy staff across Hyperliquid, Lighter and GRVT (2026-11-20).
+
+- feat: Review all 349 Lighter public pools, add strategy tags to 42 Core pools and refresh their persisted classifications with migration 092 (2026-11-19, [#1795](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1795)).
+
+- feat: Tag nine more Hyperliquid long-short portfolios and classify HyperNeutral #1 and Quantitative Market Neutral Strategy in the diversified low-exposure long–short category. Tag five portfolios above 120% median gross exposure as leveraged and five below 120% as unlevered. Tag four vaults with a median rebalance gap of 22 to 26 hours as daily rebalance. Classify two leveraged portfolios in the 280%–320% median gross exposure band as 3x portfolios. Classify two leveraged portfolios in the 180%–220% median gross exposure band as 2x portfolios. Tag two vaults with a 61.5-hour median rebalance gap as two and half days rebalance. Assign algorithmic trading across all ten reviewed vaults. Migrations 083–091 refresh the persisted tags (2026-11-19, [#1794](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1794)).
+
+- feat: Apply manual Lighter vault flags alongside description overrides and mark Robinhood LLP deposits closed (2026-11-17).
+
+- Replace withdrawal-capacity ABI stubs with complete verified Sourcify/Etherscan interfaces and require per-folder source inventories (2026-11-16, [#1788](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1788)).
+
+- Add a resumable single-chain manual withdrawal-capacity runner using normal scanner batches and isolated state, with published-catalogue JSON input and tabulated scheduling/warnings (2026-11-16, [#1788](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1788)).
+
+- Refresh withdrawal capacity independently every 24 hours for vaults meeting the shared USD 10,000 denomination guideline and weekly otherwise, with matching export freshness; use the Percent float alias for thresholds at Python API boundaries (2026-11-16, [#1788](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1788)).
+- Add block-pinned withdrawal capacity and pause warnings, Euler EVK coverage, and the USD 10,000 tiny-TVL warning to vault metadata exports, with a manual list scanner showing coloured warning and unknown states (2026-11-16, [#1788](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1788)).
+- Measure Fluid native reserves separately from wrapped-token balances (2026-11-16, [#1788](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1788)).
+- fix: Add Bitcoin-only trading to the +convexity Hyperliquid vault while retaining its existing strategy tags, with a targeted persisted-tag refresh in migration 080 (2026-11-16, [#1787](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1787)).
+
+- feat: Record T3tris `DepositsSettled` events in the vault settlement database, so backtests can settle queued deposits at measured onchain settlements, and publish T3tris' average settlement interval as a non-binding `estimated_settlement` fallback with its weaknesses documented, refreshed by numbered migration 079 (2026-11-15, [#1784](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1784)).
+- fix: Preserve synchronous guarded ERC-4626 redemption analysis without an async ticket and keep Guard fixtures compatible with added libraries and later interface versions (2026-11-15).
+
+- feat: Add explicitly authorised Morpho V2 public liquidity recovery with fee-burn tickets and capped Guard validation. Reuse exact direct-redemption preflight and keep protocol evidence in request hooks (2026-11-15, [#1783](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1783)).
+
+- feat: Add positive and negative convexity strategy categories with glossary links, classify the +convexity Hyperliquid vault as positive convexity, algorithmic trading and directional trading, and refresh its persisted tags through migration 077 (2026-11-15, [#1781](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1781)).
+
+- fix: Group batched vault classification results by vault address regardless of letter case, so the checksummed `tvlCap()` probe no longer creates a second, broken classification for every vault and crashes metadata preparation. Lead discovery now refuses to persist classifications when it produces more detections than leads or marks a large share of working vaults as broken (2026-11-14).
+- feat: Add the long-short portfolio strategy tag, classify HyperNeutral #1, and add its curator profile, X feed and logo with a targeted strategy-tag migration (2026-11-14, [#1778](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1778)).
+
+- Mark all VaultMorpho integrations unsupported_protocol and add opt-in Morpho complete-route admission checks; prepare permission refresh migration 078 (2026-11-15).
+
+
+- fix: Separate the unattributed VaultMorpho adapter and ABI from canonical Morpho, remove inherited Morpho metadata assumptions, and correct existing catalogue attribution through migration 075 (2026-11-14, [#1777](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1777)).
+
+- docs: Explain Morpho interface detection and the capped VaultMorpho variant in feature comments and the canonical integration guide, including verified sources and the distinction between compatibility and protocol identity (2026-11-14, [#1777](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1777)).
+
+- fix: Enforce legacy Upshift pauses, Lagoon pending-deposit capacity and VaultMorpho TVL caps; decode IPOR stale observations and Morpho exit failures, identify zero-cap allocation routes, and stop Lagoon fork settlement when its valuation guard needs operator input. Refresh reviewed catalogue fields with migration 075 (2026-11-14, [#1777](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1777)).
+
+- docs: Explain vault permission, withdrawal and precision decisions in plain language; clarify Lagoon version support and unused options, and record comment-writing guidance (2026-11-14).
+
+- refactor: Use the stored Morpho V2 ABI for owner and nested-vault deposit predicates, preserving typed admission errors; document ABI-backed contract proxies as the default (2026-11-14).
+
+- fix: Probe versionless Lagoon settlement interfaces before fork broadcasts; update exact unlimited-capacity expectations and Ember validator admission coverage (2026-11-14).
+
+- feat: Simulate Accountable request fulfilment on Anvil through its configured strategy, preserving exact ticket attribution and existing vault liquidity checks (2026-11-14).
+
+- fix: Preserve token units beyond the caller's Decimal precision; bound vault payout comparisons with explicit token-unit tolerances and distinguish Fluid interest-driven fork liquidity shortages from rounding (2026-11-14).
+
+- fix: Resolve vault admission through protocol gates, correct MAAT classification, reconstruct Accountable requests after mining, recognise the Atoma fee-split upgrade and Upshift getter variant, and support Lagoon synchronous deposits and versioned fork settlement; refresh affected metadata through migration 074 (2026-11-14).
+
+- feat: Add T3tris deposits and redemptions: an asynchronous request, settlement and claim manager with typed preflights and an Anvil settlement driver, `GuardV0.whitelistT3tris()` with receiver, owner and `unsafe` checks, and numbered capability migration 072. Pass `bytes calldata` to the internal `GuardV0Base` validators, freeing about 1,200 bytes in `TradingStrategyModuleV0` (2026-11-14, [#1774](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1774)).
+- fix: Map each Infinit price observation to the last Arbitrum block at or before its timestamp, so a second without its own block no longer defers Infinit history (2026-11-13).
+- fix: Preserve existing vault URLs while filling missing metadata slugs, isolate metrics fixtures and give transient live Hypersync test failures a five-minute retry budget (2026-11-13).
+- feat: Add the `martingale_like` strategy tag for limit order ladder based market making strategies with Martingale-like behaviour, apply it to PF1, BitRocket, Bunny, Growi HF, Steady Wealth Builder, FuturAI Labs, Stratwise, Cold Process and Passivbot Canon, add high-frequency, high-win-rate trading to PF1, reclassify both pmalt vaults from high-frequency, high-win-rate to discretionary trading, and refresh their persisted tags with numbered migration 071 (2026-11-13, [#1770](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1770)).
+- fix: Keep HyperSync timestamp caches dense regardless of price sampling and add numbered migration 070 to fill existing historical gaps (2026-11-13, [#1770](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1770)).
+- fix: Drain Forge subprocess output during execution, terminate child processes on timeout and keep private command arguments out of parse errors (2026-11-12).
+
+- fix: Leave three-month net Sharpe empty when a vault's fees are unknown, matching the other net-return fields (2026-11-12).
+
+- fix: Share the reserved Solana mainnet dataset ID 9992, accept case-sensitive base58 vault identities through VaultSpec, validate complete native accounts and preserve existing reversible storage keys (2026-11-12).
+
+- fix: Publish reviewed Neutral Trade native curator names and vault descriptions, add sourced curator profiles and strategy classifications, prevent venue-name curator matches and refresh cached metadata through migration 068 (2026-11-12).
+
+- fix: Classify native Neutral Trade risk as High and fees as externalised (feeless for explicit zero schedules), wire base-schedule net estimates into JSON and refresh cached classifications through migration 067 (2026-11-12).
+
+- feat: Collect Neutral Trade native vaults through one resumable REST discovery/backfill/live pipeline, with private DuckDB history, shared native exports, WSOL exclusion, manual verification tables, real API tests and numbered onboarding migration (2026-11-12).
+
+- feat: Add the `amm_stablecoin` strategy category for stablecoin pair market making with minimal volatility risk, tag GLV [USDG-USDG] and eight stablecoin-only GMX swap pools, add a scoped tag migration, and add a researched handwritten description for GLV [USDG-USDG] (2026-11-12, [#1765](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1765)).
+- fix: Preserve ordered timestamp-cache writes and add validated numbered cache compaction with recoverable backups (2026-11-12).
+- fix: Pace Morpho warning metadata requests across workers and processes, honour persisted provider cooldowns, and retain existing warnings during transient API failures (2026-11-12).
+- feat: Retry blocked Webshare proxies in the looped vault scanner when their shared failure-state file has been untouched for 24 hours (2026-11-12).
+- feat: Index Wildcat version 2 lending markets on Ethereum as read-only vaults, with registry discovery, scale-factor share prices, lending metrics, deposit permission from access hooks, borrower descriptions from the Wildcat app, a `delinquent_markets` flag for defaulted borrowers, a new `unsecured_credit` strategy tag, and numbered migrations that seed the markets and backfill their price history (2026-11-10).
+- fix: Include curator-selected yield allocations in discretionary strategy tags, review the 34-vault curator inventory, and add a scoped metadata refresh (2026-11-10, [#1757](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1757)).
+- feat: Add verified Lagoon curator profiles and logos for Murmurr, VOLTA90, NAVI Protocol and Stake Capital, correct stale vault attribution, and fill verified curator feed sources; add reviewed curator copy and manual descriptions for 25 associated vaults, preserving empty fields for nine without sufficient evidence (2026-11-10, [#1757](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1757)).
+- fix: Review all known Lagoon deployments, add evidence-backed strategy tags for 40 vaults, correct eight existing classifications and add a metadata-only tag refresh migration (2026-11-10).
+- fix: Fetch Lagoon descriptions for known unlisted vaults without changing listing approval, retain published text after failed or empty reads, and add a scoped description migration (2026-11-10).
+- feat: Add limUSD classification, verified multichain metadata, news feed and artwork, plus researched RockawayX Liminal USDC vault descriptions and a targeted lending-tag refresh (2026-11-10, [#1755](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1755)).
+- feat: Add K3 vault classification and offchain metadata for five reviewed deployments on Ethereum, Arc, Base and Monad, plus the `risk_premium_harvest` strategy category with K3 cirBTC as a documented example (2026-11-10).
+- fix: Publish reviewed zero management/performance fees and a fixed 0.5% withdrawal reference for Veranta avUSDC, explain that actual withdrawal fees are dynamic, and add a targeted fee and description refresh (2026-11-09, [#1752](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1752)).
+- feat: Add the Bitcoin-only strategy category for Bunny and BitRocket, and classify Bunny as high-frequency, high-win-rate trading (2026-11-09).
+
+- fix: Classify both FuturAI Labs branded Hyperliquid vaults as high-frequency, high-win-rate trading and refresh their persisted strategy tags (2026-11-09).
+
+- feat: Add FuturAI Labs curator metadata, partner links and logo, attribute its three Hyperliquid vaults and classify their trading strategies (2026-11-09).
+
+- fix: Unblock Travessia migration 043 by deferring the Polygon BRZ vault with generic ERC-7540 detection, preserving its metadata while refreshing the six Accountable-classified vaults (2026-11-09).
+
+- feat: Add Vectis Finance curator metadata and logo, attribute UltraX Arb and classify its automated funding-rate arbitrage strategy (2026-11-09).
+
+- feat: Add Travessia Credit curator descriptions and logos, classify seven Tauri vaults as real-world credit and lending, and require specific business details in public descriptions (2026-11-09).
+
+- feat: Publish researched Birch Hill curator and individual vault descriptions, attribute and tag the Flagship's real-world lending strategy, classify its verified deposit whitelist hook, and require Trading Strategy destinations for public vault links (2026-11-06).
+
+- fix: Price HyperEVM transactions from the latest small block with `fetch_small_block_base_fee()`, because `estimate_gas_price()` could read a big block's 0.1 gwei base fee from `latest`, which left a Lagoon settlement unmined for 96 minutes and stopped a live executor, and document how `eth_gasPrice` differs between RPC providers, and add `chain_id` and `block_type` arguments with `BlockType` and `fetch_big_block_gas_price()` (2026-11-06, [#1737](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1737)).
+- feat: Read Lighter payouts with HyperSync and an RPC tail, retry failed indexer reads with RPC, and verify Lagoon settlement stream completion with explicit credentials and optional whole-read timeouts (2026-11-06).
+
+- feat: Trade GMX markets that moved to single-token USDG pools (ZEC, HYPE, XRP, NEAR) with USDC by opening and closing through the USDC/USDG swap pool, and skip markets whose long and short open-interest caps are both zero in every market loader (2026-11-05).
+- fix: Type GMX preflight gas refusals as a lower-preflight refusal with zero fill and no transaction, so Freqtrade never latches them as a possibly-submitted order and retries the exit normally (2026-11-06).
+- fix: Resolve synthetic GMX market ids (`HYPE2`, `XRP2`, `ZEC2`, `NEAR2`) to their underlying token symbol through the index token address for `/prices/candles` and `/prices/tickers`, which returned HTTP 400 for the market id, and tolerate a degraded `/tokens` payload (2026-11-06).
+- test: Record that the GMX Freqtrade patched entrypoint imports and installs the async GMX bridge on freqtrade 2026.9 and CCXT 4.5.84 (2026-10-01).
+- feat: Print a final migration batch summary for preview and apply, showing completed, skipped, failed and unattempted migrations with reported row and field counts (2026-11-05).
+- fix: Recognise Lighter withdrawals paid by its relayer with `wait_for_lighter_withdrawal()`, `is_lighter_withdrawal_paid()` and `fetch_lighter_claimed_usdc()`, return `completed` rows from `wait_for_claimable_withdrawal()`, explain that an empty master gets `21129 too many sub accounts`, and document Lighter's sub-account limits (2026-11-05).
+- fix: Give every Lighter API call exponential backoff with `LighterSDKSession` for the official SDK and `create_lighter_submission_session()` for persisted transactions, treat HTTP 405 as a rate limit, let sub-account creation wait out the 2-per-minute limit that stopped a four-sub-account deployment, and remove the unused `api_url` argument of `create_lighter_sub_accounts()` and `api_key_index` of `request_lighter_transfer()` (2026-11-05).
+- fix: Publish handwritten Veranta vault descriptions through the vault adapter and a targeted metadata migration; require per-vault handwritten copy for protocols with fewer than 10 supported vaults (2026-11-05, [#1728](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1728)).
+- feat: Add Veranta (formerly Avantis) avUSDC classification, guarded deposits and redemptions, protocol curator attribution, fee and admission metadata, a Severe technical risk assessment, artwork and a targeted metadata migration (2026-11-04, [#1725](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1725)).
+- fix: Parse Lighter pool `entry_timestamp` as Unix milliseconds and end withdrawal history on an empty page, as observed on a funded mainnet pool round trip (2026-11-03).
+- feat: Add the `inventory_financing` strategy tag, classify the 3Jane USD3 and sUSD3 vaults with a targeted numbered migration, and rewrite the 3Jane curator, protocol and stablecoin descriptions around the November 2026 Settle forward-flow agreement (2026-11-03).
+- feat: Preserve monthly vault report editorial text, add empty news sections and record the November 2026 report exclusions (2026-11-02).
+- feat: Add researched manual descriptions for Nest AXI Vault, a targeted metadata refresh and clearer public writing guidance (2026-11-02).
+- feat: `LoggingRetry(max_retry_duration=...)` keeps retrying with exponential backoff until a time budget runs out, and `create_lighter_session(max_retry_duration=...)` passes it through, so a live executor can wait out a Lighter API outage instead of failing a valuation after about 15 seconds (2026-11-02, [#1710](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1710)).
+- feat: Support guarded Upshift deposits and queued withdrawals, classify account admission per deployment and repair cached metadata without changing price history (2026-10-31).
+- feat: Add historical price backfills to numbered migrations with a shared address-scoped helper, a preview-only block limit for local checks and a migration guide section, and backfill the early price history of the Neutral Trade Autopilot vaults on Ethereum and Monad (2026-10-30, [#1704](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1704)).
+- fix: Reconstruct escrowed Atoma redemption requests without repeating submission admission, and require attributable canonical claim quotes at a consistent block (2026-10-30).
+- feat: Add NuWealth.ai curator metadata and artwork, attribute Agent RockSteady on Hypercore, distinguish the separate NuWealth Morpho curator and include a targeted strategy-tag migration (2026-10-30, [#1701](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1701)).
+- fix: Link Tori-related vault fee disclosures to canonical documentation and clarify protocol fee descriptions where percentages are missing or apply to different income sources (2026-10-29).
+- feat: Cover risk and fees for 17 native and third-party Tori exposures, with sourced fee and withdrawal disclosures and a guarded numbered fee refresh that preserves historical data (2026-10-29).
+- feat: Add Tori Finance native strUSD staking vault classification, protocol and curator metadata, withdrawal timing, strategy tags and a targeted numbered metadata migration (2026-10-29).
+- feat: Add Atoma Index and RWA deposits and epoch-based withdrawal requests and claims, with persistent tickets, payout analysis and Guard/Safe support (2026-10-29).
+- feat: `deploy_automated_lagoon_vault(lighter_api_key_callback=...)` and `LagoonConfig.lighter_api_key_callback` receive each generated Lighter API key and its role before the key is registered, so a caller can save it and a later deployment failure cannot lose a registered key (2026-10-28).
+- fix: Preserve exact requested ERC-4626 redemption shares in metadata and calldata; refuse finite capacity shortfalls unless bounded EulerEarn, Morpho V1 or Yearn rounding is confirmed by a positive exact-call simulation (2026-10-29).
+- feat: Add Tori trUSD stablecoin classification, verified Ethereum metadata, news feed and official artwork so Tori Ecosystem Vault remains in cleaned price history, and require writing style checks during PR cleanup (2026-10-28, [#1692](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1692)).
+- feat: Add numbered vault database migrations with persistent run records, staged previews and a daemon lifetime guard; consolidate the 28 October metadata repairs (2026-10-28).
+- fix: Apply current manual vault warnings before cached strategy notes during metadata export (2026-10-28).
+- feat: Add exact-address Nova Markets Conviction Pool classification, independent protocol metadata, source-reproduced feeless accounting, audit and centralisation research, and epoch lifecycle support; attribute the Lagoon-based Nova NLP vault to Nova Markets and mark both Nova vaults Dangerous; improve gTrade vault strategy notes, app links and curator history (2026-10-28).
+
+- feat: Add source-linked descriptions for 36 AlphaPing Morpho and IPOR vaults, a metadata-only repair command, and a reviewed PR cleanup skill (2026-10-28).
+- feat: Classify KangCFA and nine other GRVT vaults as high-frequency, high-win-rate strategies following a review of current strategy disclosures and equity curves, preserving their existing tags (2026-10-28).
+- feat: Recognise Ethereum ssftUSD under Flying Tulip with redeemable price history, announcement-linked product notes and a targeted metadata refresh preserving historical data (2026-10-28).
+- feat: Add the sentiment trading and social trading strategy categories and classify all six Centaur Lighter pools, which trade signals extracted from public traders' posts (2026-10-28).
+- feat: Add Arcadia offchain vault metadata, generated short and long lending descriptions when provider narrative is unavailable, and a metadata-only repair script (2026-10-28).
+- fix: Anvil connections made by `create_multi_provider_web3()` return from a send only once the transaction is mined (`AnvilSyncSendMiddleware`: EIP-7966 `eth_sendRawTransactionSync` for raw sends, a 5 ms receipt poll for `eth_sendTransaction`, both bounded at 1 s), and the confirmation helpers poll every 0.05 s on Anvil, because Anvil 1.8 mines asynchronously and every wait slept a full second; the MEV blocker provider routes the sync send methods to its transaction endpoint (2026-10-28).
+- fix: The proxy that `launch_anvil()` starts answers `eth_getTransactionReceipt` and `eth_getTransactionByHash` for unknown hashes itself with `null` (`RPCProxyConfig.local_null_methods`) instead of forwarding them upstream; a test that reads transactions mined before the fork block passes `launch_anvil(..., pre_fork_transaction_lookups=True)` to hedge them across upstreams instead: a test's transactions are only mined by the fork, and a slow provider turned every Anvil 1.8 receipt poll into a multi-second wait (Goldsky Ethereum: 6 s) whenever a chain had a single upstream and hedging could not help (2026-10-27).
+- fix: Point `DeriveApiClient` at the Derive v3 API with the `X-DeriveWallet`, `X-DeriveTimestamp` and `X-DeriveSignature` headers, discover subaccounts through the public v3 endpoint and read v3 collateral balances, as the v2 API at `api.lyra.finance` is shut down (2026-10-27).
+- fix: Whitelist ERC-4626 vaults on HyperEVM two per GuardV0 multicall: a `whitelistERC4626()` call writes about 30 storage slots, so a batch of the generic 40 ran out of a HyperEVM fast block's 2M gas and reverted the satellite guard setup (2026-10-27).
+- fix: Build HyperCore deposit and withdrawal calls for a `LagoonSatelliteVault` on HyperEVM, which has no vault contract or `spec`; its Safe's USDC is the chain's native USDC (2026-10-27).
+- feat: Add Lighter Core pool execution helpers and accounted Ethereum satellite activation for multichain Lagoon deployments, with protected key backups and manual lifecycle scripts (2026-10-27).
+- chore: Disable Aave v2/v3 integration tests, the Hardhat-based Aave test deployment, its Anvil saved state and the Aave ABI builds as unsupported until a reintegration with Aave v4, and upgrade the CI Foundry/Anvil toolchain from v1.3.2 to v1.8.6 so the committed fork RPC cache seeds load again (2026-10-27).
+- fix: Alias committed Anvil fork cache seeds to Anvil 1.8's per-endpoint `storage-<keccak256(fork_url)>.json` name and merge them back on shutdown, count `transaction already imported` replies as successful broadcasts, and wait for receipts in tests that read state right after sending, because Anvil 1.8 automines asynchronously (2026-10-27).
+- feat: Classify pmalt's Hyperliquid and Lighter vaults as high-frequency, high-win-rate strategies using reviewed public trade samples, preserving their algorithmic and pair-trading tags (2026-10-27).
+- feat: Add the hardcoded Soneium IP Vault under Asseto with read-only valuation, under-verification status and a targeted metadata migration (2026-10-27).
+- fix: Classify Shift ltPARA, extUSD and ltLLP as DeFi vaults, read their live investor allow-list policy, and provide a metadata-only repair preserving historical prices (2026-10-27).
+- feat: Add ipUSD stablecoin classification, verified Soneium metadata, news source and official token artwork (2026-10-27).
+- feat: `LagoonConfig.lighter_sub_account_labels` creates one Lighter sub-account per stable label during activation and records the label on every `LighterSubAccountSetup` report (2026-10-26).
+- feat: Lower the Lighter-enabled Lagoon bootstrap subscription to the 1 USDC Lighter deposit minimum, so deploying a vault needs only 1 USDC and leaves no idle USDC in the Safe (2026-10-26).
+- feat: Lighter sub-accounts for Safe-owned master accounts: account discovery and one-snapshot equity, sub-account creation and key registration during Lagoon activation, fee-free same-owner transfers, the key-free L1 withdraw path, an Anvil pending-balance fixture, and a single-owner Safe sweep helper, verified live on Ethereum mainnet (2026-10-26).
+- feat: Add Apex Quant Capital curator metadata and artwork, attribute the reviewed Infinit vault, and consolidate Infinit migration into one script with a DRY_RUN switch (2026-10-26).
+- feat: Add Centaur curator metadata, descriptions and discretionary directional strategy tags for six Lighter pools, with supplied brand artwork (2026-10-26).
+- feat: Add Infinit APEX MultiStrategy data with Dangerous risk, source-gap preservation, indexed receipt supply and staged local migration and backfill scripts (2026-10-26).
+- feat: Add the high-frequency, high-win-rate strategy category with drawdown context and a required algorithmic trading pairing, and classify 12 reviewed Growi, Gucky, Candle Effect, Cold Process, Steady Wealth Builder, BitRocket and Stratwise vaults (2026-10-26).
+- feat: Export Kestner's 2013 K-ratio for every vault metric lookback, including USD views, using a reusable NumPy calculator (2026-10-26).
+- fix: Shorten configured RPC URLs throughout logs, exception tracebacks, Anvil output and example scripts, while preserving unrelated links (2026-10-26).
+- perf: Increase regular vault Multicall batches from 40 to 100, retain constrained-chain limits, and allow a complete scanner rollback through `MULTICALL_BATCH_SIZE`, including token-cache warmup (2026-10-23).
+
+- perf: Stop repeated low-frequency vault polls within historical buffers and batch paused, fee and lending metadata inputs while preserving source blocks and pending recovery (2026-10-23).
+
+- fix: Treat Lighter operator performance fees as externalised withdrawal-time charges in JSON and Parquet exports, correct protocol documentation, and add a live Candle Effect v2 export check (2026-10-22).
+- feat: Add Ryllo curator metadata and official artwork, and classify its Glasgow Cosmic vault as receivables-backed RWA lending (2026-10-22).
+- feat: Add verified independent and protocol curator metadata, repair 43 address-scoped vault assignments, and maintain reviewed strategy tags and official artwork (2026-10-22).
+- fix: Import CairoSVG only inside `render_sparkline_table_png()`, so importing `eth_defi.vault.curator` or `eth_defi.research.vault_metrics`, and parsing vault metadata in trading-strategy, no longer requires the native libcairo library (2026-10-14).
+- fix: Evaluate all HyperCore uncertainty boundaries of a vault at once in `select_permission_state()`, so permission projection no longer slows down with the boundary count, with unchanged output (2026-10-08).
+- fix: Invalidate discovery caches after classifier changes and rebuild cached Arc Nest classifications, curator records and public listings during the Nest migration (2026-10-07).
+- fix: Publish one Nest vault entrypoint per chain and share token, preferring USDC, then USDT, then pUSD, and add an offline export migration to remove old duplicate listings and repeated pool TVL (2026-10-07).
+- feat: Expand Nest vault coverage to Arc, Worldchain and Plume, enrich product and curator metadata, and add historical migration and CAGR audit scripts (2026-10-07).
+- fix: Correct ApeX user-vault links and add a metadata-only migration for cached links, preserving the official-vault view (2026-10-05).
+- perf: Reuse real GMX token metadata within fork tests, omit GMX submodule checkout, refresh Ember's historical cache with CI-pinned Anvil and bound its archive-provider failover (2026-10-04).
+
+- perf: Skip unsupported Ostium tests, avoid Anvil nonce propagation sleeps, use the existing Lagoon factory for Ember lifecycle coverage and cache complete Aave test installations (2026-10-03).
+
+- perf: Share GMX PnL deployments across three isolated groups and consolidate fork stop-loss checks while preserving payout and order-history coverage (2026-10-03).
+
+- perf: Consolidate live GMX data checks, reuse isolated trading baselines, bound scanner work, repair cold disk-cache writes and retain complete CI timing and resource reports (2026-10-03).
+- perf: Reduce test load by removing empty and redundant smoke tests, reusing an existing GMX deployment for wallet checks and bounding live Hyperliquid reconstruction to one day (2026-10-03).
+- feat: Isolate reviewed HyperEVM HyperCore contracts in small Multicall batches, avoid successful retry replay and preserve unavailable source observations (2026-10-03).
+- fix: Disable broken ForgeYields offchain fetching while preserving cached metadata and recognise YieldBasis and Kinexys synthetic USD valuations in scanner admission and freshness (2026-10-03).
+- fix: Stop all-chain vault scanning of unsupported Hemi, Blast and Mode chains, including price reads and settlement discovery (2026-10-03).
+- fix: Preserve initial vault price observations and Arcus leveraged NAV moves, withhold annualised returns until the requested history is available, publish young-vault sparklines and automatically classify Arcus pToken strategies (2026-10-02).
+- fix: Refresh monthly Ghost vault report inputs from private production R2 with a one-day cache, update waiting drafts in place across report months, and preserve the published editorial introductions and podcast styling hooks (2026-10-01).
+- feat: Automate the monthly best-performing stablecoin vaults blog post as an unpublished Ghost draft, with generated tables, branded charts in the website's visual identity, latest podcasts, an AI-assisted investability check, `review_needed` vault flags and a dated excluded-vaults record (2026-10-01).
+- feat: Add Antarctic AMLP and AHLP vaults with onchain settlement prices, Hypersync context, all-chain Parquet/JSON pipeline support, manual backfill tooling and equity/TVL charts (2026-09-30).
+- feat: Add Open Standard's live Open USD stablecoin metadata and feed, preserving Origin Dollar as a separate OUSD issuer (2026-09-30).
+- feat: Track Frankencoin Shares equity with Ethereum address classification, protocol curation, equity and underlying lending/RWA strategy tags, revenue-stream documentation and a targeted metadata and price backfill (2026-09-30).
+- feat: Reduce vault scanner RPC requests with staged batching, bounded discovery and admission caches, recoverable scan progress and date-stamped counter backup/reset/comparison scripts (2026-09-30).
+- feat: Retain genuine EVM vault price observations for meaningful-TVL vaults on a seven-day live interval and report overdue source rows across EVM and native feeds (2026-09-28).
+- fix: Retry Derive v3 transient application error 9002 with bounded exponential backoff instead of failing live vault-listing reads immediately (2026-09-28).
+- fix: List Kamui's three permissioned Lagoon vaults through one chain-aware address registry, bypass their inapplicable generic Deposit-event threshold, and refresh their onchain whitelist and unofficial metadata (2026-09-28).
+- feat: Include eight reviewed, economically material private Lagoon vaults through a chain-aware address allowlist, correct their v0.5/v0.6 onchain deposit-permission reads, and provide a metadata-only migration while keeping unreviewed hidden deployments unofficial (2026-09-28).
+- feat: Categorise all currently listed Lagoon vault strategies from exact-address evidence, preserve four insufficient-evidence deployments as unclassified, and isolate reused contract addresses by chain (2026-09-28).
+- feat: Add Kamui curator metadata and address-scoped attribution for its three permissioned Ethereum Lagoon vaults, with reviewed real-world asset strategy classifications and official artwork (2026-09-28)
+- feat: List the tokenised ARK Venture Fund (ARKVX) on Securitize with NAV history reconstructed from onchain subscription settlements, prospectus-reviewed fees and an ARK Invest curator (2026-09-25).
+- perf: Calculate vault lifetime metrics and daily returns on NumPy arrays built once for the whole frame, cutting the full stablecoin metrics run from 311 s to 32 s with identical exported values, and add a benchmark with an exported-row parity check (2026-09-25).
+- feat: Add mainnet-only Derive v3 native vault discovery, daily price history and shared vault export, with separate testnet inspection and storage (2026-09-24).
+- feat: Add Arc mainnet metadata, HyperSync lookup, generic share-price-gated vault-scanner scheduling, temporary Morpho API coverage handling, Docker RPC wiring and an isolated initial vault-discovery script (2026-09-24)
+- fix: Clip Derive funding-rate API responses to the requested time range when the service includes a preceding boundary sample (2026-09-24)
+- feat: Clean public Yearn vault attribution against the official positive catalogue before JSON export, without allowing an offchain API failure to stop the scanner (2026-09-23).
+- feat: Prepare and render vault sparklines in bounded process batches by default while retaining threaded R2 uploads (2026-09-23).
+- feat: Bound deterministic sparkline rendering and R2 publication with daily crypto input, persistent cadence state and a three-day low-TVL throttle (2026-09-22).
+- feat: Recalculate low-TVL vault metrics only every three days with a staggered freshness gate, per-vault metrics state files and a validated crypto record patch, cutting the hourly metrics workload to the due cohort and peak export memory from 26.9 GiB to 15.7 GiB (2026-09-22).
+- feat: Add fixed-block-tested Lagoon 1.0 vault read and scanner compatibility using the official v0.6 ABI surface (2026-09-22).
+- feat: Reduce private BTC/ETH vault export work with fixed native peak-TVL thresholds and a projected per-vault metric path, while leaving stablecoin and generic exports unchanged (2026-09-22).
+- fix: Accept decimal scaled Ember API values when parsing vault fees, APY and TVL, and preserve numeric zero (2026-09-22).
+- feat: Publish an uncached vault scan manifest after cleaned price uploads, with per-chain price-scan provenance, cleaned timestamps and the source price ETag (2026-09-22).
+- fix: Make the GMX oracle price query (`/signed_prices/latest`) fail over across all four API tiers (primary, backup, fallback, fallback-2) instead of stopping after the backup, log which endpoint served the prices when the primary is down, and remember hosts that fail at connection level across the sync, async and oracle failover drivers so that one dead host no longer costs every request its own retries (2026-09-21)
+- feat: Read public Enzyme Blue manager profiles from the app's undocumented GraphQL endpoint, persist public contact channels and manager identifiers with a website-domain fallback, and expose them through Blue vault metadata (2026-09-19)
+- feat: Add Flying Tulip perpetual-PUT options strategy classification and linked strategy descriptions (2026-09-17)
+- fix: Accumulate all automated Lagoon settlement gross flow in a fixed daily budget window (2026-09-17)
+- fix: Add a guarded Lagoon Safe claim helper and automatically refresh short-lived Lighter SDK authentication tokens for idempotent calls (2026-09-14)
+- feat: Add concise public strategy-category descriptions and classify Morini Capital foreign-currency vaults with the new FX category (2026-09-11)
+- feat: Add deployment-time Lighter account activation and API-key registration for Lagoon vaults, including private deployment-report output and an end-to-end ETH perpetual trading tutorial (2026-09-11)
+- feat: Classify every Enzyme Blue and Onyx vault as discretionary trading by default and migrate cached tags (2026-09-08)
+- feat: Export documented vault strategy categories with quality-filtered TVL and one-month return aggregates, plus a local category-breakdown helper (2026-09-04)
+- feat: Add canonical signed per-period vault flow values, expose gross directional values and counts only from individually extracted events, estimate netted stablecoin ERC-4626 flows from daily vault states, and deprecate the legacy top-level netflow export (2026-08-31)
+- fix: Publish YieldBasis protocol metadata, description and listing logos under the canonical website slug (2026-08-31)
+- feat: Classify Axis's Ethereum V2 StakedUSDx vault, correct Plasma V1 redemption metadata, and migrate existing cached records (2026-08-30)
+- fix: Restore `GMX.get_on_chain_index_tokens()`'s oracle-decoupled whitelist enumeration by calling `Markets._fetch_markets_from_onchain()` instead of a method deleted in the same commit that added this enumerator (2026-08-29)
+- feat: Export cleaned exchange-rate Parquet and USD-denominated period metrics for private ETH/BTC vault records (2026-08-28)
+- feat: Add YieldBasis Earn vault discovery, crvUSD and native-asset performance tracking, historical backfill tooling and reviewed Ethereum market metadata (2026-08-28)
+- feat: Add a private crypto-vaults Parquet bundle for stablecoin, ETH and BTC-denominated vaults (2026-08-27)
+- feat: Mark GMX GM and GLV vaults as automated-market-maker pool shares (2026-08-26)
+- feat: Add directional-leverage classifications for Lighter's fixed 2x long and short pool family (2026-08-26)
+- feat: Categorise all current Lighter public vault strategies, including auto-rebalanced directional products, documented managed pools and both protocol liquidity pools (2026-08-26)
+- feat: Add Dima curator attribution for three Lighter pools, including the automated breakout and long/short strategies (2026-08-26)
+- feat: Add Rysk Premium onchain option-pool discovery, finalised epoch share-price history, backfill tooling and vault metadata (2026-08-25)
+- feat: Add GMX V2 GM and GLV vault catalogue discovery, supply-normalised historical USD equity curves and incremental all-chain scanner integration (2026-08-23)
+- fix: Regularise sparse observations for every vault to one forward-filled calendar-day series before calculating volatility, Sharpe and drawdown metrics (2026-08-23)
+- Fix bounded vault-price rescans to replace only the requested half-open block range while preserving the legacy ERC-4626 sparse-change rules (2026-08-23)
+- feat: Add Flying Tulip sftUSD protocol metadata, documentation, feed registration and vault risk and fee classifications (2026-08-24)
+- fix: Stop GMX profitable-long closes from leaking PnL as unaccounted native ETH into the Safe, and price GMX positions and non-stablecoin Safe reserves correctly in vault NAV (2026-08-20)
+- feat: Add authenticated Enzyme Blue manager-entered listing descriptions with neutral Blue fallback copy; mark all Onyx descriptions as not publicly available rather than publishing unverified manager copy; replace the horizontal wordmark listing artwork with the official standalone Enzyme brand mark; add direct address-specific vault links; and add a resumable current-metadata migration plus current handler-indexed Onyx and PolicyManager-based Blue deposit-permission auditing with an optional official Enzyme API comparison (2026-08-21)
+- feat: Fix GMX API failover so a transient upstream 5xx on one price endpoint no longer kills live trading bots. The sync and async ticker transports now fail over immediately on non-retryable 4xx, treat a degraded 200 (empty, truncated or wrong-schema ticker payload) as an endpoint failure instead of caching it, and raise `ccxt.ExchangeNotAvailable` instead of a fatal `ValueError`/`ExchangeError` when a ticker is missing or every endpoint is down. Adds a default-off stale-price fallback and a per-endpoint `GMXAPIUnavailable` attempt summary for diagnostics. The async driver now retries 3 times per tier (was 2) to match the sync driver (2026-08-21)
 - feat: Add Pallas HyperEVM vault recognition, onchain fee reads and curator attribution for the Basis Trading HIP-3 and Directional Volatility vaults (2026-08-20)
 - feat: Replace the unsupported Arcus attribution for two Robinhood Chain pTokens with an address-scoped unknown-issuer pToken protocol and metadata repair (2026-08-20)
 - feat: Add Enzyme Blue and Onyx vault discovery, direct accounting adapters, current fee reads and resumable historical price migration (2026-08-20)
@@ -210,90 +542,90 @@
 - Add: Archive node verification for `launch_anvil()` / `fork_network_anvil()` - new `archive=True` parameter validates RPC can access historical blocks before forking, with `ArchiveNodeRequired` exception including HTTP response headers for debugging (2026-02-10)
 - Add: Lending protocol utilisation metrics (`available_liquidity`, `utilisation`) for vault scanning and historical readers across Gearbox, Euler, Morpho, IPOR, and Llama Lend protocols (2026-02-09)
 - Fix: Replace deprecated `datetime.utcnow()` and `pd.Timestamp.utcfromtimestamp()` with Python 3.12+ compatible alternatives (2026-02-08)
-- Add: New protocol: [sBOLD](https://tradingstrategy.ai/trading-view/vaults/protocols/sbold) - yield-bearing tokenised representation of deposits into Liquity V2 Stability Pools by K3 Capital (2026-02-08)
+- Add: New protocol: [sBOLD](https://tradingstrategy.ai/vaults/protocols/sbold) - yield-bearing tokenised representation of deposits into Liquity V2 Stability Pools by K3 Capital (2026-02-08)
 - Fix: Multi-chain vault scanner now captures and displays exceptions per chain instead of crashing, with full tracebacks printed before the final dashboard (2026-02-05)
 
 # 0.40
 
 - Update: Relax NumPy version constraint from `<2` to `<3` to allow NumPy 2.x (2026-02-05)
-- Add: New protocol: [BaseVol](https://tradingstrategy.ai/trading-view/vaults/protocols/basevol) - onchain options protocol with AI-managed yield vaults on Base (2026-02-05)
+- Add: New protocol: [BaseVol](https://tradingstrategy.ai/vaults/protocols/basevol) - onchain options protocol with AI-managed yield vaults on Base (2026-02-05)
 - Add: Cloudflare Pages documentation hosting with custom domain `web3-ethereum-defi.tradingstrategy.ai` (2026-02-03)
 - Add: [Derive.xyz](https://www.derive.xyz/) perpetuals and options DEX integration with session key authentication and account balance reading (2026-02-03)
 - Fix: ERC-4626 core result processing gracefully handles missing `total_supply` and `total_assets` calls instead of crashing with asserts (2026-02-02)
 - Fix: Broken vault contracts filtering in `scan_historical_prices_to_parquet` now properly applies to all subsequent code instead of being silently ignored (2026-02-02)
 - Add: Vault state fields (`max_deposit`, `max_redeem`, `deposits_open`, `redemption_open`, `trading`) to historical vault reads with protocol-specific readers for Gains/Ostium, D2 Finance, and Plutus (2026-01-31)
-- Add: New protocol: [Frax Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/frax-finance) - Fraxlend lending pair vault on Ethereum (2026-01-28)
-- Add: [YieldFi](https://tradingstrategy.ai/trading-view/vaults/protocols/yieldfi) yUSD vault on Ethereum (2026-01-28)
-- Add: [Gearbox](https://tradingstrategy.ai/trading-view/vaults/protocols/gearbox) PoolV3 GHO vault on Ethereum mainnet with `poolQuotaKeeper()` detection for older deployments (2026-01-27)
+- Add: New protocol: [Frax Finance](https://tradingstrategy.ai/vaults/protocols/frax-finance) - Fraxlend lending pair vault on Ethereum (2026-01-28)
+- Add: [YieldFi](https://tradingstrategy.ai/vaults/protocols/yieldfi) yUSD vault on Ethereum (2026-01-28)
+- Add: [Gearbox](https://tradingstrategy.ai/vaults/protocols/gearbox) PoolV3 GHO vault on Ethereum mainnet with `poolQuotaKeeper()` detection for older deployments (2026-01-27)
 - Add: `remove_inactive_lead_time()` function to remove initial inactive period from vault price history where total supply hasn't changed (2026-01-26)
-- Add: New protocol: [Yo](https://tradingstrategy.ai/trading-view/vaults/protocols/yo) - decentralised yield optimisation platform with multi-chain asset allocation on Ethereum (2026-01-24)
-- Add: New protocol: [aarnâ](https://tradingstrategy.ai/trading-view/vaults/protocols/aarna) - Agentic Onchain Treasury (AOT) protocol using AI agents for DeFi management on Ethereum (2026-01-23)
-- Add: [YieldFi](https://tradingstrategy.ai/trading-view/vaults/protocols/yieldfi) vyUSD vault on Base and yUSD vault on Ethereum (2026-01-23)
-- Add: New protocol: [Avant](https://tradingstrategy.ai/trading-view/vaults/protocols/avant) - decentralised stablecoin protocol on Avalanche with savUSD staking vault (2026-01-19)
-- Add: New protocol: [Renalta](https://tradingstrategy.ai/trading-view/vaults/protocols/renalta) - yield protocol on Base blockchain with unverified smart contract source code (2026-01-19)
-- Add: New protocol: [infiniFi](https://tradingstrategy.ai/trading-view/vaults/protocols/infinifi) - on-chain fractional reserve banking protocol with siUSD liquid staking vault on Ethereum (2026-01-18)
-- Add: [Spark](https://tradingstrategy.ai/trading-view/vaults/protocols/spark) spUSDT (Spark Savings USDT) vault on Ethereum (2026-01-18)
-- Add: [Sky](https://tradingstrategy.ai/trading-view/vaults/protocols/sky) sDAI (Savings DAI) vault on Ethereum (2026-01-18)
+- Add: New protocol: [Yo](https://tradingstrategy.ai/vaults/protocols/yo) - decentralised yield optimisation platform with multi-chain asset allocation on Ethereum (2026-01-24)
+- Add: New protocol: [aarnâ](https://tradingstrategy.ai/vaults/protocols/aarna) - Agentic Onchain Treasury (AOT) protocol using AI agents for DeFi management on Ethereum (2026-01-23)
+- Add: [YieldFi](https://tradingstrategy.ai/vaults/protocols/yieldfi) vyUSD vault on Base and yUSD vault on Ethereum (2026-01-23)
+- Add: New protocol: [Avant](https://tradingstrategy.ai/vaults/protocols/avant) - decentralised stablecoin protocol on Avalanche with savUSD staking vault (2026-01-19)
+- Add: New protocol: [Renalta](https://tradingstrategy.ai/vaults/protocols/renalta) - yield protocol on Base blockchain with unverified smart contract source code (2026-01-19)
+- Add: New protocol: [infiniFi](https://tradingstrategy.ai/vaults/protocols/infinifi) - on-chain fractional reserve banking protocol with siUSD liquid staking vault on Ethereum (2026-01-18)
+- Add: [Spark](https://tradingstrategy.ai/vaults/protocols/spark) spUSDT (Spark Savings USDT) vault on Ethereum (2026-01-18)
+- Add: [Sky](https://tradingstrategy.ai/vaults/protocols/sky) sDAI (Savings DAI) vault on Ethereum (2026-01-18)
 - Fix: YieldNest protocol detection now uses hardcoded address for ynRWAx vault on Ethereum, with fixed maturity date (15 Oct 2026) and vault-specific notes (2026-01-18)
-- Add: New protocol: [Sentiment](https://tradingstrategy.ai/trading-view/vaults/protocols/sentiment) - decentralised leverage lending protocol with SuperPool vault aggregators on HyperEVM (2026-01-18)
-- Add: New protocol: [Hyperlend](https://tradingstrategy.ai/trading-view/vaults/protocols/hyperlend) - Wrapped HLP vault on HyperEVM for tokenised HyperLiquidity Provider (2026-01-18)
-- Add: New protocol: [USDX Money](https://tradingstrategy.ai/trading-view/vaults/protocols/usdx-money) - synthetic USD stablecoin protocol with sUSDX staking vault (2026-01-16)
-- Add: New protocol: [Fluid](https://tradingstrategy.ai/trading-view/vaults/protocols/fluid) - DeFi liquidity layer by Instadapp with ERC-4626 compliant fToken lending vaults (2026-01-16)
-- Add: New protocol: [HypurrFi](https://tradingstrategy.ai/trading-view/vaults/protocols/hypurrfi) - lending market on HyperEVM for leveraged yield strategies (2026-01-16)
-- Add: New protocol: [Dolomite](https://tradingstrategy.ai/trading-view/vaults/protocols/dolomite) - next-generation DeFi lending and borrowing platform on Arbitrum (2026-01-16)
-- Add: New protocol: [YieldNest](https://tradingstrategy.ai/trading-view/vaults/protocols/yieldnest) - automated liquid restaking with AI-enhanced strategy optimisation on Ethereum and BSC (2026-01-15)
+- Add: New protocol: [Sentiment](https://tradingstrategy.ai/vaults/protocols/sentiment) - decentralised leverage lending protocol with SuperPool vault aggregators on HyperEVM (2026-01-18)
+- Add: New protocol: [Hyperlend](https://tradingstrategy.ai/vaults/protocols/hyperlend) - Wrapped HLP vault on HyperEVM for tokenised HyperLiquidity Provider (2026-01-18)
+- Add: New protocol: [USDX Money](https://tradingstrategy.ai/vaults/protocols/usdx-money) - synthetic USD stablecoin protocol with sUSDX staking vault (2026-01-16)
+- Add: New protocol: [Fluid](https://tradingstrategy.ai/vaults/protocols/fluid) - DeFi liquidity layer by Instadapp with ERC-4626 compliant fToken lending vaults (2026-01-16)
+- Add: New protocol: [HypurrFi](https://tradingstrategy.ai/vaults/protocols/hypurrfi) - lending market on HyperEVM for leveraged yield strategies (2026-01-16)
+- Add: New protocol: [Dolomite](https://tradingstrategy.ai/vaults/protocols/dolomite) - next-generation DeFi lending and borrowing platform on Arbitrum (2026-01-16)
+- Add: New protocol: [YieldNest](https://tradingstrategy.ai/vaults/protocols/yieldnest) - automated liquid restaking with AI-enhanced strategy optimisation on Ethereum and BSC (2026-01-15)
 
 # 0.39
 
 - Add: `get_safe_cached_latest_block_number()` function to work around broken JSON-RPC providers with time-based caching (2026-01-13)
 - Optimisation: Chain-based filtering for `create_probe_calls()` - skips protocol-specific probes on chains where protocols aren't deployed, reducing unnecessary RPC calls (2026-01-13)
-- Add: New protocol: [Accountable Capital](https://tradingstrategy.ai/trading-view/vaults/protocols/accountable) - blockchain-based financial verification vaults on Monad (2026-01-13)
-- Add: New protocol: [Brink](https://tradingstrategy.ai/trading-view/vaults/protocols/brink) - yield-bearing vaults on Mantle with modified ERC-4626 events (2026-01-12)
-- Add: [Morpho Vault V2](https://tradingstrategy.ai/trading-view/vaults/protocols/morpho) adapter-based architecture support (2026-01-12)
+- Add: New protocol: [Accountable Capital](https://tradingstrategy.ai/vaults/protocols/accountable) - blockchain-based financial verification vaults on Monad (2026-01-13)
+- Add: New protocol: [Brink](https://tradingstrategy.ai/vaults/protocols/brink) - yield-bearing vaults on Mantle with modified ERC-4626 events (2026-01-12)
+- Add: [Morpho Vault V2](https://tradingstrategy.ai/vaults/protocols/morpho) adapter-based architecture support (2026-01-12)
 - Fix: GMX CCXT limit order tests and price sanity test flakiness - added `get_mock_oracle_price()` helper for fork tests, fixed ticker cache mutation, and updated examples to use mock oracle prices (2026-01-13)
-- Add: [YieldFi](https://tradingstrategy.ai/trading-view/vaults/protocols/yieldfi) yUSD vault on Arbitrum (2026-01-12)
-- Add: New vault type: [Mainstreet Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/mainstreet-finance) Staked msUSD vault on Ethereum (2026-01-12)
-- Add: New protocol: [Singularity Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/singularity-finance) - AI-powered DeFi yield vaults on Base (2026-01-12)
+- Add: [YieldFi](https://tradingstrategy.ai/vaults/protocols/yieldfi) yUSD vault on Arbitrum (2026-01-12)
+- Add: New vault type: [Mainstreet Finance](https://tradingstrategy.ai/vaults/protocols/mainstreet-finance) Staked msUSD vault on Ethereum (2026-01-12)
+- Add: New protocol: [Singularity Finance](https://tradingstrategy.ai/vaults/protocols/singularity-finance) - AI-powered DeFi yield vaults on Base (2026-01-12)
 - Fix: ResourceWarning for unclosed sockets and subprocess handles in `eth_defi.utils` (2026-01-07)
-- Add: New vault type: [Spectra](https://tradingstrategy.ai/trading-view/vaults/protocols/spectra) ERC4626 wrapper (sw-earn) on Monad (2026-01-07)
-- Add: New protocol: [Curvance](https://tradingstrategy.ai/trading-view/vaults/protocols/curvance) - next-generation DeFi lending protocol on Monad and other chains (2026-01-07)
-- Add: New protocol: [Resolv](https://tradingstrategy.ai/trading-view/vaults/protocols/resolv) - delta-neutral stablecoin protocol with wstUSR vault (2026-01-07)
-- Add: New protocol: [YieldFi](https://tradingstrategy.ai/trading-view/vaults/protocols/yieldfi) - Web3 asset management platform with vyToken vaults (2026-01-07)
-- Add: New vault type: [CAP](https://tradingstrategy.ai/trading-view/vaults/protocols/cap) AaveV3Lender USDC vault on Ethereum (2026-01-07)
+- Add: New vault type: [Spectra](https://tradingstrategy.ai/vaults/protocols/spectra) ERC4626 wrapper (sw-earn) on Monad (2026-01-07)
+- Add: New protocol: [Curvance](https://tradingstrategy.ai/vaults/protocols/curvance) - next-generation DeFi lending protocol on Monad and other chains (2026-01-07)
+- Add: New protocol: [Resolv](https://tradingstrategy.ai/vaults/protocols/resolv) - delta-neutral stablecoin protocol with wstUSR vault (2026-01-07)
+- Add: New protocol: [YieldFi](https://tradingstrategy.ai/vaults/protocols/yieldfi) - Web3 asset management platform with vyToken vaults (2026-01-07)
+- Add: New vault type: [CAP](https://tradingstrategy.ai/vaults/protocols/cap) AaveV3Lender USDC vault on Ethereum (2026-01-07)
 
 # 0.38
 
 - Add: Claude Code skill for post-processing vault protocol logos using Nano Banana AI (2026-01-06)
-- Add: New protocol: [Mainstreet Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/mainstreet-finance) - synthetic USD stablecoin ecosystem on Sonic (2026-01-05)
-- Add: New protocol: [Gearbox](https://tradingstrategy.ai/trading-view/vaults/protocols/gearbox) - composable leverage protocol lending pools (2026-01-05)
-- Add: New vault type: [Maple Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/maple) AQRU Pool - Real-World Receivables vault (2026-01-05)
-- Add: New protocol: [Spectra](https://tradingstrategy.ai/trading-view/vaults/protocols/spectra) USDN Wrapper - ERC4626 wrapper for WUSDN (SmarDex) (2026-01-05)
-- Add: New protocol: [Altura](https://tradingstrategy.ai/trading-view/vaults/protocols/altura) - multi-strategy yield protocol on HyperEVM (2026-01-05)
-- Add: New protocol: [Yuzu Money](https://tradingstrategy.ai/trading-view/vaults/protocols/yuzu-money) - overcollateralised stablecoin protocol on Plasma chain (2026-01-05)
-- Add: [cSigma Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/csigma-finance) cSuperior Quality Private Credit vault (2026-01-05)
-- Add: New protocol: [ETH Strategy](https://tradingstrategy.ai/trading-view/vaults/protocols/eth-strategy) - DeFi treasury protocol with ESPN vault (2026-01-05)
-- Add: New protocol: [ZeroLend](https://tradingstrategy.ai/trading-view/vaults/protocols/zerolend) - multi-chain DeFi lending with Royco integration (2026-01-05)
+- Add: New protocol: [Mainstreet Finance](https://tradingstrategy.ai/vaults/protocols/mainstreet-finance) - synthetic USD stablecoin ecosystem on Sonic (2026-01-05)
+- Add: New protocol: [Gearbox](https://tradingstrategy.ai/vaults/protocols/gearbox) - composable leverage protocol lending pools (2026-01-05)
+- Add: New vault type: [Maple Finance](https://tradingstrategy.ai/vaults/protocols/maple) AQRU Pool - Real-World Receivables vault (2026-01-05)
+- Add: New protocol: [Spectra](https://tradingstrategy.ai/vaults/protocols/spectra) USDN Wrapper - ERC4626 wrapper for WUSDN (SmarDex) (2026-01-05)
+- Add: New protocol: [Altura](https://tradingstrategy.ai/vaults/protocols/altura) - multi-strategy yield protocol on HyperEVM (2026-01-05)
+- Add: New protocol: [Yuzu Money](https://tradingstrategy.ai/vaults/protocols/yuzu-money) - overcollateralised stablecoin protocol on Plasma chain (2026-01-05)
+- Add: [cSigma Finance](https://tradingstrategy.ai/vaults/protocols/csigma-finance) cSuperior Quality Private Credit vault (2026-01-05)
+- Add: New protocol: [ETH Strategy](https://tradingstrategy.ai/vaults/protocols/eth-strategy) - DeFi treasury protocol with ESPN vault (2026-01-05)
+- Add: New protocol: [ZeroLend](https://tradingstrategy.ai/vaults/protocols/zerolend) - multi-chain DeFi lending with Royco integration (2026-01-05)
 - Add: Claude Code skill for identifying vault protocols (2026-01-05)
 - Add: New protocol research: ZeroLend Royco wrapped vault (2026-01-05)
-- Add: New protocol: [Royco Protocol](https://tradingstrategy.ai/trading-view/vaults/protocols/royco) - incentivised ERC-4626 vault wrappers (2026-01-05)
+- Add: New protocol: [Royco Protocol](https://tradingstrategy.ai/vaults/protocols/royco) - incentivised ERC-4626 vault wrappers (2026-01-05)
 - Add: Claude Code support
 - Add: New chain: Monad
-- Add: New protocol: [CAP](https://tradingstrategy.ai/trading-view/vaults/protocols/cap) (Covered Agent Protocol)
-- Add: New protocol: [Foxify](https://tradingstrategy.ai/trading-view/vaults/protocols/foxify) (Sonic chain)
-- Add: New protocol: [Liquid Royalty](https://tradingstrategy.ai/trading-view/vaults/protocols/liquid-royalty) (Berachain)
-- Add: New protocol: [cSigma Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/csigma-finance) (Ethereum)
-- Add: New protocol: [Spark](https://tradingstrategy.ai/trading-view/vaults/protocols/spark) (Ethereum)
-- Add: New vault type: [Yearn](https://tradingstrategy.ai/trading-view/vaults/protocols/yearn) Morpho Compounder strategy
-- Add: New protocol: [Teller](https://tradingstrategy.ai/trading-view/vaults/protocols/teller) (Base)
-- Add: New protocol: [Deltr](https://tradingstrategy.ai/trading-view/vaults/protocols/deltr) (Ethereum)
-- Add: New protocol: [Upshift](https://tradingstrategy.ai/trading-view/vaults/protocols/upshift) (Ethereum)
-- Add: New protocol: [Sky](https://tradingstrategy.ai/trading-view/vaults/protocols/sky) (Ethereum) - formerly MakerDAO, stUSDS and sUSDS vaults
-- Add: New protocol: [Maple Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/maple) - syrupUSDC and syrupUSDT vaults
-- Add: New protocol: [Centrifuge](https://tradingstrategy.ai/trading-view/vaults/protocols/centrifuge) - RWA tokenisation and financing with ERC-7540 liquidity pools
-- Add: New protocol: [Ethena](https://tradingstrategy.ai/trading-view/vaults/protocols/ethena) - sUSDe synthetic dollar staking vault
-- Add: New protocol: [Decentralized USD](https://tradingstrategy.ai/trading-view/vaults/protocols/decentralized-usd) (USDD) - sUSDD savings vaults on Ethereum and BNB Chain
-- Add: New protocol: [Term Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/term-finance) - fixed-rate DeFi lending via auction-based matching
-- Add: New protocol: [EulerEarn](https://tradingstrategy.ai/trading-view/vaults/protocols/euler) - Metamorpho-based yield aggregator on Euler Vault Kit
+- Add: New protocol: [CAP](https://tradingstrategy.ai/vaults/protocols/cap) (Covered Agent Protocol)
+- Add: New protocol: [Foxify](https://tradingstrategy.ai/vaults/protocols/foxify) (Sonic chain)
+- Add: New protocol: [Liquid Royalty](https://tradingstrategy.ai/vaults/protocols/liquid-royalty) (Berachain)
+- Add: New protocol: [cSigma Finance](https://tradingstrategy.ai/vaults/protocols/csigma-finance) (Ethereum)
+- Add: New protocol: [Spark](https://tradingstrategy.ai/vaults/protocols/spark) (Ethereum)
+- Add: New vault type: [Yearn](https://tradingstrategy.ai/vaults/protocols/yearn) Morpho Compounder strategy
+- Add: New protocol: [Teller](https://tradingstrategy.ai/vaults/protocols/teller) (Base)
+- Add: New protocol: [Deltr](https://tradingstrategy.ai/vaults/protocols/deltr) (Ethereum)
+- Add: New protocol: [Upshift](https://tradingstrategy.ai/vaults/protocols/upshift) (Ethereum)
+- Add: New protocol: [Sky](https://tradingstrategy.ai/vaults/protocols/sky) (Ethereum) - formerly MakerDAO, stUSDS and sUSDS vaults
+- Add: New protocol: [Maple Finance](https://tradingstrategy.ai/vaults/protocols/maple) - syrupUSDC and syrupUSDT vaults
+- Add: New protocol: [Centrifuge](https://tradingstrategy.ai/vaults/protocols/centrifuge) - RWA tokenisation and financing with ERC-7540 liquidity pools
+- Add: New protocol: [Ethena](https://tradingstrategy.ai/vaults/protocols/ethena) - sUSDe synthetic dollar staking vault
+- Add: New protocol: [Decentralized USD](https://tradingstrategy.ai/vaults/protocols/decentralized-usd) (USDD) - sUSDD savings vaults on Ethereum and BNB Chain
+- Add: New protocol: [Term Finance](https://tradingstrategy.ai/vaults/protocols/term-finance) - fixed-rate DeFi lending via auction-based matching
+- Add: New protocol: [EulerEarn](https://tradingstrategy.ai/vaults/protocols/euler) - Metamorpho-based yield aggregator on Euler Vault Kit
 - Fix: Various RPC error code workarounds (Monad, Arbitrum, Hyperliquid)
 
 # 0.37
@@ -315,24 +647,24 @@
 # 0.35
 
 - Add: Initial skeleton for GMX CCXT adapter
-- Add: New protocol: [Silo Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/silo-finance)
-- Add: New protocol: [Summer.fi Earn](https://tradingstrategy.ai/trading-view/vaults/protocols/summer-fi)
-- Add: New protocol: [Curve LLAMMA](https://tradingstrategy.ai/trading-view/vaults/protocols/llamma)
+- Add: New protocol: [Silo Finance](https://tradingstrategy.ai/vaults/protocols/silo-finance)
+- Add: New protocol: [Summer.fi Earn](https://tradingstrategy.ai/vaults/protocols/summer-fi)
+- Add: New protocol: [Curve LLAMMA](https://tradingstrategy.ai/vaults/protocols/llamma)
 - Add: Net/gross vault fee analysis
 - Fixes: Multiple RPC and workaround fixes for reading vault onchain data
 
 # 0.34
 
-- Add: New protocol: [Plutus](https://tradingstrategy.ai/trading-view/vaults/protocols/plutus)
-- Add: New protocol: [D2 Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/d2-finance)
-- Add: New protocol: [Umami Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/umami)
-- Add: New protocol: [Untangled Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/untangle-finance)
-- Add: New protocol: [Harvest Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/harvest-finance)
-- Add: New protocol: [Yearn Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/yearn)
-- Add: New protocol: [Goat protocol](https://tradingstrategy.ai/trading-view/vaults/protocols/goat-protocol)
-- Add: New protocol: [USDai](https://tradingstrategy.ai/trading-view/vaults/protocols/usdai) protocol and StakedUSDai vault
-- Add: New protocol: [AUTO Finance](https://tradingstrategy.ai/trading-view/vaults/protocols/auto-finance) (prev. Tokemak)
-- Add: New protocol: [NashPoint](https://tradingstrategy.ai/trading-view/vaults/protocols/nashpoint)
+- Add: New protocol: [Plutus](https://tradingstrategy.ai/vaults/protocols/plutus)
+- Add: New protocol: [D2 Finance](https://tradingstrategy.ai/vaults/protocols/d2-finance)
+- Add: New protocol: [Umami Finance](https://tradingstrategy.ai/vaults/protocols/umami)
+- Add: New protocol: [Untangled Finance](https://tradingstrategy.ai/vaults/protocols/untangle-finance)
+- Add: New protocol: [Harvest Finance](https://tradingstrategy.ai/vaults/protocols/harvest-finance)
+- Add: New protocol: [Yearn Finance](https://tradingstrategy.ai/vaults/protocols/yearn)
+- Add: New protocol: [Goat protocol](https://tradingstrategy.ai/vaults/protocols/goat-protocol)
+- Add: New protocol: [USDai](https://tradingstrategy.ai/vaults/protocols/usdai) protocol and StakedUSDai vault
+- Add: New protocol: [AUTO Finance](https://tradingstrategy.ai/vaults/protocols/auto-finance) (prev. Tokemak)
+- Add: New protocol: [NashPoint](https://tradingstrategy.ai/vaults/protocols/nashpoint)
 - Add: Vault protocol fee classification (internal/external/feeless)
 - Add: Vault fees and net profit calculations
 - Add: `get_block_timestamps_using_hypersync()`
@@ -351,11 +683,11 @@
 
 # 0.33
 
-- Migrate to Web3.py 7.x with the optional Web3 6.x dependency available. See [README](github.com/tradingstrategy-ai/web3-ethereum-defi) for updated installation instruction details.
+- Migrate to Web3.py 7.x with the optional Web3 6.x dependency available. See [README](README.md) for updated installation instruction details.
 - Add: Support `swapExactTokensForTokensSupportingFeeOnTransferTokens` in GuardV0 and `swap_with_slippage_protection()`
 - Add: `VaultDepositManager` interface which abstracts deposit/redeem process over different vaults: ERC-4626, ERC-7540, Gains-like
-- Add: [Initial support for Gains](https://web3-ethereum-defi.readthedocs.io/api/gains/index.html)
-- Add: [Initial support for Ostium](https://web3-ethereum-defi.readthedocs.io/api/gains/index.html)
+- Add: [Initial support for Gains](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html)
+- Add: [Initial support for Ostium](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html)
 - Fix: Custom gas limit fixes needed for Base, Mantle
 
 # 0.32
@@ -707,7 +1039,7 @@
 # 0.22.13
 
 - Allow passing `request_kwargs` to [create_multi_provider_web3](https://web3-ethereum-defi.readthedocs.io/api/provider/_autosummary_provider/eth_defi.provider.multi_provider.create_multi_provider_web3.html#eth_defi.provider.multi_provider.create_multi_provider_web3)
-- When setting up [TunedWeb3Factory](https://web3-ethereum-defi.readthedocs.io/api/event_reader/_autosummary_enzyne/eth_defi.event_reader.web3factory.TunedWeb3Factory.html?highlight=tunedweb3factory) use `create_multi_provider_web3` to set up the connections
+- When setting up [TunedWeb3Factory](https://web3-ethereum-defi.tradingstrategy.ai/api/event_reader/_autosummary_event_reader/eth_defi.event_reader.web3factory.TunedWeb3Factory.html) use `create_multi_provider_web3` to set up the connections
   instead pooled threads and processed
 - Switch to ujson for JSON-RPC decoding by default with `create_multi_provider_web3`
 - Fix `test_block_reader` tests
@@ -753,7 +1085,7 @@
 
 # 0.22.4
 
-- [JSON-RPC fallback and MEV protection tutorial](https://web3-ethereum-defi.readthedocs.io/tutorials/multi-rpc-configuration.html)
+- [JSON-RPC fallback and MEV protection tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)
 - Added missing `sigfig` lib dependency
 
 # 0.22.3
@@ -970,7 +1302,7 @@
 
 - Replace `ganache` with `anvil` as the mainnet fork solution. Anvil is much more stable
   than Ganache what comes to JSON-RPC. Anvil is much faster. You can now call
-  [fork_network_anvil](https://web3-ethereum-defi.readthedocs.io/api/_autosummary/eth_defi.anvil.html#module-eth_defi.anvil)
+  [fork_network_anvil](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.anvil.html)
   that is a drop-in replacement for old
   Ganache based `fork_network`.
 - Move internal test suite to use Anvil instead of Ganache. This allows us to remove
@@ -1086,10 +1418,10 @@
 
 # 0.9
 
-- Feature: [High speed Solidity events / eth_getLogs fetching and decoding](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/scripts/read-uniswap-v2-pairs-and-swaps-concurrent.py)
-- Feature: [JSON-RPC retry middleware with sleep and backoff](https://web3-ethereum-defi.readthedocs.io/_autosummary/eth_defi.middleware.http_retry_request_with_sleep_middleware.html#eth_defi.middleware.http_retry_request_with_sleep_middleware)
+- Feature: [High speed Solidity events / eth_getLogs fetching and decoding](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/994647de416e4096b4ae910d2b51b16f11796bd1/scripts/read-uniswap-v2-pairs-and-swaps-concurrent.py)
+- Feature: [JSON-RPC retry middleware with sleep and backoff](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.middleware.html#eth_defi.middleware.http_retry_request_with_sleep_middleware)
 - Feature:
-  Added [decode_signed_transaction](https://web3-ethereum-defi.readthedocs.io/_autosummary/eth_defi.tx.decode_signed_transaction.html#eth_defi.tx.decode_signed_transaction)
+  Added [decode_signed_transaction](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.tx.html#eth_defi.tx.decode_signed_transaction)
   with EIP-2718 and EIP-2930 tx support
 - Feature: Added `estimate_buy_received_amount_raw` and `estimate_sell_received_amount_raw`
 - Fix: pairFor could give a wrong address for trading pair
@@ -1108,7 +1440,7 @@
   for [transfer fee, token tax and honeypot checks](https://tradingstrategy.ai/docs/programming/token-tax.html)
 - API change: Moved `get_amount_in` and `get_amount_out` to `UniswapV2FeeCalculator` class
 - Fix: Improve exception message when transactions timeout
-- Feature: [Added ERC-20 transfer tutorial](https://web3-ethereum-defi.readthedocs.io/transfer.html)
+- Feature: [Added ERC-20 transfer tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/transfer.html)
 
 # 0.7.1
 

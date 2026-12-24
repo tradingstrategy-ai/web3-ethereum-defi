@@ -58,3 +58,9 @@ def test_secured_finance_jpyc_lender_vault(
     assert vault.get_management_fee("latest") is None
     assert vault.get_performance_fee("latest") is None
     assert vault.get_link() == "https://vaults.secured.finance/"
+
+    block = ETHEREUM_MIDNIGHT_BLOCK
+    assert vault.fetch_minimum_deposit(block) == vault.denomination_token.convert_to_decimals(2)
+    assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=block) == 0
+    assert vault.vault_contract.functions.previewDeposit(2).call(block_identifier=block) == 1
+    assert vault.fetch_minimum_deposit(1) is None

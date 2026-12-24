@@ -241,6 +241,8 @@ In `docs/source/vaults` include the newly created module alongside the existing 
 
 Remember to update `index.rst`.
 
+If the protocol's name, metadata links or logo changed, regenerate the supported protocol tables with `poetry run python scripts/docs/update-supported-protocols.py` and refresh the listing links on protocol pages with `poetry run python scripts/docs/add-listing-links.py`.
+
 ## Step 10: Verification checklist
 
 After implementation, verify:
@@ -258,6 +260,12 @@ After implementation, verify:
 - [ ] Check that Twitter link in the API documentation works and takes to the same Twitter account as listed on the protocol homepage
 
 If there are problems with the checklist, ask for human assistance.
+
+Vaults of the new type that already exist onchain were invisible to the
+scanner until now, so their leads and early price history may be missing.
+Recover them with a numbered migration and, where earlier history matters, a
+price backfill for the reviewed vaults only; see the
+[historical price backfills](../../docs/migration-scripts.md#historical-price-backfills) section of the migration guide.
 
 ## Step 12: Changelog
 

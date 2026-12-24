@@ -36,7 +36,7 @@ Authentication flow::
     Safe address              ---> X-LYRAWALLET header
                                        |
                                        v
-                               Derive API (api.lyra.finance)
+                               Derive API (api.derive.xyz/v3)
                                        |
                                        v
                                Subaccount balances

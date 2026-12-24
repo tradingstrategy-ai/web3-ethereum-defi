@@ -9,11 +9,13 @@ import logging
 import os
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 
 import flaky
 import pytest
 from eth_typing import HexAddress, HexStr
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
@@ -23,7 +25,7 @@ from eth_defi.erc_4626.vault_protocol.accountable.offchain_metadata import (
     fetch_accountable_vaults,
 )
 from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableHistoricalReader, AccountablePermissionLevel, AccountableVault
-from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
+from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil, fund_erc20_on_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.token import TokenDetails
 from eth_defi.trace import assert_transaction_success_with_explanation
@@ -92,8 +94,7 @@ def test_accountable_susn_vault(
         "can_redeem": True,
         "deposit_flow": "synchronous",
         "redemption_flow": "asynchronous",
-        "supports_anvil_settlement": False,
-        "anvil_settlement_unsupported_reason": "accountable_redemption_settlement_is_strategy_operator_controlled",
+        "supports_anvil_settlement": True,
     }
 
     # Investor-facing fees now come from the onchain fee manager.
@@ -123,9 +124,14 @@ def test_accountable_susn_vault(
 @pytest.mark.timeout(180)
 @flaky.flaky
 def test_accountable_hyperithm_fee_configuration(web3: Web3) -> None:
-    """Read the complete legacy fee configuration for the Hyperithm vault.
+    """Read Hyperithm's current V2 Accountable fee configuration.
 
     https://tradingstrategy.ai/vaults/hyperithm-delta-neutral-vault
+
+    Hyperithm replaced aHYPER's 20% performance fee with a 0.5% annual
+    management fee on 2026-09-09. The live Monad fork deliberately reads the
+    current configuration because Monad cannot provide archive-complete state.
+    https://x.com/hyperithm/status/2097507545250455831
     """
     vault = create_vault_instance_autodetect(
         web3,
@@ -136,16 +142,16 @@ def test_accountable_hyperithm_fee_configuration(web3: Web3) -> None:
     fees = vault.fetch_accountable_fees()
 
     assert fees.strategy_address == Web3.to_checksum_address("0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3")
-    assert fees.fee_manager_address == Web3.to_checksum_address("0x4DE9B4d7b70d1680cD8E3A2C60717cBbe6014991")
+    assert fees.fee_manager_address == Web3.to_checksum_address("0x0E503d4B0d463855E819D7201f6BD2604d423C4C")
     assert fees.basis_points == ACCOUNTABLE_FEE_DENOMINATOR
-    assert fees.supports_management_fee is False
+    assert fees.supports_management_fee is True
     assert fees.establishment_fee == 0.0
-    assert fees.management_fee == 0.0
-    assert fees.performance_fee == pytest.approx(0.20)
-    assert fees.manager_performance_fee_split == pytest.approx(0.75)
-    assert fees.protocol_performance_fee_split == pytest.approx(0.25)
-    assert fees.manager_management_fee_split is None
-    assert fees.protocol_management_fee_split is None
+    assert fees.management_fee == pytest.approx(0.005)
+    assert fees.performance_fee == 0.0
+    assert fees.manager_performance_fee_split == 1.0
+    assert fees.protocol_performance_fee_split == 0.0
+    assert fees.manager_management_fee_split == 0.0
+    assert fees.protocol_management_fee_split == 1.0
     assert fees.prepayment_fee == pytest.approx(0.02)
     assert fees.vault_minimum_deposit_raw is not None
     assert fees.strategy_minimum_deposit_raw is not None
@@ -154,8 +160,8 @@ def test_accountable_hyperithm_fee_configuration(web3: Web3) -> None:
     assert fees.minimum_deposit == vault.denomination_token.convert_to_decimals(fees.minimum_deposit_raw)
 
     standard_fees = vault.get_fee_data()
-    assert standard_fees.management == 0.0
-    assert standard_fees.performance == pytest.approx(0.20)
+    assert standard_fees.management == pytest.approx(0.005)
+    assert standard_fees.performance == 0.0
     assert standard_fees.deposit == 0.0
     assert standard_fees.withdraw == 0.0
 
@@ -187,7 +193,7 @@ def test_accountable_current_fee_manager_configuration(web3: Web3) -> None:
 
 @pytest.mark.timeout(180)
 @flaky.flaky
-def test_accountable_deposit_and_redemption_request_lifecycle(web3: Web3) -> None:
+def test_accountable_deposit_and_redemption_request_lifecycle(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
     """Execute the depositor-controlled Accountable lifecycle on the fork.
 
     :param web3:
@@ -231,8 +237,9 @@ def test_accountable_deposit_and_redemption_request_lifecycle(web3: Web3) -> Non
 
     owner = web3.eth.accounts[0]
     usdc: TokenDetails = vault.denomination_token
-    funding_hash = usdc.transfer(owner, DEPOSIT_AMOUNT).transact({"from": MONAD_USDC_WHALE})
-    assert_transaction_success_with_explanation(web3, funding_hash)
+    # Monad forks the chain tip, so a whale's live balance drifts; write the
+    # balance into token storage instead of transferring from the whale.
+    fund_erc20_on_anvil(web3, usdc.address, owner, usdc.convert_to_raw(DEPOSIT_AMOUNT))
     approval_hash = usdc.approve(vault.address, DEPOSIT_AMOUNT).transact({"from": owner})
     assert_transaction_success_with_explanation(web3, approval_hash)
 
@@ -260,13 +267,12 @@ def test_accountable_deposit_and_redemption_request_lifecycle(web3: Web3) -> Non
         AsyncVaultRequestStatus.pending,
         AsyncVaultRequestStatus.claimable,
     }
-    with pytest.raises(UnsupportedVaultSimulation, match="strategy-operator controlled") as exc_info:
-        manager.force_settle(ticket)
-    assert exc_info.value.unsupported_reason == "accountable_redemption_settlement_is_strategy_operator_controlled"
-    assert exc_info.value.protocol == vault.get_protocol_name()
-    assert exc_info.value.vault_address == vault.address
-    assert exc_info.value.direction == "redeem"
-    assert exc_info.value.phase == "settlement"
+    # A real chain must never impersonate the strategy to fulfil a request.
+    with monkeypatch.context() as context:
+        context.setattr("eth_defi.erc_4626.vault_protocol.accountable.deposit_redeem.is_anvil", lambda _: False)
+        with pytest.raises(UnsupportedVaultSimulation) as exc_info:
+            manager.force_settle(ticket)
+        assert exc_info.value.unsupported_reason == "anvil_provider_required"
 
 
 @pytest.mark.timeout(180)
@@ -295,8 +301,8 @@ def test_accountable_redemption_request_rejects_contract_dust(web3: Web3) -> Non
 
 @pytest.mark.timeout(180)
 @flaky.flaky
-def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
-    """Refuse a below-strategy-minimum deposit on the live Hyperithm Monad vault.
+def test_accountable_hyperithm_strategy_min_deposit(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Distinguish a verified deposit floor from incomplete preflight data.
 
     The Hyperithm Delta Neutral vault delegates to an open-term strategy whose
     ``loan().minDeposit`` (1,000 USDC) far exceeds the vault ``MIN_AMOUNT_WEI``.
@@ -309,6 +315,8 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
 
     :param web3:
         Monad Anvil fork connection.
+    :param monkeypatch:
+        Simulate a failing read of the strategy threshold.
     """
     vault = create_vault_instance_autodetect(web3, vault_address="0x7cd231120a60f500887444a9baf5e1bd753a5e59")
     assert isinstance(vault, AccountableVault)
@@ -320,6 +328,7 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
     vault_minimum = int(vault.vault_contract.functions.MIN_AMOUNT_WEI().call())
     strategy_minimum = manager._fetch_strategy_loan_min_deposit()
     assert strategy_minimum is not None and strategy_minimum > vault_minimum
+    assert manager.get_min_deposit() == vault.denomination_token.convert_to_decimals(strategy_minimum)
 
     # Clears MIN_AMOUNT_WEI but is below the strategy loan minimum.
     below_strategy = strategy_minimum - 1
@@ -336,6 +345,41 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3) -> None:
     assert exc_info.value.error_selector == ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR
     assert exc_info.value.minimum_raw_amount == strategy_minimum
     assert exc_info.value.direction == "deposit"
+
+    strategy_address, strategy_contract = vault._fetch_strategy_contract("latest")
+    loan = Mock()
+    loan.return_value.call.side_effect = BadFunctionCallOutput("Unavailable loan threshold")
+    monkeypatch.setattr(strategy_contract.functions, "loan", loan)
+    monkeypatch.setattr(vault, "_fetch_strategy_contract", Mock(return_value=(strategy_address, strategy_contract)))
+
+    with pytest.raises(BadFunctionCallOutput, match="Unavailable loan threshold"):
+        manager.get_min_deposit()
+    fees = vault.fetch_accountable_fees()
+    assert fees.vault_minimum_deposit_raw == vault_minimum
+    assert fees.strategy_minimum_deposit_raw is None
+    assert fees.minimum_deposit_raw is None
+    assert fees.minimum_deposit is None
+
+    loan.reset_mock()
+    assert vault.get_fee_data().management == fees.management_fee
+    loan.assert_not_called()
+
+    with pytest.raises(VaultFlowUnavailable, match="below minimum") as exc_info:
+        manager.create_deposit_request(
+            owner=web3.eth.accounts[1],
+            raw_amount=vault_minimum - 1,
+            check_max_deposit=False,
+            check_enough_token=False,
+        )
+    assert exc_info.value.minimum_raw_amount == vault_minimum
+
+    request = manager.create_deposit_request(
+        owner=web3.eth.accounts[1],
+        raw_amount=strategy_minimum,
+        check_max_deposit=False,
+        check_enough_token=False,
+    )
+    assert request.raw_amount == strategy_minimum
 
 
 @pytest.mark.timeout(180)

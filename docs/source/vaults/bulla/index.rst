@@ -29,6 +29,7 @@ public export contract.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/bulla-network>`__
 - `Bulla pools <https://banker.bulla.network/#/yield>`__
 - `Documentation <https://docs.bulla.network/>`__
 - `GitHub <https://github.com/bulla-network>`__

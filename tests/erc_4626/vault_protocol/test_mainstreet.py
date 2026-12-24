@@ -41,6 +41,7 @@ def test_mainstreet_legacy_smsUSD(
     assert isinstance(vault, MainstreetVault)
     assert vault.get_protocol_name() == "Mainstreet Finance"
     assert vault.features == {ERC4626Feature.mainstreet_like}
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     # Mainstreet has 20% performance fee (10% insurance + 10% treasury)
     assert vault.get_management_fee("latest") == 0.0
@@ -89,6 +90,7 @@ def test_mainstreet_staked_msusd_ethereum(
 
     # Check vault name override
     assert vault.name == "Staked msUSD"
+    assert vault.get_deposit_manager().get_min_deposit() == vault.denomination_token.convert_to_decimals(2)
 
     # Mainstreet has 20% performance fee (10% insurance + 10% treasury)
     assert vault.get_management_fee("latest") == 0.0

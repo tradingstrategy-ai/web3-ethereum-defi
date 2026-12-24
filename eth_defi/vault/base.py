@@ -1,16 +1,23 @@
-"""Generic Vault adapter base classes.
+"""Shared interfaces for reading vault state and managing investor flows.
 
-- Create unified interface across different vault protocols and their investment flows
+:class:`VaultSpec` identifies a deployment by chain and address.
+:class:`VaultBase` is the point at which scanners and traders obtain the
+protocol-specific reader or deposit manager. A scanner can price a vault
+whose adapter has no executable investor route. Asset managers also use the
+adapter to inspect the vault's portfolio and its underlying trading universe.
 
-- Helps to create automated trading agents against any vault easily
+.. code-block:: text
 
-- Handle both trading (asset management role) and investor management (deposits/redemptions)
+    VaultSpec -> protocol adapter (VaultBase)
+                     |
+                     +-- historical reader -> prices, assets and supply
+                     +-- metadata          -> limits, fees and capabilities
+                     +-- deposit manager   -> investor requests and settlement
 
-- See :py:class:`VaultBase` to get started
-
-- See :py:class:`RawVaultPriceRow` for the raw scanner parquet row schema
-  and :py:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
-  for the enriched cleaned format
+:class:`RawVaultPriceRow` describes the raw scanner Parquet row.
+:class:`~eth_defi.research.wrangle_vault_prices.CleanedVaultPriceRow`
+describes its enriched counterpart. Investor execution and fork settlement
+use the contracts in :mod:`eth_defi.vault.deposit_redeem`.
 """
 
 import dataclasses
@@ -19,27 +26,30 @@ import enum
 import logging
 import os
 import pathlib
+import re
 import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING, ClassVar, Iterable, Tuple, TypedDict
+from typing import TYPE_CHECKING, Any, ClassVar, Iterable, Tuple, TypedDict
 
 from eth_typing import BlockIdentifier, BlockNumber, HexAddress
 from web3 import Web3
 
 from eth_defi.event_reader.multicall_batcher import BatchCallState, EncodedCall, EncodedCallResult
+from eth_defi.solana import SOLANA_CHAIN_ID, is_solana_vault_address, make_solana_vault_address
 from eth_defi.token import DEFAULT_TOKEN_CACHE, TokenAddress, TokenDetails, fetch_erc20_details
 from eth_defi.types import Percent
 from eth_defi.utils import is_good_multichain_address
 from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultDepositManagerCapability
 from eth_defi.vault.lower_case_dict import LowercaseDict
 from eth_defi.vault.price_source import PriceSource
+from eth_defi.vault.publication_state import publish_verified_parquet
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.version_info import stamp_parquet_schema_metadata
 
-from .fee import FeeData, VaultFeeMode, get_vault_fee_mode
+from .fee import FeeData, HighWaterMark, VaultFeeMode, get_vault_fee_mode
 from .flag import VaultFlag, get_notes, get_vault_special_flags
 from .risk import VaultTechnicalRisk, get_vault_risk
 
@@ -49,37 +59,184 @@ if TYPE_CHECKING:
     import pandas as pd
     import pyarrow
 
+    from eth_defi.vault.withdrawal_capacity import WithdrawalCapacityLimit
+
+
+def vault_price_parquet_options(schema: "pyarrow.Schema", compression: str = "zstd") -> dict[str, Any]:
+    """Choose lossless Parquet encodings for hourly vault price files.
+
+    Nearby timestamps and block numbers compress well as deltas. Splitting
+    the bytes of wide floating-point columns preserves every bit. Keep
+    dictionary encoding for fields that do not use a specialised encoding.
+
+    :param schema: Final Arrow schema, including any legacy fields.
+    :param compression: Caller-selected Parquet codec.
+    :return: Keyword arguments for the PyArrow writer.
+    """
+    if compression.lower() != "zstd":
+        return {"compression": compression}
+
+    import pyarrow as pa  # noqa: PLC0415 - PyArrow is an optional dependency.
+
+    delta_columns = {"block_number", "timestamp", "written_at", "permission_observed_at", "capacity_observed_at", "perp_metrics_observed_at"}
+    split_columns = {"share_price", "raw_share_price", "returns_1h", "total_assets", "total_supply", "account_pnl"}
+    encodings = {}
+    for column in schema:
+        if column.name in delta_columns:
+            if pa.types.is_timestamp(column.type) or column.type in {pa.int32(), pa.uint32(), pa.int64(), pa.uint64()}:
+                encodings[column.name] = "DELTA_BINARY_PACKED"
+        elif column.name in split_columns:
+            if column.type in {pa.float32(), pa.float64()}:
+                encodings[column.name] = "BYTE_STREAM_SPLIT"
+        elif column.name == "permission_observation_id":
+            if column.type in {pa.string(), pa.large_string()}:
+                encodings[column.name] = "DELTA_BYTE_ARRAY"
+        else:
+            continue
+        if column.name not in encodings and not pa.types.is_null(column.type):
+            logger.warning("Using ordinary Parquet encoding for vault price column %s with type %s", column.name, column.type)
+
+    return {
+        "compression": compression,
+        "compression_level": 9,
+        "use_dictionary": [column.name for column in schema if column.name not in encodings and not pa.types.is_boolean(column.type)],
+        "column_encoding": encodings,
+    }
+
+
 BlockRange = Tuple[BlockNumber, BlockNumber]
 
+#: Estimated USD TVL required to enter live price-row freshness monitoring.
+MIN_MEANINGFUL_TVL_USD = Decimal(1_500)
 
-class WithdrawalDelayType(enum.StrEnum):
-    """Classify how a valid withdrawal request becomes redeemable."""
+#: A qualified vault leaves freshness monitoring below this estimated USD TVL.
+MIN_MEANINGFUL_TVL_EXIT_USD = Decimal(1_000)
 
-    #: Immediate redemption without a protocol cooldown or epoch gate.
-    instant = "instant"
+#: Maximum age of a real source observation at a successful live scan.
+MAX_VAULT_PRICE_ROW_AGE = datetime.timedelta(days=14)
 
-    #: A request follows a fixed delay or asynchronous settlement lifecycle.
-    delay = "delay"
-
-    #: A request can be completed only in a protocol-defined epoch window.
-    epoch = "epoch"
+#: Retain an unchanged real observation once the preceding row is seven days old.
+VAULT_PRICE_REFRESH_INTERVAL = datetime.timedelta(days=7)
 
 
-@dataclass(frozen=True, slots=True)
-class WithdrawalPeriod:
-    """Protocol withdrawal timing bounds exported by the vault scanner."""
+def normalise_vault_description(text: str | None) -> str | None:
+    r"""Return a vault description as tidy Markdown.
 
-    #: Shortest contract-enforced wait before a withdrawal can become available.
-    min_period: datetime.timedelta | None
+    The website renders the full description ("About the vault") as Markdown,
+    so paragraph breaks, headings, bold text and inline links are preserved.
+    Offchain metadata may contain Windows or old Mac line endings, literal
+    ``\n`` and ``\r`` escapes, ragged whitespace or runs of blank lines.
+    Convert line endings and literal escapes to real newlines, collapse spaces
+    and tabs within each line, and reduce consecutive blank lines to a single
+    paragraph break. Other escapes, punctuation and links are left unchanged.
+    Leading indentation is not preserved, so nested lists and indented code
+    blocks are flattened to their first level.
 
-    #: Longest contract-enforced wait, including a scheduling window.
-    max_period: datetime.timedelta | None
+    See ``docs/README-vault-description-formatting.md`` for the field rules.
 
-    #: Whether the availability rule is a time delay or epoch window.
-    delay_type: WithdrawalDelayType
+    :param text:
+        Full vault description, or ``None`` when unavailable.
+    :return:
+        Normalised Markdown description, preserving ``None`` and empty strings.
+    """
+    if text is None:
+        return None
+    text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = (" ".join(line.split()) for line in text.split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
-    #: Non-binding offchain estimate of a settlement cycle or redemption wait.
-    estimated_settlement: datetime.timedelta | None = None
+
+def flatten_vault_text(text: str | None) -> str | None:
+    r"""Return vault text as a single line.
+
+    Replace actual line breaks and literal ``\n`` / ``\r`` escapes with spaces
+    and collapse whitespace. Used for summaries, which listings and tables
+    display verbatim, and to compare texts regardless of paragraph breaks.
+
+    :param text:
+        Optional text to flatten.
+    :return:
+        Single-line text, preserving ``None`` and empty strings.
+    """
+    if text is None:
+        return None
+    return " ".join(text.replace("\\r", " ").replace("\\n", " ").split())
+
+
+def normalise_vault_short_description(text: str | None) -> str | None:
+    """Return only the first sentence of a single-line vault summary.
+
+    Protocol APIs sometimes supply several sentences in their summary field,
+    or copy the full description into it. Flatten source line breaks before
+    finding the first sentence ending in a full stop, question mark or
+    exclamation mark followed by whitespace. Decimal points and dots within
+    URLs and dotted abbreviations such as ``U.S.`` and ``J.P.`` do not end
+    sentences. Text without a sentence boundary is retained.
+
+    :param text:
+        Protocol summary or full description being copied into a summary.
+    :return:
+        First sentence with its punctuation, preserving ``None`` and empty strings.
+    """
+    text = flatten_vault_text(text)
+    if not text:
+        return text
+    boundary = re.search(r"(?<!\b[A-Za-z]\.[A-Za-z]\.)(?<=[.!?])\s+", text)
+    return text[: boundary.start()] if boundary else text
+
+
+def is_meaningful_usd_tvl(current: Decimal | None, highest: Decimal | None) -> bool:
+    """Check live price-row eligibility with $1,500 entry and $1,000 exit.
+
+    Both values must already be converted to estimated USD using the vault
+    reader's exchange rate. A vault that once reached the entry limit remains
+    eligible while its latest TVL is at least the exit limit.
+
+    :param current:
+        Latest estimated USD TVL, or ``None`` when unavailable.
+    :param highest:
+        Highest previously observed estimated USD TVL, or ``None``.
+    :return:
+        Whether the vault meets the live freshness TVL limits.
+    """
+    return current is not None and (current >= MIN_MEANINGFUL_TVL_USD or (current >= MIN_MEANINGFUL_TVL_EXIT_USD and highest is not None and highest >= MIN_MEANINGFUL_TVL_USD))
+
+
+#: Minimum relative share-price movement retained by historical scans.
+#:
+#: Ten basis points reduces repeated rows; cumulative movement is retained once
+#: it exceeds the threshold relative to the last written observation.
+DEFAULT_HISTORICAL_SHARE_PRICE_CHANGE_THRESHOLD: Percent = 0.001
+
+
+def is_relative_change_within_threshold(
+    current: Decimal | float | None,
+    previous: Decimal | float | None,
+    threshold: Percent = DEFAULT_HISTORICAL_SHARE_PRICE_CHANGE_THRESHOLD,
+) -> bool:
+    """Return whether two optional values differ by at most a relative threshold.
+
+    Zero and missing values cannot be compared relatively and therefore match
+    only when they are exactly equal. Historical readers use this helper to
+    share one change-filtering rule across ERC-4626 and share-price-equivalent
+    products.
+
+    :param current:
+        Newly observed value.
+    :param previous:
+        Previously retained value.
+    :param threshold:
+        Maximum absolute relative difference considered unchanged.
+    :return:
+        ``True`` when the observation remains inside the threshold.
+    """
+
+    if threshold < 0:
+        raise ValueError(f"Relative change threshold must be non-negative, got {threshold}")
+    if current is None or previous is None or current == 0 or previous == 0:
+        return current == previous
+    return abs((previous - current) / current) <= threshold
 
 
 #: Deposit closed reason constants
@@ -109,7 +266,7 @@ class WithdrawalDelayType(enum.StrEnum):
     ``instant`` applies when the protocol has no request, cooldown or epoch
     gate; a direct ERC-4626 redemption is possible subject to liquidity.
     Examples include `Aave <https://app.aave.com/markets/>`__ and
-    `Yearn V3 <https://yearn.fi/v3>`__.
+    `Yearn V3 <https://yearn.fi/vaults>`__.
 
     ``delay`` applies when a request follows a cooldown or asynchronous
     settlement lifecycle. Examples include `Gains gUSDC <https://gains.trade/vaults/gUSDC>`__
@@ -131,6 +288,47 @@ class WithdrawalDelayType(enum.StrEnum):
     #: A request can be completed only in a protocol-defined epoch window.
     #: D2 Texas Hedge is an example.
     epoch = "epoch"
+
+
+@dataclass(frozen=True, slots=True)
+class RedemptionRequestObservation:
+    """Observe whether a vault accepts new redemption requests at a block.
+
+    The scanner exports this evidence independently of owner balances,
+    outstanding tickets and immediate withdrawal capacity.
+    """
+
+    #: Block used for all reads making up this observation.
+    block_number: int
+    #: Naive UTC block timestamp.
+    observed_at: datetime.datetime
+    #: True when open, false when closed, or None when unreadable.
+    request_open: bool | None
+    #: Public explanation for a known closure.
+    closed_reason: str | None = None
+    #: Estimated next opening, in naive UTC.
+    next_open: datetime.datetime | None = None
+    #: Configured nominal epoch duration, in seconds.
+    nominal_epoch_seconds: int | None = None
+    #: Nominal minimum and maximum unlock distance in epochs.
+    unlock_epochs: tuple[int, int] | None = None
+
+    def export(self) -> dict[str, object]:
+        """Return the JSON-ready request evidence for :py:func:`create_vault_scan_record`."""
+
+        status = "unknown" if self.request_open is None else "open" if self.request_open else "closed"
+        result = {
+            "status": status,
+            "block_number": self.block_number,
+            "observed_at": self.observed_at.isoformat() + "Z",
+        }
+        if self.unlock_epochs is not None:
+            result.update(
+                nominal_epoch_seconds=self.nominal_epoch_seconds,
+                unlock_epochs_min=self.unlock_epochs[0],
+                unlock_epochs_max=self.unlock_epochs[1],
+            )
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,22 +509,36 @@ class VaultSpec:
       related to its deployment. Usually this contract is vault contract itself.
 
     - We need both chain and address to specify vault we mean.
+    - Native Solana base58 accounts resolve to reversible storage keys under
+      :py:data:`eth_defi.solana.SOLANA_CHAIN_ID` without folding their text case.
     """
 
-    #: Ethereum chain id
+    #: EVM chain ID or reserved native dataset ID (Solana mainnet is 9992).
     chain_id: int
 
-    #: Vault smart contract address or whatever is the primary address for unravelling a vault deployment for a vault protocol.
+    #: Primary vault address or provider-neutral native identity.
     #:
-    #: Always forced to lowercase.
+    #: EVM/platform keys are lowercased. Raw Solana base58 input is decoded
+    #: first, retaining its case-sensitive bytes in a reversible storage key.
     vault_address: HexAddress | str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        """Canonicalise a chain-scoped identity without folding base58 account text.
+
+        Raw and encoded Solana identities resolve to the same existing storage
+        key, preserving hash/database lookups and collected price history.
+        Solana identities cannot be paired with an EVM chain ID.
+
+        :return: ``None`` after validating and canonicalising the identity.
+        """
         assert isinstance(self.chain_id, int)
         assert isinstance(self.vault_address, str), f"Expected str, got {self.vault_address}"
-        assert is_good_multichain_address(self.vault_address), f"Vault address must start with 0x, VLT:, lighter-pool-, hibachi-vault-, or apex-vault- prefix, got: {self.vault_address}"
+        assert is_good_multichain_address(self.vault_address, self.chain_id), f"Unsupported vault address for chain {self.chain_id}: {self.vault_address}"
         # TODO: Get rid of old codepaths so we can make this dataclass frozen
-        self.vault_address = self.vault_address.lower()
+        if self.chain_id == SOLANA_CHAIN_ID and not is_solana_vault_address(self.vault_address):
+            self.vault_address = make_solana_vault_address(self.vault_address)
+        else:
+            self.vault_address = self.vault_address.lower()
 
     def __hash__(self):
         return hash((self.chain_id, self.vault_address))
@@ -476,6 +688,13 @@ class RawVaultPriceRow(TypedDict, total=False):
     See :py:class:`CleanedVaultPriceRow` in
     :py:mod:`eth_defi.research.wrangle_vault_prices` for the enriched schema
     produced by the cleaning pipeline.
+
+    Routine live scans aim to retain a genuine observation before its source
+    timestamp is 14 days old for a vault with verified USD TVL of at least
+    $1,500. A previously qualified vault remains covered down to $1,000.
+    This applies to successfully observed vaults; failed source reads are
+    reported as overdue rather than represented by copied rows. Historical
+    backfills retain the existing change-based sampling behaviour.
     """
 
     #: EVM chain id (e.g. ``1`` for Ethereum, ``8453`` for Base).
@@ -490,6 +709,8 @@ class RawVaultPriceRow(TypedDict, total=False):
     #:   see :py:data:`~eth_defi.hibachi.constants.HIBACHI_CHAIN_ID`
     #: - ``9995`` — ApeX native vaults,
     #:   see :py:data:`~eth_defi.apex.constants.APEX_CHAIN_ID`
+    #: - ``9993`` — Derive v3 native vaults,
+    #:   see :py:data:`~eth_defi.derive.v3_constants.DERIVE_V3_CHAIN_ID`
     #: - ``325`` — GRVT (Gravity Markets),
     #:   see :py:data:`~eth_defi.grvt.constants.GRVT_CHAIN_ID`
     #:
@@ -511,18 +732,23 @@ class RawVaultPriceRow(TypedDict, total=False):
     #: the validation function that accepts all these formats.
     address: str
 
-    #: Block number of the on-chain read.
-    #: For native protocols without blocks this is a synthetic sequence number.
+    #: Block number of the onchain read. Native protocols may use a synthetic
+    #: sequence number or a placeholder. ApeX writes zero for every price.
     block_number: int
 
-    #: Naive UTC timestamp of the block, with one-second source precision.
+    #: Naive UTC observation time, stored to milliseconds and used for freshness.
     #:
-    #: Modern high-throughput chains, including Monad, can produce multiple
-    #: blocks in the same second. This value may therefore repeat for the
-    #: same vault; raw-row identity is ``(chain, address, block_number)``, not
-    #: ``timestamp``. The Parquet millisecond logical type is used only for
-    #: compatibility, as one-second precision is sufficient for price scans.
+    #: EVM reads use ``(chain, address, block_number)`` as their key. Distinct
+    #: blocks can share a timestamp for the same vault. Preserve both observations.
+    #:
+    #: Within the ApeX partition, the key is the lower-case vault address and
+    #: stored millisecond. A source observation at ``12:00:00.999500`` replays
+    #: onto ``12:00:00.999``. A match between fresh and stored inputs is a
+    #: correction. Repeated keys within either input make the merge ambiguous.
     timestamp: "pd.Timestamp"
+
+    #: Optional original NAV publication time, distinct from the chain read.
+    nav_timestamp: "pd.Timestamp | None"
 
     #: Share price in denomination token units.
     #:
@@ -538,6 +764,9 @@ class RawVaultPriceRow(TypedDict, total=False):
     share_price: float
 
     #: Total assets under management (TVL) in denomination token units.
+    #: Eligibility for the 14-day live row limit uses the reader state's
+    #: existing denomination-to-USD estimate; this field is not USD for
+    #: ETH/BTC-denominated EVM vaults. Native vaults use USD accounting.
     total_assets: float
 
     #: Total supply of vault share tokens.
@@ -558,9 +787,12 @@ class RawVaultPriceRow(TypedDict, total=False):
     #: Dynamic poll frequency used when taking this sample.
     #: Empty string if not set.
     #:
-    #: Example values: ``"1h"``, ``"4h"``, ``"24h"``.
-    #: The scanner adjusts frequency based on vault TVL and activity;
-    #: low-TVL vaults may be polled less frequently.
+    #: Example values: ``"large_tvl"``, ``"small_tvl"``, ``"tiny_tvl"``,
+    #: ``"peaked"``, ``"faded"``, ``"first_read"``, ``"unverified_tvl"``
+    #: and ``"contextual"``. Unknown TVL polls hourly without certifying USD value.
+    #: Peaked and faded vaults poll weekly; otherwise estimated USD TVL
+    #: of at least $10,000 polls hourly, $1,000-$10,000 daily, and tiny
+    #: vaults weekly after their initial two-week daily period.
     vault_poll_frequency: str
 
     #: Maximum deposit amount allowed (ERC-4626 ``maxDeposit``),
@@ -607,7 +839,8 @@ class RawVaultPriceRow(TypedDict, total=False):
     #:    in :py:mod:`eth_defi.erc_4626.vault_protocol` for details.
     utilisation: float
 
-    #: When this row was actually written/fetched (naive UTC). ``None`` until stamped at write time.
+    #: When the row was written (naive UTC), not when the source was observed.
+    #: A fresh ``written_at`` never makes an old ``timestamp`` current.
     written_at: "pd.Timestamp | None"
 
     #: Current long open-position notional for native perp vault accounts.
@@ -641,10 +874,10 @@ class VaultHistoricalRead:
     #: Vault for this result is
     vault: "VaultBase"
 
-    #: block number of the reade
+    #: EVM block at which the vault was read.
     block_number: int
 
-    #: Naive datetime in UTC
+    #: Naive UTC block time. Several blocks may share the same second.
     timestamp: datetime.datetime
 
     #: What was the share price in vault denomination token
@@ -699,17 +932,21 @@ class VaultHistoricalRead:
     #: Currently only supported for D2 Finance vaults.
     trading: bool | None = None
 
-    #: Available liquidity for immediate withdrawal.
+    #: Available denomination-token liquidity reported by the adapter.
     #:
     #: Only applicable to lending protocol vaults (IPOR, Euler, Morpho, Gearbox, etc.)
-    #: In denomination token units.
+    #: In denomination token units. Multi-market adapters may report only idle
+    #: vault assets, excluding redeemable liquidity in underlying markets.
     available_liquidity: Decimal | None = None
 
-    #: Utilisation percentage of the lending vault.
+    #: Borrower utilisation or, for multi-market adapters, capital deployment.
     #:
     #: Only applicable to lending protocol vaults.
     #: Value between 0.0 and 1.0 (0% to 100%).
     utilisation: Percent | None = None
+
+    #: Original NAV publication time; polling never refreshes this valuation.
+    nav_timestamp: datetime.datetime | None = None
 
     def __eq__(self, other: "VaultHistoricalRead | None") -> bool:
         """Check if the read statistics match.
@@ -726,7 +963,7 @@ class VaultHistoricalRead:
     def is_almost_equal(
         self,
         other: "VaultHistoricalRead | None",
-        epsilon: float = 0.001,
+        epsilon: Percent = DEFAULT_HISTORICAL_SHARE_PRICE_CHANGE_THRESHOLD,
     ) -> bool:
         """Check if the read statistics match.
 
@@ -738,15 +975,36 @@ class VaultHistoricalRead:
         if other is None:
             return False
 
-        # Cannot do relative comparison as some values are zero or missing
-        if (not self.share_price) or (not self.total_assets) or (not self.total_supply) or (not other.share_price) or (not other.total_assets) or (not other.total_supply):
+        values = (self.share_price, self.total_assets, self.total_supply, other.share_price, other.total_assets, other.total_supply)
+        if any(value is None or value == 0 for value in values):
             return self.share_price == other.share_price and self.total_assets == other.total_assets and self.total_supply == other.total_supply
 
-        share_price_diff = (other.share_price - self.share_price) / self.share_price
-        total_assets_diff = (other.total_assets - self.total_assets) / self.total_assets
-        total_supply_diff = (other.total_supply - self.total_supply) / self.total_supply
+        return self.is_share_price_almost_equal(other, epsilon) and is_relative_change_within_threshold(self.total_assets, other.total_assets, epsilon) and is_relative_change_within_threshold(self.total_supply, other.total_supply, epsilon)
 
-        return abs(share_price_diff) <= epsilon and abs(total_assets_diff) <= epsilon and abs(total_supply_diff) <= epsilon
+    def is_share_price_almost_equal(
+        self,
+        other: "VaultHistoricalRead | None",
+        threshold: Percent = DEFAULT_HISTORICAL_SHARE_PRICE_CHANGE_THRESHOLD,
+    ) -> bool:
+        """Check whether the share price remains inside the common threshold.
+
+        Share-price-equivalent products use this narrower comparison so a
+        deposit or withdrawal can change supply and TVL without creating a
+        false performance observation.
+
+        :param other:
+            Previously retained historical observation.
+        :param threshold:
+            Maximum relative share-price difference considered unchanged.
+        :return:
+            ``True`` when no economically meaningful share-price change
+            occurred.
+        """
+
+        if other is None:
+            return False
+        assert self.vault.address == other.vault.address
+        return is_relative_change_within_threshold(self.share_price, other.share_price, threshold)
 
     def export(self) -> "RawVaultPriceRow":
         """Convert historical read for a Parquet/DataFrame export.
@@ -777,16 +1035,20 @@ class VaultHistoricalRead:
             "trading": str(self.trading).lower() if self.trading is not None else "",
             "available_liquidity": float(self.available_liquidity) if self.available_liquidity is not None else _nan,
             "utilisation": float(self.utilisation) if self.utilisation is not None else _nan,
+            "nav_timestamp": self.nav_timestamp,
             "written_at": None,  # Stamped in batch at Parquet write time
         }
         return data
 
     @classmethod
     def to_pyarrow_schema(cls) -> "pyarrow.Schema":
-        """Get parquet schema for writing this data.
+        """Return the shared raw price schema for EVM and native observations.
 
-        - Write multiple chains, multiple vaults, to a single Parquet file
-        - Column semantics are documented in :py:class:`RawVaultPriceRow`
+        :py:class:`RawVaultPriceRow` documents the protocol-specific row keys.
+        Native merges that use the stored timestamp for identity must compare
+        it at this field's precision before deciding which rows to retain.
+
+        :return: Arrow schema for the combined raw price Parquet.
         """
         import pyarrow as pa
 
@@ -795,7 +1057,9 @@ class VaultHistoricalRead:
                 ("chain", pa.uint32()),
                 ("address", pa.string()),  # Lowercase
                 ("block_number", pa.uint64()),
-                ("timestamp", pa.timestamp("ms")),  # s accuracy does not seem to work on rewrite
+                # ApeX uses this precision to match replays. EVM blocks may share this value.
+                ("timestamp", pa.timestamp("ms")),
+                ("nav_timestamp", pa.timestamp("ms")),
                 ("share_price", pa.float64()),
                 ("total_assets", pa.float64()),
                 ("total_supply", pa.float64()),
@@ -901,10 +1165,11 @@ class VaultHistoricalRead:
     ) -> None:
         """Write a DataFrame to the uncleaned parquet using proper PyArrow types.
 
-        Native protocol merge functions (Hyperliquid, GRVT, Lighter) must use
-        this instead of ``pandas.DataFrame.to_parquet()`` to avoid type
-        promotion (e.g. ``timestamp[ms]`` → ``timestamp[us]``) that breaks
-        :py:meth:`migrate_parquet_schema` on the next EVM scan run.
+        This DataFrame writer and the native Arrow merge both use the canonical
+        Parquet types. Casting timestamps to milliseconds can give distinct source
+        times the same stored value. Callers that merge by timestamp must resolve
+        replays and reject ambiguous keys before writing. EVM block observations
+        may share the resulting timestamp.
 
         Columns present in the canonical schema are cast to their canonical
         types. Extra columns (from native protocols) are kept with their
@@ -970,13 +1235,13 @@ class VaultHistoricalRead:
         )
         try:
             os.close(temp_fd)
-            pq.write_table(table, temp_path, compression=compression)
+            pq.write_table(table, temp_path, **vault_price_parquet_options(table.schema, compression))
             verify_parquet_file(
                 temp_path,
                 expected_rows=len(table),
                 expected_schema=table.schema,
             )
-            os.replace(temp_path, str(path))
+            publish_verified_parquet(pathlib.Path(temp_path), path)
         except BaseException:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
@@ -1002,10 +1267,83 @@ class VaultHistoricalReader(ABC):
     - Allows to construct historical returns
     """
 
+    #: Retain every successful static Multicall sample, including unchanged NAVs.
+    write_all_samples: bool = False
+
+    #: Also sample end_block - 1 in stateless scans, after the regular grid.
+    #: Published NAV readers use this to retain a final partial interval.
+    include_historical_end_sample: bool = False
+
     def __init__(self, vault: "VaultBase"):
         assert isinstance(vault, VaultBase)
         self.vault = vault
         self.reader_state: BatchCallState | None = None
+
+    @property
+    def share_price_change_threshold(self) -> Percent:
+        """Return this reader's sparse share-price comparison threshold.
+
+        Event-only readers may require every exact price change; ordinary
+        readers retain the existing ten-basis-point suppression threshold.
+
+        :return: Non-negative relative suppression threshold.
+        """
+        return DEFAULT_HISTORICAL_SHARE_PRICE_CHANGE_THRESHOLD
+
+    @property
+    def uses_contextual_history(self) -> bool:
+        """Return whether this reader supplies protocol-sourced observations.
+
+        Most EVM vaults expose static calldata that the common multicaller can
+        execute on a regular block grid. Protocols such as GMX instead expose
+        sparse value events that are prefetched into a protocol-owned cache.
+
+        :return:
+            ``False`` for the ordinary static-multicall path.
+        """
+
+        return False
+
+    @property
+    def uses_share_price_equivalence(self) -> bool:
+        """Return whether cash flows must be ignored by the sparse filter.
+
+        Vault-like products without a standard share-price method can still
+        expose a supply-normalised price equivalent. Their TVL and supply
+        changes must not create false performance observations.
+
+        :return:
+            ``True`` when the vault carries the
+            ``share_price_equivalence`` feature.
+        """
+
+        features = getattr(self.vault, "features", None) or ()
+        return any(getattr(feature, "value", None) == "share_price_equivalence" for feature in features)
+
+    def fetch_contextual_historical_reads(
+        self,
+        start_block: int,
+        end_block: int,
+        step: int,
+    ) -> Iterable[VaultHistoricalRead]:
+        """Yield protocol-sourced historical rows outside the static call grid.
+
+        Contextual readers override this method and read an already-prefilled
+        local cache. Network collection belongs before the common price scan.
+
+        :param start_block:
+            Inclusive archive block boundary.
+        :param end_block:
+            Exclusive archive block boundary.
+        :param step:
+            Approximate block spacing used to downsample source observations.
+        :return:
+            Ordinary :class:`VaultHistoricalRead` rows for the common writer.
+        :raises NotImplementedError:
+            If a reader opts into contextual history without implementing it.
+        """
+
+        raise NotImplementedError(f"{self.__class__.__name__} does not implement contextual history")
 
     @property
     def first_block(self) -> int | None:
@@ -1170,6 +1508,14 @@ class VaultBase(ABC):
     For code examples see `tests/lagoon` and `tests/velvet` on the `Github repository <https://github.com/tradingstrategy-ai/web3-ethereum-defi>`__.
     """
 
+    #: Investor routes to measure when the deposit manager supports the lifecycle.
+    #: A queued exit may also support settlement by a third-party batch caller.
+    cost_simulation_routes: ClassVar[tuple[str, ...]] = ("default",)
+
+    #: Retain saved source rows unless a successful replacement was observed.
+    #: Opt-in readers return errors without advancing state for invalid data.
+    preserve_unavailable_price_history: bool = False
+
     #: Block number hint when this vault was deployed.
     #:
     #: Must be set externally, as because of shitty Ethereum RPC we cannot query this.
@@ -1179,6 +1525,27 @@ class VaultBase(ABC):
 
     #: Optional qualification for the exported whitelist status.
     whitelist_notes: ClassVar[str | None] = None
+
+    #: Explicit execution authorisation for a public liquidity recovery step.
+    #: None disables recovery; an integer caps the onchain penalty in basis
+    #: points. Set per instance from the caller's reviewed vault rules. This
+    #: never authorises synthetic funding or changes deposit admission.
+    redemption_recovery_max_fee_bps: int | None = None
+
+    #: Explicit data-only integration decision; blocks new investment without RPC.
+    #: Existing-position redemption/recovery is assessed independently.
+    unsupported_protocol_reason: ClassVar[str | None] = None
+
+    #: Whether NAV and historical total_assets already use synthetic USD units.
+    #:
+    #: Contextual adapters such as YieldBasis and Kinexys intentionally have no
+    #: ERC-20 denomination. Scanner admission and freshness conversion must use
+    #: a unit exchange rate for them without inventing a token contract. This
+    #: declaration does not assert that a volatile underlying asset is stable.
+    synthetic_usd_denomination: ClassVar[bool] = False
+
+    #: Reviewed scope of this adapter's performance-fee accounting.
+    high_water_mark: ClassVar[HighWaterMark | None] = None
 
     def __init__(
         self,
@@ -1242,7 +1609,15 @@ class VaultBase(ABC):
 
     @property
     def description(self) -> str | None:
-        """Human-readable vault strategy description.
+        r"""Human-readable vault strategy description in Markdown.
+
+        The website shows this as "About the vault" and renders it as Markdown.
+        Write it in paragraphs of two or three sentences separated by a blank
+        line. Bold text, inline links and ``####`` subheadings are allowed.
+        Adapters must use :py:func:`normalise_vault_description` on offchain
+        text, which converts carriage returns and literal ``\n`` / ``\r``
+        escapes to real line breaks. See
+        ``docs/README-vault-description-formatting.md`` for the field rules.
 
         - Fetched from protocol-specific offchain sources (e.g. Euler GitHub labels, Lagoon web app API)
         - Returns None if the protocol does not provide descriptions or the vault is not in the metadata source
@@ -1252,9 +1627,18 @@ class VaultBase(ABC):
 
     @property
     def short_description(self) -> str | None:
-        """One-liner vault summary.
+        r"""Single-line, single-sentence vault summary.
+
+        Summaries must not contain newline or carriage-return characters,
+        paragraph breaks, or literal ``\n`` / ``\r`` escape sequences. Adapters
+        must use :py:func:`normalise_vault_short_description` on offchain text.
+        When automatically copying a description or a provider-supplied summary,
+        retain only its first sentence, including the ending punctuation.
 
         - Shorter version of :py:meth:`description` suitable for listings and tables
+        - Plain text only: Markdown (links, emphasis, lists) is not allowed, because
+          listings and tables render the short description verbatim.
+          Put links and formatted copy in :py:meth:`description` or :py:meth:`get_notes`
         - Returns None if not available
         - Override in subclasses that support offchain metadata
         """
@@ -1325,6 +1709,65 @@ class VaultBase(ABC):
         """Deposit manager assocaited with this vault"""
         return self.get_deposit_manager()
 
+    def get_simulation_deposit_manager(self) -> VaultDepositManager:
+        """Return the deposit manager used by the fork cost simulator.
+
+        :return: The ordinary manager unless the vault has a separate replay route.
+        """
+        return self.deposit_manager
+
+    def get_simulation_exit_delay_seconds(self) -> int:  # noqa: PLR6301 - Adapters can derive the delay from the vault instance.
+        """Return the minimum fork time to advance before attempting exit.
+
+        The fork simulator applies this delay before constructing a redemption
+        request, alongside any account-specific redemption lock.
+
+        :return: Seconds to advance, or zero when no protocol delay is needed.
+        """
+        return 0
+
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        """Apply protocol-specific cost evidence to a public catalogue row.
+
+        The exporter calls this hook without constructing a vault instance or
+        opening an RPC connection. Adapters may retain their evidence in the
+        sticky state when a subsequent export has no cost observations.
+
+        :param vault_id: Canonical chain-and-address identity of the exported vault.
+        :param record: Mutable public catalogue row for this export.
+        :param state_entry: Mutable per-vault sticky export state.
+        :param default_costs: Latest and last successful observations by direction, or an empty mapping.
+        :return: None. Implementations can update the catalogue row and sticky state in place.
+        """
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:  # noqa: ARG004 - The default has no adapter-specific invalidation rules.
+        """Check whether an adapter change requires remeasuring a stored route.
+
+        Migrations call this hook on the adapter class without RPC access.
+        The hook only handles protocol-specific changes to stored measurements.
+
+        :param vault_id: Canonical chain-and-address identity of the measured vault.
+        :param direction: Investor direction, either ``entry`` or ``exit``.
+        :param last_success: Stored successful observation, if the route has one.
+        :return: Whether to discard this direction's observation and retry backoff.
+        """
+        return False
+
+    def fetch_redemption_request_unlock(self, owner: HexAddress) -> datetime.datetime | None:
+        """Return the earliest time this investor can request redemption.
+
+        Some vaults lock newly minted shares before the investor can even
+        submit a request. :meth:`~eth_defi.vault.cost_simulation.VaultCostSimulator.simulate`
+        advances the fork past that lock before measuring the request. The
+        settlement delay for an already submitted request is a separate wait.
+
+        :param owner: Investor whose newly minted shares may be locked.
+        :return: Naive UTC unlock time, or None when there is no known pre-request lock.
+        """
+        return None
+
     def get_deposit_manager_capability(self) -> VaultDepositManagerCapability | None:
         """Return static public transaction-adapter support, if any.
 
@@ -1342,10 +1785,31 @@ class VaultBase(ABC):
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch a source-proven minimum deposit in decimal token units.
 
-        A ``None`` result means this adapter does not expose a known minimum;
-        it does not prove the protocol accepts arbitrarily small deposits.
-        A zero result means the adapter positively established that the vault
-        has no minimum deposit.
+        Override this method when the deployed deposit path establishes a
+        vault-wide amount floor. Cite the applicable smart contract source
+        and identify the deployment or implementation covered. Read any
+        configurable threshold or rate at ``block_identifier`` and use the
+        denomination token's decimals to convert raw amounts.
+        Include the share conversion floor when all deposits must mint
+        positive shares at a common rate. If the route enforces a positive
+        floor for every account and can increase it for individual accounts,
+        return the shared floor and document those separate checks. Return
+        ``None`` when the minimum is unresolved or depends entirely on the
+        account. Return ``Decimal(0)`` when the reviewed path has no additional
+        floor beyond requiring a positive raw asset amount.
+
+        :meth:`~eth_defi.vault.deposit_redeem.VaultDepositManager.get_min_deposit`
+        calls this accessor to obtain the latest amount. The scanner stores
+        the result as ``_minimum_deposit``. The JSON export publishes it as
+        ``minimum_deposit`` and includes ``deposit_manager.min_deposit`` when
+        deposit capability metadata is available. ``minimum_deposit_raw`` and
+        ``deposit_manager.min_deposit_raw`` carry the exact denomination-token
+        amount as a smallest-unit integer string. Positive amounts require
+        recorded token decimals. See
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.vault.AtomaVault.fetch_minimum_deposit`
+        for an example and
+        :meth:`~eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem.AtomaDepositManager.get_min_deposit`
+        for the corresponding latest-state manager read.
 
         :param block_identifier:
             Block at which to read the protocol configuration.
@@ -1390,6 +1854,16 @@ class VaultBase(ABC):
         is independent of a caller's current balance, allowance, pause state,
         capacity, and request lifecycle.
 
+        Inspect every supported deployment generation for optional account
+        gates. A public app listing or one permissionless example must not
+        become a protocol-wide ``False`` default: Upshift's USPC deployment
+        configures a sender allow-list while other Upshift deployments do not.
+        Keep account and accepted-token allow-lists separate. Permissionless
+        strategy shortlists exclude a ``True`` result even if one particular
+        custody account is admitted. Repairs to this accessor need a numbered
+        migration for the persisted ``_deposit_permission`` field and normal
+        export publication; changing the adapter alone leaves stale labels.
+
         :return:
             ``True`` when deposits require account pre-approval and
             ``False`` when they do not.
@@ -1398,6 +1872,19 @@ class VaultBase(ABC):
             If the adapter cannot safely determine the policy.
         """
         raise NotImplementedError()
+
+    def is_permissionless(self, owner: HexAddress) -> bool:
+        """Inspect the required deposit and exit route without investing capital.
+
+        This opt-in policy check is independent of whether an admitted account
+        can trade. Adapters must verify the complete route before returning true.
+        Unsupported policy remains unknown; ordinary trading is unaffected.
+
+        :param owner: Intended asset sender, share owner and payout recipient.
+        :return: Whether the supported route is permissionless.
+        :raises NotImplementedError: If complete-route policy is not established.
+        """
+        raise NotImplementedError("Complete-route permission policy is not implemented")
 
     def get_whitelist_notes(self) -> str | None:
         """Return an export caveat for the vault-wide whitelist status.
@@ -1657,9 +2144,24 @@ class VaultBase(ABC):
         protocol = self.get_protocol_name()
         return get_vault_fee_mode(protocol, address)
 
-    def get_fee_data(self) -> FeeData:
+    def get_high_water_mark(self) -> HighWaterMark | None:
+        """Return whose gains determine the vault's performance fee.
+
+        The scanner stores this classification for the vault JSON. Adapters can
+        supply a protocol default or resolve the scope for a specific deployment.
+
+        :return: Investor-level or shared accounting, or None when unspecified.
+        """
+        return self.high_water_mark
+
+    def get_fee_data(self, block_identifier: BlockIdentifier = "latest") -> FeeData:
         """Get fee data structure for this vault.
 
+        Component fee reads share the requested block. Existing no-argument
+        callers retain latest-state behaviour.
+
+        :param block_identifier: Common fee source block, default latest.
+        :return: Fee mode and component fractions.
         :raise ValueError:
             In the case of broken or unimplemented fee reading methods in the smart contract
         """
@@ -1668,10 +2170,10 @@ class VaultBase(ABC):
 
         fees = FeeData(
             fee_mode=fee_mode,
-            management=self.get_management_fee(block_identifier="latest"),
-            performance=self.get_performance_fee(block_identifier="latest"),
-            deposit=self.get_deposit_fee(block_identifier="latest"),
-            withdraw=self.get_withdraw_fee(block_identifier="latest"),
+            management=self.get_management_fee(block_identifier=block_identifier),
+            performance=self.get_performance_fee(block_identifier=block_identifier),
+            deposit=self.get_deposit_fee(block_identifier=block_identifier),
+            withdraw=self.get_withdraw_fee(block_identifier=block_identifier),
         )
         return fees
 
@@ -1736,6 +2238,14 @@ class VaultBase(ABC):
         """
         return None
 
+    def fetch_redemption_request_observation(self, block_identifier: BlockIdentifier) -> RedemptionRequestObservation | None:
+        """Fetch block-tagged request availability when the adapter supports it.
+
+        :param block_identifier: Block number or tag selected by the metadata scanner.
+        :return: A request observation, or None for adapters without this reporting hook.
+        """
+        return None
+
     def fetch_redemption_closed_reason(self) -> str | None:
         """Get human-readable reason why redemptions are closed.
 
@@ -1788,16 +2298,42 @@ class VaultBase(ABC):
         """
         return None
 
+    #: Structural exit risk independent of transient buffer measurements.
+    withdrawal_capacity_structural_warning = False
+
+    def fetch_withdrawal_capacity_limit(self, block_identifier: BlockIdentifier = "latest", capacity_threshold: Percent = 0.15) -> "WithdrawalCapacityLimit":
+        """Assess current withdrawal buffer with one read-only, block-pinned call.
+
+        :param block_identifier: Numeric historical block or a block tag.
+        :param capacity_threshold: Minimum capacity/TVL fraction, default 15%.
+        :return: A WithdrawalCapacityLimit, retaining unknown unsupported readings.
+        """
+        # withdrawal_capacity imports VaultSpec from this module at runtime.
+        # Import here to avoid a cycle while the base classes are initialising.
+        from eth_defi.vault.withdrawal_capacity import fetch_withdrawal_capacity_limit
+
+        return fetch_withdrawal_capacity_limit(self, block_identifier, capacity_threshold)
+
+    def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
+        """Read adapter-owned capacity facts; unimplemented capacity stays unknown.
+
+        :param block_identifier: Resolved numeric block for every underlying read.
+        :return: Primitive observation dictionary for the catalogue and assessor.
+        """
+        return {"status": "unsupported", "reason": f"{type(self).__name__} has no authoritative ownerless withdrawal capacity reader"}
+
     def fetch_available_liquidity(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
-        """Get the amount of denomination token available for immediate withdrawal.
+        """Read the adapter's available denomination-token liquidity.
 
-        Only applicable to lending protocol vaults (IPOR, Euler, Morpho, Gearbox, etc.).
-        Non-lending protocols should leave this method unimplemented.
+        Single-market adapters report market liquidity. Multi-market adapters
+        such as Morpho and IPOR currently report idle vault assets, which can
+        understate redeemable liquidity in their underlying markets. A user's
+        withdrawal can also be limited by share ownership or protocol restrictions.
+        Non-lending adapters should leave this method unimplemented.
 
-        Note: `maxRedeem(address(0))` does NOT work as a proxy for available liquidity
-        because it requires a specific address that has already deposited shares.
-        For address(0), balanceOf is always 0, so maxRedeem returns 0 regardless of
-        actual liquidity.
+        ``maxRedeem(address(0))`` cannot measure market-wide liquidity because
+        ERC-4626 caps redemptions by the owner's share balance. The zero address
+        normally holds no shares, so a zero result says nothing about liquidity.
 
         :param block_identifier:
             Block to query. Defaults to "latest".
@@ -1811,10 +2347,12 @@ class VaultBase(ABC):
         raise NotImplementedError(f"{self.__class__.__name__} does not implement fetch_available_liquidity(). This method is only available for lending protocol vaults.")
 
     def fetch_utilisation_percent(self, block_identifier: BlockIdentifier = "latest") -> Percent | None:
-        """Get the percentage of assets currently lent out.
+        """Read the adapter's lending or capital-deployment utilisation.
 
-        Only applicable to lending protocol vaults (IPOR, Euler, Morpho, Gearbox, etc.).
-        Non-lending protocols should leave this method unimplemented.
+        Single-market adapters measure borrower utilisation. Multi-market
+        adapters such as Morpho and IPOR currently measure allocation outside
+        the vault, rather than aggregate utilisation by underlying borrowers.
+        Non-lending adapters should leave this method unimplemented.
 
         :param block_identifier:
             Block to query. Defaults to "latest".

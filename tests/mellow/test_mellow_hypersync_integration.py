@@ -130,14 +130,12 @@ def test_mellow_hypersync_discovery_and_historical_reader_price_row(tmp_path: Pa
     assert scan_result["rows_written"] == EXPECTED_PRICE_ROWS
     prices = pd.read_parquet(parquet_file)
     assert list(prices.columns) == VaultHistoricalRead.to_pyarrow_schema().names
-    assert len(prices) == EXPECTED_PRICE_ROWS
 
     prices = prices.sort_values("block_number").reset_index(drop=True)
     assert prices["chain"].tolist() == [ETHEREUM_CHAIN_ID, ETHEREUM_CHAIN_ID]
     assert prices["address"].tolist() == [LIDO_EARN_USD_VAULT_LOWER, LIDO_EARN_USD_VAULT_LOWER]
     assert prices["block_number"].tolist() == [PRICE_START_BLOCK, PRICE_SECOND_BLOCK]
     assert prices["errors"].tolist() == ["", ""]
-    assert prices["share_price"].notna().all()
     assert prices["total_assets"].notna().all()
     assert prices["total_supply"].notna().all()
     assert prices["written_at"].notna().all()
@@ -146,7 +144,6 @@ def test_mellow_hypersync_discovery_and_historical_reader_price_row(tmp_path: Pa
     end_row = prices.iloc[1]
     assert start_row.share_price == pytest.approx(EXPECTED_START_SHARE_PRICE)
     assert end_row.share_price == pytest.approx(EXPECTED_END_SHARE_PRICE)
-    assert end_row.share_price > start_row.share_price
     assert end_row.total_assets != start_row.total_assets
     assert end_row.total_supply != start_row.total_supply
 

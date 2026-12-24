@@ -19,7 +19,40 @@ subscription and redemption flows instead of ERC-4626 vault contracts.
 
 ## Website descriptions
 
-Protocol metadata YAML is public website copy for DeFi professionals. The
+Read and follow the shared [description writing style](../../docs/description-writing-style.md)
+before writing or editing public descriptions.
+
+Individual vault `VaultBase.description` values are Markdown, shown as
+"About the vault": paragraphs of two or three sentences, bold for key facts,
+inline links and `####` subheadings where useful.
+`VaultBase.short_description` values must be single-line plain text: never
+include Markdown, newline or carriage-return characters, or literal `\n` /
+`\r` escape sequences. Apply
+`eth_defi.vault.base.normalise_vault_description()` to full descriptions and
+`normalise_vault_short_description()` to summaries, including cached metadata.
+Short descriptions must contain only one sentence. When automatically copying
+a full description or a provider-supplied summary, take only the first sentence
+and retain its ending punctuation; never copy several sentences into a summary.
+Preserve the wording within that sentence. Protocol-level Markdown fields
+below follow the same paragraph rules as full vault descriptions.
+
+For protocols with **1–9 known supported vaults across all chains**, add
+researched, handwritten short and full descriptions for **every covered vault**,
+not just the example deployment. Use the existing address-scoped handwritten
+metadata workflow and expose the copy through the adapter's `description` and
+`short_description` accessors. Protocol or curator descriptions do not satisfy
+this requirement: they do not populate an individual vault's "About the vault".
+Leave undisclosed strategy details explicitly unknown rather than substituting
+generic protocol claims. This is a maintained-content requirement, not a
+runtime threshold that removes copy when the protocol grows.
+
+Check the actual scanner record and individual vault JSON export for both
+description fields, including Markdown and a single-line plain-text summary.
+A successful protocol metadata/logo export test alone is insufficient. Add a
+new numbered migration when existing persisted vault descriptions need repair;
+do not edit or rerun a previously successful migration.
+
+Protocol metadata YAML is public website copy for a general audience. The
 `short_description`, `long_description` and `fee_description` fields must
 explain the product, not this repository's integration.
 
@@ -55,20 +88,47 @@ Before starting, gather the following information from the user:
 
 ## Completion requirements
 
+Before implementation, read [vault integration through the existing framework](../../docs/vault-integration.md).
+Keep ABI differences in the protocol manager and policy resolution in shared
+guard setup; do not add protocol-selection wrappers in deployment callers.
+
 A new vault protocol integration is not complete unless it includes:
 
 - Protocol detection or hardcoded address classification
 - Vault class and `create_vault_instance()` wiring
+- Per-deployment account-admission classification through the existing hooks,
+  with restricted/public controls and unknown-read coverage; follow
+  [account admission and permissionless shortlists](../../../eth_defi/erc_4626/README-vault-protocol-support.md#account-admission-and-permissionless-shortlists)
 - Deposit manager and public deposit/redemption flow capability, backed by a guarded fork transaction test
 - Risk and fee matrix entries
 - Protocol metadata YAML under `eth_defi/data/vaults/metadata/`
+- Handwritten short and full vault descriptions for each covered deployment
+  when the protocol has fewer than 10 known supported vaults, with scanner and
+  individual vault export coverage separate from protocol metadata tests
 - Original and post-processed protocol logos
 - A post-processed `light.png`: a light-coloured logo that remains legible on
   the frontend's dark backgrounds
 - Vault documentation and API documentation entries
 - Focused tests for the new protocol
-- A generated protocol-specific historical lead migration script that preserves
-  unrelated vault database, reader-state and Parquet entries
+- A numbered migration for the required historical lead/data repair, following
+  the [migration documentation](../../docs/migration-scripts.md), preserving
+  unrelated metadata, reader state, prices and timestamp caches
+
+Standalone `migrate-<protocol>-vaults.py` and one-off `backfill-history.py`
+entrypoints are **legacy format and must not be used** for these repairs.
+Add `migration/scripts/NNN-name.py` with `migrate(context)` and use the unified
+runner. Reuse historical-reader helpers where a backfill is actually required;
+helpers must not reacquire the runner's locks.
+
+A new protocol integration usually finds vaults that have been operating for
+weeks or months before the scanner could read them. Their price history then
+starts at the integration date. If a reviewed vault's earlier history matters,
+add a price backfill to the migration with `run_price_backfill()`, covering
+only those vaults from their first-seen block to their first collected price.
+Follow the [historical price backfills](../../docs/migration-scripts.md#historical-price-backfills) section of the migration
+guide, including its preview-only `MIGRATION_BACKFILL_BLOCKS` local check and
+the Monad state-window rules. Include the guarded production
+launcher commands and expected results in a **Run after merge** PR comment.
 
 ## Strategy tags
 
@@ -142,6 +202,10 @@ class {ProtocolName}Vault(ERC4626Vault):
     - Add links to example contracts on block explorers
     - Add links to github
     - If fee information is documented or available as Github source code, link into it
+    - Take fee units from each implementation's verified fee formula: the same
+      getter can use different units across versions (Upshift LendingPoolv2
+      divides managementFeePercent() by 100, TokenizedAccount by 10,000).
+      Prefer onchain fees over app or API display fees, which can drift
     """
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
@@ -476,20 +540,18 @@ Create `eth_defi/erc_4626/vault_protocol/{protocol_slug}/__init__.py`:
 - Check if DefiLLama has a page for this protocol
 - Add the new modules to the protocol index page TOC
 - Add the protocol to the master index in `docs/source/vaults/index.rst`
+- Regenerate the supported protocol tables in `README.md` and `docs/source/index.rst` with `poetry run python scripts/docs/update-supported-protocols.py`. It reads the new metadata YAML and formatted logo, so run it after both exist
+- Link the protocol documentation page to its Trading Strategy vault listing with `poetry run python scripts/docs/add-listing-links.py`. It uses the metadata `integration_documentation` and `trading_strategy` links
 
 Do not run a Sphinx documentation build as part of this skill. Verifying the
 new documentation source files, their index references, and metadata parsing
 is sufficient; documentation builds are handled separately by the project CI.
 
-Examples include
-
-- `docs/source/vaults/plutus/index.rst`, `docs/source/vaults/truefi/index.rst`, `docs/source/api/vaults/index.rst`,
+See the [Plutus](../../../docs/source/vaults/plutus/index.rst) and [TrueFi](../../../docs/source/vaults/truefi/index.rst) pages for examples, and the [vault protocol index](../../../docs/source/vaults/index.rst) for the catalogue.
 
 ## Step 13: Run all vault protocol detection tests
 
-Check that all ERC-4626 tests pass after adding a new vault protocol by running all testse in `tests/erc_4626/vault_protocol` folder.
-
-Run all vault testes:
+Run the vault protocol tests after adding support for a protocol.
 
 ```
 source .local-test.env && poetry run pytest -n auto -k vault_protocol
@@ -567,6 +629,11 @@ After implementation, verify:
 - [ ] `create_probe_calls()` has a unique probe for the protocol, or the protocol is intentionally using `HARDCODED_PROTOCOLS`
 - [ ] `identify_vault_features()` or `HARDCODED_PROTOCOLS` correctly identifies the protocol
 - [ ] `create_vault_instance()` creates the correct vault class
+- [ ] Optional sender/receiver gates were checked for every supported contract
+      generation; public examples and accepted-token lists were not used to
+      infer permissionless admission for the whole protocol
+- [ ] Persisted permission corrections have a numbered migration covering all
+      affected deployments, plus an export/publication reminder
 - [ ] Test file runs successfully with: `source .local-test.env && poetry run pytest tests/erc_4626/vault_protocol/test_{protocol_slug}.py -v`
 - [ ] Metadata YAML parses successfully
 - [ ] Original logos are saved under `eth_defi/data/vaults/original_logos/{protocol-slug}/`

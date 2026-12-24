@@ -19,12 +19,14 @@ strategy contracts.
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.core import get_deployed_erc_4626_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.provider.fallback import ExtraValueError
@@ -34,6 +36,19 @@ logger = logging.getLogger(__name__)
 _AERA_BASIS_POINTS = 10_000
 _AERA_FEE_FIXED_POINT_ONE = 10**18
 _SECONDS_PER_YEAR = 365 * 24 * 60 * 60
+
+#: The verified Ethereum strategy whose eligible-deposit floor is read below.
+_AERA_MINIMUM_DEPOSIT_STRATEGY: HexAddress = "0x8041ba598f0e656ebe80c67289efb42c09e86ae3"
+#: TokenizedStrategy implementation used by the verified Aera strategy.
+_AERA_MINIMUM_DEPOSIT_IMPLEMENTATION: HexAddress = "0x975304c676eb3dc86cd336138328e107a95eaa50"
+#: Direct Aera V2 vault owned by the verified strategy.
+_AERA_MINIMUM_DEPOSIT_VAULT: HexAddress = "0x14c79c24b2a82ce36e3f3d693aeea17e268f5a98"
+#: Empty, non-proxy hooks configured on the verified Aera V2 vault.
+_AERA_MINIMUM_DEPOSIT_HOOKS: HexAddress = "0x820788210bcb35883876cf91f14dd24648b1343d"
+#: Immutable receiver and caller admitted by the verified Aera strategy.
+_AERA_MINIMUM_DEPOSIT_RECEIVER: HexAddress = "0x8db2350d78abc13f5673a411d4700bcf87864dde"
+#: The denomination deployed by the verified Aera strategy.
+_AERA_MINIMUM_DEPOSIT_ASSET: HexAddress = "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599"
 
 
 def convert_aera_tvl_fee_to_annual_management_fee(raw_fee_per_second: int) -> float:
@@ -159,6 +174,66 @@ class AeraVault(ERC4626Vault):
             return None
 
         return raw_fee / _AERA_BASIS_POINTS
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the one-share floor for the reviewed Ethereum WBTC strategy.
+
+        The verified `Aera strategy <https://etherscan.io/address/0x8041ba598f0e656ebe80c67289efb42c09e86ae3#code>`__
+        delegates accounting to `TokenizedStrategy <https://etherscan.io/address/0x975304c676eb3dc86cd336138328e107a95eaa50#code>`__.
+        Deposits must mint positive shares, and ``previewMint(1)`` gives the
+        upward-rounded asset cost of the first raw share. The strategy only
+        admits its configured Yearn vault as both caller and receiver.
+
+        During a deposit the strategy forwards WBTC to the reviewed direct
+        `AeraVaultV2 <https://etherscan.io/address/0x14c79c24b2a82ce36e3f3d693aeea17e268f5a98#code>`__.
+        The vault checks ownership and asset registration. Its verified
+        `AeraVaultHooks <https://etherscan.io/address/0x820788210bcb35883876cf91f14dd24648b1343d#code>`__
+        check the caller and impose no amount threshold. The other Ethereum
+        wrappers use an Aera vault currently owned by the separate
+        `RedeemVault <https://etherscan.io/address/0xa913418838682684a7f56b2dc0f3d83c85bd273b#code>`__.
+        The Polygon wrappers still lack verified deposit sources.
+
+        :param block_identifier: Common block for the strategy and vault reads.
+        :return: Decimal WBTC amount, or ``None`` for an unavailable or
+            unreviewed route.
+        """
+        if self.chain_id != 1 or self.vault_address_checksumless != _AERA_MINIMUM_DEPOSIT_STRATEGY:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != _AERA_MINIMUM_DEPOSIT_IMPLEMENTATION:
+            return None
+
+        strategy = get_deployed_contract(self.web3, "aera/AeraStrategyComplete.json", self.address)
+        vault_address = strategy.functions.vaultAera().call(block_identifier=block)
+        receiver = strategy.functions.vaultYearn().call(block_identifier=block)
+        if vault_address.lower() != _AERA_MINIMUM_DEPOSIT_VAULT or receiver.lower() != _AERA_MINIMUM_DEPOSIT_RECEIVER:
+            return None
+
+        tokenized_strategy = get_deployed_contract(self.web3, "aera/TokenizedStrategy.json", self.address)
+        asset_address = tokenized_strategy.functions.asset().call(block_identifier=block)
+        if asset_address.lower() != _AERA_MINIMUM_DEPOSIT_ASSET:
+            return None
+
+        aera_vault = get_deployed_contract(self.web3, "aera/AeraVaultV2Complete.json", vault_address)
+        if aera_vault.functions.owner().call(block_identifier=block) != self.address:
+            return None
+        if aera_vault.functions.hooks().call(block_identifier=block).lower() != _AERA_MINIMUM_DEPOSIT_HOOKS:
+            return None
+        if aera_vault.functions.finalized().call(block_identifier=block):
+            return None
+
+        # holdings() includes registered assets with zero balance.
+        registered_holdings = aera_vault.functions.holdings().call(block_identifier=block)
+        if not any(holding[0] == asset_address for holding in registered_holdings):
+            return None
+
+        raw_minimum = tokenized_strategy.functions.previewMint(1).call(block_identifier=block)
+        if not 0 < raw_minimum <= tokenized_strategy.functions.maxDeposit(receiver).call(block_identifier=block):
+            return None
+
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(raw_minimum) if denomination and denomination.address == asset_address else None
 
     def get_estimated_lock_up(self) -> datetime.timedelta | None:  # noqa: PLR6301
         """Return the estimated lock-up period.

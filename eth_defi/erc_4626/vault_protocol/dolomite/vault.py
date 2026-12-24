@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier
 
@@ -36,6 +37,24 @@ class DolomiteVault(ERC4626Vault):
     - `Example contract on Arbiscan (dUSDC) <https://arbiscan.io/address/0x444868b6e8079ac2c55eea115250f92c2b2c4d14>`__
     - `Example contract on Arbiscan (dUSDT) <https://arbiscan.io/address/0xf2d2d55daf93b0660297eaa10969ebe90ead5ce8>`__
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no receiver-independent minimum for the reviewed Dolomite vaults.
+
+        The registered Arbitrum dUSDC and dUSDT proxies use the verified
+        `DolomiteERC4626 implementation
+        <https://sourcify.dev/server/v2/contract/42161/0xf3Fc3C7dF2F4fbfC314C8f0dD2EAf96b03950a42?fields=sources>`__.
+        It requires a positive increase in the receiver's principal balance.
+        `Dolomite Margin <https://sourcify.dev/server/v2/contract/42161/0x6Bd780E7fDf01D77e4d475c821f1e7AE05409072?fields=sources>`__
+        rounds principal conversion using the market's supply index. The
+        boundary depends on the receiver's existing balance and the index.
+        ``previewDeposit()`` converts the amount without the receiver state.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the principal increase depends on the receiver.
+        """
+        del block_identifier
+        return None
 
     def has_custom_fees(self) -> bool:
         """Dolomite has no explicit deposit/withdrawal fees."""

@@ -26,7 +26,7 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -34,6 +34,7 @@ from typing import Any
 from ccxt.base.errors import (
     BaseError,
     ExchangeError,
+    ExchangeNotAvailable,
     InvalidOrder,
     NotSupported,
     OrderNotFound,
@@ -53,8 +54,19 @@ from eth_defi.gmx.ccxt.order_key_cache import OrderKeyCache, OrderKeyRecord
 from eth_defi.gmx.ccxt.properties import describe_gmx
 from eth_defi.gmx.ccxt.validation import _validate_ohlcv_data_sufficiency
 from eth_defi.gmx.config import GMXConfig
+from eth_defi.gmx.core.abi_named import reader_named_output
 from eth_defi.gmx.symbols import DEPRECATED_MARKET_TOKENS, SYMBOL_NORMALISE
+from eth_defi.gmx.collateral_routing import (
+    assign_usdc_routed_symbols,
+    calculate_swap_min_output,
+    get_usdc_route,
+    get_usdc_route_for_market_tokens,
+    get_usdc_route_from_market,
+    is_zero_open_interest_cap,
+)
+from eth_defi.gmx.market_guards import filter_zero_open_interest_cap_markets
 from eth_defi.gmx.constants import (
+    DECREASE_POSITION_SWAP_TYPES,
     DEFAULT_GAS_CRITICAL_THRESHOLD_USD,
     DEFAULT_GAS_ESTIMATE_BUFFER,
     DEFAULT_GAS_MONITOR_ENABLED,
@@ -86,18 +98,23 @@ from eth_defi.gmx.events import (
     extract_order_execution_result,
     extract_order_key_from_receipt,
 )
+from eth_defi.gmx.gas_refusal import GasRefusalProof, GasRejectedOrder, GMXPreflightGasError
 from eth_defi.gmx.gas_monitor import (
     GasMonitorConfig,
     GMXGasMonitor,
-    InsufficientGasError,
 )
 from eth_defi.gmx.graphql.client import GMXSubsquidClient
 from eth_defi.gmx.order.cancel_order import CancelOrder
 from eth_defi.gmx.order.pending_orders import PendingOrder, fetch_pending_orders
 from eth_defi.gmx.order.sltp_order import SLTPEntry, SLTPOrder, SLTPParams
 from eth_defi.gmx.order_tracking import check_order_status, is_order_pending
+from eth_defi.gmx.retry import GMXAPIUnavailable
 from eth_defi.gmx.trading import GMXTrading
 from eth_defi.gmx.ccxt._position_metrics import safe_liquidation_price
+from eth_defi.gmx.ccxt.token_symbols import (
+    resolve_market_token_symbol,
+    token_symbols_by_address,
+)
 from eth_defi.gmx.utils import convert_raw_price_to_usd
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.fallback import ExtraValueError, get_fallback_provider
@@ -1048,6 +1065,20 @@ class GMX(ExchangeCompatible):
                         )
                         continue
 
+                    # Skip retired pools: GMX sets both open-interest caps to 0, every
+                    # open is then keeper-cancelled with MaxOpenInterestExceeded(0).
+                    if is_zero_open_interest_cap(market_info.get("maxOpenInterestLong"), market_info.get("maxOpenInterestShort")):
+                        logger.warning(
+                            "GraphQL: skipping market %s with maxOpenInterest 0 on both sides (retired pool)",
+                            market_token_addr,
+                        )
+                        continue
+
+                    # Single-token markets whose collateral is USDC-routed (USDG) bypass
+                    # EXCLUDED_SYMBOLS here; assign_usdc_routed_symbols() names them after
+                    # the loop, once every other market's name is known.
+                    usdc_route = get_usdc_route_for_market_tokens(self.config.get_chain(), long_token_addr, short_token_addr)
+
                     # Special case for wstETH market
                     # This market has WETH as index token but should be treated as wstETH
                     if market_token_addr_lower == _special_wsteth_address:
@@ -1076,7 +1107,7 @@ class GMX(ExchangeCompatible):
                     was_remapped = raw_symbol != symbol_name
 
                     # Skip excluded symbols
-                    if symbol_name in self.EXCLUDED_SYMBOLS:
+                    if symbol_name in self.EXCLUDED_SYMBOLS and usdc_route is None:
                         continue
 
                     # Use Freqtrade futures format (consistent with regular load_markets)
@@ -1159,6 +1190,7 @@ class GMX(ExchangeCompatible):
             self.symbols = list(self.markets.keys())
 
             self.markets = self._filter_datastore_disabled_markets(self.markets)
+            self.markets = assign_usdc_routed_symbols(self.markets, self.config.get_chain(), self.EXCLUDED_SYMBOLS)
             self.symbols = list(self.markets.keys())
             logger.info("Loaded %s markets from GraphQL", len(self.markets))
             logger.debug("Market symbols: %s", self.symbols)
@@ -1189,9 +1221,9 @@ class GMX(ExchangeCompatible):
         """
         try:
             # Check disk cache first
-            if self._market_cache:
+            if self._market_cache is not None:
                 cached_markets = self._market_cache.get_markets("rest_api")
-                if cached_markets is not None:
+                if cached_markets:
                     # Re-apply SYMBOL_REMAP so stale cache entries (e.g. "XAUT.v2/USDC:USDC"
                     # written before the remap was added) are normalised on load.
                     remapped: dict = {}
@@ -1225,6 +1257,7 @@ class GMX(ExchangeCompatible):
                             _tok = remapped[_sym].get("info", {}).get("market_token", "?")
                             logger.info("Disk cache market_token for %s = %s", _sym, _tok)
                     self.markets = self._filter_datastore_disabled_markets(remapped)
+                    self.markets = assign_usdc_routed_symbols(self.markets, self.config.get_chain(), self.EXCLUDED_SYMBOLS)
                     self.markets_loaded = True
                     self.symbols = list(self.markets.keys())
                     return self.markets
@@ -1322,8 +1355,10 @@ class GMX(ExchangeCompatible):
                     # Normalise versioned symbols to canonical names (e.g. "XAUT.v2" -> "XAUT").
                     symbol_name = SYMBOL_NORMALISE.get(symbol_name, symbol_name)
 
-                    # Skip excluded symbols
-                    if symbol_name in self.EXCLUDED_SYMBOLS:
+                    # Skip excluded symbols. USDC-routed single-token markets (USDG) are
+                    # named by assign_usdc_routed_symbols() after the loop instead.
+                    usdc_route = get_usdc_route_for_market_tokens(self.config.get_chain(), long_token_addr, short_token_addr)
+                    if symbol_name in self.EXCLUDED_SYMBOLS and usdc_route is None:
                         logger.debug("Skipping excluded symbol: %s", symbol_name)
                         continue
 
@@ -1422,8 +1457,8 @@ class GMX(ExchangeCompatible):
             self.markets_loaded = True
             self.symbols = list(self.markets.keys())
 
-            # Save to disk cache
-            if self._market_cache:
+            # Empty discovery responses must not poison the cache for its full TTL.
+            if self._market_cache is not None and markets_dict:
                 try:
                     self._market_cache.set_markets(
                         markets_dict,
@@ -1434,6 +1469,7 @@ class GMX(ExchangeCompatible):
                     logger.warning("Failed to save markets to cache: %s", e)
 
             self.markets = self._filter_datastore_disabled_markets(self.markets)
+            self.markets = assign_usdc_routed_symbols(self.markets, self.config.get_chain(), self.EXCLUDED_SYMBOLS)
             self.symbols = list(self.markets.keys())
             logger.info(
                 "Loaded %d markets from REST API (%d excluded)",
@@ -1530,7 +1566,9 @@ class GMX(ExchangeCompatible):
                 len(batch),
                 removed,
             )
-            return filtered
+            # Retired pools stay listed and enabled but have both open-interest
+            # caps at 0; drop them on every loading path, not just GraphQL.
+            return filter_zero_open_interest_cap_markets(self.web3, chain, filtered)
         except Exception as e:
             logger.warning(
                 "_filter_datastore_disabled_markets failed, returning unfiltered markets: %s",
@@ -1550,6 +1588,15 @@ class GMX(ExchangeCompatible):
         issue-#67 deep-dive: a transient oracle gap must never silently
         shrink the production whitelist again.
 
+        Uses :meth:`Markets._fetch_markets_from_onchain` — a pure on-chain
+        ``SyntheticsReader.getMarkets()`` read with a DataStore
+        ``IS_MARKET_DISABLED`` filter, no REST endpoint and no
+        :class:`~eth_defi.gmx.core.oracle.OraclePrices` dependency at all.
+        (The private ``Markets._get_available_markets_raw`` this method used
+        to call was removed by the same issue-#67 refactor that introduced
+        this method, without updating this call site — see
+        ``tradingstrategy-ai/freqtrade-multistrategy-orchestrator#519``.)
+
         :returns: EIP-55 checksummed Ethereum addresses of every listed index
             token on the configured chain.  Zero-address sentinels (used by
             swap-only markets / the wstETH special-case) are filtered out.
@@ -1559,9 +1606,9 @@ class GMX(ExchangeCompatible):
         """
         from eth_defi.gmx.core.markets import Markets
 
-        raw_markets = Markets(self.config)._get_available_markets_raw()
+        raw_markets = Markets(self.config)._fetch_markets_from_onchain()
         zero = "0x" + "0" * 40
-        return {to_checksum_address(row[1]) for row in raw_markets if row[1] and row[1].lower() != zero}
+        return {to_checksum_address(row["index_token_address"]) for row in raw_markets if row["index_token_address"] and row["index_token_address"].lower() != zero}
 
     def _fetch_position_close_from_event_logs(
         self,
@@ -2641,7 +2688,12 @@ class GMX(ExchangeCompatible):
             # Normalise versioned symbols to canonical names (e.g. "XAUT.v2" -> "XAUT").
             symbol_name = SYMBOL_NORMALISE.get(symbol_name, symbol_name)
 
-            if symbol_name in self.EXCLUDED_SYMBOLS:
+            _usdc_route = get_usdc_route_for_market_tokens(
+                self.config.get_chain(),
+                market_data.get("long_token_address"),
+                market_data.get("short_token_address"),
+            )
+            if symbol_name in self.EXCLUDED_SYMBOLS and _usdc_route is None:
                 logger.debug(
                     "Skipping excluded GMX market %s (address %s)",
                     symbol_name,
@@ -2710,6 +2762,7 @@ class GMX(ExchangeCompatible):
 
         # Update symbols list (CCXT compatibility)
         self.markets = self._filter_datastore_disabled_markets(self.markets)
+        self.markets = assign_usdc_routed_symbols(self.markets, self.config.get_chain(), self.EXCLUDED_SYMBOLS)
         self.symbols = list(self.markets.keys())
 
         return self.markets
@@ -3009,6 +3062,30 @@ class GMX(ExchangeCompatible):
 
         return result
 
+    def _resolve_market_token_symbol(self, market_info: dict[str, Any]) -> str:
+        """Return the token symbol the GMX price endpoints accept.
+
+        Synthetic markets are named with a ``2`` suffix (``HYPE2``) and some
+        markets carry a ``k`` prefix; neither is a symbol in ``/tokens``, so
+        use the market's index token address instead. The address-to-symbol
+        map is fetched once per exchange instance.
+
+        :param market_info:
+            CCXT market dict.
+
+        :return:
+            GMX token symbol for the price request.
+        """
+        symbols_by_address = getattr(self, "_market_token_symbols", None)
+        if symbols_by_address is None:
+            try:
+                symbols_by_address = token_symbols_by_address(self.api.get_tokens())
+            except GMXAPIUnavailable as exc:
+                logger.warning("Could not load GMX token symbols for price lookup: %s", exc)
+                return market_info["id"]
+            self._market_token_symbols = symbols_by_address
+        return resolve_market_token_symbol(market_info, symbols_by_address)
+
     def fetch_ohlcv(
         self,
         symbol: str,
@@ -3064,7 +3141,7 @@ class GMX(ExchangeCompatible):
 
         # Get market info and extract GMX token symbol
         market_info = self.market(symbol)
-        token_symbol = market_info["id"]  # GMX token symbol (e.g., "ETH")
+        token_symbol = self._resolve_market_token_symbol(market_info)
 
         # Validate timeframe
         if timeframe not in self.timeframes:
@@ -3083,7 +3160,10 @@ class GMX(ExchangeCompatible):
         # path — it returns 400 for some symbols (e.g. wstETH) and times out
         # intermittently, adding 3×retry latency on every bot loop.  Keep v1 as
         # the sole production source until the v2 endpoint is proven stable.
-        response = self.api.get_candlesticks(token_symbol, gmx_period)
+        try:
+            response = self.api.get_candlesticks(token_symbol, gmx_period)
+        except GMXAPIUnavailable as exc:
+            raise ExchangeNotAvailable(str(exc)) from exc
         candles_data = response.get("candles", [])
         ohlcv = self.parse_ohlcvs(candles_data, market_info, timeframe, since, limit)
 
@@ -3854,7 +3934,10 @@ class GMX(ExchangeCompatible):
         index_token_address = market["info"]["index_token"]
 
         # Fetch ticker from GMX API
-        all_tickers = self.api.get_tickers()
+        try:
+            all_tickers = self.api.get_tickers()
+        except GMXAPIUnavailable as exc:
+            raise ExchangeNotAvailable(str(exc)) from exc
 
         # Find ticker for this token
         ticker = None
@@ -3864,7 +3947,7 @@ class GMX(ExchangeCompatible):
                 break
 
         if not ticker:
-            raise ValueError(f"No ticker data found for {symbol}")
+            raise ExchangeNotAvailable(f"No ticker data found for {symbol}")
 
         # Parse to CCXT format
         result = self.parse_ticker(ticker, market)
@@ -4021,7 +4104,10 @@ class GMX(ExchangeCompatible):
         self.load_markets()
 
         # Fetch all tickers from GMX API once
-        all_tickers = self.api.get_tickers()
+        try:
+            all_tickers = self.api.get_tickers()
+        except GMXAPIUnavailable as exc:
+            raise ExchangeNotAvailable(str(exc)) from exc
 
         # Build mapping of token address to ticker data
         ticker_by_address = {}
@@ -4147,7 +4233,7 @@ class GMX(ExchangeCompatible):
 
         # Try disk cache first
         cached_apy = None
-        if self._market_cache:
+        if self._market_cache is not None:
             try:
                 cached_apy = self._market_cache.get_apy(period=period, check_expiry=True)
                 if cached_apy:
@@ -4162,7 +4248,7 @@ class GMX(ExchangeCompatible):
                 cached_apy = apy_response.get("markets", {})
 
                 # Save to disk cache
-                if self._market_cache and cached_apy:
+                if self._market_cache is not None and cached_apy:
                     try:
                         self._market_cache.set_apy(
                             data=cached_apy,
@@ -5128,8 +5214,7 @@ class GMX(ExchangeCompatible):
         for position_key, position_data in positions.items():
             try:
                 # Find matching market
-                market_symbol = position_data.get("market_symbol", "")
-                unified_symbol = f"{market_symbol}/USDC:USDC"
+                unified_symbol = self._unified_symbol_for_position(position_data)
 
                 # Skip if filtering by symbol
                 if symbol:
@@ -5389,8 +5474,7 @@ class GMX(ExchangeCompatible):
         for position_key, position_data in positions.items():
             try:
                 # Find matching market
-                market_symbol = position_data.get("market_symbol", "")
-                unified_symbol = f"{market_symbol}/USDC:USDC"
+                unified_symbol = self._unified_symbol_for_position(position_data)
 
                 # Skip if filtering by symbols
                 if symbols:
@@ -5890,6 +5974,14 @@ class GMX(ExchangeCompatible):
         # default; an explicit ``collateral_symbol`` wins.
         collateral_symbol = (params.get("collateral_symbol") or "USDC").upper()
         chain = self.config.get_chain() if hasattr(self, "config") and self.config else "arbitrum"
+
+        # A USDC-routed market (single-token USDG pool) accepts USDC through its
+        # swap leg, so it must not be swapped for a sibling pool that accepts USDC
+        # directly — after a GMX migration that sibling is the retired pool.
+        _route = get_usdc_route_from_market({"info": default_info}, chain)
+        if _route is not None and collateral_symbol in (_route.pay_symbol, _route.collateral_symbol):
+            return default_info
+
         if chain == "arbitrum" and collateral_symbol == "BTC":
             collateral_address = "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"
         else:
@@ -6006,6 +6098,11 @@ class GMX(ExchangeCompatible):
         all_markets = Markets(self.config).get_available_markets()
         pools = []
         for addr, m in all_markets.items():
+            # Never offer a deprecated pool: Markets() does not apply
+            # DEPRECATED_MARKET_TOKENS, and the collateral-aware open path would
+            # otherwise reroute USDC opens to a retired [X-USDC] pool.
+            if addr.lower() in DEPRECATED_MARKET_TOKENS:
+                continue
             match = False
             if index_token_addr:
                 match = m.get("index_token_address", "").lower() == index_token_addr.lower()
@@ -6284,6 +6381,26 @@ class GMX(ExchangeCompatible):
             "_collateral_explicitly_set": _collateral_explicitly_set,  # Whether user chose collateral
         }
 
+        # USDC-routed market (single-token USDG pool): the position's collateral
+        # is USDG, but the wallet funds the open with USDC and GMX swaps it along
+        # swap_path (GMX guidance for the 2026-11 USDG migration). Only applies
+        # when the caller asked for USDC collateral (the default); an explicit
+        # USDG collateral is sent as-is. Closes take collateral and swap path from
+        # the on-chain position in _execute_close_with_position().
+        _chain = self.config.get_chain() if getattr(self, "config", None) else None
+        _usdc_route = get_usdc_route_from_market({"info": _resolved_info}, _chain)
+        if _usdc_route is not None and not reduceOnly and str(collateral_symbol).upper() == _usdc_route.pay_symbol:
+            gmx_params["collateral_symbol"] = _usdc_route.collateral_symbol
+            gmx_params["start_token_symbol"] = _usdc_route.pay_symbol
+            gmx_params["swap_path"] = list(_usdc_route.swap_path)
+            logger.info(
+                "OPEN: %s is USDC-routed — collateral %s funded with %s via swap path %s",
+                symbol,
+                _usdc_route.collateral_symbol,
+                _usdc_route.pay_symbol,
+                list(_usdc_route.swap_path),
+            )
+
         # Inject pre-resolved addresses so OrderArgumentParser skips its internal
         # _handle_missing_market_key / _handle_missing_index_token_address lookups.
         if _market_key:
@@ -6296,6 +6413,13 @@ class GMX(ExchangeCompatible):
             gmx_params["execution_buffer"] = params["execution_buffer"]
         if "auto_cancel" in params:
             gmx_params["auto_cancel"] = params["auto_cancel"]
+        # GMX PnL-payout direction on close -- see DECREASE_POSITION_SWAP_TYPES
+        # in eth_defi.gmx.constants and OrderParams in eth_defi.gmx.order.base_order.
+        # Only meaningful on a decrease/close; harmless (ignored by GMX) on an open.
+        if "decrease_position_swap_type" in params:
+            gmx_params["decrease_position_swap_type"] = params["decrease_position_swap_type"]
+        if "should_unwrap_native_token" in params:
+            gmx_params["should_unwrap_native_token"] = params["should_unwrap_native_token"]
 
         return gmx_params
 
@@ -6462,23 +6586,36 @@ class GMX(ExchangeCompatible):
             else:
                 collateral_address = _resolved_info.get("short_token") or market["info"].get("short_token")
 
+        # USDC-routed market (USDG single-token pool): _convert_ccxt_to_gmx_params set
+        # swap_path when the order is funded with USDC. The main leg then sends USDC
+        # and swaps it to the USDG collateral; SL/TP legs swap their payout back.
+        sltp_swap_path = list(gmx_params.get("swap_path") or [])
+        _bundled_route = get_usdc_route_from_market({"info": _resolved_info}, chain) if sltp_swap_path else None
+        if _bundled_route is not None:
+            collateral_address = _bundled_route.collateral_token
+            initial_collateral_address = _bundled_route.pay_token
+        else:
+            sltp_swap_path = []
+            initial_collateral_address = collateral_address
+
         index_token_address = _resolved_info.get("index_token") or market["info"].get("index_token")
 
         if not collateral_address or not index_token_address:
             raise ValueError(f"Could not resolve token addresses for {symbol} market")
 
-        # Calculate collateral amount from size and leverage
+        # Calculate collateral amount from size and leverage. The amount is in
+        # units of the token the order sends (initial_collateral_address).
         collateral_usd = size_delta_usd / leverage
-        token_details = fetch_erc20_details(self.web3, collateral_address, chain_id=self.web3.eth.chain_id)
+        token_details = fetch_erc20_details(self.web3, initial_collateral_address, chain_id=self.web3.eth.chain_id)
 
         # Get the price of the collateral token to convert USD to token amount
         # For GMX markets, we need the actual price of the long_token (e.g., wstETH price, not ETH price)
         oracle = OraclePrices(self.config.chain)
 
         # Get price for token (handles testnet address translation)
-        price_data = oracle.get_price_for_token(collateral_address)
+        price_data = oracle.get_price_for_token(initial_collateral_address)
         if price_data is None:
-            raise ValueError(f"No oracle price available for collateral token {collateral_address}. This may indicate the token is not supported by GMX oracle feeds.")
+            raise ValueError(f"No oracle price available for collateral token {initial_collateral_address}. This may indicate the token is not supported by GMX oracle feeds.")
         raw_price = median([float(price_data["maxPriceFull"]), float(price_data["minPriceFull"])])
 
         # Convert from 30-decimal precision to USD price
@@ -6495,6 +6632,16 @@ class GMX(ExchangeCompatible):
         actual_collateral_symbol = token_details.symbol
         self._ensure_token_approval(actual_collateral_symbol, size_delta_usd, leverage)
 
+        # PnL-payout direction for the bundled SL/TP decrease legs -- see
+        # DECREASE_POSITION_SWAP_TYPES in eth_defi.gmx.constants. Falls back
+        # to OrderParams' own defaults so an unconfigured caller gets exactly
+        # SLTPOrder's existing behaviour, unchanged.
+        decrease_position_swap_type = gmx_params.get(
+            "decrease_position_swap_type",
+            DECREASE_POSITION_SWAP_TYPES["swap_pnl_token_to_collateral_token"],
+        )
+        should_unwrap_native_token = gmx_params.get("should_unwrap_native_token", False)
+
         # Create SLTPOrder instance
         sltp_order = SLTPOrder(
             config=self.config,
@@ -6502,6 +6649,10 @@ class GMX(ExchangeCompatible):
             collateral_address=to_checksum_address(collateral_address),
             index_token_address=to_checksum_address(index_token_address),
             is_long=is_long,  # Use actual position direction from gmx_params
+            decrease_position_swap_type=decrease_position_swap_type,
+            should_unwrap_native_token=should_unwrap_native_token,
+            decrease_swap_path=sltp_swap_path,
+            initial_collateral_address=to_checksum_address(initial_collateral_address),
         )
 
         # Build SLTPParams
@@ -6511,12 +6662,19 @@ class GMX(ExchangeCompatible):
         )
 
         # Create bundled order
+        _main_min_output = 0
+        if sltp_swap_path:
+            _collateral_details = fetch_erc20_details(self.web3, collateral_address, chain_id=self.web3.eth.chain_id)
+            _main_min_output = calculate_swap_min_output(collateral_amount, token_details.decimals, _collateral_details.decimals, slippage_percent)
+
         sltp_result = sltp_order.create_increase_order_with_sltp(
             size_delta_usd=size_delta_usd,
             initial_collateral_delta_amount=collateral_amount,
             sltp_params=sltp_params,
             slippage_percent=slippage_percent,
+            swap_path=sltp_swap_path,
             execution_buffer=execution_buffer,
+            min_output_amount=_main_min_output,
         )
 
         logger.info(
@@ -6759,6 +6917,13 @@ class GMX(ExchangeCompatible):
             market_overrides["market_key"] = _market_key
         if _index_token_addr:
             market_overrides["index_token_address"] = _index_token_addr
+
+        # USDC-routed market: the position collateral is USDG and the SL/TP payout
+        # is swapped back to USDC (same as a market close).
+        _sltp_route = get_usdc_route_from_market(market_info, self.config.get_chain())
+        if _sltp_route is not None and collateral_symbol.upper() in (_sltp_route.pay_symbol, _sltp_route.collateral_symbol):
+            collateral_symbol = _sltp_route.collateral_symbol
+            market_overrides["swap_path"] = list(_sltp_route.swap_path)
 
         # Create standalone SL or TP order
         try:
@@ -7285,6 +7450,32 @@ class GMX(ExchangeCompatible):
         # bypasses OrderArgumentParser's _MARKETS_CACHE lookup — which returns
         # the deprecated pool for versioned markets like XAUT.v2.
         _close_collateral_symbol = authoritative_collateral_symbol or gmx_params["collateral_symbol"]
+
+        # USDC-routed collateral (USDG): keep USDG as initialCollateralToken (it is
+        # part of the position key) and swap the payout back to USDC. Decided from
+        # the position's collateral ADDRESS so a mislabelled symbol cannot hide it.
+        # minOutputAmount stays 0: GMX checks it as a USD floor on both the swap
+        # and the swap-failure fallback, so a floor could block the close; with 0
+        # a failed swap pays out USDG instead.
+        _chain = self.config.get_chain() if getattr(self, "config", None) else None
+        _close_route = get_usdc_route(_chain, position_to_close.get("collateral_token_address"))
+        if _close_route is not None:
+            if _close_collateral_symbol != _close_route.collateral_symbol:
+                logger.warning(
+                    "CLOSE: position collateral address %s is %s, overriding label %s",
+                    position_to_close.get("collateral_token_address"),
+                    _close_route.collateral_symbol,
+                    _close_collateral_symbol,
+                )
+            _close_collateral_symbol = _close_route.collateral_symbol
+            logger.info(
+                "CLOSE: %s position collateral %s — payout swapped to %s via %s",
+                symbol,
+                _close_route.collateral_symbol,
+                _close_route.pay_symbol,
+                list(_close_route.swap_path),
+            )
+
         close_kwargs: dict = dict(
             market_symbol=gmx_params["market_symbol"],
             collateral_symbol=_close_collateral_symbol,
@@ -7302,7 +7493,77 @@ class GMX(ExchangeCompatible):
             close_kwargs["market_key"] = gmx_params["market_key"]
         if gmx_params.get("index_token_address"):
             close_kwargs["index_token_address"] = gmx_params["index_token_address"]
+        # PnL-payout direction on close. Only added when the caller configured
+        # one; DecreaseOrder.create_decrease_order() supplies its own default
+        # (swap_pnl_token_to_collateral_token / should_unwrap_native_token=False)
+        # otherwise.
+        if "decrease_position_swap_type" in gmx_params:
+            close_kwargs["decrease_position_swap_type"] = gmx_params["decrease_position_swap_type"]
+        if "should_unwrap_native_token" in gmx_params:
+            close_kwargs["should_unwrap_native_token"] = gmx_params["should_unwrap_native_token"]
+        if _close_route is not None:
+            close_kwargs["swap_path"] = list(_close_route.swap_path)
         return self.trader.close_position(**close_kwargs)
+
+    def _find_position_for_close(
+        self,
+        positions: dict,
+        market: dict,
+        collateral_symbol: str,
+        is_closing_long: bool,
+    ) -> dict | None:
+        """Pick the on-chain position a reduce-only order closes.
+
+        1. A position in the market's own pool (by address). For a USDC-routed
+           single-token pool any collateral matches (the pool has one); otherwise
+           the collateral symbol must match too, as before.
+        2. The legacy rule: same base symbol and collateral symbol. This also finds
+           a leftover position in a pool that was replaced (e.g. an old ZEC [WBTC-USDC]
+           position after ZEC/USDC:USDC moved to the USDG pool); the close then uses
+           that position's own pool and collateral.
+
+        Matching by address is needed because the position tiers name single-token
+        pools differently (REST ``ZEC``, GraphQL/RPC ``ZEC2``).
+
+        :param positions: ``GetOpenPositions.get_data()`` result.
+        :param market: CCXT market entry being closed.
+        :param collateral_symbol: Collateral symbol the caller expects.
+        :param is_closing_long: True when closing a long.
+        :return: Position dict or ``None``.
+        """
+
+        def _direction_ok(position: dict) -> bool:
+            return bool(position.get("is_long")) if is_closing_long else not position.get("is_long")
+
+        info = market.get("info", {})
+        market_token = (info.get("market_token") or info.get("marketToken") or "").lower()
+        routed = get_usdc_route_from_market(market) is not None
+        if market_token:
+            for position in positions.values():
+                if (position.get("market") or "").lower() != market_token or not _direction_ok(position):
+                    continue
+                if routed or position.get("collateral_token", "") == collateral_symbol:
+                    return position
+
+        base_currency = market.get("base", "")
+        for position in positions.values():
+            if position.get("market_symbol", "") == base_currency and position.get("collateral_token", "") == collateral_symbol and _direction_ok(position):
+                return position
+        return None
+
+    def _unified_symbol_for_position(self, position_data: dict) -> str:
+        """CCXT symbol for an on-chain position, resolved by pool address first.
+
+        Falls back to ``<market_symbol>/USDC:USDC``. Needed because the GraphQL/RPC
+        position tiers name single-token pools ``ZEC2`` while the market is listed as
+        ``ZEC/USDC:USDC`` once it is USDC-routed.
+        """
+        market_address = (position_data.get("market") or "").lower()
+        if market_address and self.markets:
+            for unified, market in self.markets.items():
+                if (market.get("info", {}).get("market_token") or "").lower() == market_address:
+                    return unified
+        return f"{position_data.get('market_symbol', '')}/USDC:USDC"
 
     def create_order(
         self,
@@ -7433,7 +7694,20 @@ class GMX(ExchangeCompatible):
             if gas_check.status == "critical":
                 monitor.log_gas_check_warning(gas_check)
                 if gas_config.raise_on_critical:
-                    raise InsufficientGasError(gas_check.message, gas_check)
+                    raise GMXPreflightGasError(
+                        gas_check.message,
+                        GasRefusalProof(
+                            version=1,
+                            branch="ccxt_critical_raise",
+                            phase="pre_sign_pre_submit",
+                            chain_id=self.web3.eth.chain_id,
+                            payer=self._gas_payer_address,
+                            pair=symbol,
+                            observed_at=datetime.now(timezone.utc),
+                            signed=False,
+                            broadcast=False,
+                        ),
+                    )
                 # Return failed order dict instead of crashing.
                 # Use a unique timestamp-based ID so that freqtrade can INSERT
                 # multiple rejected orders for the same pair without hitting the
@@ -7441,7 +7715,7 @@ class GMX(ExchangeCompatible):
                 # gets stringified to the literal "None" by SQLAlchemy, which
                 # causes IntegrityError on the second rejection for the same pair.
                 _rejected_id = f"gas_rejected_{symbol.replace('/', '_').replace(':', '_')}_{self.milliseconds()}"
-                return {
+                rejected = {
                     "id": _rejected_id,
                     "clientOrderId": None,
                     "datetime": self.iso8601(self.milliseconds()),
@@ -7470,6 +7744,21 @@ class GMX(ExchangeCompatible):
                     "average": None,
                     "fees": [],
                 }
+                return GasRejectedOrder(
+                    rejected,
+                    GasRefusalProof(
+                        version=1,
+                        branch="ccxt_critical_return",
+                        phase="pre_sign_pre_submit",
+                        chain_id=self.web3.eth.chain_id,
+                        payer=self._gas_payer_address,
+                        pair=symbol,
+                        observed_at=datetime.now(timezone.utc),
+                        signed=False,
+                        broadcast=False,
+                        raw_result=rejected,
+                    ),
+                )
             elif gas_check.status == "warning":
                 monitor.log_gas_check_warning(gas_check)
 
@@ -7549,19 +7838,13 @@ class GMX(ExchangeCompatible):
                 positions_manager = GetOpenPositions(self.config)
                 existing_positions = positions_manager.get_data(self.wallet.address)
 
-                # Find matching position: market + collateral + direction
-                for position_key, position_data in existing_positions.items():
-                    position_market = position_data.get("market_symbol", "")
-                    position_is_long = position_data.get("is_long", None)
-                    position_collateral = position_data.get("collateral_token", "")
-
-                    if position_market == base_currency and position_collateral == collateral_symbol:
-                        if is_closing_long and position_is_long:
-                            gmx_position = position_data
-                            break
-                        elif is_closing_short and not position_is_long:
-                            gmx_position = position_data
-                            break
+                # Find matching position: pool address first, then market + collateral.
+                gmx_position = self._find_position_for_close(
+                    existing_positions,
+                    market,
+                    collateral_symbol,
+                    is_closing_long,
+                )
 
                 if gmx_position:
                     logger.info(
@@ -7595,8 +7878,11 @@ class GMX(ExchangeCompatible):
         # Ensure token approval before creating order (opens only —
         # closing/decreasing withdraws collateral, no approval needed)
         if not reduceOnly:
+            # Approve the token the order actually sends: the start token. It
+            # differs from the collateral only for swap-routed opens (USDC sent,
+            # USDG collateral), where approving the collateral would be wrong.
             self._ensure_token_approval(
-                collateral_symbol=gmx_params["collateral_symbol"],
+                collateral_symbol=gmx_params.get("start_token_symbol") or gmx_params["collateral_symbol"],
                 size_delta_usd=gmx_params["size_delta_usd"],
                 leverage=gmx_params["leverage"],
             )
@@ -7752,22 +8038,13 @@ class GMX(ExchangeCompatible):
                     positions_manager = GetOpenPositions(self.config)
                     existing_positions = positions_manager.get_data(self.wallet.address)
 
-                    # Find the matching position for this market + collateral + direction
-                    position_to_close = None
-                    for position_key, position_data in existing_positions.items():
-                        position_market = position_data.get("market_symbol", "")
-                        position_is_long = position_data.get("is_long", None)
-                        position_collateral = position_data.get("collateral_token", "")
-
-                        # Match market and collateral
-                        if position_market == base_currency and position_collateral == gmx_params["collateral_symbol"]:
-                            # Check if position direction matches what we're trying to close
-                            if is_closing_long and position_is_long:
-                                position_to_close = position_data
-                                break
-                            elif is_closing_short and not position_is_long:
-                                position_to_close = position_data
-                                break
+                    # Find the matching position: pool address first, then market + collateral.
+                    position_to_close = self._find_position_for_close(
+                        existing_positions,
+                        market,
+                        gmx_params["collateral_symbol"],
+                        is_closing_long,
+                    )
 
                 if not position_to_close:
                     # Position not found - likely already closed (e.g., by stop-loss)
@@ -9245,8 +9522,9 @@ class GMX(ExchangeCompatible):
                 reader = get_reader_contract(self.web3, chain)
                 datastore_addr = contract_addresses.datastore
                 raw_orders = reader.functions.getAccountOrders(datastore_addr, self.wallet_address, 0, 100).call()
-                for raw_order in raw_orders:
-                    key_bytes = raw_order[0] if isinstance(raw_order, (list, tuple)) else None
+                named_orders = reader_named_output(raw_orders, "getAccountOrders")
+                for raw_order, named_order in zip(raw_orders, named_orders):
+                    key_bytes = named_order["orderKey"]
                     if key_bytes and ("0x" + key_bytes.hex()) == order_key_hex.lower():
                         logger.debug(
                             "_resolve_order_from_sources(%s): resolved via Reader orders (Tier B)",
@@ -9632,12 +9910,14 @@ class GMX(ExchangeCompatible):
 
         :param raw_positions: List of raw position tuples from the Reader contract.
         :param symbol: CCXT pair symbol to match against.
-        :returns: Matching raw position or ``None``.
+        :returns: Matching position dictionary named from the Reader ABI, or ``None``.
         """
         if not symbol:
             return None
-        for pos in raw_positions:
-            pos_symbol = self._map_market_to_symbol(pos[0][1] if isinstance(pos, (list, tuple)) and len(pos) > 0 and len(pos[0]) > 1 else "")
+        named_positions = reader_named_output(raw_positions, "getAccountPositions")
+        for pos in named_positions:
+            market_address = pos["addresses"]["market"]
+            pos_symbol = self._map_market_to_symbol(market_address)
             if pos_symbol == symbol:
                 return pos
         return None

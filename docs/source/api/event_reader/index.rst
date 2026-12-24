@@ -12,6 +12,11 @@ Multiple options are offered to save the block data (headers, events), so that
 any historical event scan that takes long time be interrupted and successfully
 resumed from the data on disk.
 
+:meth:`eth_defi.event_reader.multicall_batcher.BatchCallState.requires_result_feedback`
+lets adaptive historical readers drain complete observations before selecting
+another block. Regular payloads default to 100 subcalls; block-task buffering
+and greylisted isolation remain separate limits.
+
 .. autosummary::
    :toctree: _autosummary_event_reader
    :recursive:
@@ -37,3 +42,17 @@ resumed from the data on disk.
    eth_defi.event_reader.json_state
    eth_defi.event_reader.lazy_timestamp_reader
    eth_defi.event_reader.timestamp_cache
+
+Timestamp storage maintenance
+-----------------------------
+
+HyperSync timestamp caches retain every block across their cached interval,
+independently of hourly or daily price sampling. Event reads extend the same
+dense cache. Numbered migration 070 repairs gaps in existing supported files;
+RPC-only backends retain sampled timestamp reads.
+
+.. automodule:: eth_defi.event_reader.timestamp_storage
+    :members:
+
+.. automodule:: eth_defi.event_reader.timestamp_lock
+    :members:

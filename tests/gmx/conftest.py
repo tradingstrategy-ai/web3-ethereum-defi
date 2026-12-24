@@ -17,7 +17,7 @@ from eth_defi.gas import node_default_gas_price_strategy
 from eth_defi.gmx.api import GMXAPI
 from eth_defi.gmx.config import GMXConfig
 from eth_defi.gmx.contracts import NETWORK_TOKENS, get_contract_addresses
-from eth_defi.gmx.core import GetAvailableLiquidity, GetBorrowAPR, GetClaimableFees, GetFundingFee, GetOpenPositions, GetPoolTVL, Markets
+from eth_defi.gmx.core import GetAvailableLiquidity, GetBorrowAPR, GetClaimableFees, GetOpenPositions, GetPoolTVL, Markets
 from eth_defi.gmx.core.glv_stats import GlvStats
 from eth_defi.gmx.data import GMXMarketData
 from eth_defi.gmx.graphql.client import GMXSubsquidClient
@@ -25,23 +25,24 @@ from eth_defi.gmx.order.base_order import BaseOrder
 from eth_defi.gmx.order.swap_order import SwapOrder
 from eth_defi.gmx.retry import GMXRetryConfig
 from eth_defi.gmx.synthetic_tokens import get_gmx_synthetic_token_by_symbol
+from eth_defi.gmx.tier_health import clear_tier_health
 from eth_defi.gmx.trading import GMXTrading
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
-from eth_defi.testing.fork_blocks import ARBITRUM_MIDNIGHT_BLOCK
+from eth_defi.testing.fork_blocks import ARBITRUM_GMX_V221_FORK_BLOCK
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.utils import addr
-from tests.gmx.fork_helpers import execute_order_as_keeper, extract_order_key_from_receipt, setup_mock_oracle
+from eth_defi.gmx.testing import execute_order_as_keeper, extract_order_key_from_receipt, setup_mock_oracle
 
 #: Fast-fail retry config for tests — avoids burning minutes on API timeouts.
 GMX_TEST_RETRY_CONFIG = GMXRetryConfig.create_test_config()
 
-#: Every GMX fork test uses one recent, fixed Arbitrum state. The committed
-#: Foundry cache is keyed by this canonical block. See
+#: Every GMX fork test uses a fixed Arbitrum state after the v2.2.1 contracts
+#: were deployed. The committed Foundry cache is keyed by this block. See
 #: :mod:`eth_defi.testing.anvil_fork_pool`.
-GMX_ARBITRUM_FORK_BLOCK = ARBITRUM_MIDNIGHT_BLOCK
+GMX_ARBITRUM_FORK_BLOCK = ARBITRUM_GMX_V221_FORK_BLOCK
 
 #: Union of all Arbitrum accounts used by the GMX fork tests.
 GMX_ARBITRUM_UNLOCKED_ADDRESSES = (
@@ -64,6 +65,18 @@ GMX_READ_ONLY_POOLED_FORK_FIXTURES = frozenset({"gmx_open_positions"})
 logger = logging.getLogger(__name__)
 
 
+@pytest.fixture(autouse=True)
+def _reset_gmx_tier_health() -> Generator[None, None, None]:
+    """Forget which GMX API hosts were marked down.
+
+    The record is module-level state. Without this reset, a test that simulates
+    a dead host would reorder the failover chain of every test after it.
+    """
+    clear_tier_health()
+    yield
+    clear_tier_health()
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Co-locate read-only pooled-fork tests on a single xdist worker.
@@ -79,7 +92,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """
     for item in items:
         if GMX_READ_ONLY_POOLED_FORK_FIXTURES.intersection(item.fixturenames):
-            item.add_marker(pytest.mark.xdist_group("fork:arbitrum:midnight:readonly"))
+            item.add_marker(pytest.mark.xdist_group("fork:arbitrum:gmx-v221:readonly"))
 
 
 def get_gmx_address(chain_id: int, symbol: str) -> str:
@@ -488,21 +501,6 @@ def get_pool_tvl(gmx_config) -> GetPoolTVL:
     return GetPoolTVL(gmx_config)
 
 
-@pytest.fixture
-def pool_tvl_data(get_pool_tvl, chain_name):
-    """Pre-fetch pool TVL data, skipping if the API returns empty results.
-
-    Empty results indicate a transient RPC/GMX API outage or API saturation
-    from parallel test execution.  Skipping here lets ``@flaky`` retry rather
-    than failing hard on bad input data.
-    """
-    data = get_pool_tvl.get_data()
-    logger.debug("pool_tvl_data for %s: markets=%s", chain_name, list(data.keys()))
-    if not data:
-        pytest.skip(f"get_pool_tvl.get_data() returned an empty dict for chain '{chain_name}' — transient RPC/GMX API outage or API saturation from parallel test execution.  @flaky will retry up to 3 times.")
-    return data
-
-
 @pytest.fixture()
 def api(gmx_config):
     """Create a GMXAPI instance for the specified chain."""
@@ -692,12 +690,12 @@ def wallet_with_usdc(
         usdc_address = config["usdc_address"]
         usdc = fetch_erc20_details(web3_arbitrum_fork, usdc_address)
         large_holder = large_usdc_holder_arbitrum
-        amount = 100_000_000 * 10**6  # 100,000 USDC (6 decimals)
+        amount = 100_000 * 10**6  # 100,000 USDC (6 decimals)
     else:  # avalanche
         usdc_address = config["usdc_address"]
         usdc = fetch_erc20_details(web3_arbitrum_fork, usdc_address)
         large_holder = large_usdc_holder_avalanche
-        amount = 100_000_000 * 10**6  # 100,000 USDC (6 decimals)
+        amount = 100_000 * 10**6  # 100,000 USDC (6 decimals)
 
     # Fund the whale holder with ETH for gas
     eth_amount_wei = 10 * 10**18  # 10 ETH for gas
@@ -973,7 +971,7 @@ def test_wallet(
             )
 
             # Transfer USDC to test wallet
-            usdc_amount = 100_000_000 * 10**6  # 100,000 USDC (6 decimals)
+            usdc_amount = 100_000 * 10**6  # 100,000 USDC (6 decimals)
             usdc.contract.functions.transfer(wallet.address, usdc_amount).transact(
                 {"from": large_usdc_holder_arbitrum},
             )
@@ -1034,29 +1032,6 @@ def get_claimable_fees(gmx_config):
 
 
 @pytest.fixture
-def get_funding_fee(gmx_config):
-    """Create GetFundingFee instance."""
-
-    return GetFundingFee(gmx_config)
-
-
-@pytest.fixture
-def funding_fee_data(get_funding_fee, chain_name):
-    """Pre-fetch funding fee data, skipping if the API returns empty results.
-
-    Empty results indicate a transient GMX API / RPC outage or parallel-test
-    API saturation.  Skipping here lets ``@flaky`` retry the whole test rather
-    than burning the retry budget on a hard assertion failure caused by bad
-    input data.
-    """
-    data = get_funding_fee.get_data()
-    logger.debug("funding_fee_data for %s: long markets=%s", chain_name, list(data.get("long", {}).keys()))
-    if not data.get("long"):
-        pytest.skip(f"get_funding_fee.get_data() returned no markets for chain '{chain_name}' — transient GMX API / RPC outage or parallel-test API saturation.  @flaky will retry up to 3 times.")
-    return data
-
-
-@pytest.fixture
 def markets(gmx_config):
     """Fixture to provide a Markets instance for testing."""
     return Markets(gmx_config)
@@ -1068,29 +1043,6 @@ def get_gm_prices(gmx_config):
     from eth_defi.gmx.core.gm_prices import GetGMPrices
 
     return GetGMPrices(gmx_config)
-
-
-@pytest.fixture
-def get_open_interest(gmx_config):
-    """Create GetOpenInterest instance."""
-    from eth_defi.gmx.core.open_interest import GetOpenInterest
-
-    return GetOpenInterest(gmx_config)
-
-
-@pytest.fixture
-def open_interest_data(get_open_interest, chain_name):
-    """Pre-fetch open interest data, skipping if the API returns empty results.
-
-    Empty results indicate a transient GMX API / RPC outage or parallel-test
-    API saturation.  Skipping here lets ``@flaky`` retry rather than failing
-    hard on bad input data.
-    """
-    data = get_open_interest.get_data()
-    logger.debug("open_interest_data for %s: long markets=%s", chain_name, list(data.get("long", {}).keys()))
-    if not data.get("long"):
-        pytest.skip(f"get_open_interest.get_data() returned no markets for chain '{chain_name}' — transient GMX API / RPC outage or parallel-test API saturation.  @flaky will retry up to 3 times.")
-    return data
 
 
 @pytest.fixture
@@ -1458,7 +1410,7 @@ def test_wallet_tenderly(web3_tenderly: Web3, anvil_private_key) -> HotWallet:
     # Fund with USDC
     usdc_address = config["usdc_address"]
     usdc = fetch_erc20_details(web3_tenderly, usdc_address)
-    large_usdc_holder = to_checksum_address("0xEe7aE85f2Fe2239E27D9c1E23fFFe168D63b4055")
+    large_usdc_holder = to_checksum_address("0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7")
 
     try:
         web3_tenderly.provider.make_request(
@@ -1471,7 +1423,7 @@ def test_wallet_tenderly(web3_tenderly: Web3, anvil_private_key) -> HotWallet:
             [large_usdc_holder, hex(10 * 10**18)],
         )
 
-    usdc_amount = 100_000_000 * 10**6
+    usdc_amount = 100_000 * 10**6
     try:
         usdc.contract.functions.transfer(wallet.address, usdc_amount).transact(
             {"from": large_usdc_holder},
@@ -1528,14 +1480,14 @@ def arbitrum_tenderly_config(
     # Fund USDC
     usdc_address = config["usdc_address"]
     usdc = fetch_erc20_details(web3_tenderly, usdc_address)
-    large_usdc_holder = to_checksum_address("0xEe7aE85f2Fe2239E27D9c1E23fFFe168D63b4055")
+    large_usdc_holder = to_checksum_address("0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7")
 
     try:
         web3_tenderly.provider.make_request(
             "tenderly_setBalance",
             [large_usdc_holder, hex(10 * 10**18)],
         )
-        usdc.contract.functions.transfer(wallet_address, 100_000_000 * 10**6).transact(
+        usdc.contract.functions.transfer(wallet_address, 100_000 * 10**6).transact(
             {"from": large_usdc_holder},
         )
     except Exception as e:
@@ -1604,7 +1556,7 @@ def _create_isolated_fork_env(
         IsolatedForkEnv with all components
     """
     # Whale addresses for token transfers
-    large_usdc_holder = to_checksum_address("0xEe7aE85f2Fe2239E27D9c1E23fFFe168D63b4055")
+    large_usdc_holder = to_checksum_address("0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7")
     large_weth_holder = to_checksum_address("0x70d95587d40A2caf56bd97485aB3Eec10Bee6336")
 
     # === Step 1: Connect to fixed-block Anvil fork ===
@@ -1643,7 +1595,7 @@ def _create_isolated_fork_env(
     # Transfer USDC from whale
     usdc_address = config["usdc_address"]
     usdc = fetch_erc20_details(web3, usdc_address)
-    usdc_amount = 100_000_000 * 10**6
+    usdc_amount = 100_000 * 10**6
     usdc.contract.functions.transfer(wallet_address, usdc_amount).transact(
         {"from": large_usdc_holder},
     )

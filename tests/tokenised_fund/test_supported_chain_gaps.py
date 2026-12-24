@@ -55,6 +55,7 @@ def test_missing_erc20_fund_products_have_chain_scoped_adapters() -> None:
 
     openeden = create_vault_instance(web3, OPENEDEN_TBILL_ADDRESS, features={ERC4626Feature.openeden_like})
     assert openeden.fetch_denomination_token_address().lower() == OPENEDEN_TBILL_DENOMINATION_TOKEN_ADDRESS
+    assert openeden.deposit_manager.get_min_deposit() is None
 
     fdit = create_vault_instance(web3, FDIT_ETHEREUM.token, features={ERC4626Feature.fdit_like})
     cashx = create_vault_instance(web3, CASHX_ETHEREUM.token, features={ERC4626Feature.kaio_like})
@@ -62,6 +63,8 @@ def test_missing_erc20_fund_products_have_chain_scoped_adapters() -> None:
     assert fdit.curator_slug == "fidelity"
     assert cashx.manager_name == "BlackRock"
     assert cashx.curator_slug == "blackrock"
+    assert cashx.fetch_minimum_deposit(26_540_091) is None
+    assert cashx.deposit_manager.get_min_deposit() is None
 
 
 def test_new_chain_scoped_leads_keep_separate_share_classes() -> None:
@@ -92,6 +95,7 @@ def test_supply_only_funds_expose_unavailable_nav_as_optional() -> None:
     assert fdit_info["synthetic_usd_denomination"] is False
     assert fdit_scan_data["Denomination"] is None
     assert fdit_scan_data["_denomination_token"] is None
+    assert fdit.fetch_minimum_deposit() is None
 
     filq_info = filq.fetch_info()
     assert filq_info["nav_available"] is True

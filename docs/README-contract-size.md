@@ -7,11 +7,12 @@ to stay within the [EIP-170 24,576-byte limit](https://eips.ethereum.org/EIPS/ei
 
 | Contract | Project | Size (bytes) | % of 24,576 limit | Margin (bytes) |
 |----------|---------|-------------:|------------------:|---------------:|
-| TradingStrategyModuleV0 | safe-integration | 23,816 | 96.9% | 760 |
-| GuardV0 | guard | 21,691 | 88.3% | 2,885 |
+| TradingStrategyModuleV0 | safe-integration | 23,215 | 94.5% | 1,361 |
+| GuardV0 | guard | 21,258 | 86.5% | 3,318 |
+| ERC4626Lib | guard | 3,452 | 14.0% | 21,124 |
 | GmxLib | guard | 6,153 | 25.0% | 18,423 |
 | HypercoreVaultLib | guard | 3,927 | 16.0% | 20,649 |
-| LagoonLib | guard | 4,928 | 20.1% | 19,648 |
+| LagoonLib | guard | 5,125 | 20.9% | 19,451 |
 | CowSwapLib | guard | 3,464 | 14.1% | 21,112 |
 | UniswapLib | guard | 3,333 | 13.6% | 21,243 |
 | VeloraLib | guard | 2,686 | 10.9% | 21,890 |
@@ -23,6 +24,8 @@ to stay within the [EIP-170 24,576-byte limit](https://eips.ethereum.org/EIPS/ei
 
 `TradingStrategyModuleV0` is the critical contract — it inherits all guard logic
 from `GuardV0Base` and is closest to the EIP-170 limit.
+
+Measured on 1 December 2026. Extracting ERC4626Lib reduced the Safe module from 25,066 to 23,110 bytes in the matched four-field build. With the public getter for individual grants and the direct ERC4626Lib deployment check, the module is 23,215 bytes. The library adds one deployment per module configured for external vaults and performs read-only permission callbacks to the guard.
 
 ## Compiler options
 
@@ -88,6 +91,7 @@ If additional space is needed in future:
 | Consolidate Velora validation into `VeloraLib` | ~450 bytes | Combined validate+balance function | Done |
 | Error bubbling helper | ~150 bytes | Shared `_bubbleUpRevert()` in module | Done |
 | Use `via_ir=false` for GuardV0 and TradingStrategyModuleV0 | Major | Config change; potentially higher runtime gas | Done |
+| Pass `bytes calldata` instead of `bytes memory` to the internal `GuardV0Base` validators, avoiding a calldata-to-memory copy per dispatch branch | ~1,200 bytes | One-word change per validator | Done |
 | Shorten revert strings (e.g. "GMX:R01" codes) | ~1,000 bytes | All validators; hurts debuggability | Available |
 | Extract CCTP validation to `CctpLib` | ~800 bytes | New library | Available |
 
@@ -106,7 +110,7 @@ DELEGATECALL context.
 |---------|---------|-------------:|-------------|
 | `GmxLib` | GMX V2 perpetuals: router/market whitelisting, multicall validation | 6,153 | `keccak256("eth_defi.gmx.v1")` |
 | `HypercoreVaultLib` | Hypercore vault deposit/action validation, CoreWriter checking | 3,927 | `keccak256("eth_defi.hypercore.vault.v1")` |
-| `LagoonLib` | Lagoon allowlisting, atomic gross-settlement validation and cooldown state | 4,928 | `keccak256("eth_defi.lagoon.v1")` |
+| `LagoonLib` | Lagoon allowlisting, atomic cumulative gross-settlement-window validation | 5,125 | `keccak256("eth_defi.lagoon.v1")` |
 | `CowSwapLib` | CowSwap order creation, GPv2Order hashing, presigning, and swap validation | 3,464 | `keccak256("eth_defi.cowswap.v1")` |
 | `UniswapLib` | Uniswap V2 swap path validation, V3 exactInput/exactOutput/SwapRouter02 recipient checks | 3,333 | None (stateless) |
 | `VeloraLib` | Velora (ParaSwap) swapper whitelisting, swap validation, balance-envelope verification | 2,686 | `keccak256("eth_defi.velora.v1")` |

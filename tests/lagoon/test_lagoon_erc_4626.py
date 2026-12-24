@@ -11,10 +11,12 @@ from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.flow import approve_and_deposit_4626, approve_and_redeem_4626
 from eth_defi.erc_4626.vault import ERC4626Vault
-from eth_defi.hotwallet import HotWallet
+from eth_defi.erc_4626.vault_protocol.lagoon.config_event_scanner import build_multichain_guard_config, fetch_guard_config_events
 from eth_defi.erc_4626.vault_protocol.lagoon.deployment import LagoonDeploymentParameters, deploy_automated_lagoon_vault
+from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.anvil import mine
-from eth_defi.token import TokenDetails, USDC_NATIVE_TOKEN
+from eth_defi.provider.fallback import ExtraValueError
+from eth_defi.token import USDC_NATIVE_TOKEN, TokenDetails
 from eth_defi.trace import assert_transaction_success_with_explanation
 
 
@@ -34,7 +36,9 @@ def erc4626_vault(web3) -> ERC4626Vault:
     return cast(ERC4626Vault, vault)
 
 
+@pytest.mark.parametrize("group_generic_vaults", [False, True], ids=["legacy", "grouped"])
 def test_lagoon_erc_4626(
+    group_generic_vaults: bool,
     web3: Web3,
     base_usdc: TokenDetails,
     base_weth: TokenDetails,
@@ -60,6 +64,7 @@ def test_lagoon_erc_4626(
         symbol="EXA",
     )
 
+    first_block = web3.eth.block_number
     deploy_info = deploy_automated_lagoon_vault(
         web3=web3,
         deployer=deployer_hot_wallet,
@@ -71,8 +76,13 @@ def test_lagoon_erc_4626(
         uniswap_v3=None,
         any_asset=False,
         erc_4626_vaults=[erc4626_vault],
+        group_generic_vaults=group_generic_vaults,
+        link_erc4626_lib=False,  # The configured vault still requires its validator.
     )
 
+    assert deploy_info.group_generic_vaults is group_generic_vaults
+    assert deploy_info.erc4626_lib_linked is True
+    assert deploy_info.trading_strategy_module.functions.supportsGenericVaultGroup().call() is True
     vault = deploy_info.vault
     assert not vault.trading_strategy_module.functions.anyAsset().call()
 
@@ -148,3 +158,44 @@ def test_lagoon_erc_4626(
         moduled_tx = vault.transact_via_trading_strategy_module(fn_call)
         tx_hash = moduled_tx.transact({"from": asset_manager, "gas": 1_000_000})
         assert_transaction_success_with_explanation(web3, tx_hash, func=fn_call)
+
+    if group_generic_vaults:
+        # Keep an explicit deposit grant and remove the inherited exit grant.
+        module = vault.trading_strategy_module
+        safe = vault.safe_address
+        target = erc4626_vault.vault_address
+        deposit = Web3.keccak(text="deposit(uint256,address)")[:4]
+        redeem = Web3.keccak(text="redeem(uint256,address,address)")[:4]
+        web3.provider.make_request("anvil_impersonateAccount", [safe])
+        web3.provider.make_request("anvil_setBalance", [safe, hex(10**18)])
+        try:
+            tx_hash = module.functions.allowCallSite(target, deposit, "retain explicit deposit").transact({"from": safe})
+            assert_transaction_success_with_explanation(web3, tx_hash)
+            tx_hash = module.functions.removeVaultGroup(target).transact({"from": safe})
+            assert_transaction_success_with_explanation(web3, tx_hash)
+        finally:
+            web3.provider.make_request("anvil_stopImpersonatingAccount", [safe])
+
+        events, addresses = fetch_guard_config_events(safe, web3, follow_cctp=False, from_block=first_block)
+        replayed = build_multichain_guard_config(events, safe, addresses).chains[chain_id]
+        for selector, allowed in ((deposit, True), (redeem, False)):
+            assert module.functions.isAllowedCallSite(target, selector).call() == allowed
+            assert ((target, Web3.to_hex(selector)) in replayed.call_sites) == allowed
+
+        # Check both module call signatures after revocation.
+        redeem_data = fn_calls[-1]._encode_transaction_data()
+        rejected_exit = module.functions.performCall(target, redeem_data)
+        for denied_call in (rejected_exit, module.functions.performCall(target, redeem_data, 0)):
+            with pytest.raises(ExtraValueError, match="Selector not allowed"):
+                denied_call.call({"from": asset_manager})
+
+        # An approval still passes the guard. The rejected exit must roll it back.
+        allowance = usdc.contract.functions.allowance(safe, target)
+        before = allowance.call()
+        approve_data = usdc.contract.functions.approve(target, before + 1)._encode_transaction_data()
+        approval = module.functions.performCall(usdc.address, approve_data)
+        approval.call({"from": asset_manager})
+        batch = module.functions.multicall([approval._encode_transaction_data(), rejected_exit._encode_transaction_data()])
+        tx_hash = batch.transact({"from": asset_manager, "gas": 1_000_000})
+        assert web3.eth.wait_for_transaction_receipt(tx_hash)["status"] == 0
+        assert allowance.call() == before

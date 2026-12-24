@@ -20,6 +20,7 @@ from eth_defi.event_reader.multicall_batcher import EncodedCall
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositRedeemEventAnalysis,
@@ -30,7 +31,6 @@ from eth_defi.vault.deposit_redeem import (
     RedemptionTicket,
     UnsupportedVaultSimulation,
     VaultDepositManager,
-    VaultFlowUnavailable,
     VaultForcedSettlementResult,
 )
 
@@ -675,14 +675,7 @@ class ERC7540DepositManager(VaultDepositManager):
             If the vault is paused.
         """
         if self._is_vault_paused():
-            raise VaultFlowUnavailable(
-                "ERC-7540 deposit requests are paused",
-                protocol=self.vault.get_protocol_name(),
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.paused, "ERC-7540 deposit requests are paused", owner)
 
         # Reject a whitelisted vault before broadcast when the owner is not
         # permitted; a no-op when the policy cannot be determined.

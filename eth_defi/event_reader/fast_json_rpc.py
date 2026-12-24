@@ -1,6 +1,6 @@
 """JSON-RPC decoding optimised for web3.py.
 
-Monkey-patches JSON decoder to use orjson.
+Monkey-patches the JSON decoder to use fastsimdjson.
 """
 
 import logging
@@ -8,13 +8,15 @@ import threading
 from json import JSONDecodeError
 from typing import Any, cast
 
-import orjson
+import fastsimdjson
 from web3 import Web3
+from web3._utils.caching.caching_utils import generate_cache_key
 from web3.providers import JSONBaseProvider
 from web3.providers.rpc import HTTPProvider
 from web3.types import RPCEndpoint, RPCResponse
 
-from eth_defi.compat import get_response_from_post_request
+from eth_defi.compat import get_response_from_post_request, sessions
+from eth_defi.rpc_url import redact_rpc_urls, register_rpc_url
 from eth_defi.utils import get_url_domain
 
 logger = logging.getLogger(__name__)
@@ -28,10 +30,14 @@ class PartialHttpResponseException(JSONDecodeError):
 
 
 def _fast_decode_rpc_response(raw_response: bytes) -> RPCResponse:
-    """Uses orjson for speeding up JSON decoding instead of web3.py default JSON."""
+    """Decode an RPC response and preserve web3.py's partial-read signal.
+
+    Decode UTF-8 before parsing so the parser leaves compression handling
+    to the transport.
+    """
     try:
-        decoded = orjson.loads(raw_response)
-    except ValueError as e:
+        decoded = fastsimdjson.loads(raw_response.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
         # We received partial JSON-RPC response over IPC.
         # Signal the underlying stack to keep reading
         # See IPCProvider.make_request()
@@ -42,6 +48,7 @@ def _fast_decode_rpc_response(raw_response: bytes) -> RPCResponse:
 def _make_request(self, method: RPCEndpoint, params: Any) -> RPCResponse:
     """Add response headers logging in case of exception raised."""
 
+    register_rpc_url(str(self.endpoint_uri))
     request_data = self.encode_rpc_request(method, params)
 
     # Clear the last headers
@@ -67,7 +74,7 @@ def _make_request(self, method: RPCEndpoint, params: Any) -> RPCResponse:
         )
     except Exception as e:
         # Low level network error like ConnectionErro
-        last_headers_storage.headers = {"exception": str(e), "method": method, "endpoint_uri": get_url_domain(self.endpoint_uri)}
+        last_headers_storage.headers = {"exception": redact_rpc_urls(str(e)), "method": method, "endpoint_uri": get_url_domain(self.endpoint_uri)}
         raise
 
     counter = getattr(last_headers_storage, "counter", 0)
@@ -107,6 +114,33 @@ def patch_provider(provider: JSONBaseProvider):
     if isinstance(provider, HTTPProvider):
         provider.make_request = _make_request.__get__(provider)
     provider.decode_rpc_response = _fast_decode_rpc_response
+
+
+def reset_http_session(provider: HTTPProvider) -> None:
+    """Drop the current thread's cached HTTP connection for an endpoint.
+
+    The next patched request creates a new :class:`requests.Session` while
+    retaining the provider's middleware, accounting and diagnostics.
+
+    :param provider:
+        HTTP provider whose cached connection is reset.
+    :return:
+        Always ``None``.
+    """
+    # get_response_from_post_request() uses Web3.py's HTTPSessionManager, whose
+    # cache key is exactly the current thread id plus endpoint URI. Reusing this
+    # key lets us evict the stale connection without replacing or reconstructing
+    # the configured HTTPProvider and its potentially sensitive request settings.
+    cache_key = generate_cache_key(f"{threading.get_ident()}:{provider.endpoint_uri}")
+    with sessions._lock:
+        # Remove the session while holding the manager's own lock so the next
+        # request in this thread cannot retrieve the connection being retired.
+        session = sessions.session_cache.pop(cache_key)
+    if session is not None:
+        # Closing after removal releases the old keep-alive socket. The next RPC
+        # call will create a new session and may reach a different load-balancer
+        # backend, which is the recovery needed by the Derive incident.
+        session.close()
 
 
 def patch_web3(web3: Web3):

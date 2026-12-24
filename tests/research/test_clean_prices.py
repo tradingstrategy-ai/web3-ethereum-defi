@@ -9,12 +9,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
 import zstandard as zstd
+from web3 import Web3
 
 import eth_defi.research.wrangle_vault_prices as vault_price_wrangle
 from eth_defi.research.wrangle_vault_prices import (
+    DAILY_VAULT_PRICE_VERSION,
+    DAILY_VAULT_PRICE_VERSION_METADATA_KEY,
     approximate_hypercore_share_prices_from_pnl_nav,
     calculate_vault_returns,
     clean_by_tvl,
@@ -23,11 +27,14 @@ from eth_defi.research.wrangle_vault_prices import (
     discard_hypercore_pre_recapitalisation_history,
     fix_outlier_share_prices,
     generate_cleaned_vault_datasets,
+    materialise_daily_crypto_prices,
     remove_inactive_lead_time,
     replace_cleaned_vault_histories,
 )
-from eth_defi.vault.base import VaultHistoricalRead
+from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
+from eth_defi.vault.post_processing import _clean_incrementally, clean_crypto_vault_prices, clean_prices
 from eth_defi.vault.settlement_data import VaultSettlement, VaultSettlementDatabase
+from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.version_info import PARQUET_VERSION_METADATA_KEY
 
 
@@ -76,18 +83,39 @@ def test_clean_vault_price_data(
     vault_db: Path,
     raw_price_df: Path,
     tmp_path: Path,
-):
+) -> None:
     """Test cleaning vault price data.
 
-    - Use raw Hemi prices as test sample
-    - See `extract-uncleaned-price-data-sample.py` for extraction script
+    Clean the pinned raw Hemi snapshot with checksummed detection addresses.
+    Verify that the daily derivative preserves observations and carries the
+    current observation-policy version.
+
+    :param vault_db:
+        Pickled metadata fixture path.
+    :param raw_price_df:
+        Raw Hemi scanner Parquet fixture path.
+    :param tmp_path:
+        Isolated destination for hourly and daily cleaned files.
+    :return:
+        ``None`` after checking schema, source rows and sidecar metadata.
     """
 
+    database = VaultDatabase.read(vault_db)
+    checksummed_ids = set()
+    for spec, row in database.rows.items():
+        if spec.chain_id == 43111:
+            address = Web3.to_checksum_address(spec.vault_address)
+            row["_detection_data"] = dataclasses.replace(row["_detection_data"], address=address)
+            if address != spec.vault_address:
+                checksummed_ids.add(spec.as_string_id())
+    database.write(vault_db)
+
     dst = tmp_path / "cleaned-vault-prices.parquet"
+    daily_dst = tmp_path / "cleaned-vault-prices-1d.parquet"
 
     logger = logging.getLogger(__name__)
 
-    generate_cleaned_vault_datasets(vault_db_path=vault_db, price_df_path=raw_price_df, cleaned_price_df_path=dst, logger=logger.info)
+    generate_cleaned_vault_datasets(vault_db_path=vault_db, price_df_path=raw_price_df, cleaned_price_df_path=dst, daily_price_df_path=daily_dst, logger=logger.info)
 
     assert dst.exists()
     df = pd.read_parquet(dst)
@@ -95,6 +123,8 @@ def test_clean_vault_price_data(
     assert "raw_share_price" in df.columns
     assert "share_price" in df.columns
     assert len(df["id"].unique()) == 4
+    assert set(df["id"]).issubset(checksummed_ids)
+    assert len(df) == 8307
 
     # Vault state columns should always be present in cleaned output,
     # even when raw scan data predates these fields
@@ -113,6 +143,11 @@ def test_clean_vault_price_data(
     assert "written_at" in df.columns
 
     assert PARQUET_VERSION_METADATA_KEY in pq.read_metadata(dst).metadata
+    assert pq.read_metadata(daily_dst).metadata[DAILY_VAULT_PRICE_VERSION_METADATA_KEY] == DAILY_VAULT_PRICE_VERSION
+    hourly = pd.read_parquet(dst)
+    expected_daily = materialise_daily_crypto_prices(hourly)
+    actual_daily = pd.read_parquet(daily_dst)
+    assert pa.Table.from_pandas(expected_daily).equals(pa.Table.from_pandas(actual_daily))
 
 
 def test_clean_vault_price_data_with_settlement_markers(
@@ -300,6 +335,28 @@ def test_remove_inactive_lead_time():
     assert len(vault2_rows) == 1  # row at index 3 (200)
 
 
+def test_arcus_preserves_funded_history_before_share_supply_changes() -> None:
+    """Preserve funded pToken prices before the next share-supply change.
+
+    Initial zero supply remains inactive, but funded observations must survive
+    even when subsequent market moves occur without another deposit.
+
+    :return:
+        ``None``; validates the three retained numeric price observations.
+    """
+    frame = pd.DataFrame(
+        {
+            "id": ["arcus"] * 4,
+            "protocol": ["Arcus"] * 4,
+            "total_supply": [0, 104.999132, 104.999132, 105.112491],
+            "share_price": [0, 96.606690, 92.0, 88.349833],
+        },
+        index=pd.date_range("2026-09-24", periods=4, freq="h"),
+    )
+    result = remove_inactive_lead_time(frame, logger=lambda _: None)
+    assert result["share_price"].tolist() == [96.606690, 92.0, 88.349833]
+
+
 def test_remove_inactive_lead_time_with_duplicate_timestamps():
     """Keep the correct rows when a vault has repeated observation timestamps.
 
@@ -356,6 +413,124 @@ def test_remove_inactive_lead_time_with_nullable_pyarrow_supply():
     result = remove_inactive_lead_time(df, logger=lambda _: None)
 
     assert result["total_supply"].tolist() == [0.0, pd.NA, 0.0, 200.0]
+
+
+def test_grouped_cleaners_reject_non_contiguous_vault_rows() -> None:
+    """Fail before positional kernels can cross an interleaved vault boundary."""
+    frame = pd.DataFrame(
+        {
+            "id": ["vault-a", "vault-b", "vault-a", "vault-b"],
+            "total_supply": [100.0, 100.0, 200.0, 200.0],
+            "share_price": [1.0, 1.0, 1.1, 1.1],
+        },
+        index=pd.date_range("2026-09-22", periods=4, freq="h"),
+    )
+
+    with pytest.raises(AssertionError, match="contiguous before inactive"):
+        remove_inactive_lead_time(frame, logger=lambda _: None)
+    with pytest.raises(AssertionError, match="contiguous before outlier"):
+        fix_outlier_share_prices(frame, logger=lambda _: None)
+
+
+def test_grouped_cleaners_reject_non_chronological_vault_rows() -> None:
+    """Fail before positional look-around treats a later row as earlier history."""
+    frame = pd.DataFrame(
+        {
+            "id": ["vault-a"] * 3,
+            "total_supply": [100.0, 200.0, 300.0],
+            "share_price": [1.0, 1.1, 1.2],
+        },
+        index=pd.to_datetime(["2026-09-22 00:00:00", "2026-09-22 02:00:00", "2026-09-22 01:00:00"]),
+    )
+
+    with pytest.raises(AssertionError, match="chronological before inactive"):
+        remove_inactive_lead_time(frame, logger=lambda _: None)
+    with pytest.raises(AssertionError, match="chronological before outlier"):
+        fix_outlier_share_prices(frame, logger=lambda _: None)
+
+
+def test_empty_denomination_selection_retains_cleaned_schema() -> None:
+    """A valid empty selection remains writable instead of failing metadata validation."""
+    raw = pd.DataFrame(
+        {
+            "chain": pd.Series(dtype="int64"),
+            "address": pd.Series(dtype="string"),
+            "timestamp": pd.Series(dtype="datetime64[ns]"),
+            "share_price": pd.Series(dtype="float64"),
+            "total_assets": pd.Series(dtype="float64"),
+            "total_supply": pd.Series(dtype="float64"),
+        }
+    )
+
+    cleaned = vault_price_wrangle.process_raw_vault_scan_data({}, raw, logger=lambda _: None)
+
+    assert cleaned.empty
+    assert {"raw_share_price", "returns_1h", "perp_position_data_status"}.issubset(cleaned.columns)
+
+
+def test_public_cleaner_preserves_existing_output_when_selection_is_empty(
+    vault_db: Path,
+    raw_price_df: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A metadata regression cannot replace the public history with zero rows.
+
+    The lower-level transformation retains a typed empty frame for targeted
+    ETH/BTC cleaning. The public writer must nevertheless fail closed before
+    replacing its last known-good Parquet when a full selection is empty.
+
+    :param vault_db:
+        Sample vault metadata database.
+    :param raw_price_df:
+        Sample raw vault price Parquet.
+    :param tmp_path:
+        Temporary output directory.
+    :param monkeypatch:
+        Pytest patch helper used to simulate an empty full selection.
+    """
+    cleaned_path = tmp_path / "cleaned-vault-prices.parquet"
+    generate_cleaned_vault_datasets(
+        vault_db_path=vault_db,
+        price_df_path=raw_price_df,
+        cleaned_price_df_path=cleaned_path,
+        logger=lambda _message: None,
+    )
+    expected = pd.read_parquet(cleaned_path)
+    empty_cleaned_rows = expected.iloc[0:0].copy()
+
+    monkeypatch.setattr(
+        vault_price_wrangle,
+        "process_raw_vault_scan_data",
+        lambda *_args, **_kwargs: empty_cleaned_rows,
+    )
+
+    with pytest.raises(ValueError, match=r"Refusing to replace.*with zero rows"):
+        generate_cleaned_vault_datasets(
+            vault_db_path=vault_db,
+            price_df_path=raw_price_df,
+            cleaned_price_df_path=cleaned_path,
+            logger=lambda _message: None,
+        )
+
+    actual = pd.read_parquet(cleaned_path)
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_missing_metadata_ids_without_context_use_diagnostic_fallback() -> None:
+    """An explicit ID series may contain a vault absent from the context frame."""
+    messages: list[str] = []
+    prices = pd.DataFrame(columns=["id", "chain", "address", "timestamp"])
+
+    missing = vault_price_wrangle.check_missing_metadata(
+        {},
+        pd.Series(["1-0xmissing"], dtype="string"),
+        prices,
+        logger=messages.append,
+    )
+
+    assert missing == {"1-0xmissing"}
+    assert any("chain=?, address=?, 0 price rows" in message for message in messages)
 
 
 def test_approximate_hypercore_share_prices_from_pnl_nav() -> None:
@@ -734,6 +909,29 @@ def test_approximate_hypercore_carries_rows_after_terminal_wipe_out() -> None:
     ]
 
 
+def test_calculate_vault_returns_drops_invalid_share_price_observations() -> None:
+    """Drop null, non-finite, and negative prices while retaining a wipe-out."""
+    messages: list[str] = []
+    index = pd.date_range("2026-01-01", periods=5, freq="D")
+    prices = pd.DataFrame(
+        {
+            "id": ["1-0xvault"] * 5,
+            "share_price": pd.Series(
+                pd.arrays.ArrowExtensionArray(pa.array([1.0, float("nan"), float("inf"), -1.0, 0.0], type=pa.float64())),
+                index=index,
+            ),
+        },
+        index=index,
+    )
+
+    assert prices["share_price"].isna().sum() == 0
+
+    result = calculate_vault_returns(prices, logger=messages.append)
+
+    assert result["share_price"].tolist() == [1.0, 0.0]
+    assert messages == ["Dropping 3 invalid share-price observations"]
+
+
 def test_approximate_hypercore_prevents_partial_repair_spike() -> None:
     """One repaired and one raw synthetic unit cannot create a clean return."""
     prices_df = pd.DataFrame(
@@ -1025,6 +1223,24 @@ def test_clean_by_tvl_keeps_hypercore_price_return_consistent() -> None:
     assert result["tvl_filtering_mask"].tolist() == [True, True]
 
 
+def test_clean_by_tvl_reuses_group_codes_after_rows_are_dropped() -> None:
+    """Scatter cached group means correctly when factor codes contain gaps."""
+    prices_df = pd.DataFrame(
+        {
+            "id": ["vault-a", "vault-c"],
+            vault_price_wrangle.INTERNAL_VAULT_GROUP_COLUMN: [0, 2],
+            "chain": [1, 1],
+            "total_assets": [100.0, 200.0],
+            "returns_1h": [0.1, 0.2],
+        },
+        index=pd.date_range("2026-01-01", periods=2, freq="h"),
+    )
+
+    result = clean_by_tvl({}, prices_df, logger=lambda _message: None)
+
+    assert result["avg_assets_by_vault"].tolist() == [100.0, 200.0]
+
+
 def test_native_protocol_columns_survive_evm_scan_rewrite(tmp_path: Path):
     """Native protocol columns must survive the EVM scanner's parquet rewrite.
 
@@ -1152,6 +1368,29 @@ def test_native_protocol_columns_survive_evm_scan_rewrite(tmp_path: Path):
     assert all(v is None for v in evm_rows.column("hypercore_source").to_pylist())
 
 
+@pytest.mark.parametrize(("protocol", "expected"), [("Arcus", 60.0), ("Morpho", 100.0)])
+def test_outlier_repair_preserves_leveraged_ptoken_moves(protocol: str, expected: float) -> None:
+    """Preserve leveraged pToken moves while retaining generic spike repair.
+
+    Use the same numeric price path for Arcus and a generic lending vault so
+    the exception cannot disable repair for unrelated protocols.
+
+    :param protocol:
+        Protocol classification carried by the cleaned price rows.
+    :param expected:
+        Expected middle share price after repair.
+    :return:
+        ``None``; validates the cleaned prices and original audit prices.
+    """
+    prices = pd.DataFrame(
+        {"id": ["4663-0xvault"] * 3, "protocol": [protocol] * 3, "share_price": [100.0, 60.0, 100.0]},
+        index=pd.date_range("2026-09-24", periods=3, freq="h", name="timestamp"),
+    )
+    result = fix_outlier_share_prices(prices, logger=lambda _: None, look_back_hours=1, look_ahead_hours=1)
+    assert result["share_price"].tolist() == [100.0, expected, 100.0]
+    assert result["raw_share_price"].tolist() == [100.0, 60.0, 100.0]
+
+
 def test_fix_outlier_ipor_tau_yield_bond_spike():
     """Fix asymmetric spike detection for IPOR TAU Yield Bond ETF vault.
 
@@ -1236,3 +1475,233 @@ def test_fix_outlier_share_prices_with_duplicate_timestamps():
     assert spike["share_price"] == 1.0
     assert len(result) == len(df)
     assert result.index.duplicated().any()
+
+
+def test_mixed_protocol_reconstruction_uses_row_positions() -> None:
+    """Copy EVM repairs without overwriting Hypercore rows at duplicate timestamps."""
+    duplicate_timestamp = pd.Timestamp("2026-07-01 01:00:00")
+    target = pd.DataFrame(
+        {
+            "id": ["hypercore-a", "evm-a", "hypercore-b", "evm-b"],
+            "chain": [vault_price_wrangle.HYPERCORE_CHAIN_ID, 1, vault_price_wrangle.HYPERCORE_CHAIN_ID, 8453],
+            "share_price": pd.array([10.0, 1.0, 20.0, 2.0], dtype="float64[pyarrow]"),
+            "name": pd.array(["hypercore-a", "evm-a", "hypercore-b", "evm-b"], dtype="string[pyarrow]"),
+            "deposits_open": pd.array([None, None, None, None], dtype="bool[pyarrow]"),
+            vault_price_wrangle.INTERNAL_VAULT_GROUP_COLUMN: [0, 1, 2, 3],
+        },
+        index=pd.DatetimeIndex([duplicate_timestamp] * 4, name="timestamp"),
+    )
+    evm_positions = np.array([1, 3], dtype=np.int64)
+    original = target.iloc[evm_positions].copy()
+    repaired = original.copy()
+    repaired["share_price"] = [1.1, 2.2]
+    repaired["raw_share_price"] = [1.0, 2.0]
+    repaired["deposits_open"] = pd.array([True, False], dtype="bool[pyarrow]")
+    target["raw_share_price"] = target["share_price"]
+
+    vault_price_wrangle._copy_columns_by_position(
+        target,
+        repaired,
+        evm_positions,
+        excluded_columns={"id", vault_price_wrangle.INTERNAL_VAULT_GROUP_COLUMN},
+        original_source=original,
+    )
+
+    assert target["share_price"].tolist() == [10.0, 1.1, 20.0, 2.2]
+    assert target["raw_share_price"].tolist() == [10.0, 1.0, 20.0, 2.0]
+    assert target["id"].tolist() == ["hypercore-a", "evm-a", "hypercore-b", "evm-b"]
+    assert target["name"].tolist() == ["hypercore-a", "evm-a", "hypercore-b", "evm-b"]
+    assert target["deposits_open"].tolist() == [pd.NA, True, pd.NA, False]
+    assert str(target["share_price"].dtype) == "double[pyarrow]"
+    assert str(target["raw_share_price"].dtype) == "double[pyarrow]"
+
+
+def test_arrow_dataset_filter_preserves_chain_address_pairs() -> None:
+    """Predicate push-down must not match the same address on another chain."""
+    shared_address = "0x0000000000000000000000000000000000000001"
+    selected_spec = VaultSpec(1, shared_address)
+    table = pa.table(
+        {
+            "chain": [1, 8453, 1],
+            "address": [shared_address, shared_address, "0x0000000000000000000000000000000000000002"],
+            "row": ["selected", "wrong-chain", "wrong-address"],
+        }
+    )
+    dataset = ds.dataset(table)
+
+    selected = dataset.to_table(filter=vault_price_wrangle._build_vault_price_dataset_filter({selected_spec}))
+    empty = dataset.to_table(filter=vault_price_wrangle._build_vault_price_dataset_filter(set()))
+
+    assert selected["row"].to_pylist() == ["selected"]
+    assert empty.num_rows == 0
+
+
+def test_hyperevm_legacy_nav_sources() -> None:
+    """Exclude unverified Pear and native HYPE rows while preserving unrelated prices."""
+    pear = "0x65c9f4665c7d9ce96f53aafc67796dcad46f4096"
+    hyped = "0x4d0ff6a0dd9f7316b674fb37993a3ce28bea340e"
+    prices = pd.DataFrame(
+        [
+            (999, pear, "latest", 1.1),
+            (999, pear, "pear_api", 1.2),
+            (999, pear, None, 0.8),
+            (999, hyped, "latest", 1.03),
+            (999, hyped, "pear_api", 1e18),
+            (999, hyped, "first_read", 1e18),
+            (1, pear, None, 1.9),
+            (999, "other", None, 2.2),
+        ],
+        columns=["chain", "address", "vault_poll_frequency", "share_price"],
+    )
+    assert vault_price_wrangle.filter_verified_hyperevm_prices(prices)["share_price"].tolist() == [1.1, 1.2, 1.03, 1.9, 2.2]
+    assert vault_price_wrangle.filter_verified_hyperevm_prices(prices.drop(columns="vault_poll_frequency"))["share_price"].tolist() == [1.9, 2.2]
+
+
+@pytest.mark.parametrize(
+    ("block_numbers", "allow_same_timestamp_blocks", "error"),
+    [
+        ((123, 123), True, "require distinct positive block numbers"),
+        ((0, 123), True, "require distinct positive block numbers"),
+        ((None, 123), True, "require distinct positive block numbers"),
+        (None, True, "Invalid or duplicate cleaned replacement price keys"),
+        ((123, 124), False, "Invalid or duplicate cleaned replacement price keys"),
+    ],
+)
+def test_replacement_rejects_ambiguous_same_timestamp_prices(
+    tmp_path: Path,
+    block_numbers: tuple[int | None, int] | None,
+    allow_same_timestamp_blocks: bool,
+    error: str,
+) -> None:
+    """Keep the existing file when prices lack distinct permitted identities."""
+    vault_id = "42161-0x0000000000000000000000000000000000000001"
+    timestamp = pd.Timestamp("2026-11-14 19:44:14")
+    prices = pd.DataFrame({"id": [vault_id, vault_id], "timestamp": [timestamp, timestamp]})
+    if block_numbers is not None:
+        prices["block_number"] = block_numbers
+    destination = tmp_path / "cleaned.parquet"
+    prices.iloc[-1:].to_parquet(destination, index=False)
+    original = destination.read_bytes()
+
+    with pytest.raises(ValueError, match=error):
+        vault_price_wrangle.replace_cleaned_price_rows(
+            destination,
+            {vault_id},
+            prices,
+            logger=logging.getLogger(__name__).info,
+            allow_same_timestamp_blocks=allow_same_timestamp_blocks,
+        )
+
+    assert destination.read_bytes() == original
+
+
+def test_replace_combined_daily_histories_uses_only_price_columns(tmp_path: Path) -> None:
+    """Replace interleaved denomination histories without persisting row labels."""
+    stablecoin_id = "42161-0x0000000000000000000000000000000000000002"
+    native_id = "42161-0x0000000000000000000000000000000000000001"
+    timestamp = pd.Timestamp("2026-11-14 19:44:14")
+    prices = pd.DataFrame({"id": [stablecoin_id, native_id], "timestamp": [timestamp, timestamp], "share_price": [1.1, 2.2]})
+    destination = tmp_path / "crypto-daily.parquet"
+    prices.iloc[0:0].to_parquet(destination, index=False)
+
+    replaced = vault_price_wrangle.replace_cleaned_price_rows(destination, {stablecoin_id, native_id}, prices, logger=logging.getLogger(__name__).info)
+
+    assert replaced == len(prices)
+    pd.testing.assert_frame_equal(pd.read_parquet(destination), prices.reset_index(drop=True))
+
+
+def test_incremental_cleaning_matches_rebuild_after_corrections(
+    vault_db: Path,
+    raw_price_df: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Reconcile mixed-case history, additions, removals and metadata changes."""
+    catalogue = VaultDatabase.read(vault_db)
+    raw = tmp_path / "raw.parquet"
+    settlement = tmp_path / "settlements.duckdb"
+    hourly = tmp_path / "hourly.parquet"
+    daily = tmp_path / "cleaned-vault-prices-1d.parquet"
+    crypto = tmp_path / "crypto.parquet"
+    prices = pd.read_parquet(raw_price_df)
+    prices.to_parquet(raw, index=False)
+    assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (True, True)
+    caplog.set_level(logging.INFO)
+
+    def assert_targeted_matches_full() -> None:
+        """Compare all three files with independent full builders after each mutation."""
+        caplog.clear()
+        assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (True, True)
+        assert "Replaced" in caplog.text
+        assert "establish a current output baseline" not in caplog.text
+        reference_dir = tmp_path / "reference"
+        reference_dir.mkdir(exist_ok=True)
+        reference_hourly = reference_dir / hourly.name
+        reference_daily = reference_dir / daily.name
+        reference_crypto = reference_dir / crypto.name
+        assert clean_prices(vault_db, raw, reference_hourly, settlement)
+        assert clean_crypto_vault_prices(vault_db_path=vault_db, uncleaned_path=raw, cleaned_path=reference_crypto, cleaned_stablecoin_path=reference_hourly, cleaned_stablecoin_daily_path=reference_daily, settlement_db_path=settlement)
+        for actual, expected in ((hourly, reference_hourly), (daily, reference_daily), (crypto, reference_crypto)):
+            pd.testing.assert_frame_equal(pd.read_parquet(actual, dtype_backend="pyarrow"), pd.read_parquet(expected, dtype_backend="pyarrow"))
+
+    baseline = pd.read_parquet(hourly).reset_index()
+    counts = baseline.groupby("id").size().sort_values()
+    target_id = counts.index[0]
+    target = VaultSpec.parse_string(target_id)
+    previous = baseline.loc[baseline["id"] == target_id].iloc[-1]
+    raw_mask = prices["address"] == target.vault_address
+    previous_mask = raw_mask & (prices["timestamp"] == previous["timestamp"])
+    prices.loc[previous_mask, "address"] = Web3.to_checksum_address(target.vault_address)
+    corrected_share_price = previous["raw_share_price"] * 1.001
+    prices.loc[previous_mask, "share_price"] = corrected_share_price
+    addition = prices.loc[previous_mask].copy()
+    addition["address"] = target.vault_address
+    addition["timestamp"] += pd.Timedelta(days=1)
+    addition["timestamp"] = addition["timestamp"].astype(prices["timestamp"].dtype)
+    addition["block_number"] += 10_000
+    # Consecutive EVM blocks can have the same timestamp in the price archive.
+    same_second = addition.assign(block_number=addition["block_number"] + 1, share_price=addition["share_price"] * 1.001)
+    pd.concat([prices, addition, same_second], ignore_index=True).to_parquet(raw, index=False)
+
+    database = VaultSettlementDatabase(settlement)
+    try:
+        database.upsert_settlements([VaultSettlement(chain_id=target.chain_id, address=target.vault_address, block_number=int(previous["block_number"]), protocol="test", block_hash="0x" + "11" * 32, timestamp=previous["timestamp"].to_pydatetime(), tx_hash="0x" + "22" * 32, event_name="SettleDeposit")])
+    finally:
+        database.close()
+
+    assert_targeted_matches_full()
+    after = pd.read_parquet(hourly).reset_index()
+    selected = after.loc[after["id"] == target_id].set_index("timestamp")
+    assert selected.loc[previous["timestamp"], "raw_share_price"] == pytest.approx(corrected_share_price)
+    assert selected.loc[previous["timestamp"], "vault_settlement_at"] == previous["timestamp"]
+    assert list(selected["address"].unique()) == [target.vault_address]
+    assert len(selected) == counts.iloc[0] + 2
+    same_timestamp = addition["timestamp"].iloc[0]
+    assert selected.loc[same_timestamp, "block_number"].tolist() == [addition["block_number"].iloc[0], same_second["block_number"].iloc[0]]
+    daily_rows = pd.read_parquet(daily).reset_index()
+    daily_close = daily_rows.loc[(daily_rows["id"] == target_id) & (daily_rows["timestamp"] == same_timestamp)]
+    assert daily_close["block_number"].tolist() == [same_second["block_number"].iloc[0]]
+
+    # A case alias at the *same* instant cannot be resolved by row order.
+    committed = hourly.read_bytes()
+    collision = pd.read_parquet(raw)
+    alias = addition.assign(address=Web3.to_checksum_address(target.vault_address))
+    pd.concat([collision, alias], ignore_index=True).to_parquet(raw, index=False)
+    assert _clean_incrementally(raw, vault_db, settlement, hourly, crypto) == (False, False)
+    assert hourly.read_bytes() == committed
+    collision.to_parquet(raw, index=False)
+
+    # A denomination move updates both the public and crypto products.
+    catalogue.rows[target]["Name"] = "Updated vault name"
+    catalogue.rows[target]["Denomination"] = "ETH"
+    catalogue.write(vault_db)
+    prices = pd.read_parquet(raw)
+    prices.loc[prices["timestamp"] != addition["timestamp"].iloc[0]].to_parquet(raw, index=False)
+    assert_targeted_matches_full()
+
+    assert target_id not in set(pd.read_parquet(hourly, columns=["id"])["id"])
+    prices = pd.read_parquet(raw)
+    prices.loc[prices["address"].str.lower() != target.vault_address].to_parquet(raw, index=False)
+    assert_targeted_matches_full()
+    for output in (hourly, daily, crypto):
+        assert target_id not in set(pd.read_parquet(output, columns=["id"])["id"])

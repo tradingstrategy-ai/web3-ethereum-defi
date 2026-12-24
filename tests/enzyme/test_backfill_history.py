@@ -274,9 +274,10 @@ def test_enzyme_backfill_repairs_unknown_permissions_for_both_architectures(monk
                 "_denomination_token": {"symbol": "USDC"},
                 "_fees": SimpleNamespace(fee_mode="internalised"),
                 "_deposit_permission": "unknown",
-                "_short_description": "Onyx summary",
-                "_description": "Onyx description",
+                "_short_description": None,
+                "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
                 "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
+                "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
             },
         }
     )
@@ -291,8 +292,116 @@ def test_enzyme_backfill_repairs_unknown_permissions_for_both_architectures(monk
     assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is False
 
 
-def test_enzyme_backfill_repairs_missing_descriptions(monkeypatch) -> None:
-    """Use complete descriptions as the resumable current-metadata marker."""
+def test_enzyme_backfill_blue_fee_refresh_selects_complete_blue_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select Blue rows despite a completed metadata checkpoint."""
+
+    module = load_backfill_module()
+    monkeypatch.delenv("ENZYME_REFRESH_EXISTING_METADATA", raising=False)
+    monkeypatch.setenv("ENZYME_REFRESH_BLUE_FEES", "true")
+    onyx = create_candidate("0x000000000000000000000000000000000000bEEF", 35_306_010)
+    blue = EnzymeBlueVaultFactoryCandidate(
+        chain=8453,
+        address=HexAddress("0x000000000000000000000000000000000000cafE"),
+        dispatcher_address=ENZYME_BLUE_DEPLOYMENTS[8453].dispatcher,
+        fund_deployer=HexAddress("0x000000000000000000000000000000000000a11c"),
+        vault_accessor=HexAddress("0x000000000000000000000000000000000000acce"),
+        fund_name="Fee repair",
+        created_block=23_200_000,
+        created_at=onyx.created_at,
+        transaction_hash="0xbead",
+        log_index=3,
+    )
+    database = module.VaultDatabase(
+        rows={
+            VaultSpec(blue.chain, blue.address): {
+                "Name": "Blue",
+                "Symbol": "BLUE",
+                "_denomination_token": {"symbol": "USDC"},
+                "_deposit_permission": "permissionless",
+                "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
+                "_enzyme_metadata_checked_block": METADATA_END_BLOCK,
+            },
+            VaultSpec(onyx.chain, onyx.address): {
+                "Name": "Onyx",
+                "Symbol": "ONYX",
+                "_denomination_token": {"symbol": "USDC"},
+                "_deposit_permission": "permissionless",
+                "_short_description": None,
+                "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
+                "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
+                "_enzyme_onyx_permission_version": module.ENZYME_ONYX_PERMISSION_VERSION,
+                "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
+                "_enzyme_metadata_checked_block": METADATA_END_BLOCK,
+            },
+        }
+    )
+
+    assert module.should_refresh_metadata(database, blue, METADATA_END_BLOCK) is True
+    assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is False
+
+    database.rows[VaultSpec(blue.chain, blue.address)]["_enzyme_fee_metadata_version"] = module.ENZYME_FEE_METADATA_VERSION
+    assert module.should_refresh_metadata(database, blue, METADATA_END_BLOCK) is False
+
+    database.rows[VaultSpec(blue.chain, blue.address)]["_enzyme_metadata_checked_block"] = METADATA_END_BLOCK - 1
+    assert module.should_refresh_metadata(database, blue, METADATA_END_BLOCK) is False
+
+
+def test_enzyme_backfill_all_fee_refresh_selects_complete_onyx_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select every Enzyme architecture despite a completed metadata checkpoint."""
+
+    module = load_backfill_module()
+    monkeypatch.delenv("ENZYME_REFRESH_EXISTING_METADATA", raising=False)
+    monkeypatch.delenv("ENZYME_REFRESH_BLUE_FEES", raising=False)
+    monkeypatch.setenv("ENZYME_REFRESH_ENZYME_FEES", "true")
+    onyx = create_candidate("0x000000000000000000000000000000000000bEEF", 35_306_010)
+    database = module.VaultDatabase(
+        rows={
+            VaultSpec(onyx.chain, onyx.address): {
+                "Name": "Onyx",
+                "Symbol": "ONYX",
+                "_denomination_token": {"symbol": "USDC"},
+                "_deposit_permission": "permissionless",
+                "_short_description": None,
+                "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
+                "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
+                "_enzyme_onyx_permission_version": module.ENZYME_ONYX_PERMISSION_VERSION,
+                "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
+                "_enzyme_metadata_checked_block": METADATA_END_BLOCK,
+            },
+        }
+    )
+
+    assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is True
+    database.rows[VaultSpec(onyx.chain, onyx.address)]["_enzyme_fee_metadata_version"] = module.ENZYME_FEE_METADATA_VERSION
+    assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is False
+
+
+def test_enzyme_backfill_retries_broken_fee_reader_results() -> None:
+    """Leave a failed fee read unversioned for the next fee migration attempt."""
+
+    module = load_backfill_module()
+
+    assert module.has_successful_fee_metadata_refresh({"_fees": module.BROKEN_FEE_DATA}) is False
+    assert module.has_successful_fee_metadata_refresh({"_fees": None}) is False
+    assert (
+        module.has_successful_fee_metadata_refresh(
+            {
+                "_fees": module.FeeData(
+                    fee_mode=None,
+                    management=0,
+                    performance=0,
+                    deposit=0,
+                    withdraw=0,
+                    protocol=None,
+                )
+            }
+        )
+        is True
+    )
+
+
+def test_enzyme_backfill_repairs_missing_onyx_description_marker(monkeypatch) -> None:
+    """Use the explicit Onyx description marker as resumable metadata state."""
 
     module = load_backfill_module()
     monkeypatch.delenv("ENZYME_REFRESH_EXISTING_METADATA", raising=False)
@@ -317,8 +426,9 @@ def test_enzyme_backfill_repairs_missing_descriptions(monkeypatch) -> None:
 
     assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is True
 
-    database.rows[spec]["_short_description"] = "Onyx summary"
-    database.rows[spec]["_description"] = "Onyx description"
+    database.rows[spec]["_short_description"] = None
+    database.rows[spec]["_description"] = module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE
+    database.rows[spec]["_enzyme_onyx_description_version"] = module.ENZYME_ONYX_DESCRIPTION_VERSION
     assert module.should_refresh_metadata(database, onyx, METADATA_END_BLOCK) is False
 
 
@@ -333,9 +443,10 @@ def test_enzyme_backfill_refreshes_only_onyx_permission_semantics(monkeypatch) -
         "Symbol": "ONYX",
         "_denomination_token": {"symbol": "USDC"},
         "_deposit_permission": "whitelisted",
-        "_short_description": "Onyx summary",
-        "_description": "Onyx description",
+        "_short_description": None,
+        "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
         "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
+        "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
     }
     database = module.VaultDatabase(rows={VaultSpec(onyx.chain, onyx.address): row})
 
@@ -358,10 +469,11 @@ def test_enzyme_backfill_refreshes_old_metadata_semantics(monkeypatch) -> None:
                 "Symbol": "ONYX",
                 "_denomination_token": {"symbol": "USDC"},
                 "_deposit_permission": "whitelisted",
-                "_short_description": "Onyx summary",
-                "_description": "Onyx description",
+                "_short_description": None,
+                "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
                 "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION - 1,
                 "_enzyme_onyx_permission_version": module.ENZYME_ONYX_PERMISSION_VERSION,
+                "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
                 "_enzyme_metadata_checked_block": METADATA_END_BLOCK,
             }
         }
@@ -384,6 +496,7 @@ def test_enzyme_backfill_does_not_repeat_failed_metadata_at_same_checkpoint(monk
                 "_enzyme_metadata_checked_block": METADATA_END_BLOCK,
                 "_enzyme_metadata_version": module.ENZYME_CURRENT_METADATA_VERSION,
                 "_enzyme_onyx_permission_version": module.ENZYME_ONYX_PERMISSION_VERSION,
+                "_enzyme_onyx_description_version": module.ENZYME_ONYX_DESCRIPTION_VERSION,
             }
         }
     )
@@ -409,8 +522,8 @@ def test_enzyme_backfill_accepts_unavailable_optional_current_values(monkeypatch
                 "_denomination_token": {"symbol": "USDC"},
                 "_fees": SimpleNamespace(fee_mode=None),
                 "_deposit_permission": "whitelisted",
-                "_short_description": "Onyx summary",
-                "_description": "Onyx description",
+                "_short_description": None,
+                "_description": module.ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE,
             }
         }
     )

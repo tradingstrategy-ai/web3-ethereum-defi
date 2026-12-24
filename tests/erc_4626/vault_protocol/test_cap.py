@@ -1,6 +1,7 @@
 """Test Covered Agent Protocol (CAP) vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -8,10 +9,9 @@ import pytest
 from web3 import Web3
 
 from eth_defi.abi import ZERO_ADDRESS_STR
-from eth_defi.erc_4626.vault_protocol.cap.vault import CAPVault
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
-
+from eth_defi.erc_4626.vault_protocol.cap.vault import CAPVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
 
@@ -49,6 +49,7 @@ def test_cap_vault(
     assert vault.features == {ERC4626Feature.cap_like}
     assert isinstance(vault, CAPVault)
     assert vault.get_protocol_name() == "CAP"
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) is None
 
     # CAP vaults have fees internalised
     assert vault.get_management_fee("latest") == 0.0
@@ -77,6 +78,7 @@ def test_cap_aave_v3_lender_vault(
     assert vault.features == {ERC4626Feature.cap_like}
     assert isinstance(vault, CAPVault)
     assert vault.get_protocol_name() == "CAP"
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal("0.000002")
 
     # CAP vaults have fees internalised
     assert vault.get_management_fee("latest") == 0.0

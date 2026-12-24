@@ -1,0 +1,18 @@
+feeder-id: alphayields
+name: AlphaYields
+role: curator
+ipor-atomist: AlphaYields
+website: https://alphayields.ai/
+twitter: AlphaYields_AI
+short_description: AlphaYields manages crypto vaults that earn staking rewards and interest on loans.
+long_description: |
+  [AlphaYields](https://alphayields.ai/) manages an [IPOR Fusion](https://alphayields.ai/trustcenter) vault that invests in avKAT on the Katana network.
+  [Katana’s avKAT token](https://docs.katana.network/katana/katana-staking/) automatically reinvests the rewards earned by locking up KAT, the network’s own token.
+
+  The vault pledges avKAT to [borrow KAT](https://api.ipor.io/fusion/vaults-customization-list) on [Morpho](https://morpho.org/) and converts the borrowed tokens into more avKAT.
+  This [leverage](https://tradingstrategy.ai/glossary/leverage) increases potential gains but also magnifies losses if interest on the loans exceeds the rewards.
+other-links:
+  - title: IPOR Fusion’s directory of strategy managers on Katana
+    url: https://app.ipor.io/fusion?chains=katana
+  - title: Katana’s guide to KAT rewards and how avKAT reinvests them
+    url: https://docs.katana.network/katana/katana-staking/

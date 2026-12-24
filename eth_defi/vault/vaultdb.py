@@ -9,16 +9,19 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from io import BufferedIOBase
 from pathlib import Path
-from typing import NotRequired, TypeAlias, TypedDict
+from typing import Literal, NotRequired, TypeAlias, TypedDict
 
 import pandas as pd
 from atomicwrites import atomic_write
 from eth_typing import HexAddress
 
+from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.discovery_base import PotentialVaultMatch
+from eth_defi.erc_4626.vault_protocol.morpho.flag_analytics import analyze_morpho_flags
 from eth_defi.vault.base import VaultSpec, WithdrawalPeriod
-from eth_defi.vault.flag import VaultFlag
+from eth_defi.vault.fee import HighWaterMark
+from eth_defi.vault.flag import NOT_IN_MORPHO_API, VaultFlag
 from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
@@ -83,9 +86,24 @@ class VaultRow(TypedDict):
 
     Protocol: str
 
+    #: URL-safe protocol label added during metric export and metadata repairs.
+    protocol_slug: NotRequired[str]
+
     Link: str
 
     _detection_data: ERC4262VaultDetection
+
+    #: Last published onchain NAV time, independent of metadata scan time.
+    _nav_timestamp: NotRequired[datetime.datetime | None]
+
+    #: Maximum age in seconds accepted by the Shift vault contract.
+    _shift_nav_freshness_seconds: NotRequired[int | None]
+
+    #: Block-tagged evidence of whether the vault accepts new redemption requests.
+    _redemption_request_observation: NotRequired[dict[str, object] | None]
+
+    #: Optional Buoy descriptive source availability; does not affect identity.
+    _buoy_metadata_available: NotRequired[bool]
 
     _denomination_token: dict
 
@@ -94,9 +112,15 @@ class VaultRow(TypedDict):
     #: Normal withdrawal wait bounds and mechanism.
     _withdrawal_period: NotRequired[WithdrawalPeriod | None]
 
+    #: Block-pinned withdrawal capacity observation refreshed on its own TVL cadence.
+    _withdrawal_capacity_observation: NotRequired[dict]
+
     features: set[ERC4626Feature]
 
     _flags: set[VaultFlag]
+
+    #: Reviewed performance-fee accounting scope for public export.
+    _high_water_mark: NotRequired[HighWaterMark | None]
 
     #: Maintained investment strategy classifications, or ``None`` where the
     #: vault's strategy information is missing.
@@ -130,6 +154,12 @@ class VaultRow(TypedDict):
     #: TypedDict when populated.
     _morpho_offchain_data: dict | None
 
+    #: Last Morpho lookup outcome; old pickle rows may lack this private key.
+    _morpho_api_status: NotRequired[Literal["found", "not_found", "transient_error"] | None]
+
+    #: First-party Nest contract catalogue and CMS snapshot for a Nest vault.
+    _nest_offchain_data: NotRequired[dict | None]
+
     #: Static two-way public vault transaction adapter support, or ``None``.
     #:
     #: This private scanner value is copied to ``deposit_manager`` in the JSON
@@ -144,15 +174,24 @@ class VaultRow(TypedDict):
     #: exported at top level. Missing values in legacy pickles mean ``unknown``.
     _deposit_permission: NotRequired[str]
 
+    #: Permission derived from the latest Hyperliquid vault-details flags.
+    #: The metadata normaliser uses this marker to distinguish an open vault
+    #: from an older row whose missing closure reason is ambiguous.
+    _hyperliquid_deposits_open: NotRequired[bool | None]
+
     #: Optional caveat for the exported vault-wide whitelist classification.
     _whitelist_notes: NotRequired[str | None]
 
     #: Source-proven minimum deposit in decimal denomination-token units.
     #:
-    #: ``0`` means the scanner verified that this vault has no minimum.
-    #: ``None`` means the adapter could not establish the value. Missing in a
-    #: legacy pickle also means ``None``.
+    #: Native collectors can supply the investor app's deposit floor.
+    #: ``0`` means a verified absence of a minimum. An unresolved amount or
+    #: a missing field in a legacy pickle is represented as ``None``.
     _minimum_deposit: NotRequired[Decimal | None]
+
+    #: Naive UTC time of the last successful read of the 30-day metadata tier.
+    #: The scanner keeps this date when it reuses a saved minimum deposit.
+    _slow_metadata_checked_at: NotRequired[datetime.datetime]
 
     #: Source-proven minimum redemption in decimal vault-share units.
     #:
@@ -166,6 +205,16 @@ class VaultRow(TypedDict):
     #: Used by :py:func:`eth_defi.vault.curator.identify_curator` when the
     #: vault name itself does not contain the curator brand.
     _manager_name: str | None
+
+    #: Last Lagoon detail request outcome, independent of retained text.
+    _lagoon_metadata_outcome: NotRequired[str]
+
+    #: Last successful Lagoon detail timestamp, as naive UTC ISO text.
+    _lagoon_metadata_fetched_at: NotRequired[str | None]
+
+    #: Reviewed curator identity declared by a vault adapter. A display
+    #: partner name alone is not sufficient evidence for this field.
+    _curator_slug: NotRequired[str | None]
 
     #: Human-readable vault note captured by the vault scanner.
     _notes: str | None
@@ -184,6 +233,15 @@ class VaultRow(TypedDict):
     #: ``_detection_data`` because that ID is the Lighter price-partition and
     #: :class:`~eth_defi.vault.base.VaultSpec` identity.
     _deployment_chain_id: NotRequired[int | None]
+
+    #: Derive v3 deposit asset, separate from its USD accounting denomination.
+    _derive_deposit_asset: NotRequired[dict | None]
+
+    #: Derive v3 curator wallet address, retained for later identity verification.
+    _derive_curator: NotRequired[str | None]
+
+    #: Native source identity, provenance and public eligibility decisions.
+    _neutral_trade: NotRequired[dict | None]
 
     #: Source used to produce the vault share-price series.
     #:
@@ -358,13 +416,57 @@ class VaultDatabase:
                 self.rows[spec] = retained
                 continue
 
-            # An adapter may not have a maintained classification yet. Keep a
-            # previously persisted value instead of erasing manual metadata on
-            # every subsequent scan; the explicit migration can still replace
-            # or clear it when a resolver is reviewed.
-            if existing is not None and new_row.get("_strategy_tags") is None and existing.get("_strategy_tags") is not None:
+            # Capacity has its own refresh schedule. A metadata-only replacement
+            # must retain it while the protocol identity remains the same.
+            if existing is not None and "_withdrawal_capacity_observation" not in new_row and existing.get("features") == new_row.get("features") and "_withdrawal_capacity_observation" in existing:
                 new_row = new_row.copy()
-                new_row["_strategy_tags"] = existing["_strategy_tags"]
+                new_row["_withdrawal_capacity_observation"] = existing["_withdrawal_capacity_observation"]
+
+            # Keep saved classifications when the adapter supplies no strategy.
+            # Podcast coverage can still be present in that case because the
+            # scanner adds it independently of the adapter.
+            scanned_tags = new_row.get("_strategy_tags")
+            saved_tags = existing.get("_strategy_tags") if existing is not None else None
+            if saved_tags is not None and (scanned_tags is None or scanned_tags == {StrategyTag.podcast_available}):
+                new_row = new_row.copy()
+                new_row["_strategy_tags"] = saved_tags if scanned_tags is None else scanned_tags.union(saved_tags)
+
+            # Missing provider text is not an instruction to delete previously
+            # published Lagoon descriptions, including migration-filled rows.
+            if existing is not None and ERC4626Feature.lagoon_like in new_row.get("features", set()):
+                new_row = new_row.copy()
+                for field in ("_description", "_short_description"):
+                    if not (new_row.get(field) or "").strip() and (existing.get(field) or "").strip():
+                        new_row[field] = existing[field]
+                        observed_at = existing.get("_lagoon_metadata_fetched_at")
+                        age = str(native_datetime_utc_now() - datetime.datetime.fromisoformat(observed_at)) if observed_at else "age unknown"
+                        log = logger.info if new_row.get("_lagoon_metadata_outcome") == "success" else logger.warning
+                        log(
+                            "Retaining Lagoon text for %s field %s after %s/empty response; retained text age unknown; previous detail observation age: %s",
+                            spec,
+                            field,
+                            new_row.get("_lagoon_metadata_outcome", "unavailable"),
+                            age,
+                        )
+
+            if existing is not None and new_row.get("_morpho_api_status") == "transient_error":
+                # A provider cooldown is not evidence that a previously flagged
+                # vault is clean. Keep API-derived warnings while onchain data
+                # and maintained descriptions continue to update.
+                new_row = new_row.copy()
+                for name in ("_morpho_offchain_data", "_manager_name"):
+                    if existing.get(name) is not None:
+                        new_row[name] = existing[name]
+                morpho_flags = {VaultFlag.morpho_issues, VaultFlag.not_in_morpho_api}
+                retained_flags = set(existing.get("_flags") or ()) & morpho_flags
+                new_row["_flags"] = set(new_row.get("_flags") or ()) | retained_flags
+                # Match adapter note priority: new maintained notes win. Rebuild
+                # API warnings from retained data rather than reviving old copy.
+                if not new_row.get("_notes"):
+                    if VaultFlag.not_in_morpho_api in retained_flags:
+                        new_row["_notes"] = NOT_IN_MORPHO_API
+                    elif new_row.get("_morpho_offchain_data"):
+                        new_row["_notes"] = analyze_morpho_flags(new_row["_morpho_offchain_data"]).note
 
             self.rows[spec] = new_row
 

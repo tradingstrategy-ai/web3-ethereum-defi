@@ -7,10 +7,11 @@ import flaky
 import pytest
 from web3 import Web3
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, decode_function_output, get_deployed_contract
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.curvance.vault import CurvanceVault
+from eth_defi.event_reader.multicall_batcher import EncodedCall, get_multicall_contract
 from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 
@@ -51,7 +52,7 @@ def web3(anvil_monad_fork):
 
 
 @flaky.flaky
-def test_curvance_borrowable_ctoken(web3: Web3):
+def test_curvance_borrowable_ctoken(web3: Web3) -> None:
     """Read Curvance BorrowableCToken vault metadata on Monad."""
 
     # BorrowableCToken for AUSD on Monad
@@ -85,3 +86,19 @@ def test_curvance_borrowable_ctoken(web3: Web3):
 
     # Curvance doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+    block = web3.eth.block_number
+    minimum = vault.get_deposit_manager().get_min_deposit()
+    assert minimum is not None
+    raw_minimum = vault.denomination_token.convert_to_raw(minimum)
+    assert raw_minimum > 0
+
+    # Verify both sides of the actual post-accrual share-rounding boundary.
+    functions = get_deployed_contract(web3, "curvance/BorrowableCToken.json", vault.address).functions
+    below = functions.previewDeposit(raw_minimum - 1)
+    at_floor = functions.previewDeposit(raw_minimum)
+    calls = [EncodedCall.from_contract_call(call) for call in (functions.accrueIfNeeded(), below, at_floor)]
+    multicall = get_multicall_contract(web3, block_identifier=block)
+    results = multicall.functions.aggregate3([(call.address, False, call.data) for call in calls]).call(block_identifier=block)
+    assert decode_function_output(below, results[1][1]) == (0,)
+    assert decode_function_output(at_floor, results[2][1])[0] > 0

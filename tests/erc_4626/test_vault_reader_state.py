@@ -73,3 +73,62 @@ def test_vault_reader_state_recovers_from_faded_status_after_tvl_growth() -> Non
     assert state.faded_at is None
     assert state.reading_restarted_count == 1
     assert state.get_frequency() == ("small_tvl", datetime.timedelta(days=1))
+
+
+def test_vault_reader_state_freshness_qualification_uses_converted_tvl() -> None:
+    """Enter at $1,500 and leave below $1,000 using the existing ETH rate."""
+    vault = DummyVault(
+        spec=VaultSpec(1, "0x0000000000000000000000000000000000000002"),
+        denomination_token=DummyDenominationToken("ETH"),
+    )
+    state = VaultReaderState(vault)
+    start = datetime.datetime(2026, 1, 1)
+    for index, (assets, expected) in enumerate(
+        (("0.49", False), ("0.5", True), ("0.4", True), ("0.3", False)),
+        start=1,
+    ):
+        state.on_called(
+            DummyCallResult(timestamp=start + datetime.timedelta(days=index), block_identifier=index),
+            total_assets=Decimal(assets),
+            share_price=Decimal(1),
+        )
+        assert state.freshness_qualified is expected
+    restored = VaultReaderState(vault)
+    restored.load(state.save())
+    assert "freshness_qualified" not in state.save()
+    assert restored.freshness_qualified is False
+
+
+def test_vault_reader_state_unknown_conversion_cannot_certify_tvl() -> None:
+    """The fallback 0.99 marker is not a verified USD quote."""
+    vault = DummyVault(
+        spec=VaultSpec(1, "0x0000000000000000000000000000000000000003"),
+        denomination_token=DummyDenominationToken("UNRECOGNISED"),
+    )
+    state = VaultReaderState(vault)
+    state.on_called(
+        DummyCallResult(timestamp=datetime.datetime(2026, 1, 1), block_identifier=1),
+        total_assets=Decimal(1_000_000),
+        share_price=Decimal(1),
+    )
+    assert state.unsupported_token is True
+    assert state.freshness_qualified is False
+
+
+def test_feedback_follows_adaptive_cadence() -> None:
+    """Request completed results for first and low-frequency reads.
+
+    Hourly readers retain buffering; a weekly reader that recovers can opt out
+    immediately after its result changes the policy.
+    """
+    state = VaultReaderState(DummyVault(VaultSpec(1, "0x" + "1" * 40), DummyDenominationToken("USDC")))
+    assert state.requires_result_feedback()
+    assert not state.requires_result_feedback(), "Unchanged failures must not repeatedly drain the buffer"
+    state.last_call_at = datetime.datetime(2026, 1, 1)
+    assert not state.requires_result_feedback(), "Unknown TVL retains its hourly cadence"
+    state.last_tvl = Decimal(1500)
+    assert state.requires_result_feedback()
+    state.last_tvl = Decimal(50_000)
+    assert not state.requires_result_feedback()
+    state.faded_at = state.last_call_at
+    assert state.requires_result_feedback()

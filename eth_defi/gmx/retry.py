@@ -2,10 +2,14 @@
 GMX API Retry and Failover Logic
 
 Centralised retry and backup failover handling for all GMX API calls.
+
+HTTP status codes (408, 429, 400, 500, ...) are the domain vocabulary here;
+the magic-number lint is silenced per-line on the status-code comparisons.
 """
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,8 +22,56 @@ from eth_defi.gmx.constants import (
     GMX_API_URLS_FALLBACK_2,
     GMX_API_URLS_FALLBACK_3,
 )
+from eth_defi.gmx.ticker_validation import GMXInvalidPayloadError
+from eth_defi.gmx.tier_health import TIER_DOWN_COOLDOWN_SECONDS, healthy_first, mark_tier_down
 
 logger = logging.getLogger(__name__)
+
+
+def is_retryable_http_status(status_code: int) -> bool:
+    """Return ``True`` if an HTTP status should be retried.
+
+    5xx, 408 (request timeout) and 429 (rate limit) are transient and retried
+    with backoff. Other 4xx (404, 400, 403, ...) are permanent for that
+    endpoint and fail over immediately without consuming the backoff budget.
+
+    :param status_code:
+        HTTP status code from the response.
+    :return:
+        ``True`` when the status is retryable; ``False`` otherwise.
+    """
+    if status_code in {408, 429}:
+        return True
+    if 400 <= status_code < 500:  # noqa: PLR2004  # HTTP status code range literal
+        return False
+    return True
+
+
+class GMXAPIUnavailable(RuntimeError):  # noqa: N818  # Name specified by the failover plan and public API; not an Error suffix
+    """Raised when every GMX API endpoint fails for a request.
+
+    Carries a per-endpoint attempt summary so callers and logs can distinguish
+    "GMX is down" from "you asked for something that does not exist".
+    Subclasses :class:`RuntimeError` so existing ``except RuntimeError``
+    handlers keep working.
+    """
+
+    #: Human-readable summary of each endpoint tried and why it failed.
+    attempts: tuple[str, ...]
+
+    def __init__(self, chain: str, endpoint: str, attempts: tuple[str, ...] | list[str]) -> None:
+        """Initialise the exception.
+
+        :param chain:
+            Chain name the request was for.
+        :param endpoint:
+            API endpoint that failed (e.g. ``"/prices/tickers"``).
+        :param attempts:
+            Per-endpoint failure summaries collected during failover.
+        """
+        self.attempts = tuple(attempts)
+        detail = "; ".join(self.attempts) if self.attempts else "no endpoints tried"
+        super().__init__(f"GMX API unavailable for {endpoint} on {chain}: {detail}")
 
 
 @dataclass(slots=True)
@@ -54,6 +106,15 @@ class GMXRetryConfig:
     #: Number of full cycles through all endpoints before giving up
     full_cycle_retries: int = 2
 
+    #: Maximum age (seconds) of a last-known-good snapshot that may be served
+    #: when ``allow_stale_prices`` is enabled.
+    max_stale_seconds: float = 120.0
+
+    #: Serve a last-known-good snapshot on read-only paths when every endpoint
+    #: fails. Default ``False``: existing behaviour unchanged until a consumer
+    #: opts in. Never applies to signed-price paths.
+    allow_stale_prices: bool = False
+
     @classmethod
     def create_test_config(cls) -> "GMXRetryConfig":
         """Create a retry config tuned for fast test feedback.
@@ -74,15 +135,26 @@ class GMXRetryConfig:
 DEFAULT_RETRY_CONFIG = GMXRetryConfig()
 
 
-def _try_api_with_retries(
+def _try_api_with_retries(  # noqa: PLR0917  # endpoint-retry state passed positionally; pre-existing signature style
     base_url: str,
     endpoint: str,
     params: dict | None,
     timeout: float,
     retry_config: GMXRetryConfig,
     api_name: str,
+    *,
+    validate: Callable[[Any], bool] | None = None,
+    is_last_resort: bool = True,
 ) -> tuple[dict | None, Exception | None]:
-    """Try API endpoint with retries and exponential backoff.
+    """Try API endpoint with retries, exponential backoff, and validation.
+
+    A non-retryable 4xx or an invalid payload fails over immediately (no
+    backoff). A retryable failure (5xx, 408, 429, transport error) is retried
+    with exponential backoff.
+
+    A connection-level failure (refused, TLS handshake, DNS, connect timeout)
+    marks the host down in :py:mod:`eth_defi.gmx.tier_health`, and unless this is
+    the last tier in line the host is abandoned at once instead of retried.
 
     :param base_url:
         Base URL of the API
@@ -96,22 +168,80 @@ def _try_api_with_retries(
         Retry behaviour configuration
     :param api_name:
         Name for logging (e.g., "primary", "backup")
+    :param validate:
+        Optional callable taking the parsed payload and returning ``True``
+        when valid. A ``False`` result treats that endpoint's response as a
+        failure.
+    :param is_last_resort:
+        ``True`` when no other tier is left to fail over to. Only then is a
+        host that is unreachable at connection level retried with backoff.
     :return:
         Tuple of (result, error). If successful, result is dict and error is None.
         If failed, result is None and error is the last exception.
     """
     delay = retry_config.initial_delay
-    last_error = None
+    last_error: Exception | None = None
 
     for attempt in range(retry_config.max_retries):
         try:
             url = f"{base_url}{endpoint}"
             response = requests.get(url, params=params, timeout=timeout)
-            response.raise_for_status()
-            return response.json(), None
 
-        except Exception as e:
+            if response.status_code >= 400 and not is_retryable_http_status(response.status_code):  # noqa: PLR2004  # HTTP error threshold literal
+                last_error = requests.HTTPError(
+                    f"{response.status_code} {response.reason} for url {url}",
+                    response=response,
+                )
+                logger.warning(
+                    "GMX %s API non-retryable %d for %s. Failing over immediately.",
+                    api_name,
+                    response.status_code,
+                    endpoint,
+                )
+                return None, last_error
+
+            response.raise_for_status()
+
+            try:
+                payload = response.json()
+            except ValueError as e:
+                # Malformed JSON (requests raises JSONDecodeError, a ValueError
+                # subclass) is an endpoint failure: fail over to the next tier
+                # instead of letting the decode error escape the retry loop.
+                last_error = e
+                logger.warning(
+                    "GMX %s API returned malformed JSON for %s: %s. Failing over.",
+                    api_name,
+                    endpoint,
+                    e,
+                )
+                return None, last_error
+
+            if validate is not None and not validate(payload):
+                last_error = GMXInvalidPayloadError(f"{api_name} returned invalid payload for {endpoint}")
+                logger.warning(
+                    "GMX %s API invalid payload for %s. Failing over.",
+                    api_name,
+                    endpoint,
+                )
+                return None, last_error
+
+            return payload, None
+
+        except requests.RequestException as e:
             last_error = e
+            if isinstance(e, requests.exceptions.ConnectionError):
+                newly_down = mark_tier_down(base_url)
+                if not is_last_resort:
+                    # One WARNING when the host goes down, quiet while other requests find the same.
+                    log = logger.warning if newly_down else logger.debug
+                    log(
+                        "GMX %s API unreachable: %s. Failing over, skipping this host for %.0fs",
+                        api_name,
+                        e,
+                        TIER_DOWN_COOLDOWN_SECONDS,
+                    )
+                    return None, last_error
             if attempt < retry_config.max_retries - 1:
                 logger.warning(
                     "GMX %s API attempt %d/%d failed: %s. Retrying in %.1fs",
@@ -134,7 +264,7 @@ def _try_api_with_retries(
     return None, last_error
 
 
-def make_gmx_api_request(
+def make_gmx_api_request(  # noqa: PLR0917  # central failover entry point; deprecated kwargs kept for backwards compat
     chain: str,
     endpoint: str,
     params: dict[str, Any] | None = None,
@@ -142,6 +272,7 @@ def make_gmx_api_request(
     retry_config: GMXRetryConfig | None = None,
     max_retries: int | None = None,
     retry_delay: float | None = None,
+    validate: Callable[[Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Make a GMX API request with full-cycle retry.
 
@@ -158,7 +289,12 @@ def make_gmx_api_request(
     3. Try fallback API (max_retries attempts with exponential backoff)
     4. Try fallback-2 API (max_retries attempts with exponential backoff)
     5. Wait initial_delay, then repeat full cycle
-    6. After full_cycle_retries full cycles, raise RuntimeError
+    6. After full_cycle_retries full cycles, raise GMXAPIUnavailable
+
+    A host that fails at connection level is remembered for
+    :py:data:`~eth_defi.gmx.tier_health.TIER_DOWN_COOLDOWN_SECONDS`. Until then
+    requests try it last and give it one attempt, unless it is the last tier in
+    line. Other failures (5xx, 4xx, invalid payload) are never remembered.
 
     :param chain:
         Chain name (e.g., "arbitrum", "avalanche")
@@ -174,9 +310,13 @@ def make_gmx_api_request(
         Deprecated. Kept for backwards compatibility but ignored.
     :param retry_delay:
         Deprecated. Kept for backwards compatibility but ignored.
+    :param validate:
+        Optional callable taking the parsed payload and returning ``True``
+        when valid. A ``False`` result treats that endpoint's response as a
+        failure.
     :return:
         Parsed JSON response
-    :raises RuntimeError:
+    :raises GMXAPIUnavailable:
         If all retries and backup attempts fail
     """
     _ = max_retries, retry_delay  # Backwards compat — ignored
@@ -186,17 +326,21 @@ def make_gmx_api_request(
 
     chain_lower = chain.lower()
 
-    # Get primary, backup, and fallback URLs
-    primary_url = GMX_API_URLS.get(chain_lower)
-    backup_url = GMX_API_URLS_BACKUP.get(chain_lower)
-    fallback_url = GMX_API_URLS_FALLBACK.get(chain_lower)
-    fallback_url_2 = GMX_API_URLS_FALLBACK_2.get(chain_lower)
+    # Failover order: primary, backup, fallback, fallback-2, then gmxapi.ai
+    tier_tables = (("primary", GMX_API_URLS), ("backup", GMX_API_URLS_BACKUP), ("fallback", GMX_API_URLS_FALLBACK), ("fallback-2", GMX_API_URLS_FALLBACK_2))
+    tiers: list[tuple[str, str]] = [(name, table[chain_lower]) for name, table in tier_tables if table.get(chain_lower)]
     fallback_url_3 = GMX_API_URLS_FALLBACK_3.get(chain_lower)
 
-    if not primary_url and not backup_url and not fallback_url and not fallback_url_2 and not fallback_url_3:
+    if not tiers and not fallback_url_3:
         raise ValueError(f"No GMX API URLs configured for chain: {chain}")
 
+    # gmxapi.ai serves v2 paths only (e.g. /markets, /tokens, /apy): the DigitalOcean v1 host
+    # serves /prices* and /signed_prices* instead, and gmxapi.ai 404s on those.
+    if fallback_url_3 and not endpoint.startswith(("/prices", "/signed_prices")):
+        tiers.append(("fallback-3", fallback_url_3))
+
     last_error = None
+    attempts: list[str] = []
 
     for cycle in range(retry_config.full_cycle_retries):
         if cycle > 0:
@@ -210,74 +354,30 @@ def make_gmx_api_request(
             )
             time.sleep(wait_time)
 
-        # Try primary API
-        if primary_url:
+        # Hosts that an earlier request found unreachable go last, so this request
+        # does not pay for that discovery again.
+        ordered_tiers = healthy_first(tiers, key=lambda tier: tier[1])
+        for position, (api_name, base_url) in enumerate(ordered_tiers):
             result, error = _try_api_with_retries(
-                primary_url,
+                base_url,
                 endpoint,
                 params,
                 timeout,
                 retry_config,
-                "primary",
+                api_name,
+                validate=validate,
+                is_last_resort=position == len(ordered_tiers) - 1,
             )
             if result is not None:
                 return result
             last_error = error
+            attempts.append(f"{api_name}: {error}")
 
-        # Try backup API
-        if backup_url:
-            result, error = _try_api_with_retries(
-                backup_url,
-                endpoint,
-                params,
-                timeout,
-                retry_config,
-                "backup",
-            )
-            if result is not None:
-                return result
-            last_error = error
-
-        # Try fallback API
-        if fallback_url:
-            result, error = _try_api_with_retries(
-                fallback_url,
-                endpoint,
-                params,
-                timeout,
-                retry_config,
-                "fallback",
-            )
-            if result is not None:
-                return result
-            last_error = error
-
-        # Try second fallback API
-        if fallback_url_2:
-            result, error = _try_api_with_retries(
-                fallback_url_2,
-                endpoint,
-                params,
-                timeout,
-                retry_config,
-                "fallback-2",
-            )
-            if result is not None:
-                return result
-            last_error = error
-
-        # Try third fallback API (gmxapi.ai)
-        if fallback_url_3:
-            result, error = _try_api_with_retries(
-                fallback_url_3,
-                endpoint,
-                params,
-                timeout,
-                retry_config,
-                "fallback-3",
-            )
-            if result is not None:
-                return result
-            last_error = error
-
-    raise RuntimeError(f"Failed to connect to GMX API endpoint {endpoint} for chain {chain} after {retry_config.full_cycle_retries} full cycles. Last error: {last_error}") from last_error
+    logger.error(
+        "GMX API unavailable for %s on %s after %d cycle(s): %s",
+        endpoint,
+        chain,
+        retry_config.full_cycle_retries,
+        "; ".join(attempts),
+    )
+    raise GMXAPIUnavailable(chain, endpoint, attempts) from last_error

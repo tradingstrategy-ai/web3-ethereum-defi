@@ -6,6 +6,8 @@ and verifies that:
 - Data from the first run is preserved
 - New data beyond the cutoff is added
 - Overlapping dates have identical share prices
+- Metadata, append-only snapshots and write timestamps are stored
+- Historical TVL is derived from each date's total shares, not the current TVL
 
 Requires network access to the Lighter API.
 """
@@ -24,7 +26,11 @@ from eth_defi.lighter.vault import fetch_all_pools
 
 @pytest.mark.timeout(120)
 def test_daily_metrics_resume(tmp_path):
-    """Scan LLP pool with a date cutoff, then re-scan without cutoff — verify resume."""
+    """Scan LLP pool with a date cutoff, then re-scan without cutoff — verify resume.
+
+    The full second scan also verifies the stored pool metadata, both
+    snapshots and per-date TVL computed from source total shares.
+    """
 
     duckdb_path = tmp_path / "daily-metrics.duckdb"
 
@@ -95,6 +101,25 @@ def test_daily_metrics_resume(tmp_path):
         dates = sorted(second_run_df["date"].tolist())
         for i in range(1, len(dates)):
             assert dates[i] > dates[i - 1], f"Date not ascending: {dates[i - 1]} >= {dates[i]}"
+
+        assert second_run_df["written_at"].notna().all(), "written_at should be filled for all rows"
+        assert (second_run_df["share_price"] > 0).all()
+
+        # Historical TVL is share price times that date's source total shares.
+        # Lighter may retain only recent PnL history, so earlier rows can be unknown.
+        with_shares = second_run_df[second_run_df["total_shares"].notna()]
+        assert not with_shares.empty, "No source total shares stored"
+        assert with_shares["tvl"].tolist() == pytest.approx((with_shares["share_price"] * with_shares["total_shares"]).tolist())
+
+        assert db.get_pool_count() == 1
+        metadata_df = db.get_all_pool_metadata()
+        assert metadata_df.iloc[0]["is_llp"]
+
+        # Each scan appends one point-in-time snapshot.
+        snapshots = db.get_pool_snapshot_history(llp.account_index)
+        assert len(snapshots) == 2
+        assert (snapshots["operator_shares"] >= 0).all()
+        assert snapshots["source_account_json"].all()
 
     finally:
         db.close()

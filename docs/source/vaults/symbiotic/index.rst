@@ -16,6 +16,7 @@ vaults.
 Links
 -----
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/symbiotic>`__
 - `Application <https://app.symbiotic.fi/>`__
 - `Documentation <https://docs.symbiotic.fi/get-started/what/components/vaults>`__
 - `Core smart contracts <https://github.com/symbioticfi/core>`__

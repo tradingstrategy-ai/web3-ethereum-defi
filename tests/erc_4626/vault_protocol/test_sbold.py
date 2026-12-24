@@ -59,6 +59,7 @@ def test_sbold(
 
     # Verify the underlying asset is BOLD
     assert vault.denomination_token.symbol == "BOLD"
+    assert vault.get_deposit_manager().get_min_deposit() == 0
 
     # Check fee information
     assert vault.get_management_fee("latest") == 0.0

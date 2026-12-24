@@ -18,6 +18,9 @@ Key features of Morpho Vault V2:
 
 import datetime
 import logging
+from web3.exceptions import ContractLogicError
+from eth_defi.provider.fallback import ExtraValueError
+from eth_abi import decode
 from decimal import Decimal
 from functools import cached_property
 from typing import Iterable
@@ -26,7 +29,8 @@ from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.vault.base import VaultSpec
+from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.vault import ERC4626HistoricalReader, ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.morpho.deposit_redeem import MorphoV2DepositManager
@@ -43,7 +47,9 @@ from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResu
 from eth_defi.types import Percent
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, VaultHistoricalRead, VaultHistoricalReader, WithdrawalPeriod
 from eth_defi.vault.flag import NOT_IN_MORPHO_API, VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
+from eth_defi.vault.withdrawal_capacity_readers import morpho_v2_observation
 
 logger = logging.getLogger(__name__)
 
@@ -59,11 +65,34 @@ FEE_DENOMINATOR = 10**18
 #: Keccak signatures for fee multicalls
 PERFORMANCE_FEE_SIGNATURE = Web3.keccak(text="performanceFee()")[0:4]
 MANAGEMENT_FEE_SIGNATURE = Web3.keccak(text="managementFee()")[0:4]
-RECEIVE_SHARES_GATE_SIGNATURE = Web3.keccak(text="receiveSharesGate()")[0:4]
-SEND_ASSETS_GATE_SIGNATURE = Web3.keccak(text="sendAssetsGate()")[0:4]
 
 #: ABI return-word width for address getters
 ABI_ADDRESS_WORD_SIZE = 32
+
+#: Verified factories whose sources create direct Morpho Vault V2 instances.
+MORPHO_V2_MINIMUM_DEPOSIT_FACTORIES: dict[int, HexAddress] = {
+    1: HexAddress("0xA1D94F746dEfa1928926b84fB2596c06926C0405"),
+    10: HexAddress("0x6128b680b277Bf4Df80DFE9D8c55A498660870ef"),
+    56: HexAddress("0x29955201601630f686beAF47b0B03be7b86d160F"),
+    137: HexAddress("0xC11a53eE9B1eCc7a068D8e40F8F17926584F97Cf"),
+    143: HexAddress("0x8B2F922162FBb60A6a072cC784A2E4168fB0bb0c"),
+    999: HexAddress("0xD7217E5687FF1071356C780b5fe4803D9D967da7"),
+    4217: HexAddress("0x3DE400E3F79113194fa5AF6Ae5C474947E0C82Db"),
+    4326: HexAddress("0xf133FA5A78C398B31Cc4a180E6Ae84111D6DCF5B"),
+    4663: HexAddress("0x0FBad98595b0186dA120E41f77C102beb49f803c"),
+    8453: HexAddress("0x4501125508079A99ebBebCE205DeC9593C2b5857"),
+    42161: HexAddress("0x6b46fa3cc9EBF8aB230aBAc664E37F2966Bf7971"),
+    747474: HexAddress("0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1"),
+}
+
+
+#: Reviewed deployed adapter bytecode, including immutable parent/inner addresses.
+#: Ethereum/Base fixed-block source receipts are documented in the integration guide.
+REVIEWED_PERMISSION_ADAPTER_HASHES = {
+    "6742e053873a2f945bd03f0b65ee1bbdf994d1c07c93a4442611bff0faf22d4f": "market",
+    "b2223a7aa08e3b57af204b63a82f0c33c095fbdd3111f2833b2d459a5eedbca3": "vault",
+    "f37e81e6e2353d3b19fb8c3529ac5ba80cf75e52a9d5009ccc85a6edac457569": "vault",
+}
 
 
 class MorphoGateAddressMissing(BadFunctionCallOutput):
@@ -243,30 +272,225 @@ class MorphoV2Vault(ERC4626Vault):
         """Return automatic lending plus any maintained Morpho tags.
 
         Morpho V2 vaults allocate assets through lending adapters. Address-
-        specific classifications are merged in by the Morpho tag registry.
+        and chain-specific classifications are merged in by the Morpho tag registry.
 
         :return:
             Strategy tags including :attr:`StrategyTag.lending`.
         """
-        return get_morpho_strategy_tags(self.vault_address)
+        return get_morpho_strategy_tags(self.vault_address, self.chain_id)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read whether this Morpho V2 deposit path has a vault-wide floor.
+
+        Morpho's `deployment registry <https://docs.morpho.org/developers/contracts/addresses/#morpho-vault-v2>`__
+        and exact verified factory source pages identify the reviewed routes:
+        `Ethereum <https://etherscan.io/address/0xA1D94F746dEfa1928926b84fB2596c06926C0405#code>`__,
+        `Optimism <https://optimistic.etherscan.io/address/0x6128b680b277Bf4Df80DFE9D8c55A498660870ef#code>`__,
+        `BNB Chain <https://bscscan.com/address/0x29955201601630f686beAF47b0B03be7b86d160F#code>`__,
+        `Polygon <https://polygonscan.com/address/0xC11a53eE9B1eCc7a068D8e40F8F17926584F97Cf#code>`__,
+        `Monad <https://monadscan.com/address/0x8B2F922162FBb60A6a072cC784A2E4168fB0bb0c#code>`__,
+        `HyperEVM <https://hyperevmscan.io/address/0xD7217E5687FF1071356C780b5fe4803D9D967da7#code>`__,
+        `MegaETH <https://mega.etherscan.io/address/0xf133FA5A78C398B31Cc4a180E6Ae84111D6DCF5B#code>`__,
+        `Robinhood Chain <https://robin.etherscan.io/address/0x0FBad98595b0186dA120E41f77C102beb49f803c#code>`__,
+        `Base <https://basescan.org/address/0x4501125508079A99ebBebCE205DeC9593C2b5857#code>`__,
+        `Arbitrum <https://arbiscan.io/address/0x6b46fa3cc9EBF8aB230aBAc664E37F2966Bf7971#code>`__
+        and `Katana <https://katanascan.com/address/0xFcb8b57e56787bB29e130Fca67f3c5a1232975D1#code>`__.
+        Their verified factory and ``VaultV2`` sources are direct deployments,
+        compiled with Solidity 0.8.28. ``createVaultV2()`` constructs the vault
+        without a proxy. The protocol registry also lists the Tempo factory at
+        `0x3DE4...82Db <https://explore.tempo.xyz/address/0x3DE400E3F79113194fa5AF6Ae5C474947E0C82Db?tab=contract>`__.
+        Its complete deployed runtime hash is
+        ``ba55eb73d42937607d7e3c77f68353c2517c4fad4df02f0c9bbd2e4248475503``,
+        identical to all eleven source-verified factories above.
+
+        ``deposit()`` accepts the vault's immutable ERC-4626 ``asset`` as its
+        denomination, rounds ``previewDeposit()`` shares down, then calls
+        ``enter()``. The receive-shares and send-assets gates check account
+        addresses, while ``createShares()`` permits zero shares. When
+        ``liquidityAdapter`` is zero, the path transfers assets and updates
+        supply without a vault-wide amount floor. A configured adapter is
+        called through ``allocateInternal()`` in the same transaction and may
+        impose route-specific acceptance rules, so this reader returns
+        ``None`` for that unreviewed route. Account gates and caps are not
+        amount floors.
+
+        The ABI-backed ``isVaultV2()`` membership check and active
+        ``liquidityAdapter()`` read use the same requested block. Unlisted
+        deployments remain unresolved. Morpho labels on Soneium and Hemi are
+        not factory deployments in the official registry.
+
+        :param block_identifier: Block at which the route is inspected.
+        :return: ``Decimal(0)`` for a verified deployment without a liquidity
+            adapter, or ``None`` when the minimum is unresolved.
+        """
+        factory_address = MORPHO_V2_MINIMUM_DEPOSIT_FACTORIES.get(self.chain_id)
+        if factory_address is None:
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        factory = get_deployed_contract(self.web3, "morpho/VaultV2Factory.json", factory_address)
+        try:
+            recognised = factory.functions.isVaultV2(self.address).call(block_identifier=block)
+        except BadFunctionCallOutput:
+            return None
+        if not recognised:
+            return None
+        try:
+            liquidity_adapter = self._fetch_liquidity_adapter(block)
+        except BadFunctionCallOutput:
+            return None
+        return Decimal(0) if liquidity_adapter == ZERO_ADDRESS_STR else None
 
     def is_whitelisted_deposit(self) -> bool:
         """Determine whether Morpho V2 has depositor gates configured.
 
-        Canonical Morpho V2 vaults are permissionless when both optional gate
-        addresses are zero. Configured gates implement Morpho's
+        Zero addresses disable these two outer deposit gates; inner-route and
+        exit admission still need separate inspection by ``is_permissionless``.
+        Configured gates implement Morpho's
         ``IReceiveSharesGate`` and ``ISendAssetsGate`` predicates and cannot
-        safely be called KYC without recognising their implementation.
+        safely be called KYC merely because a gate is configured.
 
         :return:
-            ``False`` when both canonical gate slots are disabled.
-        :raise NotImplementedError:
-            If a deployed gate requires implementation-specific analysis.
+            Whether either canonical deposit gate is configured.
+            Account admission is evaluated separately by the canonical predicates.
         """
         receive_shares_gate, send_assets_gate = self.fetch_deposit_gates()
-        if receive_shares_gate.lower() == ZERO_ADDRESS_STR and send_assets_gate.lower() == ZERO_ADDRESS_STR:
+        return any(gate.lower() != ZERO_ADDRESS_STR for gate in (receive_shares_gate, send_assets_gate))
+
+    def is_permissionless(self, owner: HexAddress) -> bool:
+        """Inspect outer deposit/exit gates and the configured inner vault.
+
+        A refused custody owner is restricted; an admitted gated owner remains unknown.
+        An exit gate admitting this owner still needs policy review; one allowed
+        account does not prove permissionless access. All reads use one block.
+        Only the recognised liquidity-adapter route is inspected, not a graph.
+
+        :param owner: Intended sender, share owner and payout recipient.
+        :return: True for a proven ungated route, false for a known restriction.
+        :raises NotImplementedError: For unreadable or unresolved route policy.
+        """
+        block = self._get_block_identifier()
+        if block == "latest":
+            block = self.web3.eth.block_number
+        if not self._is_ungated(owner, block):
             return False
-        raise NotImplementedError(f"Morpho V2 vault {self.address} has custom gates: receiveSharesGate={receive_shares_gate}, sendAssetsGate={send_assets_gate}")
+        adapter = self._fetch_liquidity_adapter(block)
+        if adapter == ZERO_ADDRESS_STR:
+            return True
+
+        inner_address = self._fetch_reviewed_inner_vault(adapter, block)
+        if inner_address is None:
+            # The reviewed market adapter has no further vault policy to inspect.
+            return True
+
+        # On the inner leg, the adapter is the asset/share owner, not the outer owner.
+        inner_vault = MorphoV2Vault(self.web3, VaultSpec(self.chain_id, inner_address), default_block_identifier=block)
+        if not inner_vault._is_ungated(adapter, block):
+            return False
+        if inner_vault._fetch_liquidity_adapter(block) != ZERO_ADDRESS_STR:
+            raise NotImplementedError("Further nested Morpho route policy is unresolved")
+        return True
+
+    def _fetch_liquidity_adapter(self, block: BlockIdentifier) -> HexAddress:
+        """Read the configured route at the same block as its policy checks.
+
+        Both outer and inner checks use this getter so route discovery stays at
+        the selected observation block. A zero address means no configured route.
+        See `Morpho Vault V2 <https://docs.morpho.org/learn/concepts/vault-v2/>`__.
+
+        :param block: Common policy observation block.
+        :return: Checksummed adapter address, or the zero address for no route.
+        """
+        contract = get_deployed_contract(self.web3, "morpho/VaultV2.json", self.address)
+        address = contract.functions.liquidityAdapter().call(block_identifier=block)
+        return Web3.to_checksum_address(address)
+
+    def _fetch_reviewed_inner_vault(self, adapter: HexAddress, block: BlockIdentifier) -> HexAddress | None:
+        """Verify route identity before interpreting its inner-vault getter.
+
+        Matching getters alone do not establish adapter behaviour. The reviewed
+        runtime bytecode includes immutable addresses; the parent check also
+        binds this route to the outer vault. Only reviewed market and single
+        inner-vault routes are supported. See the cases in
+        https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1782.
+
+        :param adapter: Configured liquidity adapter.
+        :param block: Common policy observation block.
+        :return: Inner vault address, or None for a reviewed direct market route.
+        :raises NotImplementedError: For unreviewed bytecode or invalid route identity.
+        """
+        bytecode = self.web3.eth.get_code(adapter, block_identifier=block)
+        code_hash = Web3.keccak(bytecode).hex().removeprefix("0x")
+        adapter_kind = REVIEWED_PERMISSION_ADAPTER_HASHES.get(code_hash)
+        if adapter_kind is None:
+            raise NotImplementedError("Unreviewed Morpho liquidity adapter bytecode")
+
+        adapter_contract = get_deployed_contract(self.web3, "morpho/MorphoMarketV1AdapterV2.json", adapter)
+        parent = adapter_contract.functions.parentVault().call(block_identifier=block)
+        if parent.lower() != self.address.lower():
+            raise NotImplementedError("Morpho liquidity adapter parent does not match vault")
+        if adapter_kind == "market":
+            return None
+
+        vault_adapter = get_deployed_contract(self.web3, "morpho/MorphoVaultV1Adapter.json", adapter)
+        inner_address = vault_adapter.functions.morphoVaultV1().call(block_identifier=block)
+        if inner_address == ZERO_ADDRESS_STR:
+            raise NotImplementedError("Reviewed vault adapter did not return its inner vault")
+        return Web3.to_checksum_address(inner_address)
+
+    def _is_ungated(self, owner: HexAddress, block: BlockIdentifier) -> bool:
+        """Read this vault's entry and exit gates without traversing its route.
+
+        :param owner: Actual asset/share owner on this leg of the route.
+        :param block: Common block for every policy observation.
+        :return: True when all four gates are disabled, false when a gate refuses the owner.
+        :raises NotImplementedError: When gate policy remains unproven.
+        """
+        deposit_gates = self.fetch_deposit_gates(block)
+        if any(gate != ZERO_ADDRESS_STR for gate in deposit_gates):
+            if not self.is_account_whitelisted(owner, block_identifier=block):
+                return False
+            raise NotImplementedError("Morpho deposit gate policy needs review despite owner admission")
+        contract = get_deployed_contract(self.web3, "morpho/VaultV2.json", self.address)
+        exit_checks = (
+            (contract.functions.sendSharesGate, contract.functions.canSendShares),
+            (contract.functions.receiveAssetsGate, contract.functions.canReceiveAssets),
+        )
+        for gate_getter, admission_check in exit_checks:
+            gate = gate_getter().call(block_identifier=block)
+            if gate == ZERO_ADDRESS_STR:
+                continue
+            account = Web3.to_checksum_address(owner)
+            if not admission_check(account).call(block_identifier=block):
+                return False
+            # Admission for this owner cannot prove that the gate admits everyone.
+            raise NotImplementedError(f"Morpho {gate_getter.fn_name} policy needs review despite owner admission")
+        return True
+
+    def is_account_whitelisted(self, address: HexAddress, block_identifier: BlockIdentifier | None = None) -> bool:
+        """Check deposit permission when one account sends assets and receives shares.
+
+        Morpho checks the asset sender and share receiver separately. Query both
+        permission functions for this account at the vault reader's selected block.
+        A failed or undecodable call leaves permission unknown; it must not be
+        reported as an explicit denial or as permission to deposit.
+
+        :param address: Account sending assets and receiving shares.
+        :param block_identifier: Optional common policy observation block.
+        :return: Whether both permission checks allow the account.
+        :raises NotImplementedError: If a predicate reverts or cannot be decoded.
+        """
+        contract = get_deployed_contract(self.web3, "morpho/IVaultV2.json", self.address)
+        account = Web3.to_checksum_address(address)
+        if block_identifier is None:
+            block_identifier = self._get_block_identifier()
+        for predicate in (contract.functions.canReceiveShares(account), contract.functions.canSendAssets(account)):
+            try:
+                allowed = predicate.call(block_identifier=block_identifier)
+            except (BadFunctionCallOutput, ContractLogicError, ExtraValueError) as error:
+                raise NotImplementedError(f"Unreadable Morpho gate predicate {predicate.fn_name} for {self.address}") from error
+            if not allowed:
+                return False
+        return True
 
     def fetch_deposit_gates(self, block_identifier: BlockIdentifier | None = None) -> tuple[HexAddress, HexAddress]:
         """Read Morpho V2's canonical receiver and sender gate slots.
@@ -285,13 +509,13 @@ class MorphoV2Vault(ERC4626Vault):
         """
         if block_identifier is None:
             block_identifier = self._get_block_identifier()
+        if block_identifier == "latest":
+            block_identifier = self.web3.eth.block_number
         receive_shares_gate = self._fetch_gate_address(
-            RECEIVE_SHARES_GATE_SIGNATURE,
             "receiveSharesGate",
             block_identifier,
         )
         send_assets_gate = self._fetch_gate_address(
-            SEND_ASSETS_GATE_SIGNATURE,
             "sendAssetsGate",
             block_identifier,
         )
@@ -299,14 +523,11 @@ class MorphoV2Vault(ERC4626Vault):
 
     def _fetch_gate_address(
         self,
-        signature: bytes,
         function_name: str,
         block_identifier: BlockIdentifier,
     ) -> HexAddress:
-        """Read one Morpho V2 gate address without widening the ERC-4626 ABI.
+        """Read an ABI-backed gate call while preserving malformed-response diagnostics.
 
-        :param signature:
-            Four-byte getter selector.
         :param function_name:
             Human-readable getter name used in diagnostics.
         :param block_identifier:
@@ -319,13 +540,10 @@ class MorphoV2Vault(ERC4626Vault):
             block, and raw response for diagnosing stale classifications or
             inconsistent RPC responses.
         """
-        call = EncodedCall.from_keccak_signature(
-            address=self.address,
-            signature=signature,
-            function=function_name,
-            data=b"",
-            extra_data=None,
-        )
+        contract = get_deployed_contract(self.web3, "morpho/VaultV2.json", self.address)
+        # Retain raw bytes for the existing typed malformed-response diagnostics;
+        # calldata is generated from the stored verified ABI.
+        call = EncodedCall.from_contract_call(getattr(contract.functions, function_name)())
         data = call.call(self.web3, block_identifier)
         if len(data) != ABI_ADDRESS_WORD_SIZE:
             raise MorphoGateAddressMissing(
@@ -334,7 +552,7 @@ class MorphoV2Vault(ERC4626Vault):
                 block_identifier,
                 data,
             )
-        return Web3.to_checksum_address(data[12:32])
+        return Web3.to_checksum_address(decode(["address"], data)[0])
 
     def get_deposit_manager(self) -> MorphoV2DepositManager:
         """Create a manager that simulates exact Morpho V2 redemptions.
@@ -378,6 +596,30 @@ class MorphoV2Vault(ERC4626Vault):
     def manager_name(self) -> str | None:
         """Morpho curator name from the offchain GraphQL API."""
         return (self.morpho_offchain_data or {}).get("manager_name")
+
+    @property
+    def description(self) -> str | None:
+        """Return reviewed strategy copy for an address-scoped deployment.
+
+        The base ERC-4626 adapter has no description source. Reviewed entries
+        supply strategy explanations and source links, keyed by chain and
+        address so they remain available after an onchain rename.
+
+        :return: Reviewed description, or the base adapter's default.
+        """
+        metadata = get_handwritten_vault_metadata(self.chain_id, self.address)
+        return metadata.description if metadata else super().description
+
+    @property
+    def short_description(self) -> str | None:
+        """Return a reviewed one-sentence strategy summary.
+
+        The chain and address identify the product even after a rename.
+
+        :return: Reviewed summary, or the base adapter's default.
+        """
+        metadata = get_handwritten_vault_metadata(self.chain_id, self.address)
+        return metadata.short_description if metadata else super().short_description
 
     def get_morpho_vault_flags(self) -> set[str]:
         """Return warning type strings from vault-level Morpho API warnings.
@@ -462,7 +704,9 @@ class MorphoV2Vault(ERC4626Vault):
             extra_data={"vault": self.address},
         )
         try:
-            data = fee_call.call(self.web3, block_identifier)
+            data = self._get_metadata_input("managementFee", block_identifier)
+            if data is None:
+                data = fee_call.call(self.web3, block_identifier)
         except ValueError as e:
             logger.warning(
                 "Management fee read reverted on Morpho V2 vault %s: %s",
@@ -491,7 +735,9 @@ class MorphoV2Vault(ERC4626Vault):
             extra_data={"vault": self.address},
         )
         try:
-            data = fee_call.call(self.web3, block_identifier)
+            data = self._get_metadata_input("performanceFee", block_identifier)
+            if data is None:
+                data = fee_call.call(self.web3, block_identifier)
         except ValueError as e:
             logger.warning(
                 "Performance fee read reverted on Morpho V2 vault %s: %s",
@@ -583,6 +829,14 @@ class MorphoV2Vault(ERC4626Vault):
         """Withdrawal timing is unpredictable - utilisation-based."""
         return None
 
+    def fetch_withdrawal_capacity_observation(self, block_identifier: BlockIdentifier) -> dict:
+        """Read only the configured ordinary route's denomination-asset buffer.
+
+        :param block_identifier: Numeric block shared by all route reads.
+        :return: Primitive observation with unknown capacity for unsupported routes.
+        """
+        return morpho_v2_observation(self, block_identifier)
+
     def can_check_redeem(self) -> bool:
         """Report that Morpho V2 ``maxRedeem`` cannot determine availability.
 
@@ -594,6 +848,18 @@ class MorphoV2Vault(ERC4626Vault):
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:
         """Get Morpho V2-specific historical reader with utilisation metrics."""
         return MorphoV2VaultHistoricalReader(self, stateful)
+
+    def fetch_lending_snapshot(self, total_assets: Decimal, block_identifier: BlockIdentifier) -> tuple[Decimal | None, Percent | None]:
+        """Reuse one idle observation for Morpho v2 lending economics.
+
+        Metadata has already read total assets at this block. The shared helper
+        preserves zero-assets handling and the unclamped utilisation formula.
+
+        :param total_assets: Previously observed assets in denomination units.
+        :param block_identifier: Common numeric source block.
+        :return: Idle liquidity and the allocated-assets fraction.
+        """
+        return self.fetch_idle_lending_snapshot(total_assets, block_identifier)
 
     def fetch_available_liquidity(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Get the amount of denomination token available for immediate withdrawal.

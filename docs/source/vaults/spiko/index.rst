@@ -1,6 +1,8 @@
 Spiko
 =====
 
+See `Spiko vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/spiko>`__ for the vault listing and performance data.
+
 `Spiko <https://www.spiko.io/>`__ issues tokenised shares in regulated
 money-market funds. This integration tracks the Ethereum USTBL token, a USD
 share in Spiko's U.S. Treasury-bill money-market fund, and Arbitrum EUTBL, an

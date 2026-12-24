@@ -1,14 +1,16 @@
 """Integration tests for feed collection."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import Mock
 
-import flaky
 import pytest
 import requests
 
 from eth_defi.compat import native_datetime_utc_now
-from eth_defi.feed.collector import AllBridgesFailedError, _format_inserted_post_preview, collect_posts, collect_posts_for_source, collect_twitter_list_posts
+from eth_defi.event_reader.webshare import ProxyRotator, ProxyStateManager, WebshareProxy
+from eth_defi.feed.collector import DEFAULT_LINKEDIN_URL_TEMPLATES, AllBridgesFailedError, CollectedSourceResult, CollectorRunSummary, _format_inserted_post_preview, collect_posts, collect_posts_for_source, collect_twitter_list_posts
 from eth_defi.feed.database import CollectedPost, VaultPostDatabase
 from eth_defi.feed.sources import (
     FEEDS_DATA_DIR,
@@ -17,7 +19,7 @@ from eth_defi.feed.sources import (
     mark_linkedin_source_disabled,
 )
 from eth_defi.feed.testing import make_test_tracked_source
-from eth_defi.feed.twitter_api import TwitterUserCache
+from eth_defi.feed.twitter_api import TwitterUserCache, resolve_twitter_handles
 
 RSS_XML = b"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0">
@@ -49,19 +51,7 @@ ATOM_XML = b"""<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-GAUNTLET_TWITTER_LIVE_TEMPLATES = [
-    "https://xcancel.com/{handle}/rss",
-    "https://rss.xcancel.com/{handle}/rss",
-]
-
-GAUNTLET_LINKEDIN_LIVE_TEMPLATES = [
-    "https://rsshub.pseudoyu.com/linkedin/company/{company_id}/posts",
-    "https://rss.owo.nz/linkedin/company/{company_id}/posts",
-    "https://rsshub.umzzz.com/linkedin/company/{company_id}/posts",
-    "https://rsshub.isrss.com/linkedin/company/{company_id}/posts",
-    "https://rss.datuan.dev/linkedin/company/{company_id}/posts",
-    "https://rsshub.cups.moe/linkedin/company/{company_id}/posts",
-]
+GAUNTLET_LINKEDIN_LIVE_TEMPLATES = DEFAULT_LINKEDIN_URL_TEMPLATES
 
 
 @dataclass(slots=True)
@@ -80,6 +70,65 @@ class DummyResponse:
 
         if self.status_code >= 400:
             raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+
+@pytest.fixture
+def feed_rotator(tmp_path: Path) -> ProxyRotator:
+    """Provide two proxy routes and an isolated failure-state file."""
+    proxies = [WebshareProxy(f"proxy-{i}.example", 8080, "user", "pass", "FI", None) for i in range(2)]
+    state = ProxyStateManager(tmp_path / "proxy-state.json")
+    return ProxyRotator(proxies, state)
+
+
+@pytest.mark.parametrize("status, retry", [(400, False), (401, False), (404, False), (410, False), (403, True), (408, True), (429, True), (500, True), (502, True), (503, True), (504, True)])
+def test_feed_http_errors_preserve_proxy_pool(status: int, retry: bool, feed_rotator: ProxyRotator, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise missing feeds, bounded proxy rotation and a successful direct fallback."""
+    get = Mock(side_effect=[DummyResponse(status_code=status), DummyResponse(status_code=status), DummyResponse(content=RSS_XML)])
+    monkeypatch.setattr(requests, "get", get)
+
+    def collect() -> list[CollectedPost]:
+        return collect_posts_for_source(make_test_tracked_source(), request_timeout=1, max_posts_per_source=1, twitter_rss_base_urls=[], proxy_rotator=feed_rotator, max_proxy_rotations=1)
+
+    expected_routes: list[str | None] = [feed_rotator.proxies[0].to_proxy_url()]
+    if retry:
+        assert collect()[0].title == "Protocol launch"
+        expected_routes.extend([feed_rotator.proxies[1].to_proxy_url(), None])
+    else:
+        with pytest.raises(requests.HTTPError) as error:
+            collect()
+        assert error.value.response.status_code == status
+    assert [(call.kwargs["proxies"] or {}).get("https") for call in get.call_args_list] == expected_routes
+    assert feed_rotator.state_manager.get_blocked_count() == 0
+
+
+@pytest.mark.parametrize("failure, expected_blocks", [(requests.exceptions.ProxyError, 1), (requests.ReadTimeout, 0), (requests.exceptions.ChunkedEncodingError, 0)])
+def test_feed_transport_retry(failure: type[requests.RequestException], expected_blocks: int, feed_rotator: ProxyRotator, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry interrupted transfers and persist failures attributed to the proxy."""
+    get = Mock(side_effect=[failure(), DummyResponse(content=RSS_XML)])
+    monkeypatch.setattr(requests, "get", get)
+    posts = collect_posts_for_source(make_test_tracked_source(), request_timeout=1, max_posts_per_source=1, twitter_rss_base_urls=[], proxy_rotator=feed_rotator)
+    assert posts[0].title == "Protocol launch"
+    assert feed_rotator.state_manager.get_blocked_count() == expected_blocks
+    assert feed_rotator.generation == 1
+
+
+def test_feed_proxy_error_after_another_worker_rotates(feed_rotator: ProxyRotator, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip recording a proxy block when another worker has changed routes."""
+
+    def fetch(*args: object, **kwargs: object) -> DummyResponse:
+        if get.call_count == 1:
+            feed_rotator.rotate()
+            raise requests.exceptions.ProxyError
+        return DummyResponse(content=RSS_XML)
+
+    get = Mock(side_effect=fetch)
+    monkeypatch.setattr(requests, "get", get)
+
+    posts = collect_posts_for_source(make_test_tracked_source(), request_timeout=1, max_posts_per_source=1, twitter_rss_base_urls=[], proxy_rotator=feed_rotator)
+
+    assert posts[0].title == "Protocol launch"
+    assert feed_rotator.state_manager.get_blocked_count() == 0
+    assert [call.kwargs["proxies"]["https"] for call in get.call_args_list] == [proxy.to_proxy_url() for proxy in feed_rotator.proxies]
 
 
 def test_format_inserted_post_preview_caps_title_at_80_characters() -> None:
@@ -234,20 +283,27 @@ def test_collect_twitter_list_posts_maps_posts_to_sources(monkeypatch: pytest.Mo
         db.close()
 
 
-@flaky.flaky
+@pytest.mark.skipif(not os.environ.get("TWITTER_BEARER_TOKEN"), reason="TWITTER_BEARER_TOKEN is required for the live X API collection check")
 def test_live_gauntlet_collection_and_source_registration(tmp_path: Path) -> None:
     """Read the current Gauntlet feeds and store them in DuckDB.
 
     1. Load the real Gauntlet feeder YAML from the repository feed folder.
     2. Upsert available source rows into DuckDB (Twitter is required; LinkedIn and RSS may be disabled or dead).
-    3. Fetch the live feeds that are still available and verify posts are stored.
+    3. Fetch Twitter through the authenticated X API, and optional remaining feeds.
+    4. Verify posts are stored against their registered sources.
 
     Integration test against live data: feeder sources get disabled or marked dead
     over time (``rss-dead-at``, ``linkedin-rss-hub-disabled-at``), which removes them
     from :func:`load_post_sources`. Only Twitter is treated as mandatory; LinkedIn and
     RSS are exercised only when still present in the feeder YAML.
 
-    Flaky: depends on public LinkedIn RSS bridge availability.
+    On 29 October 2026, the old mandatory Nitter bridge failed DNS resolution
+    in CI and locally. Use the existing production X API reader instead of
+    relying on that public bridge. This check requires supplied credentials;
+    ordinary RSS/bridge behaviour remains covered by the fixture-based cases.
+
+    :param tmp_path: Isolated post database and Twitter user cache directory.
+    :return: ``None`` after successful real collection and registration checks.
     """
 
     db = VaultPostDatabase(tmp_path / "posts.duckdb")
@@ -268,12 +324,18 @@ def test_live_gauntlet_collection_and_source_registration(tmp_path: Path) -> Non
         rss_source = next((source for source in sources if source.source_type == "rss"), None)
 
         # 3. Fetch the live feeds that are still available and verify posts are stored.
+        bearer_token = os.environ["TWITTER_BEARER_TOKEN"]
+        user_cache = TwitterUserCache(tmp_path / "twitter-users.json")
+        resolved_handles = resolve_twitter_handles([twitter_source.source_key], bearer_token, user_cache)
+        assert twitter_source.source_key in resolved_handles
         twitter_posts = collect_posts_for_source(
             twitter_source,
             max_posts_per_source=5,
             request_timeout=20,
             twitter_rss_base_urls=[],
-            twitter_url_templates=GAUNTLET_TWITTER_LIVE_TEMPLATES,
+            twitter_url_templates=[],
+            twitter_bearer_token=bearer_token,
+            twitter_user_cache=user_cache,
         )
         inserted_twitter = db.insert_posts(source_ids[twitter_source.get_logical_key()], twitter_posts)
 
@@ -316,7 +378,7 @@ def test_live_gauntlet_collection_and_source_registration(tmp_path: Path) -> Non
 
         assert inserted_twitter > 0
         assert not posts_df.empty
-        assert posts_df["title"].notna().any()
+        # X API posts carry their content in full_text rather than an RSS title.
         assert posts_df["post_url"].notna().any()
         assert posts_df["full_text"].str.len().gt(0).any()
         assert posts_df.loc[posts_df["source_id"] == source_ids[twitter_source.get_logical_key()]].shape[0] > 0
@@ -350,6 +412,40 @@ def test_linkedin_disabled_mapping_is_skipped(tmp_path: Path) -> None:
     assert sources[0].feeder_id == "apostro"
 
 
+def test_live_default_linkedin_bridge_returns_company_posts(tmp_path: Path) -> None:
+    """The default LinkedIn bridge returns real posts for a large company page.
+
+    Unlike the Gauntlet collection test, this does not tolerate bridge
+    failure: it exists to detect when the community-run default bridge stops
+    serving LinkedIn, as the previous bridges did on 2026-10-10.
+
+    1. Load a Microsoft feeder YAML with only a LinkedIn source.
+    2. Collect posts through ``DEFAULT_LINKEDIN_URL_TEMPLATES``.
+    3. Assert the company feed returns dated posts with canonical LinkedIn links.
+    """
+    # VanEck returned HTTP 502 on 2026-10-28 while Microsoft's feed succeeded.
+    # 1. Load a Microsoft feeder YAML with only a LinkedIn source.
+    (tmp_path / "microsoft.yaml").write_text("feeder-id: microsoft\nname: Microsoft\nrole: protocol\nlinkedin: microsoft\n")
+    sources, _, _ = load_post_sources(tmp_path)
+    linkedin_source = next(s for s in sources if s.source_type == "linkedin")
+
+    # 2. Collect posts through DEFAULT_LINKEDIN_URL_TEMPLATES.
+    posts = collect_posts_for_source(
+        linkedin_source,
+        max_posts_per_source=5,
+        request_timeout=60,
+        twitter_rss_base_urls=[],
+        linkedin_url_templates=DEFAULT_LINKEDIN_URL_TEMPLATES,
+    )
+
+    # 3. LinkedIn uses both named post links and activity links for shared posts.
+    assert 0 < len(posts) <= 5
+    assert all(post.post_url.startswith(("https://www.linkedin.com/posts/", "https://www.linkedin.com/feed/update/urn:li:activity:")) for post in posts)
+    # The company feed may contain only shared posts with activity-ID URLs.
+    # Both canonical LinkedIn URL forms above are valid provider responses.
+    assert all(post.published_at is not None for post in posts)
+
+
 @pytest.mark.skip(reason="Live RSS bridge conditions changed — bridges now return connection errors and 5xx instead of auth blocks")
 def test_live_apostro_linkedin_auth_blocked_and_yaml_auto_disabled(tmp_path: Path) -> None:
     """Real Apostro LinkedIn bridges must fail with auth_blocked and auto-disable the YAML.
@@ -379,7 +475,6 @@ def test_live_apostro_linkedin_auth_blocked_and_yaml_auto_disabled(tmp_path: Pat
     linkedin_source = dc_replace(linkedin_source, mapping_file=tmp_yaml)
 
     # 2. Collect posts — all bridges fail; verify AllBridgesFailedError with indicates_auth_block.
-    from eth_defi.feed.collector import CollectedSourceResult, CollectorRunSummary
 
     with pytest.raises(AllBridgesFailedError) as exc_info:
         collect_posts_for_source(
@@ -402,7 +497,9 @@ def test_live_apostro_linkedin_auth_blocked_and_yaml_auto_disabled(tmp_path: Pat
         error=str(err),
         auth_blocked=err.indicates_auth_block,
     )
-    summary = CollectorRunSummary(sources_loaded=1, sources_failed=1, source_results=[failed_result])
+    # Another company succeeding in the same run shows the bridge itself is up.
+    healthy_result = CollectedSourceResult(feeder_id="vaneck", name="VanEck", role="stablecoin", source_type="linkedin", status="success")
+    summary = CollectorRunSummary(sources_loaded=2, sources_succeeded=1, sources_failed=1, source_results=[failed_result, healthy_result])
     disabled_count = auto_disable_failed_linkedin_sources(summary, [linkedin_source], "2026-04-04")
     assert disabled_count == 1
     assert "linkedin-rss-hub-disabled-at: 2026-04-04" in tmp_yaml.read_text()
@@ -410,3 +507,55 @@ def test_live_apostro_linkedin_auth_blocked_and_yaml_auto_disabled(tmp_path: Pat
     # 4. Reload sources from tmp_path and verify LinkedIn source is now absent.
     reloaded, _, _ = load_post_sources(tmp_path)
     assert not any(s.source_type == "linkedin" for s in reloaded)
+
+
+def _linkedin_result(feeder_id: str, status: str, auth_blocked: bool = False) -> CollectedSourceResult:  # noqa: FBT001, FBT002
+    """Create one LinkedIn collection result for auto-disable tests.
+
+    :param feeder_id: Feeder id of the source.
+    :param status: ``success`` or ``failed``.
+    :param auth_blocked: Whether the failure looked like a LinkedIn login wall.
+    :return: Source result.
+    """
+    return CollectedSourceResult(feeder_id=feeder_id, name=feeder_id, role="curator", source_type="linkedin", status=status, auth_blocked=auth_blocked)
+
+
+def _write_linkedin_feeder(tmp_path: Path, feeder_id: str) -> Path:
+    """Write a minimal feeder YAML with a LinkedIn source.
+
+    :param tmp_path: Directory for the YAML file.
+    :param feeder_id: Feeder and LinkedIn company id.
+    :return: Path to the YAML file.
+    """
+    path = tmp_path / f"{feeder_id}.yaml"
+    path.write_text(f"feeder-id: {feeder_id}\nname: {feeder_id}\nrole: curator\nlinkedin: {feeder_id}\n")
+    return path
+
+
+@pytest.mark.parametrize(("bridge_status", "expected"), [(502, True), (503, True), (403, False), (None, False)])
+def test_linkedin_auth_block_candidate_status(bridge_status: int | None, expected: bool) -> None:  # noqa: FBT001
+    """Bridge 502 and 503 answers are login-wall candidates; other failures are not."""
+    error = AllBridgesFailedError("LinkedIn bridge", "https://www.linkedin.com/company/x", [("https://bridge/x", bridge_status)])
+
+    assert error.indicates_auth_block is expected
+
+
+def test_linkedin_auto_disable_requires_healthy_bridge(tmp_path: Path) -> None:
+    """Login-wall candidates are disabled only when the bridge served another company.
+
+    1. A run where every LinkedIn source failed with 502/503 is a bridge outage: nothing is disabled.
+    2. A run where another company succeeded disables the failed source.
+    """
+    blocked_yaml = _write_linkedin_feeder(tmp_path, "blocked-co")
+    _write_linkedin_feeder(tmp_path, "healthy-co")
+    sources, _, _ = load_post_sources(tmp_path)
+
+    # 1. A run where every LinkedIn source failed with 502/503 is a bridge outage: nothing is disabled.
+    outage = CollectorRunSummary(source_results=[_linkedin_result("blocked-co", "failed", auth_blocked=True), _linkedin_result("healthy-co", "failed", auth_blocked=True)])
+    assert auto_disable_failed_linkedin_sources(outage, sources, "2026-10-27") == 0
+    assert "linkedin-rss-hub-disabled-at" not in blocked_yaml.read_text()
+
+    # 2. A run where another company succeeded disables the failed source.
+    partial = CollectorRunSummary(source_results=[_linkedin_result("blocked-co", "failed", auth_blocked=True), _linkedin_result("healthy-co", "success")])
+    assert auto_disable_failed_linkedin_sources(partial, sources, "2026-10-27") == 1
+    assert "linkedin-rss-hub-disabled-at: 2026-10-27" in blocked_yaml.read_text()

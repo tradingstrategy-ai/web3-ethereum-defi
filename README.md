@@ -5,447 +5,350 @@
 [![GMX Tests](https://github.com/tradingstrategy-ai/web3-ethereum-defi/actions/workflows/test-gmx.yml/badge.svg)](https://github.com/tradingstrategy-ai/web3-ethereum-defi/actions/workflows/test-gmx.yml)
 
 
-# Web3-Ethereum-Defi
+# web3-ethereum-defi
 
-Web-Ethereum-DeFi (`eth_defi`) allows you to integrate [EVM-compatible](https://tradingstrategy.ai/glossary/evm-compatible) Web3 and DeFi protocols into your Python application.
+Use `eth_defi` to trade on decentralised exchanges, read onchain market data and manage vault positions from Python.
 
-- [Use cases](#use-cases)
-- [Supported protocols, chains and integrations](#supported-protocols-chains-and-integrations)
-- [Prerequisites](#prerequisites)
-- [Install](#install)
-- [Example code](#example-code)
-   * [Uniswap swap example](#uniswap-swap-example)
-- [How to use the library in your Python project](#how-to-use-the-library-in-your-python-project)
-- [Documentation](#documentation)
-- [Development and contributing](#development-and-contributing)
-- [Version history](#version-history)
-- [Support ](#support)
-- [Social media](#social-media)
-- [License ](#license)
+## What you can do
 
-# Use cases
+![Protocols supported by eth_defi](https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logo-wall-white.png)
 
-Use cases for this package include
+| Task | Where to start |
+| --- | --- |
+| Swap tokens | [Uniswap v3 swap tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/make-uniswap-v3-swap-in-python.html) |
+| Trade perpetual futures | [GMX](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/gmx/README.md) and [Derive](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/derive/README-derive.md) |
+| Transfer USDC between chains | [Circle CCTP](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/cctp/README-cctp.md) |
+| Discover vaults and read historical prices | [Vault protocol catalogue](https://web3-ethereum-defi.tradingstrategy.ai/vaults/index.html) |
+| Check deposit and redemption support | [Vault adapter capabilities](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/erc_4626/README-vault-protocol-support.md) |
+| Check supported networks | [Chain names and identifiers](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/chain.py) |
+| Find other integrations | [Python API reference](https://web3-ethereum-defi.tradingstrategy.ai/api/index.html) |
 
-- Trading and bots
-- Data research, extraction, transformation and loading
-- Portfolio management and accounting
-- System integrations and backends
-- AI agent interaction for EVM chains
+See [supported protocols, data sources and chains](#supported-protocols-data-sources-and-chains) for the full list.
 
-# Supported protocols, chains and integrations
+## Prerequisites
 
-![Supported protocols include Uniswap, Aave, others](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/docs/source/_static/logo-wall-white.png)
+The package declares support for Python 3.11 and later in the 3.x series. The repository uses Python 3.14 for development. Use Linux, macOS or Windows Subsystem for Linux.
 
-| Protocol         | Actions                                                       | Tutorial and API links                                                                                                                                                          |
-|:-----------------|:--------------------------------------------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Uniswap          | Token swaps, data research                                    | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/make-uniswap-v3-swap-in-python.html)                                                                             |
-| Gnosis Safe      | Safe deployment customisation and modules                     | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/safe/index.html)                                                                                                            |
-| Circle USDC      | USDC interactions                                             | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/usdc/index.html)                                                                                                            |
-| Circle CCTP V2   | Cross-chain USDC transfers (burn-and-mint)                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/cctp/index.html)                                                                                                            |
-| LI.FI            | Cross-chain bridge, gas feeding                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/lifi/index.html) [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lifi-feed-crosschain.html)               |
-| ChainLink        | Read oracle prices, set up oracles                            | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/chainlink-native-token.html)                                                                                     |
-| CoW Swap         | Swaps, vault integration                                      | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lagoon-cowswap.html)                                                                                             |
-| PancakeSwap      | Token swaps, data research                                    | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/pancakeswap-live-minimal.html)                                                                                   |
-| GMX              | Leveraged trading, spot trading                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/gmx/index.html) [Tutorial](https://github.com/tradingstrategy-ai/gmx-ccxt-freqtrade)                            |
-| Derive           | Perpetuals, options trading                                   | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/derive/index.html)                                                                                                          |
-| gTrade           | Leveraged trading, vaults                                     | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/gains-network) |
-| Ostium           | Leveraged trading, vaults                                     | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/gains-network) |
-| LFG              | Token swaps, data research                                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/uniswap_v2/index.html)                                                                                                      |
-| Aave             | Credit, borrow, read rates                                    | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/aave-v3-interest-analysis.html)                                                                                  |
-| BENQI            | Credit, borrow, read rates                                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/aave_v2/index.html)                                                                                                         |
-| Lendle           | Credit, borrow, read rates                                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/aave_v2/index.html)                                                                                                         |
-| Sky (MakerDAO)   | Savings vaults                                                | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sky/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/sky) |
-| Enzyme           | Deposit to vaults, deploy, read vault data                    | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/enzyme-read-vaults.html)                                                                                         |
-| Lagoon           | Deposit to vaults, deploy, read vault data                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/lagoon/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/lagoon-finance) |
-| Velvet           | Deposit to vaults, deploy, read vault data                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/velvet/index.html)                                                                                                          |
-| Morpho           | Read vault data                                               | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/erc-4626-scan-prices.html)                                                                                       |
-| Euler            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/euler/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/euler) |
-| Ethena           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ethena/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/ethena) |
-| IPOR             | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ipor/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/ipor) |
-| 1delta           | Open/close leveraged long/short positions                     | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/one_delta/index.html)                                                                                                       |
-| Yearn            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yearn/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/yearn) |
-| NashPoint        | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/nashpoint/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/nashpoint) |
-| Untangle Finance | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/untangle/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/untangle-finance) |
-| Plutus           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/plutus/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/plutus) |
-| D2 Finance       | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/d2_finance/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/d2-finance) |
-| Umami Finance    | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/umami/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/umami) |
-| Harvest Finance  | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/harvest/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/harvest-finance) |
-| USDAi            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdai/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/usdai) |
-| AUTO Finance     | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/auto_finance/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/auto-finance) |
-| Goat Protocol    | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/goat/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/goat-protocol) |
-| Cap              | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/cap/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/cap) |
-| Centrifuge       | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/centrifuge/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/centrifuge) |
-| C-Sigma          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/csigma/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/csigma-finance) |
-| Deltr            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/deltr/index.html)                                                                                                        |
-| Foxify           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/foxify/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/foxify) |
-| Liquid Royalty   | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/liquid_royalty/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/liquid-royalty) |
-| LLamma           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/llamma/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/llamma) |
-| Maple            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/maple/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/maple) |
-| Silo             | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/silo/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/silo-finance) |
-| Spark            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/spark/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/spark) |
-| Summer           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/summer/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/summer-fi) |
-| Superform        | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/superform/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/superform) |
-| Teller           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/teller/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/teller) |
-| Term Finance     | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/term_finance/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/term-finance) |
-| TrueFi           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/truefi/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/truefi) |
-| Upshift          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/upshift/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/upshift) |
-| USDD             | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdd/index.html)                                                                                                         |
-| Aarna            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aarna/index.html)                                                                                                        |
-| Accountable      | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/accountable/index.html)                                                                                                  |
-| Altura           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/altura/index.html)                                                                                                       |
-| Avant            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/avant/index.html)                                                                                                        |
-| Brink            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/brink/index.html)                                                                                                        |
-| Curvance         | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/curvance/index.html)                                                                                                     |
-| Dolomite         | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/dolomite/index.html)                                                                                                     |
-| Eth Strategy     | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/eth_strategy/index.html)                                                                                                 |
-| Fluid            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/fluid/index.html)                                                                                                        |
-| Frax             | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/frax/index.html)                                                                                                         |
-| Gearbox          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gearbox/index.html)                                                                                                      |
-| Hyperlend        | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hyperlend/index.html)                                                                                                    |
-| HypurrFi         | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hypurrfi/index.html)                                                                                                     |
-| InfiniFi         | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinifi/index.html)                                                                                                     |
-| Mainstreet       | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/mainstreet/index.html)                                                                                                   |
-| Renalta          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/renalta/index.html)                                                                                                      |
-| Resolv           | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/resolv/index.html)                                                                                                       |
-| Royco            | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/royco/index.html)                                                                                                        |
-| Sentiment        | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sentiment/index.html)                                                                                                    |
-| Singularity      | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/singularity/index.html)                                                                                                  |
-| Spectra          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/spectra/index.html)                                                                                                      |
-| USDx Money       | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdx_money/index.html)                                                                                                   |
-| YieldFi          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yieldfi/index.html)                                                                                                      |
-| YieldNest        | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yieldnest/index.html)                                                                                                    |
-| YO               | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yo/index.html)                                                                                                           |
-| Yuzu Money       | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yuzu_money/index.html)                                                                                                   |
-| ZeroLend         | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/zerolend/index.html)                                                                                                     |
-| BaseVol          | Read vault data                                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/vaults/basevol/index.html) [Listing](https://tradingstrategy.ai/trading-view/vaults/protocols/basevol) |
-| Hypersync        | Read historical data fast                                     | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/hypersync/index.html)                                                                                                       |
-| Token Risk       | Glider Token Risk API by Hexens                               | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/token_analysis/_autosummary_token_analysis/eth_defi.token_analysis.tokenrisk.html#module-eth_defi.token_analysis.tokenrisk) |
-| TokenSniffer     | Read token risk core and metricws                             | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/token_analysis/_autosummary_token_analysis/eth_defi.token_analysis.tokensniffer.html)                                       |
-| Foundry          | Compile, deploy and verify smart contracts                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/foundry/_autosummary_forge/eth_defi.foundry.forge.html)                                                                     |
-| Etherscan        | Deploy and verify smart contracts                             | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/etherscan/index.html)                                                                                                       |
-| MEVBlocker       | Frontrun protection                                           | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)                                                                                                |
-| Ethereum mainnet | Frontrun protection, token mapping                            | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)                                                                                                |                                                                                                                                                                                                                                                        |
-| Base             | Frontrun protection, token mapping                            | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)                                                                                                |
-| Arbitrum         | Frontrun protection, token mapping                            | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html)                                                                                                |
-| Avalanche        | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |                                                                                                                                                                        |
-| BNB chain        | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Polygon          | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| BNB Chain        | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |                                                                                                                                                                           |
-| Berachain        | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Avalanche        | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Hyperliquid      | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Mode             | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Unichain         | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| ZKSync           | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Soneium          | Token mapping                                                 | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html#module-eth_defi.token)                                                                |
-| Google GCloud    | Support hardware security module wallets                      | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.gcloud_hsm_wallet.html)                                                                          |
-| Hot wallet       | Secure hot wallet handling                                    | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.hotwallet.html)                                                                                  |
-| Multicall3       | Chunked and historical data reading                           | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/multicall3-with-python.html)                                                                                     |
-| Gas              | Ethereum gas management                                       | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.gas.html)                                                                                        |
-| EIP-4626         | Vault analysis                                                | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/erc-4626-best-vaults.html)                                                                                       |
-| EIP-726          | Message signing and decoding                                  | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.eip_712.html#module-eth_defi.eip_712)                                                            |
-| ERC-20           | High performance reading, data mappings                       | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.token.html)                                                                                      |
-| ABI              | High performance smart contract ABI management                | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.abi.html)                                                                                        |
-| Transactions     | Stack traces and symbolic revert reasons                      | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary/eth_defi.gas.html)                                                                                        |
-| Anvil            | Mainnet works and local unit testing                          | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.anvil.html)                                                                |
-| LlamaNodes       | Special RPC support                                           | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.llamanodes.html#module-eth_defi.provider.llamanodes)                       |
-| Ankr             | Special RPC support                                           | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.ankr.html)                                                                 |
-| dRPC             | Special RPC support                                           | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/event_reader/_autosummary_enzyne/eth_defi.event_reader.fast_json_rpc.get_last_headers.html?highlight=get_last_headers)      |
-
-
-👉 [Read the full API documentation](https://web3-ethereum-defi.tradingstrategy.ai/).
-
-This is a MIT-licensed open source project. Those who sponsor and contribute get integrations.
-
-# Prerequisites
-
-To use this package you need to
-
-* Have Python 3.10 or newer. Python 3.14 is supported when installing the HyperSync extra through the temporary upstream package `hypersync-temp`.
-* macOS, Linux or Windows Subsystem for Linux (WSL) needed, Microsoft Windows is not officially supported
-  * For WSL, [make sure you have gcc and other tools installed](https://stackoverflow.com/questions/62215963/how-to-install-gcc-and-gdb-for-wslwindows-subsytem-for-linux/63548362#63548362)
-* [Be proficient in Python programming](https://wiki.python.org/moin/BeginnersGuide)
-* [Understand of Web3.py library](https://web3py.readthedocs.io/en/stable/) 
-* [Understand Pytest basics](https://docs.pytest.org/)
- 
-
-# Install
-
-With `uv`:
+## Install
 
 ```shell
-uv pip install "web3-ethereum-defi" --all-extras
+pip install web3-ethereum-defi
 ```
 
-With `pip`:
+For a project managed by uv or Poetry, use `uv add web3-ethereum-defi` or `poetry add web3-ethereum-defi`. For data analysis, install `web3-ethereum-defi[data]`. The [package configuration](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/pyproject.toml) lists the optional dependencies for other integrations.
 
-```shell
-pip install "web3-ethereum-defi[data,test,docs,hypersync,ccxt,cloudflare_r2,duckdb]"
-```
+## Example code
 
-With `poetry`:
+### Uniswap swap example
 
-```shell
-poetry add --extras "data test docs hypersync ccxt cloudflare_r2 duckdb" web3-ethereum-defi
-```
+The [Polygon swap script](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/scripts/make-swap-on-uniswap-v3.py) reads token balances, asks for the amount to swap and requests confirmation before signing and broadcasting. It uses `JSON_RPC_POLYGON` for the connection and `PRIVATE_KEY` for the signing account. The [tutorial collection](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/index.html) covers swaps, lending, vaults and historical data.
 
-From master Git branch:
+## Supported protocols, data sources and chains
 
-```shell
-git clone git@github.com:tradingstrategy-ai/web3-ethereum-defi.git
-cd web3-ethereum-defi
-poetry shell
-poetry install --all-extras
-```
+`eth_defi` supports the vault protocols, integrations, data sources and chains below. Vault listing links go to the matching page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults).
 
-# Example code
+<!-- The section below is generated by scripts/docs/update-supported-protocols.py. Edit docs/supported-protocols.yaml or the vault protocol metadata instead. -->
+<!-- supported-protocols-start -->
 
-See [the tutorials section in the documentation](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/index.html)
-for full code examples.
+### Vault protocols
 
-## Uniswap swap example
+Read data from 142 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/protocols).
 
-- This example shows how to make a trade on Uniswap v3.
-- The example is for Polygon, but works on other chains.
-- See [tutorials](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/index.html) for more Uniswap and other DEX examples
+| Protocol | Vault listing | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/3jane.png" width="20" height="20" alt=""> 3Jane | [Vaults](https://tradingstrategy.ai/vaults/protocols/3jane) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/threejane/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/40acres.png" width="20" height="20" alt=""> 40acres | [Vaults](https://tradingstrategy.ai/vaults/protocols/40acres) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/forty_acres/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/aarna.png" width="20" height="20" alt=""> aarnâ | [Vaults](https://tradingstrategy.ai/vaults/protocols/aarna) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aarna/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/aave.png" width="20" height="20" alt=""> Aave | [Vaults](https://tradingstrategy.ai/vaults/protocols/aave) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aave/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/accountable.png" width="20" height="20" alt=""> Accountable | [Vaults](https://tradingstrategy.ai/vaults/protocols/accountable) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/accountable/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/aera.png" width="20" height="20" alt=""> Aera | [Vaults](https://tradingstrategy.ai/vaults/protocols/aera) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/aera/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/alphaprimer.png" width="20" height="20" alt=""> AlphaPrimer | [Vaults](https://tradingstrategy.ai/vaults/protocols/alphaprimer) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/alphaprimer/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/altura.png" width="20" height="20" alt=""> Altura | [Vaults](https://tradingstrategy.ai/vaults/protocols/altura) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/altura/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/antarctic.png" width="20" height="20" alt=""> Antarctic | [Vaults](https://tradingstrategy.ai/vaults/protocols/antarctic) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/antarctic/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/apex.png" width="20" height="20" alt=""> ApeX | [Vaults](https://tradingstrategy.ai/vaults/protocols/apex) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/apex/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/arcadia-finance.png" width="20" height="20" alt=""> Arcadia Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/arcadia-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/arcadia/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/arcus.png" width="20" height="20" alt=""> Arcus | [Vaults](https://tradingstrategy.ai/vaults/protocols/arcus) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/arcus/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/asseto.png" width="20" height="20" alt=""> Asseto | [Vaults](https://tradingstrategy.ai/vaults/protocols/asseto) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/asseto/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/astrolab.png" width="20" height="20" alt=""> Astrolab |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/athena-finance.png" width="20" height="20" alt=""> Athena Finance |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/atoma.png" width="20" height="20" alt=""> Atoma | [Vaults](https://tradingstrategy.ai/vaults/protocols/atoma) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/atoma/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/auto-finance.png" width="20" height="20" alt=""> AUTO Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/auto-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/auto_finance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/avant.png" width="20" height="20" alt=""> Avant | [Vaults](https://tradingstrategy.ai/vaults/protocols/avant) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/avant/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/axis.png" width="20" height="20" alt=""> Axis | [Vaults](https://tradingstrategy.ai/vaults/protocols/axis) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/axis/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/baklava.png" width="20" height="20" alt=""> Baklava |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/barker.png" width="20" height="20" alt=""> Barker | [Vaults](https://tradingstrategy.ai/vaults/protocols/barker) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/barker/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/basevol.png" width="20" height="20" alt=""> BaseVol | [Vaults](https://tradingstrategy.ai/vaults/protocols/basevol) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/basevol/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/brink.png" width="20" height="20" alt=""> Brink | [Vaults](https://tradingstrategy.ai/vaults/protocols/brink) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/brink/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/bulla-network.png" width="20" height="20" alt=""> Bulla Network | [Vaults](https://tradingstrategy.ai/vaults/protocols/bulla-network) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/bulla/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/buoy.png" width="20" height="20" alt=""> Buoy | [Vaults](https://tradingstrategy.ai/vaults/protocols/buoy) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/buoy/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/cap.png" width="20" height="20" alt=""> CAP | [Vaults](https://tradingstrategy.ai/vaults/protocols/cap) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/cap/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/centrifuge.png" width="20" height="20" alt=""> Centrifuge | [Vaults](https://tradingstrategy.ai/vaults/protocols/centrifuge) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/centrifuge/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/circle-usyc.png" width="20" height="20" alt=""> Circle USYC | [Vaults](https://tradingstrategy.ai/vaults/protocols/circle-usyc) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usyc/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/crystalclear.png" width="20" height="20" alt=""> CrystalClear |  | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/crystalclear/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/csigma-finance.png" width="20" height="20" alt=""> cSigma Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/csigma-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/csigma/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/curvance.png" width="20" height="20" alt=""> Curvance | [Vaults](https://tradingstrategy.ai/vaults/protocols/curvance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/curvance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/d2-finance.png" width="20" height="20" alt=""> D2 Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/d2-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/d2_finance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/decentralized-usd.png" width="20" height="20" alt=""> Decentralized USD | [Vaults](https://tradingstrategy.ai/vaults/protocols/decentralized-usd) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdd/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/deltr.png" width="20" height="20" alt=""> Deltr | [Vaults](https://tradingstrategy.ai/vaults/protocols/deltr) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/deltr/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/derive.png" width="20" height="20" alt=""> Derive | [Vaults](https://tradingstrategy.ai/vaults/protocols/derive) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/derive/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/dolomite.png" width="20" height="20" alt=""> Dolomite | [Vaults](https://tradingstrategy.ai/vaults/protocols/dolomite) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/dolomite/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/domination-finance.png" width="20" height="20" alt=""> Domination Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/domination-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/domination/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ember.png" width="20" height="20" alt=""> Ember | [Vaults](https://tradingstrategy.ai/vaults/protocols/ember) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ember/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/enzyme.png" width="20" height="20" alt=""> Enzyme | [Vaults](https://tradingstrategy.ai/vaults/protocols/enzyme) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/enzyme/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/eth-strategy.png" width="20" height="20" alt=""> ETH Strategy | [Vaults](https://tradingstrategy.ai/vaults/protocols/eth-strategy) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/eth_strategy/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ethena.png" width="20" height="20" alt=""> Ethena | [Vaults](https://tradingstrategy.ai/vaults/protocols/ethena) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ethena/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/euler.png" width="20" height="20" alt=""> Euler | [Vaults](https://tradingstrategy.ai/vaults/protocols/euler) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/euler/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/fidelity-fdit.png" width="20" height="20" alt=""> Fidelity FDIT |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/fluid.png" width="20" height="20" alt=""> Fluid | [Vaults](https://tradingstrategy.ai/vaults/protocols/fluid) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/fluid/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/flying-tulip.png" width="20" height="20" alt=""> Flying Tulip | [Vaults](https://tradingstrategy.ai/vaults/protocols/flying-tulip) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/flying_tulip/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/forgeyields.png" width="20" height="20" alt=""> ForgeYields | [Vaults](https://tradingstrategy.ai/vaults/protocols/forgeyields) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/forgeyields/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/foxify.png" width="20" height="20" alt=""> Foxify | [Vaults](https://tradingstrategy.ai/vaults/protocols/foxify) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/foxify/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/frankencoin.png" width="20" height="20" alt=""> Frankencoin | [Vaults](https://tradingstrategy.ai/vaults/protocols/frankencoin) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/frankencoin/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/franklin-templeton.png" width="20" height="20" alt=""> Franklin Templeton | [Vaults](https://tradingstrategy.ai/vaults/protocols/franklin-templeton) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/franklin/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/frax.png" width="20" height="20" alt=""> Frax | [Vaults](https://tradingstrategy.ai/vaults/protocols/frax) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/frax/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/gains-network.png" width="20" height="20" alt=""> Gains Network | [Vaults](https://tradingstrategy.ai/vaults/protocols/gains-network) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/gearbox.png" width="20" height="20" alt=""> Gearbox | [Vaults](https://tradingstrategy.ai/vaults/protocols/gearbox) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gearbox/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/gmx.png" width="20" height="20" alt=""> GMX | [Vaults](https://tradingstrategy.ai/vaults/protocols/gmx) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/gmx/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/goat-protocol.png" width="20" height="20" alt=""> Goat Protocol | [Vaults](https://tradingstrategy.ai/vaults/protocols/goat-protocol) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/goat/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/grvt.png" width="20" height="20" alt=""> GRVT | [Vaults](https://tradingstrategy.ai/vaults/protocols/grvt) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/grvt/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/gyroscope.png" width="20" height="20" alt=""> Gyroscope | [Vaults](https://tradingstrategy.ai/vaults/protocols/gyroscope) |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/harvest-finance.png" width="20" height="20" alt=""> Harvest Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/harvest-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/harvest/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hibachi.png" width="20" height="20" alt=""> Hibachi | [Vaults](https://tradingstrategy.ai/vaults/protocols/hibachi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/hibachi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hyperdrive.png" width="20" height="20" alt=""> Hyperdrive | [Vaults](https://tradingstrategy.ai/vaults/protocols/hyperdrive) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hyperdrive_hl/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hyperlend.png" width="20" height="20" alt=""> Hyperlend | [Vaults](https://tradingstrategy.ai/vaults/protocols/hyperlend) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hyperlend/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hyperliquid.png" width="20" height="20" alt=""> Hyperliquid | [Vaults](https://tradingstrategy.ai/vaults/protocols/hyperliquid) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hyperliquid/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hypurrfi.png" width="20" height="20" alt=""> HypurrFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/hypurrfi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hypurrfi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/infinifi.png" width="20" height="20" alt=""> infiniFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/infinifi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinifi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/infinit.png" width="20" height="20" alt=""> Infinit | [Vaults](https://tradingstrategy.ai/vaults/protocols/infinit) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinit/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/inverse-finance.png" width="20" height="20" alt=""> Inverse Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/inverse-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/inverse_finance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ipor-fusion.png" width="20" height="20" alt=""> IPOR Fusion | [Vaults](https://tradingstrategy.ai/vaults/protocols/ipor-fusion) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ipor/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/k3.png" width="20" height="20" alt=""> K3 | [Vaults](https://tradingstrategy.ai/vaults/protocols/k3) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/k3/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/kaio.png" width="20" height="20" alt=""> KAIO |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/kiln.png" width="20" height="20" alt=""> Kiln | [Vaults](https://tradingstrategy.ai/vaults/protocols/kiln) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/kiln/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/kiloex.png" width="20" height="20" alt=""> KiloEx | [Vaults](https://tradingstrategy.ai/vaults/protocols/kiloex) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/kiloex/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/kinexys.png" width="20" height="20" alt=""> Kinexys | [Vaults](https://tradingstrategy.ai/vaults/protocols/kinexys) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/kinexys/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/lagoon-finance.png" width="20" height="20" alt=""> Lagoon Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/lagoon-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/lagoon/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/libeara.png" width="20" height="20" alt=""> Libeara | [Vaults](https://tradingstrategy.ai/vaults/protocols/libeara) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/libeara/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/lighter.png" width="20" height="20" alt=""> Lighter | [Vaults](https://tradingstrategy.ai/vaults/protocols/lighter) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/lighter/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/liquid-royalty.png" width="20" height="20" alt=""> Liquid Royalty | [Vaults](https://tradingstrategy.ai/vaults/protocols/liquid-royalty) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/liquid_royalty/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/llama-lend.png" width="20" height="20" alt=""> Llama Lend | [Vaults](https://tradingstrategy.ai/vaults/protocols/llama-lend) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/llama-lend/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/maat.png" width="20" height="20" alt=""> MAAT | [Vaults](https://tradingstrategy.ai/vaults/protocols/maat) |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/mainstreet-finance.png" width="20" height="20" alt=""> Mainstreet Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/mainstreet-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/mainstreet/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/maple.png" width="20" height="20" alt=""> Maple | [Vaults](https://tradingstrategy.ai/vaults/protocols/maple) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/maple/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/mellow.png" width="20" height="20" alt=""> Mellow | [Vaults](https://tradingstrategy.ai/vaults/protocols/mellow) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/mellow/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/midas.png" width="20" height="20" alt=""> Midas | [Vaults](https://tradingstrategy.ai/vaults/protocols/midas) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/midas/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/morpho.png" width="20" height="20" alt=""> Morpho | [Vaults](https://tradingstrategy.ai/vaults/protocols/morpho) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/morpho/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/nara.png" width="20" height="20" alt=""> Nara | [Vaults](https://tradingstrategy.ai/vaults/protocols/nara) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/nara/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/nashpoint.png" width="20" height="20" alt=""> NashPoint | [Vaults](https://tradingstrategy.ai/vaults/protocols/nashpoint) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/nashpoint/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/nest.png" width="20" height="20" alt=""> Nest | [Vaults](https://tradingstrategy.ai/vaults/protocols/nest) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/nest/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/neutral-trade.png" width="20" height="20" alt=""> Neutral Trade | [Vaults](https://tradingstrategy.ai/vaults/protocols/neutral-trade) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/api/neutral_trade/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/nova-markets.png" width="20" height="20" alt=""> Nova Markets | [Vaults](https://tradingstrategy.ai/vaults/protocols/nova-markets) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/nova_markets/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ondo.png" width="20" height="20" alt=""> Ondo | [Vaults](https://tradingstrategy.ai/vaults/protocols/ondo) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ondo/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/openeden.png" width="20" height="20" alt=""> OpenEden | [Vaults](https://tradingstrategy.ai/vaults/protocols/openeden) |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ostium.png" width="20" height="20" alt=""> Ostium | [Vaults](https://tradingstrategy.ai/vaults/protocols/ostium) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/gains/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/pallas.png" width="20" height="20" alt=""> Pallas | [Vaults](https://tradingstrategy.ai/vaults/protocols/pallas) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/pallas/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/panoptic.png" width="20" height="20" alt=""> Panoptic | [Vaults](https://tradingstrategy.ai/vaults/protocols/panoptic) |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/peapods.png" width="20" height="20" alt=""> Peapods | [Vaults](https://tradingstrategy.ai/vaults/protocols/peapods) |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/pear.png" width="20" height="20" alt=""> Pear | [Vaults](https://tradingstrategy.ai/vaults/protocols/pear) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/pear/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/plutus.png" width="20" height="20" alt=""> Plutus | [Vaults](https://tradingstrategy.ai/vaults/protocols/plutus) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/plutus/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/renalta.png" width="20" height="20" alt=""> Renalta | [Vaults](https://tradingstrategy.ai/vaults/protocols/renalta) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/renalta/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/reserve.png" width="20" height="20" alt=""> Reserve |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/resolv.png" width="20" height="20" alt=""> Resolv | [Vaults](https://tradingstrategy.ai/vaults/protocols/resolv) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/resolv/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/return-finance.png" width="20" height="20" alt=""> Return Finance |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/royco.png" width="20" height="20" alt=""> Royco | [Vaults](https://tradingstrategy.ai/vaults/protocols/royco) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/royco/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/rysk.png" width="20" height="20" alt=""> Rysk |  | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/rysk/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/sats-token.png" width="20" height="20" alt=""> SATS Token |  |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/sbold.png" width="20" height="20" alt=""> sBOLD | [Vaults](https://tradingstrategy.ai/vaults/protocols/sbold) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sbold/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/secured-finance.png" width="20" height="20" alt=""> Secured Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/secured-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/secured_finance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/securitize.png" width="20" height="20" alt=""> Securitize | [Vaults](https://tradingstrategy.ai/vaults/protocols/securitize) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/securitize/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/sentiment.png" width="20" height="20" alt=""> Sentiment | [Vaults](https://tradingstrategy.ai/vaults/protocols/sentiment) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sentiment/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/shift.png" width="20" height="20" alt=""> Shift | [Vaults](https://tradingstrategy.ai/vaults/protocols/shift) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/shift/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/shift-defi.png" width="20" height="20" alt=""> Shift DeFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/shift-defi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/shift_defi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/silo-finance.png" width="20" height="20" alt=""> Silo Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/silo-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/silo/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/singularity-finance.png" width="20" height="20" alt=""> Singularity Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/singularity-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/singularity/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/sky.png" width="20" height="20" alt=""> Sky | [Vaults](https://tradingstrategy.ai/vaults/protocols/sky) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sky/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/spark.png" width="20" height="20" alt=""> Spark | [Vaults](https://tradingstrategy.ai/vaults/protocols/spark) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/spark/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/spectra.png" width="20" height="20" alt=""> Spectra | [Vaults](https://tradingstrategy.ai/vaults/protocols/spectra) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/spectra/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/spiko.png" width="20" height="20" alt=""> Spiko | [Vaults](https://tradingstrategy.ai/vaults/protocols/spiko) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/spiko/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/summer-fi.png" width="20" height="20" alt=""> Summer.fi | [Vaults](https://tradingstrategy.ai/vaults/protocols/summer-fi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/summer/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/superform.png" width="20" height="20" alt=""> Superform | [Vaults](https://tradingstrategy.ai/vaults/protocols/superform) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/superform/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/superstate.png" width="20" height="20" alt=""> Superstate | [Vaults](https://tradingstrategy.ai/vaults/protocols/superstate) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/superstate/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/sygnum.png" width="20" height="20" alt=""> Sygnum | [Vaults](https://tradingstrategy.ai/vaults/protocols/sygnum) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/sygnum/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/symbiotic.png" width="20" height="20" alt=""> Symbiotic | [Vaults](https://tradingstrategy.ai/vaults/protocols/symbiotic) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/symbiotic/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/t3tris.png" width="20" height="20" alt=""> T3tris | [Vaults](https://tradingstrategy.ai/vaults/protocols/t3tris) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/t3tris/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/teller.png" width="20" height="20" alt=""> Teller | [Vaults](https://tradingstrategy.ai/vaults/protocols/teller) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/teller/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/term-finance.png" width="20" height="20" alt=""> Term Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/term-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/term_finance/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/theo.png" width="20" height="20" alt=""> Theo |  | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/theo/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/tori-finance.png" width="20" height="20" alt=""> Tori Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/tori) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/tori/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/truefi.png" width="20" height="20" alt=""> TrueFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/truefi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/truefi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/umami.png" width="20" height="20" alt=""> Umami | [Vaults](https://tradingstrategy.ai/vaults/protocols/umami) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/umami/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/untangle-finance.png" width="20" height="20" alt=""> Untangle Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/untangle-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/untangle/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/upshift.png" width="20" height="20" alt=""> Upshift | [Vaults](https://tradingstrategy.ai/vaults/protocols/upshift) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/upshift/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/usdai.png" width="20" height="20" alt=""> USDai | [Vaults](https://tradingstrategy.ai/vaults/protocols/usdai) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdai/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/usdx-money.png" width="20" height="20" alt=""> USDX Money | [Vaults](https://tradingstrategy.ai/vaults/protocols/usdx-money) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/usdx_money/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/vault-street.png" width="20" height="20" alt=""> Vault Street | [Vaults](https://tradingstrategy.ai/vaults/protocols/vault-street) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/vault_street/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/veranta.png" width="20" height="20" alt=""> Veranta | [Vaults](https://tradingstrategy.ai/vaults/protocols/veranta) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/veranta/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/wildcat.png" width="20" height="20" alt=""> Wildcat | [Vaults](https://tradingstrategy.ai/vaults/protocols/wildcat) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/wildcat/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/wisdomtree.png" width="20" height="20" alt=""> WisdomTree |  | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/wisdomtree/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/wstgbp.png" width="20" height="20" alt=""> wstGBP | [Vaults](https://tradingstrategy.ai/vaults/protocols/wstgbp) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/wstgbp/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yearn.png" width="20" height="20" alt=""> Yearn | [Vaults](https://tradingstrategy.ai/vaults/protocols/yearn) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yearn/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yieldbasis.png" width="20" height="20" alt=""> YieldBasis | [Vaults](https://tradingstrategy.ai/vaults/protocols/yieldbasis) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yield_basis/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yieldfi.png" width="20" height="20" alt=""> YieldFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/yieldfi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yieldfi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yieldnest.png" width="20" height="20" alt=""> YieldNest | [Vaults](https://tradingstrategy.ai/vaults/protocols/yieldnest) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yieldnest/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yo.png" width="20" height="20" alt=""> Yo | [Vaults](https://tradingstrategy.ai/vaults/protocols/yo) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yo/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/yuzu-money.png" width="20" height="20" alt=""> Yuzu Money | [Vaults](https://tradingstrategy.ai/vaults/protocols/yuzu-money) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/yuzu_money/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/zerolend.png" width="20" height="20" alt=""> ZeroLend | [Vaults](https://tradingstrategy.ai/vaults/protocols/zerolend) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/zerolend/index.html) |
 
-```python
+### Trading, swaps and bridges
 
-import datetime
-import decimal
-import os
-import sys
-from decimal import Decimal
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/uniswap.png" width="20" height="20" alt=""> Uniswap | Swaps, liquidity and price data for Uniswap v2, v3 and compatible forks | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/make-uniswap-v3-swap-in-python.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/uniswap_v3/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/pancakeswap.png" width="20" height="20" alt=""> PancakeSwap | Swaps and price data | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/pancakeswap-live-minimal.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/lfg.png" width="20" height="20" alt=""> LFG | Swaps and price data through the Uniswap v2 API | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/uniswap_v2/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/cow-swap.png" width="20" height="20" alt=""> CoW Swap | Batch auction swaps, including swaps from Lagoon vaults | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lagoon-cowswap.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/cowswap/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/velora.png" width="20" height="20" alt=""> Velora | Aggregated swaps, including swaps from Lagoon vaults | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lagoon-velora.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/velora/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/li-fi.png" width="20" height="20" alt=""> LI.FI | Cross-chain swaps and native gas token top-ups | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lifi-feed-crosschain.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/lifi/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/circle-cctp.png" width="20" height="20" alt=""> Circle CCTP | Cross-chain USDC transfers and USDC token helpers | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/cctp/index.html), [USDC API](https://web3-ethereum-defi.tradingstrategy.ai/api/usdc/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/1delta.png" width="20" height="20" alt=""> 1delta | Open and close leveraged long and short positions | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/one_delta/index.html) |
 
-from eth_account import Account
-from eth_account.signers.local import LocalAccount
-from eth_defi.compat import construct_sign_and_send_raw_middleware
+### Perpetual futures and derivatives
 
-from eth_defi.provider.multi_provider import create_multi_provider_web3
-from eth_defi.revert_reason import fetch_transaction_revert_reason
-from eth_defi.token import fetch_erc20_details
-from eth_defi.confirmation import wait_transactions_to_complete
-from eth_defi.uniswap_v3.constants import UNISWAP_V3_DEPLOYMENTS
-from eth_defi.uniswap_v3.deployment import fetch_deployment
-from eth_defi.uniswap_v3.swap import swap_with_slippage_protection
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/gmx.png" width="20" height="20" alt=""> GMX | Perpetual futures and spot trading through a CCXT-compatible interface | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/gmx/index.html), [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/gmx-ccxt-freqtrade.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/derive.png" width="20" height="20" alt=""> Derive | Perpetual futures and options trading with session keys | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/derive/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/hyperliquid.png" width="20" height="20" alt=""> Hyperliquid | HyperCore trading and vault deposits from Lagoon vaults | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lagoon-hyperliquid.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/hyperliquid/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/orderly.png" width="20" height="20" alt=""> Orderly | Order book perpetual futures and vault deposits | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/orderly/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/ccxt.png" width="20" height="20" alt=""> CCXT | CCXT exchange interface for onchain protocols | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/ccxt/index.html) |
 
-# The address of a token we are going to swap out
-#
-# Use https://tradingstrategy.ai/search to find your token
-#
-# For quote terminology see https://tradingstrategy.ai/glossary/quote-token
-#
-QUOTE_TOKEN_ADDRESS = "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359"  # USDC (native)
+### Lending
 
-# The address of a token we are going to receive
-#
-# Use https://tradingstrategy.ai/search to find your token
-#
-# For base terminology see https://tradingstrategy.ai/glossary/base-token
-BASE_TOKEN_ADDRESS = "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619"  # WETH
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/aave.png" width="20" height="20" alt=""> Aave | Supply, borrow, interest rates and liquidations for Aave v2 and v3 | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/aave-v3-interest-analysis.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/aave_v3/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/benqi.png" width="20" height="20" alt=""> BENQI | Supply, borrow and interest rates through the Aave v2 API | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/aave_v2/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/lendle.png" width="20" height="20" alt=""> Lendle | Supply, borrow and interest rates through the Aave v2 API | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/aave_v2/index.html) |
 
+### Asset management and wallets
 
-# Connect to JSON-RPC node
-rpc_env_var_name = "JSON_RPC_POLYGON"
-json_rpc_url = os.environ.get(rpc_env_var_name)
-assert json_rpc_url, f"You need to give {rpc_env_var_name} node URL. Check ethereumnodes.com for options"
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/lagoon.png" width="20" height="20" alt=""> Lagoon | Deploy vaults, settle deposits and redemptions, and trade through the guard | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/lagoon-multichain.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/lagoon/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/enzyme.png" width="20" height="20" alt=""> Enzyme | Deploy vaults, deposit and read vault data | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/enzyme-deploy.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/enzyme/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/velvet.png" width="20" height="20" alt=""> Velvet | Deposit to, redeem from and trade in Velvet portfolios | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/velvet/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/safe.png" width="20" height="20" alt=""> Safe | Safe deployments, modules and transaction signing | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/safe/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/google-cloud.png" width="20" height="20" alt=""> Google Cloud | Hardware security module (HSM) wallets | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.gcloud_hsm_wallet.html) |
 
-# Create a Web3 provider with ability to retry failed requests
-# and supporting fallback JSON-RPC nodes. RPC connections
-# are extremely flaky and for production grade usage you need to use multiple
-# JSON-RPC nodes.
-# create_multi_provider_web3() will also take care of any chain-specific
-# RPC setup.
-web3 = create_multi_provider_web3(json_rpc_url)
+### Data sources and risk ratings
 
-print(f"Connected to blockchain, chain id is {web3.eth.chain_id}. the latest block is {web3.eth.block_number:,}")
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/hypersync.png" width="20" height="20" alt=""> Hypersync | Fast historical event and block timestamp reads from Envio | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/hypersync/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/chainlink.png" width="20" height="20" alt=""> Chainlink | Oracle price feeds | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/chainlink-price-feed.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/chainlink/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/defillama.png" width="20" height="20" alt=""> DefiLlama | USD prices of native gas tokens | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/gasd_price.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/etherscan.png" width="20" height="20" alt=""> Etherscan | Smart contract verification and source lookups | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/etherscan/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/core3.png" width="20" height="20" alt=""> Core3 | Protocol risk ratings | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core3/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/glider-token-risk.png" width="20" height="20" alt=""> Glider Token Risk | Token scam and honeypot checks from Hexens | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/token_analysis/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/tokensniffer.png" width="20" height="20" alt=""> TokenSniffer | Token risk scores and metrics | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/token_analysis/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/currency-api.png" width="20" height="20" alt=""> Currency API | Historical fiat and crypto exchange rates | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/currency_api/index.html) |
 
-# Grab Uniswap v3 smart contract addreses for Polygon.
-#
-deployment_data = UNISWAP_V3_DEPLOYMENTS["polygon"]
-uniswap_v3 = fetch_deployment(
-    web3,
-    factory_address=deployment_data["factory"],
-    router_address=deployment_data["router"],
-    position_manager_address=deployment_data["position_manager"],
-    quoter_address=deployment_data["quoter"],
-)
+### Development and RPC infrastructure
 
-print(f"Using Uniwap v3 compatible router at {uniswap_v3.swap_router.address}")
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/foundry.png" width="20" height="20" alt=""> Foundry | Compile, deploy and verify smart contracts | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/foundry/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/anvil.png" width="20" height="20" alt=""> Anvil | Mainnet forks for local testing | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.anvil.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/mev-blocker.png" width="20" height="20" alt=""> MEV Blocker | Frontrunning protection for broadcast transactions | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/mev-blocker.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/ankr.png" width="20" height="20" alt=""> Ankr | RPC provider support | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.ankr.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/drpc.png" width="20" height="20" alt=""> dRPC | RPC provider support | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.middleware.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/llamanodes.png" width="20" height="20" alt=""> LlamaNodes | RPC provider support | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.llamanodes.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/quicknode.png" width="20" height="20" alt=""> QuickNode | RPC provider support | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.quicknode.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/tenderly.png" width="20" height="20" alt=""> Tenderly | RPC provider and transaction debugger support | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/provider/_autosummary_provider/eth_defi.provider.tenderly.html) |
 
-# Read and setup a local private key
-private_key = os.environ.get("PRIVATE_KEY")
-assert private_key is not None, "You must set PRIVATE_KEY environment variable"
-assert private_key.startswith("0x"), "Private key must start with 0x hex prefix"
-account: LocalAccount = Account.from_key(private_key)
-my_address = account.address
+### Ethereum standards and core tools
 
-# Enable eth_sendTransaction using this private key
-web3.middleware_onion.add(construct_sign_and_send_raw_middleware(account))
+| Integration | Use | Documentation |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/erc-20.png" width="20" height="20" alt=""> ERC-20 | Token metadata, balances and transfers | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.token.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/erc-4626.png" width="20" height="20" alt=""> ERC-4626 | Vault discovery, deposits, redemptions and historical data | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/erc-4626-scan-prices.html), [API](https://web3-ethereum-defi.tradingstrategy.ai/api/erc_4626/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/erc-7540.png" width="20" height="20" alt=""> ERC-7540 | Asynchronous vault deposits and redemptions | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/erc_7540/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/eip-712.png" width="20" height="20" alt=""> EIP-712 | Typed message signing and decoding | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.eip_712.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/multicall3.png" width="20" height="20" alt=""> Multicall3 | Batched and historical smart contract reads | [Tutorial](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/multicall3-with-python.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/transactions.png" width="20" height="20" alt=""> Transactions | Revert reasons and stack traces | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.revert_reason.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/gas.png" width="20" height="20" alt=""> Gas | Gas price estimation and management | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.gas.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/hot-wallet.png" width="20" height="20" alt=""> Hot wallet | Hot wallet nonce management and signing | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.hotwallet.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/integrations/abi.png" width="20" height="20" alt=""> ABI | Smart contract ABI loading and encoding | [API](https://web3-ethereum-defi.tradingstrategy.ai/api/core/_autosummary_core/eth_defi.abi.html) |
 
-# Read on-chain ERC-20 token data (name, symbol, etc.)
-base = fetch_erc20_details(web3, BASE_TOKEN_ADDRESS)
-quote = fetch_erc20_details(web3, QUOTE_TOKEN_ADDRESS)
+### Chains
 
-# Native token balance
-# See https://tradingstrategy.ai/glossary/native-token
-gas_balance = web3.eth.get_balance(account.address)
+Vault listing links go to each chain's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/chains). Solana uses an internal identifier because it is not an EVM chain.
 
-print(f"Your address is {my_address}")
-print(f"Your have {base.fetch_balance_of(my_address)} {base.symbol}")
-print(f"Your have {quote.fetch_balance_of(my_address)} {quote.symbol}")
-print(f"Your have {gas_balance / (10 ** 18)} for gas fees")
+| Chain | Chain ID | Vault listing |
+| --- | --- | --- |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/ethereum.png" width="20" height="20" alt=""> Ethereum | 1 | [Vaults](https://tradingstrategy.ai/vaults/chains/ethereum) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/arbitrum.png" width="20" height="20" alt=""> Arbitrum | 42161 | [Vaults](https://tradingstrategy.ai/vaults/chains/arbitrum) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/base.png" width="20" height="20" alt=""> Base | 8453 | [Vaults](https://tradingstrategy.ai/vaults/chains/base) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/bnb-chain.png" width="20" height="20" alt=""> BNB Chain | 56 | [Vaults](https://tradingstrategy.ai/vaults/chains/binance) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/polygon.png" width="20" height="20" alt=""> Polygon | 137 | [Vaults](https://tradingstrategy.ai/vaults/chains/polygon) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/avalanche.png" width="20" height="20" alt=""> Avalanche | 43114 | [Vaults](https://tradingstrategy.ai/vaults/chains/avalanche) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/optimism.png" width="20" height="20" alt=""> Optimism | 10 | [Vaults](https://tradingstrategy.ai/vaults/chains/optimism) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/hyperliquid-hyperevm-and-hypercore.png" width="20" height="20" alt=""> Hyperliquid (HyperEVM and HyperCore) | 999 | [Vaults](https://tradingstrategy.ai/vaults/chains/hyperliquid) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/mantle.png" width="20" height="20" alt=""> Mantle | 5000 | [Vaults](https://tradingstrategy.ai/vaults/chains/mantle) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/sonic.png" width="20" height="20" alt=""> Sonic | 146 | [Vaults](https://tradingstrategy.ai/vaults/chains/sonic) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/berachain.png" width="20" height="20" alt=""> Berachain | 80094 | [Vaults](https://tradingstrategy.ai/vaults/chains/berachain) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/unichain.png" width="20" height="20" alt=""> Unichain | 130 | [Vaults](https://tradingstrategy.ai/vaults/chains/unichain) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/gnosis.png" width="20" height="20" alt=""> Gnosis | 100 | [Vaults](https://tradingstrategy.ai/vaults/chains/gnosis) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/linea.png" width="20" height="20" alt=""> Linea | 59144 | [Vaults](https://tradingstrategy.ai/vaults/chains/linea) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/katana.png" width="20" height="20" alt=""> Katana | 747474 | [Vaults](https://tradingstrategy.ai/vaults/chains/katana) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/monad.png" width="20" height="20" alt=""> Monad | 143 | [Vaults](https://tradingstrategy.ai/vaults/chains/monad) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/plasma.png" width="20" height="20" alt=""> Plasma | 9745 | [Vaults](https://tradingstrategy.ai/vaults/chains/plasma) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/plume.png" width="20" height="20" alt=""> Plume | 98866 | [Vaults](https://tradingstrategy.ai/vaults/chains/plume) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/mode.png" width="20" height="20" alt=""> Mode | 34443 | [Vaults](https://tradingstrategy.ai/vaults/chains/mode) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/blast.png" width="20" height="20" alt=""> Blast | 81457 | [Vaults](https://tradingstrategy.ai/vaults/chains/blast) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/soneium.png" width="20" height="20" alt=""> Soneium | 1868 | [Vaults](https://tradingstrategy.ai/vaults/chains/soneium) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/hemi.png" width="20" height="20" alt=""> Hemi | 43111 | [Vaults](https://tradingstrategy.ai/vaults/chains/hemi) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/worldchain.png" width="20" height="20" alt=""> Worldchain | 480 | [Vaults](https://tradingstrategy.ai/vaults/chains/worldchain) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/arc.png" width="20" height="20" alt=""> Arc | 5042 | [Vaults](https://tradingstrategy.ai/vaults/chains/arc) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/tempo.png" width="20" height="20" alt=""> Tempo | 4217 | [Vaults](https://tradingstrategy.ai/vaults/chains/tempo) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/robinhood-chain.png" width="20" height="20" alt=""> Robinhood Chain | 4663 | [Vaults](https://tradingstrategy.ai/vaults/chains/robinhood) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/megaeth.png" width="20" height="20" alt=""> MegaETH | 4326 | [Vaults](https://tradingstrategy.ai/vaults/chains/megaeth) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/derive-chain.png" width="20" height="20" alt=""> Derive Chain | 957 | [Vaults](https://tradingstrategy.ai/vaults/chains/derive) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/abstract.png" width="20" height="20" alt=""> Abstract | 2741 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/zksync.png" width="20" height="20" alt=""> ZKsync | 324 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/celo.png" width="20" height="20" alt=""> Celo | 42220 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/zora.png" width="20" height="20" alt=""> Zora | 7777777 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/ink.png" width="20" height="20" alt=""> Ink | 57073 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/tac.png" width="20" height="20" alt=""> TAC | 239 |  |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/chains/solana.png" width="20" height="20" alt=""> Solana | 9992 | [Vaults](https://tradingstrategy.ai/vaults/chains/solana) |
 
-assert quote.fetch_balance_of(my_address) > 0, f"Cannot perform swap, as you have zero {quote.symbol} needed to swap"
+<!-- supported-protocols-end -->
 
-# Ask for transfer details
-decimal_amount = input(f"How many {quote.symbol} tokens you wish to swap to {base.symbol}? ")
+## Development and contributing
 
-# Some input validation
-try:
-    decimal_amount = Decimal(decimal_amount)
-except (ValueError, decimal.InvalidOperation) as e:
-    raise AssertionError(f"Not a good decimal amount: {decimal_amount}") from e
+Follow the [development instructions](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/docs/source/development.rst) to install the checkout and run focused tests. The [repository guide](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/.claude/docs/README.md) links to component READMEs, test fixtures and scanner operations.
 
-# Fat-fingering check
-print(f"Confirm swap amount {decimal_amount} {quote.symbol} to {base.symbol}")
-confirm = input("Ok [y/n]?")
-if not confirm.lower().startswith("y"):
-    print("Aborted")
-    sys.exit(1)
+## Vault database maintenance
 
-# Convert a human-readable number to fixed decimal with 18 decimal places
-raw_amount = quote.convert_to_raw(decimal_amount)
+Use the [numbered migration runbook](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/.claude/docs/migration-scripts.md#production-runbook) to stop competing writers, preview pending changes, apply them and restart the scanner.
 
-# Each DEX trade is two transactions
-# - ERC-20.approve()
-# - swap (various functions)
-# This is due to bad design of ERC-20 tokens,
-# more here https://twitter.com/moo9000/status/1619319039230197760
+## Version history
 
-# Uniswap router must be allowed to spent our quote token
-# and we do this by calling ERC20.approve() from our account
-# to the token contract.
-approve = quote.contract.functions.approve(uniswap_v3.swap_router.address, raw_amount)
-tx_1 = approve.build_transaction(
-    {
-        # approve() may take more than 500,000 gas on Arbitrum One
-        "gas": 850_000,
-        "from": my_address,
-    }
-)
+See the [changelog](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/CHANGELOG.md) and the [releases on PyPI](https://pypi.org/project/web3-ethereum-defi/#history).
 
-#
-# Uniswap v3 may have multiple pools per
-# trading pair differetiated by the fee tier. For example
-# WETH-USDC has pools of 0.05%, 0.30% and 1%
-# fees. Check for different options
-# in https://tradingstrategy.ai/search
-#
-# Here we use 5 BPS fee pool (5/10,000).
-#
-#
-# Build a swap transaction with slippage protection
-#
-# Slippage protection is very important, or you
-# get instantly overrun by MEV bots with
-# sandwitch attacks
-#
-# https://tradingstrategy.ai/glossary/mev
-#
-#
-bound_solidity_func = swap_with_slippage_protection(
-    uniswap_v3,
-    base_token=base,
-    quote_token=quote,
-    max_slippage=20,  # Allow 20 BPS slippage before tx reverts
-    amount_in=raw_amount,
-    recipient_address=my_address,
-    pool_fees=[500],   # 5 BPS pool WETH-USDC
-)
-
-tx_2 = bound_solidity_func.build_transaction(
-    {
-        # Uniswap swap should not take more than 1M gas units.
-        # We do not use automatic gas estimation, as it is unreliable
-        # and the number here is the maximum value only.
-        # Only way to know this number is by trial and error
-        # and experience.
-        "gas": 1_000_000,
-        "from": my_address,
-    }
-)
-
-# Sign and broadcast the transaction using our private key
-tx_hash_1 = web3.eth.send_transaction(tx_1)
-tx_hash_2 = web3.eth.send_transaction(tx_2)
-
-# This will raise an exception if we do not confirm within the timeout.
-# If the timeout occurs the script abort and you need to
-# manually check the transaction hash in a blockchain explorer
-# whether the transaction completed or not.
-tx_wait_minutes = 2.5
-print(f"Broadcasted transactions {tx_hash_1.hex()}, {tx_hash_2.hex()}, now waiting {tx_wait_minutes} minutes for it to be included in a new block")
-print(f"View your transactions confirming at https://polygonscan/address/{my_address}")
-receipts = wait_transactions_to_complete(
-    web3,
-    [tx_hash_1, tx_hash_2],
-    max_timeout=datetime.timedelta(minutes=tx_wait_minutes),
-    confirmation_block_count=1,
-)
-
-# Check if any our transactions failed
-# and display the reason
-for completed_tx_hash, receipt in receipts.items():
-    if receipt["status"] == 0:
-        revert_reason = fetch_transaction_revert_reason(web3, completed_tx_hash)
-        raise AssertionError(f"Our transaction {completed_tx_hash.hex()} failed because of: {revert_reason}")
-
-print("All ok!")
-print(f"After swap, you have {base.fetch_balance_of(my_address)} {base.symbol}")
-print(f"After swap, you have {quote.fetch_balance_of(my_address)} {quote.symbol}")
-print(f"After swap, you have {gas_balance / (10 ** 18)} native token left")
-```
-
-# How to use the library in your Python project
-
-Add `web3-ethereum-defi` as a development dependency:
-
-Using [Poetry](https://python-poetry.org/):
-
-```shell
-# Data optional dependencies include pandas and gql, needed to fetch Uniswap v3 data
-poetry add -D "web3-ethereum-defi[data]"
-```
-
-# Documentation
-
-- [Browse API documentation](https://web3-ethereum-defi.tradingstrategy.ai/).
-- [Browse tutorials](https://web3-ethereum-defi.tradingstrategy.ai/tutorials/index.html).
-
-# Development and contributing
-
-- [Read development instructions](https://web3-ethereum-defi.tradingstrategy.ai/development.html).
-
-# Version history
-
-- [Read changelog](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/CHANGELOG.md).
-- [See releases](https://pypi.org/project/web3-ethereum-defi/#history).
-
-# Support 
+## Support
 
 - [Join Discord for any questions](https://tradingstrategy.ai/community).
 
-# Social media
+## Social media
 
 - [Watch tutorials on YouTube](https://www.youtube.com/@tradingstrategyprotocol)
 - [Follow on Twitter](https://twitter.com/TradingProtocol)
 - [Follow on Telegram](https://t.me/trading_protocol)
 - [Follow on LinkedIn](https://www.linkedin.com/company/trading-strategy/)
 
-# License 
+## Licence
 
-MIT.
+[MIT](https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/LICENSE.txt).
 
 [Created by Trading Strategy](https://tradingstrategy.ai).

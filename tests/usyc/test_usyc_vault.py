@@ -64,6 +64,7 @@ def test_usyc_adapter_and_historical_reader(web3: Web3) -> None:
     assert vault.get_fee_data().deposit == USYC_DEPOSIT_FEE
     assert vault.get_fee_data().withdraw == USYC_WITHDRAW_FEE
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     reader = vault.get_historical_reader(stateful=False)
     assert isinstance(reader, USYCHistoricalReader)

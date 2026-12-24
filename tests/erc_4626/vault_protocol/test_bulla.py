@@ -56,6 +56,8 @@ def test_bulla_factoring_classification(web3: Web3) -> None:
     assert vault.get_protocol_name() == "Bulla Network"
     assert vault.name == "TCS Settlement Pool Token V2.1"
     assert vault.denomination_token.symbol == "PYUSD"
+    assert vault.fetch_minimum_deposit(BULLA_FORK_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(455_955_958) is None  # One block before deployment.
     assert vault.short_description == "Permissioned stablecoin pool financing short-term freight receivables through TCS Blockchain."
     assert vault.manager_name == "Bulla and TCS Blockchain"
     assert vault.description is not None

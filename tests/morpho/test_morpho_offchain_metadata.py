@@ -56,13 +56,16 @@ Because the Morpho Blue API is a live external service these tests are marked
 
 import datetime
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import flaky
 import pytest
 import requests
+from filelock import Timeout
 from web3 import Web3
 
 from eth_defi.compat import native_datetime_utc_fromtimestamp
@@ -124,6 +127,7 @@ class _FakeResponse:
 
     def __init__(self, body: dict):
         self.body = body
+        self.status_code = 200
 
     def raise_for_status(self) -> None:
         """No-op for successful fake responses."""
@@ -137,18 +141,11 @@ def _patch_morpho_api(monkeypatch: pytest.MonkeyPatch, responses: list[dict]) ->
     """Patch Morpho API HTTP calls and return captured payloads."""
     calls: list[dict] = []
 
-    def fake_post(url: str, json: dict, timeout: int, headers: dict) -> _FakeResponse:
-        calls.append(
-            {
-                "url": url,
-                "json": json,
-                "timeout": timeout,
-                "headers": headers,
-            }
-        )
+    def fake_fetch_response(payload: dict) -> _FakeResponse:
+        calls.append(payload)
         return _FakeResponse(responses.pop(0))
 
-    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.requests.post", fake_post)
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.create_morpho_session", lambda: SimpleNamespace(fetch_response=fake_fetch_response))
     return calls
 
 
@@ -213,6 +210,8 @@ def test_morpho_not_found_adds_dynamic_flag_and_note(monkeypatch: pytest.MonkeyP
         (4217, "Tempo", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
         (4663, "Robinhood", MorphoV1Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v1"),
         (4663, "Robinhood", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
+        (5042, "Arc", MorphoV1Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v1"),
+        (5042, "Arc", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
     ],
 )
 def test_morpho_api_not_found_bypass_chains_are_temporarily_not_blacklisted(
@@ -221,8 +220,8 @@ def test_morpho_api_not_found_bypass_chains_are_temporarily_not_blacklisted(
     chain_name: str,
     vault_class: type[MorphoV1Vault] | type[MorphoV2Vault],
     module_path: str,
-):
-    """Tempo and Robinhood API coverage gaps do not hide detected Morpho vaults."""
+) -> None:
+    """New-chain Morpho API coverage gaps do not hide detected vaults."""
     _patch_base_vault_flags(monkeypatch)
 
     def fake_fetch_morpho_vault_api_result(*_args, **_kwargs) -> MorphoVaultAPIResult:
@@ -299,7 +298,7 @@ def test_morpho_unsupported_chain_short_circuits(monkeypatch: pytest.MonkeyPatch
         message = "Morpho API must not be called for unsupported chains"
         raise AssertionError(message)
 
-    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.requests.post", fail_post)
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.create_morpho_session", fail_post)
 
     # 3. Lookup is NOT_FOUND, no HTTP call, no cache written.
     result = fetch_morpho_vault_api_result(web3, NOT_FOUND_TEST_VAULT, cache_path=tmp_path)
@@ -352,7 +351,7 @@ def test_morpho_transient_error_does_not_add_not_found_flag(monkeypatch: pytest.
         message = "temporary timeout"
         raise requests.Timeout(message)
 
-    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.requests.post", fake_post)
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.create_morpho_session", lambda: SimpleNamespace(fetch_response=lambda payload: fake_post("https://api.morpho.org/graphql", json=payload)))
 
     vault = _make_morpho_v1_vault(NOT_FOUND_TEST_VAULT)
     result = fetch_morpho_vault_api_result(vault.web3, vault.vault_address, cache_path=tmp_path)
@@ -405,7 +404,12 @@ def test_morpho_found_data_uses_disk_cache(monkeypatch: pytest.MonkeyPatch, tmp_
     cache_write_record = next(record for record in caplog.records if record.getMessage().startswith("Wrote Morpho vault data cache"))
     assert cache_write_record.levelno == logging.DEBUG
 
-    cache_key = f"{tmp_path}:1:{DUNE_USDC_ETHEREUM.lower()}"
+    def fail_session() -> None:
+        pytest.fail("fresh cache lookup entered the transport/cooldown path")
+
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.create_morpho_session", fail_session)
+    assert fetch_morpho_vault_data(web3, DUNE_USDC_ETHEREUM, cache_path=tmp_path) == result_1
+    cache_key = f"{tmp_path}:v1:1:{DUNE_USDC_ETHEREUM.lower()}"
     _cached_vault_data.pop(cache_key, None)
 
     result_2 = fetch_morpho_vault_data(web3, DUNE_USDC_ETHEREUM, cache_path=tmp_path)
@@ -455,6 +459,23 @@ def test_morpho_found_data_uses_disk_cache(monkeypatch: pytest.MonkeyPatch, tmp_
     assert result_3.data is not None
     assert result_3.data["manager_name"] == "Steakhouse Financial"
     assert len(v2_calls) == 1
+
+
+def test_morpho_cache_lock_timeout_is_transient(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Cache contention must not classify a good vault as broken or missing.
+
+    No HTTP session should be constructed when the cache lock cannot be taken.
+
+    :param monkeypatch: Replace local cache locking.
+    :param tmp_path: Isolated response-cache directory.
+    """
+
+    def fail_lock(*_args: object, **_kwargs: object) -> None:
+        raise Timeout(str(tmp_path))
+
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.offchain_metadata.wait_other_writers", fail_lock)
+    result = fetch_morpho_vault_api_result(_FakeWeb3(), DUNE_USDC_ETHEREUM, cache_path=tmp_path)
+    assert result.status is MorphoVaultAPIStatus.transient_error
 
 
 def test_morpho_in_process_cache_expires_after_one_day(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -650,42 +671,45 @@ def test_morpho_yellow_only_no_flag(web3_ethereum: Web3):
     assert VaultFlag.morpho_issues not in vault.get_flags()
 
 
-@flaky.flaky
-@pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed")
-def test_morpho_clean_vault_no_warnings(web3_ethereum: Web3):
-    """Gauntlet USDC Prime on Ethereum has no warnings at all.
+def test_morpho_clean_vault_no_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An API response with no warnings must leave the vault's risk flag clear.
 
-    ``VaultFlag.morpho_issues`` must NOT be set and both flag lists must be empty.
-
-    Steps:
-
-    1. Fetch offchain data for Gauntlet USDC Prime.
-    2. Assert vault_warnings list is empty.
-    3. Assert market_warnings list is empty.
-    4. Assert ``VaultFlag.morpho_issues`` is not in ``get_flags()``.
+    The live API can add warnings as vault conditions change. Supply a
+    warning-free response to test the parser and the adapter's flag handling.
     """
-    # 1. Fetch
-    data = fetch_morpho_vault_data(web3_ethereum, GAUNTLET_USDC_PRIME_ETHEREUM)
-    assert data is not None, "Expected Morpho data for Gauntlet USDC Prime"
-
-    # 2. No vault warnings
-    assert data["vault_warnings"] == [], f"Expected empty vault_warnings, got {data['vault_warnings']}"
-
-    # 3. No market warnings
-    assert data["market_warnings"] == [], f"Expected empty market_warnings, got {data['market_warnings']}"
-
-    # 4. No warnings → no morpho_issues flag
-    vault = create_vault_instance_autodetect(web3_ethereum, GAUNTLET_USDC_PRIME_ETHEREUM)
+    _patch_base_vault_flags(monkeypatch)
+    _patch_morpho_api(
+        monkeypatch,
+        [
+            {
+                "data": {
+                    "vaultByAddress": {
+                        "address": Web3.to_checksum_address(GAUNTLET_USDC_PRIME_ETHEREUM),
+                        "warnings": [],
+                        "state": {"allocation": []},
+                    }
+                }
+            }
+        ],
+    )
+    vault = _make_morpho_v1_vault(GAUNTLET_USDC_PRIME_ETHEREUM)
+    result = fetch_morpho_vault_api_result(vault.web3, vault.vault_address, cache_path=tmp_path, api_version="v1")
+    assert result.status == MorphoVaultAPIStatus.found
+    assert result.data is not None
+    assert result.data["vault_warnings"] == []
+    assert result.data["market_warnings"] == []
+    monkeypatch.setitem(vault.__dict__, "morpho_api_result", result)
     assert VaultFlag.morpho_issues not in vault.get_flags()
 
 
 @flaky.flaky
 @pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed")
-def test_morpho_bad_debt_realized_metadata(web3_ethereum: Web3):
+def test_morpho_bad_debt_realized_metadata(web3_ethereum: Web3, tmp_path: Path) -> None:
     """bad_debt_realized warnings include metadata: bad_debt_share (and optionally bad_debt_usd).
 
     Dune USDC on Ethereum has ``bad_debt_realized`` (YELLOW) market warnings with
-    share-fraction metadata. Verifies that market warning metadata is parsed correctly.
+    debt-to-current-supply metadata. Verifies that market warning metadata is
+    parsed correctly using a fresh response from the live GraphQL API.
 
     Note: as of June 2026, the Morpho API returns ``badDebtUsd: null`` for
     ``bad_debt_realized`` warnings while ``badDebtShare`` remains populated.
@@ -694,11 +718,15 @@ def test_morpho_bad_debt_realized_metadata(web3_ethereum: Web3):
 
     1. Fetch data for Dune USDC (known to have bad_debt_realized YELLOW market warnings).
     2. Find a market warning of type bad_debt_realized.
-    3. Assert bad_debt_share is a float in the range (0.0, 1.0].
+    3. Assert bad_debt_share is a positive finite ratio, including values above 1.
     4. Assert bad_debt_usd, if present, is a positive float.
+
+    :param web3_ethereum: Ethereum connection used to identify the chain.
+    :param tmp_path: Isolated cache directory ensuring a real API request.
+    :return: None.
     """
     # 1. Fetch
-    data = fetch_morpho_vault_data(web3_ethereum, DUNE_USDC_ETHEREUM)
+    data = fetch_morpho_vault_data(web3_ethereum, DUNE_USDC_ETHEREUM, cache_path=tmp_path)
     assert data is not None, "Expected Morpho data for Dune USDC"
 
     # 2. Find a bad_debt_realized market warning
@@ -707,9 +735,11 @@ def test_morpho_bad_debt_realized_metadata(web3_ethereum: Web3):
 
     w = realized_warnings[0]
 
-    # 3. bad_debt_share is a fraction in (0, 1]
+    # 3. On 2026-10-26 the live API reports 1.3069622501320681, equal to
+    # badDebtAssets / totalSupplyAssets. Realised debt can exceed the remaining
+    # supply; retaining that ratio must not be treated as a parsing failure.
     assert w["bad_debt_share"] is not None, "Expected bad_debt_share to be set"
-    assert 0.0 < w["bad_debt_share"] <= 1.0, f"Expected fraction in (0,1], got {w['bad_debt_share']}"
+    assert math.isfinite(w["bad_debt_share"]) and w["bad_debt_share"] > 0, f"Expected positive finite debt-to-supply ratio, got {w['bad_debt_share']}"
 
     # 4. bad_debt_usd, if present, is a positive float
     if w["bad_debt_usd"] is not None:

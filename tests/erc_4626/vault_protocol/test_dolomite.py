@@ -51,6 +51,7 @@ def test_dolomite_usdc(
     )
 
     assert isinstance(vault, DolomiteVault)
+    assert vault.get_deposit_manager().get_min_deposit() is None
     assert vault.get_protocol_name() == "Dolomite"
     assert vault.features == {ERC4626Feature.dolomite_like}
 
@@ -73,6 +74,10 @@ def test_dolomite_usdc(
     assert vault.can_check_redeem() is False
 
 
+# 2026-10-27, CI after the Anvil v1.8.6 upgrade: both attempts read the denomination
+# token symbol as None (fetch_erc20_details() maps a failed symbol() eth_call on the
+# fork to None) while the Arbitrum upstream was unavailable to that xdist worker;
+# passes locally and on the earlier CI run.
 @flaky.flaky
 def test_dolomite_usdt(
     web3: Web3,

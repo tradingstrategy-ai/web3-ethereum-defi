@@ -16,7 +16,7 @@ from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2DepositManager, D2Vault
 from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
@@ -71,7 +71,7 @@ def test_closed_d2_deposit_calldata_passes_guard_validation_without_broadcast(we
     manager = vault.get_deposit_manager()
     assert isinstance(manager, D2DepositManager)
 
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer})
     assert_transaction_success_with_explanation(web3, initialise_hash)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())
@@ -113,7 +113,7 @@ def test_closed_d2_deposit_calldata_passes_guard_validation_without_broadcast(we
         caller=deployer,
         direction="deposit",
         phase="preflight",
-        preflight_result="deposit_closed",
+        deposit_acceptance=closure.deposit_acceptance,
     )
     with pytest.raises(ValueError, match="must match the preflight vault and owner"):
         validate_closed_deposit_request_with_guard(validation_request, mismatched_closure, guard, asset_manager)
@@ -125,7 +125,7 @@ def test_closed_d2_deposit_calldata_passes_guard_validation_without_broadcast(we
         caller=simple_vault.address,
         direction="redeem",
         phase="preflight",
-        preflight_result="deposit_closed",
+        deposit_acceptance=closure.deposit_acceptance,
     )
     with pytest.raises(ValueError, match="requires a typed deposit_closed or deposit_paused"):
         validate_closed_deposit_request_with_guard(validation_request, non_deposit_closure, guard, asset_manager)

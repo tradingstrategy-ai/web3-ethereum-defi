@@ -1,6 +1,7 @@
 """Test Decentralized USD (USDD) vault metadata."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -50,6 +51,8 @@ def test_usdd_susdd_ethereum(
     assert isinstance(vault, USSDVault)
     assert vault.get_protocol_name() == "Decentralized USD"
     assert vault.features == {ERC4626Feature.usdd_like}
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
+    assert vault.fetch_minimum_deposit(23_275_146) is None
 
     # USDD does not charge fees
     assert vault.get_management_fee("latest") == 0.0
@@ -83,6 +86,7 @@ def test_usdd_savings_usdd_ethereum(
     assert isinstance(vault, USSDVault)
     assert vault.get_protocol_name() == "Decentralized USD"
     assert vault.features == {ERC4626Feature.usdd_like}
+    assert vault.fetch_minimum_deposit(ETHEREUM_MIDNIGHT_BLOCK) == Decimal(0)
 
     # USDD does not charge fees
     assert vault.get_management_fee("latest") == 0.0

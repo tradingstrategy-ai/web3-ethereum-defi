@@ -1,4 +1,4 @@
-# GuardV0 — on-chain trade validation for asset management
+# GuardV0 — onchain trade validation for asset management
 
 GuardV0 is a guard-pattern smart contract that validates every action an asset manager
 performs on behalf of asset owners. It works with **any vault or multisignature wallet**
@@ -28,6 +28,7 @@ for their whitelist state.
 │                     │ ◄─────────────────────── │  GmxLib.sol      │
 │                     │ ◄─────────────────────── │  HypercoreVaultLi│
 │                     │ ◄─────────────────────── │  LagoonLib.sol   │
+│                     │ ◄─────────────────────── │  ERC4626Lib.sol  │
 └─────────────────────┘                          └──────────────────┘
          ▲
          │ validateCall()
@@ -39,7 +40,9 @@ for their whitelist state.
 └─────────────────────┘
 ```
 
-All libraries implement the [IGuardLib](./src/lib/IGuardLib.sol) deployment check interface.
+The guard calls `ERC4626Lib.isDeployed()` before forwarding vault calldata to
+[ERC4626Lib](./src/lib/ERC4626Lib.sol). The library checks the
+arguments against the guard’s permissions and rejects unknown selectors.
 
 ### Compiler pipeline
 
@@ -63,13 +66,13 @@ The guard dispatcher validates calls to the following protocols:
 | **Uniswap V2** | [UniswapLib](./src/lib/UniswapLib.sol) | Development adapter; not approved for product use |
 | **Uniswap V3** | [UniswapLib](./src/lib/UniswapLib.sol) | Development adapter; not approved for product use |
 | **Aave V3** | Built-in | `supply`, `withdraw` with asset and receiver checks |
-| **ERC-4626** | Built-in | `deposit`, `withdraw`, `redeem` with receiver and share-owner validation |
-| **ERC-7540** | Built-in | Request and claim calls with controller/receiver and owner validation |
-| **Ember** | Built-in | `redeemShares` payout-receiver validation |
-| **Gains V1** | Built-in | `makeWithdrawRequest` share-owner and standard `redeem` receiver/owner validation |
-| **Ostium V1.5** | Built-in | Request, claim, cancellation and reclaim call-site validation |
-| **NaraUSD+** | Built-in | `cooldownShares` and `unstake(receiver)` validation |
-| **Upshift** | Built-in | `deposit`, instant/queued redemption and claim receiver validation |
+| **ERC-4626** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `deposit`, `withdraw`, `redeem` with receiver and share-owner validation |
+| **ERC-7540** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | Request and claim calls with controller/receiver and owner validation |
+| **Ember** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `redeemShares` payout-receiver validation |
+| **Gains V1** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `makeWithdrawRequest` share-owner and standard `redeem` receiver/owner validation |
+| **Ostium V1.5** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | Request, claim, cancellation and reclaim call-site validation |
+| **NaraUSD+** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `cooldownShares` and `unstake(receiver)` validation |
+| **Upshift** | [ERC4626Lib](./src/lib/ERC4626Lib.sol) | `deposit`, instant/queued redemption and claim receiver validation |
 | **CowSwap** | [CowSwapLib](./src/lib/CowSwapLib.sol) | Development adapter; not approved for product use |
 | **Velora (ParaSwap)** | [VeloraLib](./src/lib/VeloraLib.sol) | Development adapter; not approved for product use |
 | **GMX V2** | [GmxLib](./src/lib/GmxLib.sol) | Perpetuals multicall validation with market/router whitelisting |
@@ -85,7 +88,7 @@ and general-purpose call-site whitelisting for any contract+selector pair.
 Every trade or action must pass through these checks:
 
 1. **Sender validation** — only whitelisted asset managers can initiate calls
-2. **Call-site whitelisting** — every (contract address, function selector) pair must be pre-approved
+2. **Call-site whitelisting** — the guard checks explicit grants and the selectors inherited from vault group membership
 3. **Asset whitelisting** — tokens involved in trades must be on the allowed list in every product deployment
 4. **Receiver validation** — swap output, deposit shares, and withdrawal proceeds can only go to whitelisted addresses
 5. **Protocol-specific validation** — each supported protocol has tailored checks (swap paths, order parameters, balance envelopes, etc.)
@@ -95,6 +98,20 @@ extension surface, including Plutus Hedge's ``redeem(requestId, receiver)``
 claim and request cancellation. Upshift is deliberately separate because it is multi-asset
 and does not use the ERC-4626 deposit ABI: configure every accepted asset with
 ``whitelistUpshift(vault, asset, notes)``. Unknown selectors remain rejected.
+
+For a vault that needs the full generic policy, `whitelistERC4626Group()` grants the same
+24 selectors with one packed membership flag. Both registration paths also grant the
+share and underlying token permissions. To retire a grouped vault, call `removeVaultGroup()`
+and check its explicit grants, spender permission and outstanding token allowances separately.
+A guard deployed without `ERC4626Lib` needs replacement before it can register external vaults.
+
+T3tris vaults use ``whitelistT3tris(vault, notes)``. It registers only the
+asynchronous ``requestDeposit``, ``claimDeposit``, ``requestRedeem`` and
+``claimRedeem`` calls, and the guard requires every receiver, owner and
+previous-claim receiver to be allowed, ``unsafe`` to be ``false`` and the
+Permit2 payload to be empty. Curator settlement, request decreases, forced
+claims and the unsafe ERC-4626 exits stay unregistered. Either generic vault registration would also grant the synchronous
+exits and the share token's ``transfer`` and ``approve``.
 
 ### Product deployment restrictions
 
@@ -133,11 +150,16 @@ monetary limits need an explicit policy for those values.
 Lagoon deployments may set `LagoonConfig.max_settlement_amount` as a safety limit on
 the gross underlying amount processed by an asset-manager settlement transaction.
 The default is `None`, which preserves the legacy unlimited behaviour. When the
-feature is enabled, `LagoonConfig.settlement_cooldown` also rate-limits non-zero
-asset-manager settlements and defaults to 24 hours.
+feature is enabled, `LagoonConfig.settlement_window` defines the fixed
+24-hour-by-default gross-settlement budget window.
 
-The complete amount-and-cooldown policy is identified by Guard internal version 3 and
-`TradingStrategyModuleV0` ABI version `v0.5`.
+The complete cumulative amount-and-window policy is identified by Guard internal
+version 4 and `TradingStrategyModuleV0` ABI version `v0.6`.
+
+The compatibility getter `getLagoonSettlementCooldownConfig()` keeps its
+three-value ABI shape, but in version 4 it returns `(settlementWindow,
+settledAmountInWindow, windowEndTimestamp)`. Consumers of a module version 3
+must continue to interpret the latter values as the legacy cooldown timestamps.
 
 Stock Lagoon v0.5 does not expose one public value covering the gross underlying
 movement of both deposit and redemption queues, and it always settles a snapshotted
@@ -151,20 +173,25 @@ redeem assets  = vault balance after - vault balance before
 gross amount   = deposit assets + redeem assets
 ```
 
-The complete transaction reverts when `gross amount > maxSettlementAmount`, rolling
-back Lagoon accounting and all token transfers. This is a reject policy, not partial
-settlement. Governance may recover an oversized queue with a direct Safe transaction.
-Direct Safe transactions intentionally bypass module policy.
+The complete transaction reverts when `gross amount + used amount in the active
+window > maxSettlementAmount`, rolling back Lagoon accounting and all token
+transfers. Equality is accepted. This is a reject policy, not partial settlement.
+Governance may recover an oversized queue with a direct Safe transaction. Direct
+Safe transactions intentionally bypass module policy, but still require the
+Safe's normal owner authorisation; an asset manager cannot use that path.
 
 A per-call amount limit would still let an asset manager submit several individually
-valid non-zero settlements to drain the vault. After every successful capped settlement
-with non-zero gross movement, `LagoonLib` records the block timestamp and rejects
-another non-zero asset-manager settlement until the configured positive cooldown has
-elapsed. Because the gross amount is only known after Lagoon executes, this check runs
-in atomic post-call validation: rejection rolls back the Safe and Lagoon transaction.
-Empty settlements do not start or extend the cooldown and remain callable while it is
-active. Rejected or reverted settlements also leave cooldown state unchanged. The
-onchain and Python API default is 86,400 seconds (24 hours).
+valid non-zero settlements and exceed the intended allowance. `LagoonLib` instead opens a fixed
+window on the first successful non-zero settlement and accumulates each later gross
+amount in it. A settlement is rejected only when the accumulated total would exceed
+the cap; the next non-zero settlement after expiry opens a fresh window. Because the
+gross amount is only known after Lagoon executes, this check runs in atomic post-call
+validation: rejection rolls back the Safe and Lagoon transaction. Empty settlements
+do not start, extend or reset the window. Rejected or reverted settlements also leave
+the accounting unchanged. The onchain and Python API default is 86,400 seconds (24
+hours). This is a fixed, not rolling, window: a full window may settle just before
+expiry and a new full window immediately after it, so governance must not treat the
+cap as a rolling 24-hour throughput limit.
 
 `TradingStrategyModuleV0` only carries a generic post-call validation context around
 Safe execution. Validator selection is a hardcoded `GuardV0Base` enum and dispatcher;
@@ -173,11 +200,11 @@ vault integrations can add another reviewed validator kind without adding
 protocol-specific execution code to the module.
 
 Re-calling `whitelistLagoonWithSettlementLimit()` updates an existing cap and applies
-the 24-hour cooldown default. `whitelistLagoonWithSettlementLimitAndCooldown()` accepts
-an explicit positive cooldown. Calling the backwards-compatible `whitelistLagoon()`
-resets the vault to unlimited mode. The cap is stored in raw underlying-token units
-onchain; Python deployment configuration accepts a human-readable `Decimal` and
-performs the conversion.
+the 24-hour window default. The compatible
+`whitelistLagoonWithSettlementLimitAndCooldown()` selector accepts an explicit positive
+window duration. Calling the backwards-compatible `whitelistLagoon()` resets the vault
+to unlimited mode. The cap is stored in raw underlying-token units onchain; Python
+deployment configuration accepts a human-readable `Decimal` and performs the conversion.
 
 The balance-envelope guarantee assumes a conventional non-rebasing token without
 transfer fees. It does not validate the `_newTotalAssets` settlement argument, which is
@@ -201,7 +228,7 @@ on the library extraction pattern and compiler settings.
 
 The Python module
 [`config_event_scanner`](../../eth_defi/erc_4626/vault_protocol/lagoon/config_event_scanner.py)
-decodes the full cross-chain guard configuration by scanning on-chain events
+decodes the full cross-chain guard configuration by scanning onchain events
 emitted during deployment. It follows CCTP destination chains automatically
 to build a multichain picture.
 
@@ -284,7 +311,7 @@ which handles the full deployment flow:
 
 1. Deploy a Safe 1.4.1 multisig (or attach to an existing one)
 2. Deploy the Lagoon vault contract
-3. Deploy and link the required protocol libraries (UniswapLib, CowSwapLib, VeloraLib, GmxLib, HypercoreVaultLib, LagoonLib)
+3. Deploy and link the required protocol libraries (UniswapLib, CowSwapLib, VeloraLib, GmxLib, HypercoreVaultLib, LagoonLib and ERC4626Lib as configured)
 4. Deploy the GuardV0-based TradingStrategyModuleV0 and enable it as a Safe module
 5. Whitelist routers, assets, and protocol-specific contracts
 6. Optionally verify all contracts on Etherscan/Blockscout/Sourcify

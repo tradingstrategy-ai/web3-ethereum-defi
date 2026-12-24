@@ -10,6 +10,7 @@ Secured Finance documents protocol trading fees on the underlying fixed-rate mar
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/secured-finance>`__
 - `Homepage <https://secured.finance/>`__
 - `App <https://vaults.secured.finance/>`__
 - `Documentation <https://docs.secured.finance/>`__

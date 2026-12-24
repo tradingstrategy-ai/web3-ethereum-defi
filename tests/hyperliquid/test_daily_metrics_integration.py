@@ -25,11 +25,11 @@ from eth_defi.hyperliquid.daily_metrics import (
     fetch_and_store_vault,
     run_daily_scan,
 )
+from eth_defi.hyperliquid.permission import PERMISSION_FILENAME, export_permission_history
 from eth_defi.hyperliquid.session import create_hyperliquid_session
-from eth_defi.hyperliquid.vault import VaultSummary, fetch_all_vaults
+from eth_defi.hyperliquid.vault import VaultSummary, classify_hyperliquid_vault_deposit, fetch_all_vaults
 from eth_defi.hyperliquid.vault_data_export import (
     LEADER_FRACTION_WARNING_THRESHOLD,
-    _get_deposit_closed_reason,
     merge_into_uncleaned_parquet,
     merge_into_vault_database,
 )
@@ -54,7 +54,9 @@ def _create_mock_arbitrum_vault_data(
 
     Produces raw format matching the EVM vault scanner output, so it
     can go through the standard cleaning pipeline together with
-    Hypercore data.
+    Hypercore data. The production ERC-4626 scanner does not populate
+    individual flow-event columns; period signed flow is estimated from these
+    daily vault states instead.
     """
 
     chain_id = 42161
@@ -116,6 +118,11 @@ def _create_mock_arbitrum_vault_data(
     base_price = 1.0
     daily_returns = np.random.normal(0.0003, 0.005, len(dates))
     share_prices = base_price * np.cumprod(1 + daily_returns)
+    total_supplies = np.full(len(dates), 450_000.0)
+    # Put the first supply change at the second observation so cleaning removes
+    # only the initial inactive row, then add an in-window deposit for assertions.
+    total_supplies[1:] += 500.0
+    total_supplies[-5:] += 1_000.0
 
     prices_df = pd.DataFrame(
         {
@@ -124,8 +131,8 @@ def _create_mock_arbitrum_vault_data(
             "block_number": range(100000000, 100000000 + len(dates)),
             "timestamp": dates,
             "share_price": share_prices,
-            "total_assets": share_prices * 450000,
-            "total_supply": 450000.0,
+            "total_assets": share_prices * total_supplies,
+            "total_supply": total_supplies,
             "performance_fee": 0.20,
             "management_fee": 0.02,
             "errors": "",
@@ -253,6 +260,16 @@ def test_live_hyperliquid_perp_metrics_reach_cleaned_parquet_and_json(tmp_path: 
         hyperliquid_hf_db_path=tmp_path / "no-high-frequency-metrics.duckdb",
     )
     assert merge_steps["hypercore-price-merge"]
+    permission_history = pd.read_parquet(tmp_path / PERMISSION_FILENAME)
+    assert vault_address in set(permission_history.vault_address)
+    assert permission_history.permission_observed_at.notna().any()
+    assert set(permission_history.provenance).issubset({"observed", "observed_unknown"})
+    assert "max_deposit" in permission_history
+    policy_inputs = permission_history[permission_history.vault_address == vault_address]
+    assert policy_inputs.leader_fraction.notna().any()
+    # Policy caps are stored with the same response, including nullable no-cap outcomes.
+    low_share = policy_inputs.is_closed.eq(False) & policy_inputs.allow_deposits.eq(True) & policy_inputs.relationship_type.eq("normal") & policy_inputs.leader_fraction.lt(0.055)
+    assert policy_inputs.loc[low_share, "max_deposit"].eq(0.0).all()
 
     raw_prices = pd.read_parquet(uncleaned_path)
     raw_vault_rows = raw_prices[(raw_prices["chain"] == HYPERCORE_CHAIN_ID) & (raw_prices["address"].str.lower() == vault_address)]
@@ -299,7 +316,8 @@ def test_unified_vault_metrics_json(tmp_path):
     output_json = tmp_path / "vault-metrics.json"
 
     # Step 1: Create synthetic Arbitrum vault data (raw format)
-    _create_mock_arbitrum_vault_data(vault_db_path, uncleaned_path)
+    _, mock_arbitrum_prices = _create_mock_arbitrum_vault_data(vault_db_path, uncleaned_path)
+    expected_arbitrum_flow = float(mock_arbitrum_prices["share_price"].iloc[-5] * 1_000.0)
 
     # Step 2: Scan a single Hyperliquid vault
     session = create_hyperliquid_session()
@@ -334,6 +352,17 @@ def test_unified_vault_metrics_json(tmp_path):
         merge_into_uncleaned_parquet(db, uncleaned_path)
     finally:
         db.close()
+
+    # Add deterministic event-level Hypercore flows to the live price history.
+    # The API path itself is covered by dedicated backfill tests; this fixture
+    # verifies that supported event data reaches canonical gross period fields.
+    merged_prices = pd.read_parquet(uncleaned_path)
+    hypercore_rows = merged_prices["chain"] == HYPERCORE_CHAIN_ID
+    merged_prices.loc[hypercore_rows, "daily_deposit_count"] = 1
+    merged_prices.loc[hypercore_rows, "daily_withdrawal_count"] = 2
+    merged_prices.loc[hypercore_rows, "daily_deposit_usd"] = 1_000.0
+    merged_prices.loc[hypercore_rows, "daily_withdrawal_usd"] = 250.0
+    merged_prices.to_parquet(uncleaned_path, compression="zstd")
 
     # Step 4: Run the cleaning pipeline (processes both EVM + Hypercore data)
     generate_cleaned_vault_datasets(
@@ -435,16 +464,69 @@ def test_unified_vault_metrics_json(tmp_path):
             assert nf["deposit_count"] is None
             assert nf["withdrawal_count"] is None
 
-    # Arbitrum vault has no flow data — netflow should be null
-    assert arb_vault.get("netflow") is None, f"Arbitrum vault should have null netflow, got: {arb_vault.get('netflow')}"
+    # Hypercore has individual event data, so its gross fields are available.
+    hl_week = next(period for period in hl_vault["period_results"] if period["period"] == "1W")
+    assert hl_week["flow_value"] == pytest.approx(5_250.0)
+    assert hl_week["deposit_value"] == pytest.approx(7_000.0)
+    assert hl_week["redeem_value"] == pytest.approx(1_750.0)
+    assert hl_week["deposit_count"] == 7
+    assert hl_week["redemption_count"] == 14
+
+    # ERC-4626 state changes provide signed flow only; gross event fields stay null.
+    arb_week = next(period for period in arb_vault["period_results"] if period["period"] == "1W")
+    assert arb_week["flow_value"] == pytest.approx(expected_arbitrum_flow)
+    assert arb_week["deposit_value"] is None
+    assert arb_week["redeem_value"] is None
+    assert arb_week["deposit_count"] is None
+    assert arb_week["redemption_count"] is None
+
+    arb_month = next(period for period in arb_vault["period_results"] if period["period"] == "1M")
+    assert arb_month["flow_value"] == pytest.approx(expected_arbitrum_flow)
+    assert arb_month["deposit_value"] is None
+    assert arb_month["redeem_value"] is None
+    assert arb_month["deposit_count"] is None
+    assert arb_month["redemption_count"] is None
+
+    arb_lifetime = next(period for period in arb_vault["period_results"] if period["period"] == "lifetime")
+    assert arb_lifetime["flow_value"] is None
+    assert arb_lifetime["deposit_value"] is None
+    assert arb_lifetime["redeem_value"] is None
+    assert arb_lifetime["deposit_count"] is None
+    assert arb_lifetime["redemption_count"] is None
+
+    # Legacy 7d and 30d values are aliases of the canonical 1W and 1M results.
+    arb_week_legacy = next(netflow for netflow in arb_vault["netflow"] if netflow["period"] == "7d")
+    assert arb_week_legacy["deposit_usd"] is None
+    assert arb_week_legacy["withdrawal_usd"] is None
+    assert arb_week_legacy["net_flow_usd"] == pytest.approx(expected_arbitrum_flow)
+    assert arb_week_legacy["data_complete"] is True
+    assert arb_week_legacy["net_flow_usd"] == arb_week["flow_value"]
+    assert arb_week_legacy["deposit_count"] is None
+    assert arb_week_legacy["withdrawal_count"] is None
+
+    arb_month_legacy = next(netflow for netflow in arb_vault["netflow"] if netflow["period"] == "30d")
+    assert arb_month_legacy["deposit_usd"] is None
+    assert arb_month_legacy["withdrawal_usd"] is None
+    assert arb_month_legacy["net_flow_usd"] == pytest.approx(expected_arbitrum_flow)
+    assert arb_month_legacy["deposit_count"] is None
+    assert arb_month_legacy["withdrawal_count"] is None
+    assert arb_month_legacy["data_complete"] is True
+    assert arb_month_legacy["net_flow_usd"] == arb_month["flow_value"]
 
 
 @pytest.mark.timeout(120)
-def test_deposit_closed_vault_pipeline(tmp_path):
-    """Verify deposit_closed_reason propagates through the full pipeline for a vault with allow_deposits=False.
+def test_deposit_closed_vault_pipeline(tmp_path: Path) -> None:
+    """Retain recorded leader shares without backdating current permission receipts.
 
-    Uses vault "[A] Downside" (0x4af52283ea6de9236c47b28e5dbf156453df8efb)
-    which has is_closed=False but allow_deposits=False on Hyperliquid.
+    Fetch the real ``[A] Downside`` vault, clean its historical prices and export
+    lifetime metrics. The current permission/capacity receipt is later than every
+    daily price point, so it belongs in the sidecar. The latest price row's
+    recorded leader share remains readable without a separate capacity clock,
+    while older rows stay NULL. See the Hyperliquid
+    `info endpoint <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint>`__.
+
+    :param tmp_path: Isolated scanner, sidecar and export directory.
+    :return: ``None`` after checking the actual provider response and full pipeline.
     """
 
     vault_address = "0x4af52283ea6de9236c47b28e5dbf156453df8efb"
@@ -482,11 +564,12 @@ def test_deposit_closed_vault_pipeline(tmp_path):
         assert vault_meta.iloc[0]["allow_deposits"] == False, "Expected allow_deposits=False from Hyperliquid API"
         assert vault_meta.iloc[0]["is_closed"] == False, "Expected is_closed=False"
 
-        # Step 2b: Verify daily prices track deposit status on the latest row only
+        # Step 2b: Compatibility flags are sparse; their portfolio date is not
+        # the time at which this successful API response was observed.
         prices_df_raw = db.get_vault_daily_prices(vault_address)
         assert len(prices_df_raw) > 1, "Expected multiple daily price rows"
 
-        # Latest row should have deposit status from the API
+        # The latest compatibility row retains the raw fetched flags.
         latest_row = prices_df_raw.iloc[-1]
         assert latest_row["is_closed"] == False, "Latest row should have is_closed=False"
         assert latest_row["allow_deposits"] == False, "Latest row should have allow_deposits=False"
@@ -504,10 +587,26 @@ def test_deposit_closed_vault_pipeline(tmp_path):
         assert latest_row["leader_commission"] is not None, "Latest row should have leader_commission"
         assert historical_rows["leader_commission"].isna().all(), "Historical rows should have leader_commission=NULL"
 
-        # Leader fraction history should have exactly 1 row (single scan of a fresh DB)
+        # Compatibility history contains one value attached to a portfolio date;
+        # independent capacity freshness comes from the receipt checked below.
         lf_history = db.get_leader_fraction_history(vault_address)
         assert len(lf_history) == 1, f"Expected exactly 1 leader_fraction snapshot, got {len(lf_history)}"
         assert 0 < lf_history.iloc[0]["leader_fraction"] <= 1.0
+
+        # The current response arrives after every historical daily price. Keep
+        # its coherent policy/capacity inputs in their independently clocked file.
+        observations = db.get_permission_observations()
+        assert len(observations) == 1
+        observation = observations.iloc[0]
+        assert observation.permission_observed_at > prices_df_raw["date"].max()
+        assert observation.capacity_observed_at == observation.permission_observed_at
+        assert observation.leader_fraction == pytest.approx(latest_row["leader_fraction"])
+        assert observation.allow_deposits == False
+        sidecar_path = tmp_path / PERMISSION_FILENAME
+        export_permission_history([], sidecar_path, observations=observations)
+        exported_observation = pd.read_parquet(sidecar_path).iloc[0]
+        assert exported_observation.permission_observed_at == observation.permission_observed_at
+        assert exported_observation.leader_fraction == pytest.approx(observation.leader_fraction)
 
         # Verify flow columns are present in DuckDB after scan
         assert "daily_deposit_count" in prices_df_raw.columns, "daily_deposit_count column missing"
@@ -556,39 +655,46 @@ def test_deposit_closed_vault_pipeline(tmp_path):
     vault_record = lifetime_data_df.iloc[0]
     assert vault_record["deposit_closed_reason"] == "Vault deposits disabled by leader", f"Expected specific reason in lifetime metrics, got: {vault_record['deposit_closed_reason']}"
 
-    # Step 7: Verify leader metrics flow through to lifetime data
-    assert vault_record["leader_fraction"] is not None, "leader_fraction should be in lifetime metrics"
-    assert 0 < vault_record["leader_fraction"] <= 1.0, f"leader_fraction out of range: {vault_record['leader_fraction']}"
+    # Step 7: Keep receipts at their original time, but retain the share recorded
+    # on the latest source price row. Missing historical inputs stay NULL.
+    assert prices_df["permission_observed_at"].isna().all()
+    assert prices_df["capacity_observed_at"].isna().all()
+    assert prices_df["deposits_open"].isna().all()
+    assert prices_df["leader_fraction"].iloc[:-1].isna().all()
+    assert prices_df["leader_fraction"].iloc[-1] == pytest.approx(observation.leader_fraction)
+    assert prices_df["max_deposit"].isna().all()
+    assert vault_record["leader_fraction"] == pytest.approx(observation.leader_fraction)
     assert vault_record["leader_commission"] is not None, "leader_commission should be in lifetime metrics"
 
     # Step 8: Verify in JSON export
     exported = export_lifetime_row(vault_record)
     assert exported["deposit_closed_reason"] == "Vault deposits disabled by leader", f"Expected specific reason in JSON export, got: {exported['deposit_closed_reason']}"
-    assert exported["leader_fraction"] is not None, "leader_fraction should be in JSON export"
+    assert exported["leader_fraction"] == pytest.approx(observation.leader_fraction)
     assert exported["leader_commission"] is not None, "leader_commission should be in JSON export"
 
 
-def test_deposit_closed_reason_leader_fraction():
-    """Verify _get_deposit_closed_reason returns correct reasons based on leader_fraction threshold."""
+def test_deposit_closed_reason_leader_fraction() -> None:
+    """Keep venue permission distinct from an unverified low-share cap.
 
-    # Open vault with healthy leader fraction — no reason
-    assert _get_deposit_closed_reason(is_closed=False, allow_deposits=True, leader_fraction=0.20) is None
+    1. Check healthy and missing-share open observations.
+    2. Check the temporary zero policy cap at low observed share.
+    3. Check confirmed closure, disabled deposits and unknown flags.
+    """
+    # 1. Explicitly open flags remain open without a low-share observation.
+    healthy = classify_hyperliquid_vault_deposit(False, True, leader_fraction=0.20)
+    assert healthy.deposits_open is True and healthy.max_deposit is None
+    assert classify_hyperliquid_vault_deposit(False, True).deposits_open is True
+    assert classify_hyperliquid_vault_deposit(False, True, leader_fraction=LEADER_FRACTION_WARNING_THRESHOLD + 0.001).max_deposit is None
 
-    # Open vault with no leader_fraction data — no reason
-    assert _get_deposit_closed_reason(is_closed=False, allow_deposits=True, leader_fraction=None) is None
+    # 2. A low share is a capacity policy, not a source closure.
+    warned = classify_hyperliquid_vault_deposit(False, True, leader_fraction=0.050)
+    assert warned.deposits_open is True
+    assert warned.closed_reason is None
+    assert warned.max_deposit == 0
+    assert "Leader share" in warned.capacity_warning
 
-    # Leader fraction just above threshold — no reason
-    assert _get_deposit_closed_reason(is_closed=False, allow_deposits=True, leader_fraction=LEADER_FRACTION_WARNING_THRESHOLD + 0.001) is None
-
-    # Leader fraction below threshold — warning
-    reason = _get_deposit_closed_reason(is_closed=False, allow_deposits=True, leader_fraction=0.050)
-    assert reason is not None
-    assert "Leader share" in reason
-
-    # Closed vault takes priority over leader_fraction
-    reason = _get_deposit_closed_reason(is_closed=True, allow_deposits=True, leader_fraction=0.03)
-    assert reason == "Vault is permanently closed"
-
-    # Deposits disabled takes priority over leader_fraction
-    reason = _get_deposit_closed_reason(is_closed=False, allow_deposits=False, leader_fraction=0.03)
-    assert reason == "Vault deposits disabled by leader"
+    # 3. Actual closure wins; absent flags stay unknown.
+    assert classify_hyperliquid_vault_deposit(True, True, leader_fraction=0.03).closed_reason == "Vault is permanently closed"
+    assert classify_hyperliquid_vault_deposit(False, False, leader_fraction=0.03).closed_reason == "Vault deposits disabled by leader"
+    assert classify_hyperliquid_vault_deposit(None, True).deposits_open is None
+    assert classify_hyperliquid_vault_deposit(False, None).deposits_open is None

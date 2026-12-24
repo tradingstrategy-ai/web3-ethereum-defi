@@ -1,24 +1,17 @@
-"""Vault adapter for Lagoon Finance protocol.
+"""Lagoon Finance vault adapter.
 
-*Notes on active Lagoon development*:
+The adapter detects explicit Lagoon releases through ``version()`` and falls
+back to the historical ``pendingSilo()`` probe for deployments without a
+version getter. Lagoon v0.6 and the characterised v1.0 deployment share the
+official v0.6 read interface used here. The v1 implementation is unverified,
+so compatibility is limited to the calls and storage fields covered by the
+fixed-block Base integration test. Lagoon v0.5.2 keeps the v0.5.0 ABI and
+storage layout, but reads its whitelist flag from storage because its
+``isWhitelisted(0x0)`` always returns ``True``.
 
-Lagoon v0.5.0 changes to the original release
-
-- Affect the vault interactions greatlty
-- Vault initialisation parameters changed: fee registry and wrapped native token moved from parameters payload to constructor arguments
-- Beacon proxy replaced with BeaconProxyFactory.createVault() patterns
-- ``pendingSilo()`` accessor removed, now needs a direct storage slot read
-- ``safe()`` accessor added
-
-How to detect version:
-
-- Call pendingSilo(): if reverts is a new version
-
-How to get ``pendingSilo()``: see :py:meth:`eth_defi.lagoon.vault.LagoonVault.silo_address`.
-
-Lagoon error code translation.
-
-- `See Codeslaw page to translate custome errors to human readable <https://www.codeslaw.app/contracts/base/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf?tab=abi>`__
+Deployment support remains pinned to Lagoon v0.5 artefacts. See the
+`official Lagoon source <https://github.com/hopperlabsxyz/lagoon-v0>`__ and the
+ABI provenance in :file:`eth_defi/abi/lagoon/README.md`.
 """
 
 import datetime
@@ -41,17 +34,26 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
+from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, fetch_eip1967_implementation, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
 from eth_defi.erc_4626.core import ERC4626Feature
-from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LagoonVaultMetadata, fetch_lagoon_vault_metadata
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_VERIFIED_OPERATOR_SITES
+from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot, is_lagoon_private_vault_allowlisted
+from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.event_reader.multicall_batcher import EncodedCall
+from eth_defi.hyperliquid.block import is_hyperevm
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.safe.safe_compat import create_safe_ethereum_client
 from eth_defi.trace import assert_transaction_success_with_explanation
-from eth_defi.vault.base import VaultFlowManager, VaultInfo, VaultSpec, WithdrawalDelayType, WithdrawalPeriod
+from eth_defi.types import Percent
+from eth_defi.vault.base import VaultFlowManager, VaultInfo, VaultSpec, WithdrawalDelayType, WithdrawalPeriod, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
-from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, VaultFlag
+from eth_defi.vault.exception import UnsupportedVaultVersion
+from eth_defi.vault.fee import FeeData, HighWaterMark
+from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, UNCONFIRMED_PROTOCOL_LISTING, VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.strategy_tag import StrategyTag
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
@@ -65,11 +67,23 @@ DEFAULT_LAGOON_POST_VALUATION_GAS = 500_000
 #: How much gas we use for valuation post
 DEFAULT_LAGOON_SETTLE_GAS = 500_000
 
-#: Minimal interface for Lagoon v0.6's access-policy view.
+#: Lagoon fee rates use basis points, where 10,000 is 100%.
+LAGOON_FEE_RATE_DENOMINATOR = 10_000
+
+#: Ethereum DeTrade Morpho X-Chain USDC, now listed as Murmurr USDC One.
+_DETRADE_MORPHO_X_CHAIN_USDC_ID = "1-0x7d2c2f54792ad72cb834d298f542145b06b703cb"
+
+#: JSON-RPC error code used for an EVM execution revert.
+JSON_RPC_EXECUTION_REVERT_CODE = 3
+
+#: Minimal interface for the Lagoon v0.6-compatible access-policy view.
 #:
-#: Canonical source:
+#: The canonical definition is v0.6 source. The production v1 deployment is
+#: covered only through fixed-block characterisation because its implementation
+#: source is not verified.
+#:
 #: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/Accessable.sol
-LAGOON_V06_ACCESS_ABI = [
+LAGOON_MODERN_ACCESS_ABI = [
     {
         "inputs": [{"internalType": "address", "name": "account", "type": "address"}],
         "name": "isAllowed",
@@ -86,18 +100,19 @@ def _is_empty_execution_revert(error: ExtraValueError) -> bool:
     The multi-provider wrapper raises :class:`ExtraValueError` both for
     malformed RPC responses and for deterministic EVM reverts.  Lagoon v0.5's
     removed ``isWhitelistActivated()`` getter has the specific response
-    ``code=3``, ``message=execution reverted``, ``data=0x``.  Only that shape
-    may activate the version-gated sentinel fallback.
+    ``code=3``, ``message=execution reverted`` response. Providers may return
+    ``data=0x`` or omit ``data`` entirely for the same empty EVM revert. Only
+    those shapes may activate the version-gated sentinel fallback.
 
     :param error:
         Provider response error raised by the whitelist policy call.
     :return:
-        ``True`` only for the deterministic empty EVM revert shape.
+        ``True`` only for a deterministic empty EVM revert shape.
     """
     if not error.args or not isinstance(error.args[0], dict):
         return False
     response = error.args[0]
-    return response.get("code") == 3 and response.get("data") == "0x" and "execution reverted" in str(response.get("message", "")).lower()
+    return response.get("code") == JSON_RPC_EXECUTION_REVERT_CODE and response.get("data") in {None, "0x"} and "execution reverted" in str(response.get("message", "")).lower()
 
 
 class LagoonVaultInfo(VaultInfo):
@@ -109,13 +124,13 @@ class LagoonVaultInfo(VaultInfo):
     #: Lagoon vault deployment info
     safe: HexAddress
     #: Lagoon vault deployment info
-    whitelistManager: HexAddress  # Can be 0x0000000000000000000000000000000000000000
+    whitelistManager: HexAddress  # noqa: N815 - Preserve the public info-dict key.
     #: Lagoon vault deployment info
-    feeReceiver: HexAddress
+    feeReceiver: HexAddress  # noqa: N815 - Preserve the public info-dict key.
     #: Lagoon vault deployment info
-    feeRegistry: HexAddress
+    feeRegistry: HexAddress  # noqa: N815 - Preserve the public info-dict key.
     #: Lagoon vault deployment info
-    valuationManager: HexAddress
+    valuationManager: HexAddress  # noqa: N815 - Preserve the public info-dict key.
 
     #: Safe multisig core info
     address: ChecksumAddress
@@ -142,8 +157,157 @@ class LagoonVersion(enum.Enum):
 
     legacy = "legacy"
     v_0_5_0 = "v0.5.0"
+    v_0_5_2 = "v0.5.2"
     v_0_4_0 = "v0.4.0"
     v_0_6_0 = "v0.6.0"
+    v_1_0_0 = "v1.0.0"
+
+
+class LagoonAccessMode(enum.IntEnum):
+    """Vault-wide Lagoon v0.6-compatible account admission mode."""
+
+    #: All accounts are admitted except explicitly blacklisted ones.
+    blacklist = 0
+
+    #: Only explicitly whitelisted accounts are admitted.
+    whitelist = 1
+
+
+#: Versions handled through the observed v0.6-compatible read surface.
+LAGOON_MODERN_VERSIONS: frozenset[LagoonVersion] = frozenset(
+    {
+        LagoonVersion.v_0_6_0,
+        LagoonVersion.v_1_0_0,
+    }
+)
+
+#: Verified v0.5.0 implementation shared by several supported chains.
+LAGOON_V050_MINIMUM_IMPLEMENTATION = "0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf"
+
+#: Verified v0.5.2 implementation observed on the Ethereum RockSolid proxy.
+LAGOON_V052_MINIMUM_IMPLEMENTATION = "0x8a051dd8f97b1725dc60f0f69cacc1d3e12ff92c"
+
+#: Verified v0.6.0 implementation shared by several supported chains.
+LAGOON_V060_MINIMUM_IMPLEMENTATION = "0x6c77c47fb8168e22976c3b0338cb1769c952249f"
+
+#: Verified v0.2.0 implementation used by an Arbitrum beacon deployment.
+LAGOON_V020_MINIMUM_IMPLEMENTATION = "0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c"
+
+#: Reviewed beacon contracts by chain. Each has verified source identifying it
+#: as ``UpgradeableBeacon`` or Lagoon's ``BeaconProxyFactory`` subclass.
+LAGOON_MINIMUM_DEPOSIT_BEACONS = {
+    1: frozenset(
+        {
+            "0x707d622cda4b5459e7dcee8ba8e429f154f96a27",
+            "0x09c8803f7dc251f9faae5f56e3b91f8a6d0b70ee",
+        }
+    ),
+    8453: frozenset(
+        {
+            "0x16648324d68b86e341051767e749f9f074714228",
+            "0x652716fad571f04d26a3c8ffd9e593f17123ab20",
+            "0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b",
+            "0xee6a60be216058afd7a0643795b4f1e197c8b150",
+        }
+    ),
+    42161: frozenset(
+        {
+            "0x58a7729125aca9e5e9c687018e66bfdd5b2d4490",
+            "0xaba1a2e157dae248f8630ca550bd826725ff745c",
+        }
+    ),
+    43114: frozenset({"0x5e231c6d030a5c0f51fa7d0f891d3f50a928c685"}),
+}
+
+#: Verified active vault implementations by chain. Unknown and unverified
+#: implementations remain outside this map and therefore return ``None``.
+LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS = {
+    1: frozenset(
+        {
+            "0x23fbda54849e8904154c8f8436a59b95b1d397cb",  # v0.5.0
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V052_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    143: frozenset({"0x870dd43a868c35b036347c46042d97c7247eea15"}),
+    999: frozenset(
+        {
+            "0xc1d5f01a6491b97b94f3670aed4becb897293cf8",  # v0.5.0
+            "0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03",  # v0.6.0
+            "0x46940275d230fd2bb734fd1ced451b260b3bd7f8",  # v0.6.0
+        }
+    ),
+    8453: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            "0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404",  # legacy
+            "0x45b6969152a186bafc524048f36a160fac096d50",  # legacy
+            "0xd04deaba7fd06634764cbffe140011c69063ac77",  # v0.6.0
+        }
+    ),
+    9745: frozenset({"0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4"}),
+    42161: frozenset(
+        {
+            LAGOON_V050_MINIMUM_IMPLEMENTATION,
+            LAGOON_V060_MINIMUM_IMPLEMENTATION,
+            "0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70",  # v0.6.0
+            "0x49f94bd0353a0782810b4f117e458a564f324679",  # legacy
+            LAGOON_V020_MINIMUM_IMPLEMENTATION,
+        }
+    ),
+    43114: frozenset({"0x33f65c8d025b5418c7f8dd248c2ec1d31881d465"}),
+    59144: frozenset({"0xa3c233c61436008e05edde6adb3f81a410fa80c2"}),
+}
+
+#: ERC-1967 slot pointing to a shared upgradeable beacon.
+LAGOON_BEACON_SLOT = int.from_bytes(Web3.keccak(text="eip1967.proxy.beacon"), "big") - 1
+
+#: ERC-7201 ``hopper.storage.Roles`` slot from the official Lagoon v0.6 source.
+#: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/RolesLib.sol
+LAGOON_MODERN_ROLES_STORAGE_SLOT = int(
+    "0x7c302ed2c673c3d6b4551cf74a01ee649f887e14fd20d13dbca1b6099534d900",
+    16,
+)
+
+#: ERC-7201 ``hopper.storage.Whitelistable`` slot plus the ``accessMode``
+#: field's one-slot offset in the official Lagoon v0.6 storage layout.
+#: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/AccessableLib.sol
+LAGOON_MODERN_ACCESS_MODE_STORAGE_SLOT = int(
+    "0x083cc98ab296d1a1f01854b5f7a2f47df4425a56ba7b35f7faa3a336067e4801",
+    16,
+)
+
+#: ERC-7201 ``hopper.storage.ERC7540`` slot plus the ``pendingSilo`` field's
+#: eight-slot offset in the official Lagoon v0.6 storage layout.
+#: https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/ERC7540Lib.sol
+LAGOON_PENDING_SILO_STORAGE_SLOT = int(
+    "0x5c74d456014b1c0eb4368d944667a568313858a3029a650ff0cb7b56f8b57a08",
+    16,
+)
+
+#: ``WhitelistableStorage.isActivated`` in the official Lagoon v0.5.2 storage
+#: layout: the ERC-7201 ``hopper.storage.Whitelistable`` slot plus a one-slot
+#: offset after the ``isWhitelisted`` mapping. This is the same slot number as
+#: :data:`LAGOON_MODERN_ACCESS_MODE_STORAGE_SLOT`, but it holds a ``bool``.
+#: https://github.com/hopperlabsxyz/lagoon-v0/blob/921c038263c51658b07b3e1877cdefd465f6b734/src/v0.5.2/Whitelistable.sol
+LAGOON_V0_5_2_WHITELIST_ACTIVATED_STORAGE_SLOT = int(
+    "0x083cc98ab296d1a1f01854b5f7a2f47df4425a56ba7b35f7faa3a336067e4801",
+    16,
+)
+
+#: ABI selected after ``version()`` detection. The adapter historically used
+#: the v0.5 ABI for v0.4. Lagoon v0.5.2 exposes every v0.5.0 ABI function and
+#: keeps the v0.5.0 storage layout. The unverified v1 deployment uses the
+#: official v0.6 ABI only as a fixed-block-tested compatibility interface.
+LAGOON_VAULT_ABI_BY_VERSION: dict[LagoonVersion, str] = {
+    LagoonVersion.legacy: "lagoon/Vault.json",
+    LagoonVersion.v_0_4_0: "lagoon/v0.5.0/Vault.json",
+    LagoonVersion.v_0_5_0: "lagoon/v0.5.0/Vault.json",
+    LagoonVersion.v_0_5_2: "lagoon/v0.5.0/Vault.json",
+    LagoonVersion.v_0_6_0: "lagoon/v0.6.0/Vault.json",
+    LagoonVersion.v_1_0_0: "lagoon/v0.6.0/Vault.json",
+}
 
 
 class AutomatedSafe:
@@ -232,12 +396,13 @@ class AutomatedSafe:
         )
 
     def fetch_trading_strategy_module_version(self) -> str | None:
-        """Perform deployed smart contract probing.
+        """Read the Safe's TradingStrategyModuleV0 ABI version.
 
-        :return:
-            v0.1.0 or v0.1.1.
+        :py:meth:`transact_via_trading_strategy_module` uses this version to
+        select the module's supported ``performCall`` signature.
 
-            None if not TS module associated.
+        :return: The Solidity version string, ``v0.1.0`` for a legacy module
+            whose version probe reverts, or ``None`` when no module is configured.
         """
 
         if not self._trading_strategy_module_address:
@@ -253,19 +418,18 @@ class AutomatedSafe:
 
         try:
             version_bytes = probe_call.call(self._automated_safe_web3, block_identifier="latest")
-            return version_bytes.decode("utf-8")
         except (ValueError, ContractLogicError):
             # getTradingStrategyModuleVersion() was not yet created
             return "v0.1.0"
 
-    @cached_property
-    def trading_strategy_module_version(self) -> str:
-        """Get TradingStrategyModuleV0 contract ABI version.
+        # Solidity ABI-encodes a string with an offset, length and padded data.
+        # Decoding the entire response as UTF-8 includes these words in the version.
+        return eth_abi.decode(["string"], version_bytes)[0]
 
-        - Subject to change, development in progress
-        """
-        version = self.fetch_trading_strategy_module_version()
-        return version
+    @cached_property
+    def trading_strategy_module_version(self) -> str | None:
+        """Cached result of :py:meth:`fetch_trading_strategy_module_version`."""
+        return self.fetch_trading_strategy_module_version()
 
     def transact_via_exec_module(
         self,
@@ -311,7 +475,7 @@ class AutomatedSafe:
         self,
         func_call: ContractFunction,
         value: int = 0,
-        abi_version: str = None,
+        abi_version: str | None = None,
     ) -> ContractFunction:
         """Create a Safe multisig transaction using TradingStrategyModuleV0.
 
@@ -379,35 +543,30 @@ class LagoonSatelliteVault(AutomatedSafe):
         return self._automated_safe_web3
 
 
-class LagoonVault(ERC7540Vault, AutomatedSafe):
+class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adapter surface mirrors the base vault API.
     """Python interface for interacting with Lagoon Finance vaults.
 
-    For information see :py:class:`~eth_defi.vault.base.VaultBase` base class documentation.
+    Lagoon separates managed assets in a Safe from asynchronous requests held
+    by a pending Silo. The Silo's denomination-token balance represents pending
+    deposits, while its vault-share balance represents pending redemptions.
+    Settlements publish a new total-asset valuation and process queued requests.
 
-    Example vault: https://basescan.org/address/0x6a5ea384e394083149ce39db29d5787a658aa98a#readContract
-
-    Notes
-
-    - Vault contract knows about Safe, Safe does not know about the Vault
-    - Ok so for settlement you dont have to worry about this metric, the only thing you have to value is the assets inside the safe (what you currently have under management) and update the NAV of the vault by calling updateNewTotalAssets (ex: if you have 1M inside the vault and 500K pending deposit you only need to call updateTotalAssets with the 1M that are currently inside the safe). Then, to settle you just call settleDeposit and the vault calculate everything for you.
-    - To monitor the pending deposits it's a bit more complicated. You have to check the balanceOf the pendingSilo contract (0xAD1241Ba37ab07fFc5d38e006747F8b92BB217D5) in term of underlying (here USDC) for pending deposit and in term of shares (so the vault itself) for pending withdraw requests
-
-    Lagoon tokens can be in
-
-    - Safe: Tradeable assets
-    - Silo: pending deposits (USDC)
-    - Vault: pending redemptions (USDC)
-    - User wallets: after `deposit()` have been called share tokens are moved to the user wallet
+    See :class:`~eth_defi.vault.base.VaultBase` for the common vault API and
+    `ERC-7540 <https://eips.ethereum.org/EIPS/eip-7540>`__ for the asynchronous
+    request lifecycle.
     """
 
-    def __init__(
+    #: Performance fees at settlement use the vault-wide high-water mark.
+    high_water_mark = HighWaterMark.vault_shared
+
+    def __init__(  # noqa: PLR0917 - Constructor follows the shared vault adapter API.
         self,
         web3: Web3,
         spec: VaultSpec,
         trading_strategy_module_address: HexAddress | None = None,
         token_cache: dict | None = None,
         vault_abi: str | None = None,
-        features: set[ERC4626Feature] = None,
+        features: set[ERC4626Feature] | None = None,
         default_block_identifier: BlockIdentifier | None = None,
         **kwargs,
     ):
@@ -437,10 +596,7 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
 
         if vault_abi is None:
             version = self.version
-            if version == LagoonVersion.legacy:
-                vault_abi = "lagoon/Vault.json"
-            else:
-                vault_abi = "lagoon/v0.5.0/Vault.json"
+            vault_abi = LAGOON_VAULT_ABI_BY_VERSION[version]
 
         self.vault_abi = vault_abi
         self.check_version_compatibility()
@@ -448,14 +604,38 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
     def __repr__(self):
         return f"<Lagoon vault:{self.vault_contract.address} safe:{self.safe_address}>"
 
-    def fetch_version(self) -> LagoonVersion:
-        """Figure out Lagoon version.
+    def get_strategy_tags(self) -> set[StrategyTag] | None:
+        """Return the maintained strategy tags for this Lagoon vault.
 
-        - Poke the smart contract with probe functions to get version
-        - Specifically call pendingSilo() that has been removed because the contract is too big
-        - Our ABI definitions and callign conventions change between Lagoon versions
+        Lagoon supports independently managed vaults with different mandates,
+        so classifications are maintained per vault contract address. A small
+        chain-specific override table handles addresses reused by unrelated
+        deployments on different chains.
+
+        :return:
+            Copy of the tag set, or ``None`` when this deployment has not been
+            classified.
+        """
+        return lookup_lagoon_strategy_tags(self.chain_id, self.vault_address)
+
+    def fetch_version(self) -> LagoonVersion:
+        """Read and classify the deployed Lagoon version.
+
+        Explicit version strings are mapped through :class:`LagoonVersion`.
+        Deployments without ``version()`` retain the historical
+        ``pendingSilo()`` probe: a successful call is legacy, while an empty
+        revert identifies the v0.5-compatible family.
+
+        Both probes use :attr:`default_block_identifier` when supplied so
+        proxy upgrades cannot mix current and historical state.
+
+        :return:
+            Supported Lagoon version family.
+        :raise NotImplementedError:
+            If ``version()`` returns a release this adapter does not support.
         """
 
+        block_identifier = self._get_block_identifier()
         probe_call = EncodedCall.from_keccak_signature(
             function="version",
             address=Web3.to_checksum_address(self.spec.vault_address),
@@ -464,19 +644,17 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
             extra_data={},
         )
         try:
-            result = probe_call.call(self.web3, block_identifier="latest")
+            result = probe_call.call(self.web3, block_identifier=block_identifier)
             decoded = eth_abi.decode(["string"], result)
             decoded_version = decoded[0]
-            if decoded_version == "v0.4.0":
-                return LagoonVersion.v_0_4_0
-            elif decoded_version == "v0.5.0":
-                return LagoonVersion.v_0_5_0
-            elif decoded_version == "v0.6.0":
-                return LagoonVersion.v_0_6_0
-            else:
-                raise NotImplementedError(f"Unknown Lagoon version {decoded_version} for vault {self.spec.vault_address}")
         except (ValueError, ContractLogicError, InsufficientDataBytes):
             pass
+        else:
+            try:
+                return LagoonVersion(decoded_version)
+            except ValueError as e:
+                message = f"Unknown Lagoon version {decoded_version} for vault {self.spec.vault_address} on chain {self.chain_id} at block {block_identifier}"
+                raise UnsupportedVaultVersion(message) from e
 
         probe_call = EncodedCall.from_keccak_signature(
             function="pendingSilo",
@@ -487,12 +665,63 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         )
 
         try:
-            probe_call.call(self.web3, block_identifier="latest")
-            version = LagoonVersion.legacy
+            probe_call.call(self.web3, block_identifier=block_identifier)
+            return LagoonVersion.legacy
         except (ValueError, ContractLogicError, InsufficientDataBytes):
-            version = LagoonVersion.v_0_5_0
+            return LagoonVersion.v_0_5_0
 
-        return version
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return zero for source-reviewed Lagoon routes with no minimum amount.
+
+        The reviewed ``requestDeposit()`` paths queue the denomination token.
+        For a wrapped-native denomination, the vault can wrap native value
+        before queueing it. Deposit permissions, pause, mode and the upper
+        cap apply independently of the amount floor. The reviewed
+        ``syncDeposit()`` paths accept zero output shares after rounding and
+        entry fees. The ``BelowMinimumAssets`` check applies to ``syncRedeem()``.
+
+        The verified implementations reviewed for the chain-specific map are
+        `Ethereum v0.5.0 <https://etherscan.io/address/0x23fbda54849e8904154c8f8436a59b95b1d397cb#code>`__,
+        `Ethereum v0.5.0 <https://etherscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.5.2 <https://sourcify.dev/server/v2/contract/1/0x8a051dD8f97b1725dC60f0F69Cacc1D3e12ff92c?fields=sources>`__,
+        `Ethereum v0.6.0 <https://etherscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `Monad v0.5.0 <https://monadscan.com/address/0x870dd43a868c35b036347c46042d97c7247eea15#code>`__,
+        `HyperEVM v0.5.0 <https://hyperevmscan.io/address/0xc1d5f01a6491b97b94f3670aed4becb897293cf8#code>`__ and
+        `v0.6.0 <https://hyperevmscan.io/address/0x23f4966ab6418cd54c95ec807a842a5f1ed9ef03#code>`__ / `v0.6.0 <https://hyperevmscan.io/address/0x46940275d230fd2bb734fd1ced451b260b3bd7f8#code>`__,
+        `Base legacy <https://basescan.org/address/0xd51a0523699c6f415ca6f9ebacb7e9d6c5471404#code>`__ / `legacy <https://basescan.org/address/0x45b6969152a186bafc524048f36a160fac096d50#code>`__,
+        `v0.5.0 <https://basescan.org/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__ and
+        `v0.6.0 <https://basescan.org/address/0xd04deaba7fd06634764cbffe140011c69063ac77#code>`__,
+        `Plasma v0.5.0 <https://plasmascan.to/address/0xa61faeb94249f08e05e7ed7502d6ec86297bc9e4#code>`__,
+        `Arbitrum v0.2.0 <https://arbiscan.io/address/0xab4ac28d10a4bc279ad073b1d74bfa0e385c010c#code>`__,
+        `v0.5.0 <https://arbiscan.io/address/0xe50554ec802375c9c3f9c087a8a7bb8c26d3dedf#code>`__,
+        `v0.6.0 <https://arbiscan.io/address/0x3f5a9e1d82c595d14ba93c97eb8a77928cfdee70#code>`__ / `v0.6.0 <https://arbiscan.io/address/0x6c77c47fb8168e22976c3b0338cb1769c952249f#code>`__,
+        `legacy <https://arbiscan.io/address/0x49f94bd0353a0782810b4f117e458a564f324679#code>`__,
+        `Avalanche v0.5.0 <https://snowtrace.io/address/0x33f65c8d025b5418c7f8dd248c2ec1d31881d465#code>`__ and
+        `Linea v0.5.0 <https://lineascan.build/address/0xa3c233c61436008e05edde6adb3f81a410fa80c2#code>`__.
+        Resolve the direct ERC-1967 implementation or the active target of a
+        reviewed beacon at the observation block. The reviewed beacons use
+        `UpgradeableBeacon <https://etherscan.io/address/0x707d622cda4b5459e7dcee8ba8e429f154f96a27#code>`__
+        or Lagoon's derived
+        `BeaconProxyFactory <https://basescan.org/address/0xc953fd298fdfa8ed0d38ee73772d3e21bf19c61b#code>`__.
+        The Base v1 compatibility fixture uses an unverified implementation
+        and returns ``None``.
+
+        :param block_identifier: Block at which proxy and beacon state are read.
+        :return: Decimal zero for a reviewed implementation, otherwise ``None``.
+        """
+        reviewed = LAGOON_MINIMUM_DEPOSIT_IMPLEMENTATIONS.get(self.chain_id)
+        if reviewed is None or block_identifier == "earliest":
+            return None
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        implementation = fetch_eip1967_implementation(self.web3, self.address, block)
+        reviewed_beacons = LAGOON_MINIMUM_DEPOSIT_BEACONS.get(self.chain_id)
+        if implementation == ZERO_ADDRESS_STR and reviewed_beacons:
+            slot = self.web3.eth.get_storage_at(self.address, LAGOON_BEACON_SLOT, block_identifier=block)
+            beacon_address = "0x" + slot[-20:].hex()
+            if beacon_address in reviewed_beacons:
+                beacon = get_deployed_contract(self.web3, "lagoon/UpgradeableBeacon.json", beacon_address)
+                implementation = beacon.functions.implementation().call(block_identifier=block).lower()
+        return Decimal(0) if implementation in reviewed else None
 
     def check_version_compatibility(self):
         """Throw if there is mismatch between ABI and contract exposed EVM calls"""
@@ -507,56 +736,130 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
 
     @cached_property
     def version(self) -> LagoonVersion:
-        """Get Lagoon version.
+        """Return the cached deployed Lagoon version.
 
-        - Cached property to avoid multiple calls
+        The first access performs the network probes in
+        :meth:`fetch_version`; subsequent accesses reuse the result.
+
+        :return:
+            Supported Lagoon version family.
         """
-        version = self.fetch_version()
-        return version
+        return self.fetch_version()
 
-    @cached_property
+    def fetch_metadata_snapshot_for_scan(self) -> None:
+        """Freeze one offchain observation for all accessors in a scanner row.
+
+        A later scan replaces this snapshot. Ordinary standalone accesses use
+        the shared expiring cache instead of a permanent cached-property miss.
+
+        :return: None after capturing metadata, membership and provenance.
+        """
+        self.__dict__["_lagoon_scan_snapshot"] = fetch_lagoon_metadata_snapshot(self.chain_id, self.vault_address)
+
+    @property
+    def lagoon_metadata_snapshot(self) -> LagoonMetadataSnapshot:
+        """Return a coherent observation without equating metadata with approval.
+
+        Row construction pins an observation; standalone reads respect expiry.
+
+        :return: Metadata payload and independent catalogue membership.
+        """
+        snapshot = self.__dict__.get("_lagoon_scan_snapshot")
+        if snapshot is None:
+            snapshot = fetch_lagoon_metadata_snapshot(self.chain_id, self.vault_address)
+        return snapshot
+
+    @property
     def lagoon_metadata(self) -> LagoonVaultMetadata | None:
-        """Offchain metadata from Lagoon's web app API.
+        """Return provider detail independently from public listing status.
 
-        - Fetched from ``app.lagoon.finance/api/vault`` endpoint
-        - Cached on first access
-        - Returns None if vault is not in Lagoon's app database
+        Descriptions can exist for closed or unlisted deployments.
+
+        :return: Latest successful parsed detail or None if unavailable.
         """
-        return fetch_lagoon_vault_metadata(self.web3, self.vault_address)
+        return self.lagoon_metadata_snapshot.metadata
+
+    def fetch_scan_record_extra_data(self) -> dict[str, object]:
+        """Carry detail provenance to the persisted-description merge.
+
+        The scanner must preserve existing text after empty or failed reads.
+
+        :return: Private source outcome and last-success timestamp fields.
+        """
+        snapshot = self.lagoon_metadata_snapshot
+        return {"_lagoon_metadata_outcome": snapshot.outcome, "_lagoon_metadata_fetched_at": snapshot.fetched_at}
 
     @property
     def description(self) -> str | None:
-        """Full vault strategy description from Lagoon's offchain metadata."""
-        if self.lagoon_metadata:
-            return self.lagoon_metadata.get("description")
+        """Return reviewed copy before Lagoon's normalised strategy description.
+
+        Exact chain/address overrides survive provider changes and outages.
+        Other deployments retain the cached or freshly fetched API text.
+
+        :return:
+            Full description preserving paragraphs, or ``None`` when unavailable.
+        """
+        handwritten = get_handwritten_vault_metadata(self.chain_id, self.address)
+        if handwritten:
+            return normalise_vault_description(handwritten.description)
+        metadata = self.lagoon_metadata
+        if metadata:
+            return normalise_vault_description(metadata.get("description"))
         return None
 
     @property
     def short_description(self) -> str | None:
-        """Short one-liner vault summary from Lagoon's offchain metadata."""
-        if self.lagoon_metadata:
-            return self.lagoon_metadata.get("short_description")
+        """Return the reviewed or provider summary as one plain sentence.
+
+        Exact chain/address overrides take precedence. Lagoon's fallback may
+        contain several sentences; clean cached and newly fetched text alike.
+
+        :return:
+            First summary sentence, or ``None`` when unavailable.
+        """
+        handwritten = get_handwritten_vault_metadata(self.chain_id, self.address)
+        if handwritten:
+            return normalise_vault_short_description(handwritten.short_description)
+        metadata = self.lagoon_metadata
+        if metadata:
+            return normalise_vault_short_description(metadata.get("short_description"))
         return None
 
     @property
     def manager_name(self) -> str | None:
-        """Lagoon curator names from Lagoon's offchain vault API."""
-        if not self.lagoon_metadata:
+        """Return the curator names supplied for this exact deployment.
+
+        Read one detail snapshot so expiry cannot change the payload halfway
+        through this accessor. Source: https://app.lagoon.finance/api/vault.
+
+        :return: Comma-separated non-empty names, or ``None`` if absent.
+        """
+        metadata = self.lagoon_metadata
+        if not metadata:
             return None
 
-        names = (name for curator in self.lagoon_metadata.get("curators", []) if (name := (curator.get("name") or "").strip()))
+        names = (name for curator in metadata.get("curators", []) if (name := (curator.get("name") or "").strip()))
         return ", ".join(names) or None
+
+    def _get_verified_operator_site(self) -> str | None:
+        """Return the reviewed website for this exact chain and address."""
+        return LAGOON_VERIFIED_OPERATOR_SITES.get((self.chain_id, HexAddress(self.vault_address.lower())))
 
     def get_flags(self) -> set[VaultFlag]:
         """Get vault flags, auto-flagging vaults missing from Lagoon's frontend.
 
-        - If the vault has no metadata in Lagoon's API, it is flagged as ``unofficial``
+        - Unlisted or unconfirmed deployments are flagged as ``unofficial``
+        - Reviewed private deployments can bypass this dynamic flag through an
+          explicit chain-address allowlist
+        - Independently verified operator sites also satisfy the identity check
         - Manual flags from :py:data:`~eth_defi.vault.flag.VAULT_FLAGS_AND_NOTES` take precedence
         """
         flags = super().get_flags()
-        if flags:
+        if flags or self._get_verified_operator_site():
             return flags
-        if self.lagoon_metadata is None:
+        if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
+            return flags
+        if self.lagoon_metadata_snapshot.listed is not True:
             return {VaultFlag.unofficial}
         return flags
 
@@ -564,14 +867,23 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         """Get notes for this vault.
 
         - Returns manual notes from the vault flags if set
-        - If vault is missing from Lagoon's frontend, returns the missing note
+        - Reviewed private deployments return their description or private note
+        - Independently verified deployments return their description
+        - Unlisted or unconfirmed catalogue membership receives a distinct note
         - Otherwise falls back to the full description from Lagoon's offchain metadata
         """
         manual_notes = super().get_notes()
         if manual_notes:
             return manual_notes
-        if self.lagoon_metadata is None:
+        if self._get_verified_operator_site():
+            return self.description
+        if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
+            return self.description or PRIVATE_LAGOON_VAULT_NOTE
+        membership = self.lagoon_metadata_snapshot.listed
+        if membership is False:
             return MISSING_IN_PROTOCOL_FRONTEND
+        if membership is None:
+            return UNCONFIRMED_PROTOCOL_LISTING
         return self.description
 
     def get_withdrawal_period(self) -> WithdrawalPeriod | None:
@@ -632,23 +944,21 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
 
     @cached_property
     def access_contract(self) -> Contract:
-        """Get Lagoon v0.6's ``isAllowed(address)`` access interface.
+        """Bind the v0.6-compatible ``isAllowed(address)`` interface.
 
         Lagoon v0.6 replaced ``Whitelistable`` with the canonical
         `Accessable contract
         <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/Accessable.sol>`__.
-        This is versioned source on the upstream ``main`` branch; the pinned
-        revision did not have a ``v0.6.0`` GitHub release or tag.
-        The one-function interface is bound separately because the repository
-        intentionally continues to use the compatible v0.5 vault ABI for
-        general v0.6 reads.
+        The characterised v1 deployment exposes the same selector. Its
+        implementation is unverified, so the adapter does not infer any wider
+        v1 access-control guarantees from this compatibility call.
 
         :return:
             Contract proxy exposing ``isAllowed(address)``.
         """
         return self.web3.eth.contract(
             address=Web3.to_checksum_address(self.spec.vault_address),
-            abi=LAGOON_V06_ACCESS_ABI,
+            abi=LAGOON_MODERN_ACCESS_ABI,
         )
 
     def is_whitelisted_deposit(self) -> bool:
@@ -666,15 +976,25 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         are permissionless.  This follows the v0.5 implementation's
         ``isWhitelisted`` branch for a disabled whitelist.
 
+        The `v0.5.2 Whitelistable source
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/921c038263c51658b07b3e1877cdefd465f6b734/src/v0.5.2/Whitelistable.sol>`__
+        makes ``isWhitelisted(0x0)`` unconditionally ``True``, which would
+        misreport every v0.5.2 vault as permissionless. For v0.5.2 the adapter
+        instead reads ``WhitelistableStorage.isActivated`` directly from its
+        unchanged ERC-7201 storage slot.
+
         Lagoon v0.6 replaces ``Whitelistable`` with an access layer supporting
-        whitelist mode, blacklist mode and an external sanctions oracle. Its
-        canonical `AccessableLib.isAllowed implementation
+        whitelist mode, blacklist mode and an external sanctions oracle. The
+        adapter reads the canonical `AccessableStorage.accessMode field
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/Accessable.sol>`__
+        directly. ``isAllowed(0x0)`` is not a valid mode sentinel because the
+        `AccessableLib.isAllowed implementation
         <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/AccessableLib.sol#L131-L161>`__
-        returns ``False`` for the zero address in whitelist mode and ``True``
-        under the default-open blacklist mode. Therefore v0.6 uses
-        ``isAllowed(0x0)`` as its version-specific sentinel. Individual
-        account admission must still be checked separately because blacklist
-        and sanctions rules may deny an otherwise default-open account.
+        grants unconditional access to the configured protocol fee receiver
+        and super operator, either of which can be the zero address. The v1
+        route uses only fixed-block-characterised storage compatibility, not
+        verified v1 source. Individual account admission must still be checked
+        because a blacklist-mode account may be denied.
 
         :return:
             ``True`` when the vault uses whitelist mode.
@@ -683,16 +1003,14 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
             If the deployed Lagoon version exposes neither the policy getter
             nor its version-specific account-access fallback.
         """
-        if self.version == LagoonVersion.v_0_6_0:
-            try:
-                # The zero address can never submit a transaction and granting
-                # it explicit access has no meaningful use.
-                return not self.is_account_whitelisted(ZERO_ADDRESS_STR)
-            except NotImplementedError as e:
-                raise NotImplementedError(f"Lagoon v0.6.0 vault {self.address} does not expose isAllowed(address)") from e
+        if self.version in LAGOON_MODERN_VERSIONS:
+            return self._fetch_modern_access_mode(self._get_block_identifier()) is LagoonAccessMode.whitelist
+
+        if self.version is LagoonVersion.v_0_5_2:
+            return self._fetch_v0_5_2_whitelist_activated(self._get_block_identifier())
 
         try:
-            return bool(self.whitelist_contract.functions.isWhitelistActivated().call())
+            return bool(self.whitelist_contract.functions.isWhitelistActivated().call(block_identifier=self._get_block_identifier()))
         except ExtraValueError as e:
             if not _is_empty_execution_revert(e):
                 raise
@@ -725,8 +1043,9 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/AccessableLib.sol#L131-L161>`__
         combines whitelist or blacklist mode with an optional external
         sanctions oracle. Thus this method's historical name means "admitted
-        by Lagoon's access policy" for v0.6. The pinned upstream revision did
-        not have a ``v0.6.0`` GitHub release or tag.
+        by Lagoon's access policy" for the v0.6-compatible route. The v1
+        implementation is unverified and is supported only to the extent
+        covered by the fixed-block integration test.
 
         :param address:
             Account whose access status is queried.
@@ -738,18 +1057,19 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
             If the deployed Lagoon version does not expose its expected access
             getter.
         """
-        if self.version == LagoonVersion.v_0_6_0:
+        block_identifier = self._get_block_identifier()
+        if self.version in LAGOON_MODERN_VERSIONS:
             try:
-                return bool(self.access_contract.functions.isAllowed(Web3.to_checksum_address(address)).call())
+                return bool(self.access_contract.functions.isAllowed(Web3.to_checksum_address(address)).call(block_identifier=block_identifier))
             except ExtraValueError as e:
                 if not _is_empty_execution_revert(e):
                     raise
-                raise NotImplementedError(f"Lagoon v0.6.0 vault {self.address} does not expose isAllowed(address)") from e
+                raise NotImplementedError(f"Lagoon {self.version.value} vault {self.address} does not expose isAllowed(address)") from e
             except (BadFunctionCallOutput, ContractLogicError) as e:
-                raise NotImplementedError(f"Lagoon v0.6.0 vault {self.address} does not expose isAllowed(address)") from e
+                raise NotImplementedError(f"Lagoon {self.version.value} vault {self.address} does not expose isAllowed(address)") from e
 
         try:
-            return bool(self.whitelist_contract.functions.isWhitelisted(Web3.to_checksum_address(address)).call())
+            return bool(self.whitelist_contract.functions.isWhitelisted(Web3.to_checksum_address(address)).call(block_identifier=block_identifier))
         except ExtraValueError as e:
             if not _is_empty_execution_revert(e):
                 raise
@@ -757,10 +1077,10 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         except (BadFunctionCallOutput, ContractLogicError) as e:
             raise NotImplementedError(f"Lagoon vault {self.address} does not expose isWhitelisted(address)") from e
 
-    def has_block_range_event_support(self):
+    def has_block_range_event_support(self):  # noqa: PLR6301 - Implements the instance-level base API.
         return True
 
-    def has_deposit_distribution_to_all_positions(self):
+    def has_deposit_distribution_to_all_positions(self):  # noqa: PLR6301 - Implements the instance-level base API.
         return False
 
     def get_flow_manager(self) -> "LagoonFlowManager":
@@ -769,27 +1089,128 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
     def fetch_vault_info(self) -> dict:
         """Get all information we can extract from the vault smart contracts."""
         vault = self.vault_contract
+        block_identifier = self._get_block_identifier()
         try:
-            roles_tuple = vault.functions.getRolesStorage().call()
-            whitelistManager, feeReceiver, safe, feeRegistry, valuationManager = roles_tuple
+            if self.version in LAGOON_MODERN_VERSIONS:
+                roles_tuple = self._fetch_modern_roles(block_identifier)
+            else:
+                roles_tuple = vault.functions.getRolesStorage().call(block_identifier=block_identifier)
+            whitelist_manager, fee_receiver, safe, fee_registry, valuation_manager = roles_tuple
             broken = False
-        except (ValueError, BadFunctionCallOutput) as e:
-            logger.error("Failed to fetch Lagoon roles for vault %s, error: %s", self.vault_address, e, exc_info=e)
-            whitelistManager = feeReceiver = safe = feeRegistry = valuationManager = None
+        except (ValueError, BadFunctionCallOutput, ExtraValueError) as e:
+            logger.error("Failed to fetch Lagoon roles for vault %s at block %s, error: %s", self.vault_address, block_identifier, e, exc_info=e)
+            whitelist_manager = fee_receiver = safe = fee_registry = valuation_manager = None
             broken = True
 
-        asset = vault.functions.asset().call()
+        asset = vault.functions.asset().call(block_identifier=block_identifier)
         return {
             "address": vault.address,
-            "whitelistManager": whitelistManager,
-            "feeReceiver": feeReceiver,
-            "feeRegistry": feeRegistry,
-            "valuationManager": valuationManager,
+            "whitelistManager": whitelist_manager,
+            "feeReceiver": fee_receiver,
+            "feeRegistry": fee_registry,
+            "valuationManager": valuation_manager,
             "safe": safe,
             "asset": asset,
             "tradingStrategyModuleAddress": self.trading_strategy_module_address,
             "broken": broken,
         }
+
+    def _fetch_address_from_storage(self, slot: int, block_identifier: BlockIdentifier) -> HexAddress:
+        """Read an address stored in the low 20 bytes of an EVM storage slot.
+
+        The official `v0.6 role storage layout
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/RolesLib.sol>`__
+        stores each role address in its own Solidity word. The pending Silo
+        address uses the same low-20-byte encoding in its ERC-7540 namespace.
+
+        :param slot:
+            Storage slot to read from the vault proxy.
+        :param block_identifier:
+            Historical block at which to read the slot.
+        :return:
+            Checksummed address decoded from the slot.
+        """
+        value = self.web3.eth.get_storage_at(
+            self.vault_address,
+            slot,
+            block_identifier=block_identifier,
+        )
+        return Web3.to_checksum_address(value[-20:])
+
+    def _fetch_modern_access_mode(self, block_identifier: BlockIdentifier) -> LagoonAccessMode:
+        """Read the v0.6-compatible vault-wide access mode from storage.
+
+        The official `v0.6 AccessableStorage layout
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/Accessable.sol>`__
+        stores ``AccessMode`` at offset one in its ERC-7201 namespace. The
+        characterised v1 proxy exposes the same value at its fixed test block.
+
+        :param block_identifier:
+            Historical block at which to read the access configuration.
+
+        :return:
+            Decoded blacklist or whitelist access mode.
+
+        :raises ValueError:
+            If storage contains an unsupported access mode value.
+        """
+
+        value = self.web3.eth.get_storage_at(
+            self.vault_address,
+            LAGOON_MODERN_ACCESS_MODE_STORAGE_SLOT,
+            block_identifier=block_identifier,
+        )
+        return LagoonAccessMode(int.from_bytes(value, byteorder="big"))
+
+    def _fetch_v0_5_2_whitelist_activated(self, block_identifier: BlockIdentifier) -> bool:
+        """Read the Lagoon v0.5.2 whitelist activation flag from storage.
+
+        The official `v0.5.2 WhitelistableStorage layout
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/921c038263c51658b07b3e1877cdefd465f6b734/src/v0.5.2/Whitelistable.sol>`__
+        stores ``isActivated`` as a ``bool`` at offset one in its ERC-7201
+        namespace. v0.5.2 has no public getter for it.
+
+        :param block_identifier:
+            Historical block at which to read the whitelist configuration.
+
+        :return:
+            ``True`` when whitelist enforcement is active.
+
+        :raises ValueError:
+            If the storage word is not a valid Solidity ``bool``.
+        """
+        value = self.web3.eth.get_storage_at(
+            self.vault_address,
+            LAGOON_V0_5_2_WHITELIST_ACTIVATED_STORAGE_SLOT,
+            block_identifier=block_identifier,
+        )
+        activated = int.from_bytes(value, byteorder="big")
+        if activated not in (0, 1):
+            raise ValueError(f"Lagoon v0.5.2 vault {self.address} has non-boolean whitelist flag {activated:#x} at block {block_identifier}")
+        return activated == 1
+
+    def _fetch_modern_roles(self, block_identifier: BlockIdentifier) -> tuple[HexAddress, HexAddress, HexAddress, HexAddress, HexAddress]:
+        """Read the modern Lagoon role addresses from ERC-7201 storage.
+
+        The official v0.6 ``RolesStorage`` struct places the five addresses
+        consumed by :class:`LagoonVaultInfo` in consecutive slots. The
+        characterised v1 proxy has matching values at the fixed test block,
+        but its unverified implementation is not assumed to be generally
+        storage-compatible beyond these fields.
+
+        :param block_identifier:
+            Historical block at which to read the role namespace.
+        :return:
+            Whitelist manager, fee receiver, Safe, fee registry and valuation
+            manager addresses in the same order as the legacy getter.
+        """
+        return (
+            self._fetch_address_from_storage(LAGOON_MODERN_ROLES_STORAGE_SLOT, block_identifier),
+            self._fetch_address_from_storage(LAGOON_MODERN_ROLES_STORAGE_SLOT + 1, block_identifier),
+            self._fetch_address_from_storage(LAGOON_MODERN_ROLES_STORAGE_SLOT + 2, block_identifier),
+            self._fetch_address_from_storage(LAGOON_MODERN_ROLES_STORAGE_SLOT + 3, block_identifier),
+            self._fetch_address_from_storage(LAGOON_MODERN_ROLES_STORAGE_SLOT + 4, block_identifier),
+        )
 
     def fetch_info(self) -> LagoonVaultInfo:
         """Use :py:meth:`info` property for cached access.
@@ -843,26 +1264,21 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
 
     @cached_property
     def silo_address(self) -> HexAddress:
-        """Pending Silo contract address.
+        """Return the pending Silo contract address.
+
+        Legacy vaults expose ``pendingSilo()`` directly. Versioned deployments
+        use the storage slot documented by the official `v0.6 ERC7540Lib source
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/libraries/ERC7540Lib.sol>`__.
+        The v1 path is restricted to the storage field characterised by the
+        fixed-block production test.
 
         :return:
-            Checksummed Silo contract addrewss "pendingSilo".
+            Checksummed Silo contract address.
         """
-
-        # Because of EVM is such piece of shit,
-        # Lagoon team removed pendingSilo() function
-        # as they hit the contract size limit
-        vault_contract = self.vault_contract
-        if self.version in (LagoonVersion.v_0_5_0, LagoonVersion.v_0_4_0, LagoonVersion.v_0_6_0):
-            web3 = self.web3
-            # Magic storage slot for Silo address
-            slot = "0x5c74d456014b1c0eb4368d944667a568313858a3029a650ff0cb7b56f8b57a08"
-            value = web3.eth.get_storage_at(vault_contract.address, slot)
-            # Take the last 20 bytes as the address
-            silo_address = Web3.to_checksum_address("0x" + value.hex()[-40:])
-        else:
-            silo_address = vault_contract.functions.pendingSilo().call()
-        return silo_address
+        block_identifier = self._get_block_identifier()
+        if self.version == LagoonVersion.legacy:
+            return self.vault_contract.functions.pendingSilo().call(block_identifier=block_identifier)
+        return self._fetch_address_from_storage(LAGOON_PENDING_SILO_STORAGE_SLOT, block_identifier)
 
     @cached_property
     def silo_contract(self) -> Contract:
@@ -899,7 +1315,7 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         bound_func = self.vault_contract.functions.updateNewTotalAssets(raw_amount)
         return bound_func
 
-    def settle_via_trading_strategy_module(self, valuation: Decimal = None, abi_version: None = None) -> ContractFunction:
+    def settle_via_trading_strategy_module(self, valuation: Decimal | None = None, abi_version: str | None = None) -> ContractFunction:
         """Settle the new valuation and deposits.
 
         - settleDeposit will also settle the redeems request if possible. If there are enough assets in the safe it will settleRedeem
@@ -976,24 +1392,143 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
 
         return tx_hash
 
-    def get_management_fee(self, block_identifier: BlockIdentifier) -> float:
-        """Get Lagoon vault rates"""
-        rates = self.vault_contract.functions.feeRates().call(block_identifier=block_identifier)
-        return rates[0] / 10_000
+    def _fetch_fee_rates(self, block_identifier: BlockIdentifier) -> tuple[int, ...]:
+        """Read the raw fee-rate tuple exposed by this Lagoon release.
 
-    def get_performance_fee(self, block_identifier: BlockIdentifier) -> float:
-        """Get Lagoon vault rates"""
-        # struct Rates {
-        #     uint16 managementRate;
-        #     uint16 performanceRate;
-        # }
-        rates = self.vault_contract.functions.feeRates().call(block_identifier=block_identifier)
-        return rates[1] / 10_000
+        Legacy ABIs expose management and performance rates. The official
+        `v0.6 vault source
+        <https://github.com/hopperlabsxyz/lagoon-v0/blob/a8e73f5a5276aa4047b901083cbce127d7f7b470/src/v0.6.0/vault/Vault-v0.6.0.sol>`__
+        adds entry, exit and synchronous-redemption haircut rates. The
+        characterised v1 deployment returns the same five-field tuple at the
+        fixed integration-test block.
+
+        :param block_identifier:
+            Historical block at which to read the fee rates.
+        :return:
+            ABI-specific tuple of basis-point fee rates.
+        """
+        return tuple(self.vault_contract.functions.feeRates().call(block_identifier=block_identifier))
+
+    def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent:
+        """Get the Lagoon management fee as a fraction from zero to one.
+
+        :param block_identifier:
+            Historical block at which to read the fee rate.
+        :return:
+            Management fee fraction.
+        """
+        return self._fetch_fee_rates(block_identifier)[0] / LAGOON_FEE_RATE_DENOMINATOR
+
+    def get_performance_fee(self, block_identifier: BlockIdentifier) -> Percent:
+        """Get the Lagoon performance fee as a fraction from zero to one.
+
+        :param block_identifier:
+            Historical block at which to read the fee rate.
+        :return:
+            Performance fee fraction.
+        """
+        return self._fetch_fee_rates(block_identifier)[1] / LAGOON_FEE_RATE_DENOMINATOR
+
+    def get_deposit_fee(self, block_identifier: BlockIdentifier) -> Percent:
+        """Get the modern Lagoon entry fee as a fraction from 0 to 1.
+
+        Lagoon v0.6 returns the entry rate in basis points, and the fixed-block
+        v1 deployment exposes the same field. Older versions do not expose it
+        and retain the generic zero-fee behaviour.
+
+        :param block_identifier:
+            Historical block at which to read the fee rate.
+        :return:
+            Entry fee fraction.
+        """
+        if self.version not in LAGOON_MODERN_VERSIONS:
+            return 0.0
+        return self._fetch_fee_rates(block_identifier)[2] / LAGOON_FEE_RATE_DENOMINATOR
+
+    def get_withdraw_fee(self, block_identifier: BlockIdentifier) -> Percent:
+        """Get the modern Lagoon exit fee as a fraction from 0 to 1.
+
+        Lagoon v0.6 exposes a separate haircut rate for synchronous redemption,
+        so it is intentionally not folded into this asynchronous exit fee. The
+        fixed-block v1 deployment exposes the same two fields.
+
+        :param block_identifier:
+            Historical block at which to read the fee rate.
+        :return:
+            Exit fee fraction.
+        """
+        if self.version not in LAGOON_MODERN_VERSIONS:
+            return 0.0
+        return self._fetch_fee_rates(block_identifier)[3] / LAGOON_FEE_RATE_DENOMINATOR
+
+    def get_fee_data(self) -> FeeData:
+        """Read all Lagoon fee fields at the adapter's selected block.
+
+        Lagoon exposes the generic fee fields in one ``feeRates()`` call. Read
+        that tuple once so fixed-block scans cannot mix historical vault state
+        with current fee state and ordinary scans avoid duplicate RPC calls.
+
+        Lagoon uses :attr:`~eth_defi.vault.fee.VaultFeeMode.internalised_minting`.
+        At settlement the vault pays management and performance fees by issuing
+        shares to the fee recipients. The mint increases the share supply while
+        the vault holds the same assets. The settled price per share therefore
+        already reflects both fees. Deducting either fee again would understate
+        investor returns. Entry and exit fees apply separately.
+
+        The following releases document the settlement calculation.
+
+        - The `legacy v0.0 fee manager <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.1.0/src/vault0.0/FeeManager.sol#L92-L105>`__
+          used the pre-mint price to update the vault-wide high-water mark, then
+          minted the manager's and protocol's shares. The
+          `v0.1.0 fee manager <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.1.0/src/vault/FeeManager.sol#L92-L106>`__
+          minted first and used the diluted price to update the mark. This changed
+          the threshold for future performance fees. The
+          `v0.5.1 fee manager <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.6.0/src/v0.5.1/FeeManager.sol#L94-L111>`__
+          retained this order.
+        - At `v0.6.0 settlement <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.6.0/src/v0.6.0/vault/Vault-v0.6.0.sol#L503-L529>`__,
+          the `fee library <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.6.0/src/v0.6.0/libraries/FeeLib.sol#L145-L225>`__
+          prorates the annual management fee over the elapsed time using the
+          average of the previous and current asset valuations. It charges the
+          performance fee on gains above the shared mark using the price after
+          management fees. It converts both charges to shares, mints them through
+          `ERC7540.forge <https://github.com/hopperlabsxyz/lagoon-v0/blob/v0.6.0/src/v0.6.0/ERC7540.sol#L489-L499>`__
+          and uses the resulting price from ``convertToAssets`` to update the mark.
+
+        The v1 deployment sampled on Base exposed the same five fee-rate fields
+        as v0.6.0. Its fee calculation remains unverified at the Solidity source level.
+
+        :return:
+            Normalised management, performance, deposit and withdrawal fees.
+        """
+        block_identifier = self._get_block_identifier()
+        rates = self._fetch_fee_rates(block_identifier)
+        modern = self.version in LAGOON_MODERN_VERSIONS
+        return FeeData(
+            fee_mode=self.get_fee_mode(),
+            management=rates[0] / LAGOON_FEE_RATE_DENOMINATOR,
+            performance=rates[1] / LAGOON_FEE_RATE_DENOMINATOR,
+            deposit=rates[2] / LAGOON_FEE_RATE_DENOMINATOR if modern else 0.0,
+            withdraw=rates[3] / LAGOON_FEE_RATE_DENOMINATOR if modern else 0.0,
+        )
+
+    def has_custom_fees(self) -> bool:
+        """Return whether Lagoon exposes a fee outside the generic fee model.
+
+        The generic vault model has no field for Lagoon v0.6's synchronous
+        redemption haircut. The characterised v1 deployment exposes the same
+        fifth rate, so a non-zero value is reported as a custom fee.
+
+        :return:
+            ``True`` when the modern haircut rate is non-zero.
+        """
+        if self.version not in LAGOON_MODERN_VERSIONS:
+            return False
+        return self._fetch_fee_rates(self._get_block_identifier())[4] != 0
 
     def is_trading_strategy_module_enabled(self) -> bool:
         """Check if TradingStrategyModuleV0 is enabled on the Safe multisig."""
         assert self.trading_strategy_module_address, "TradingStrategyModuleV0 address must be separately given in the configuration"
-        return self.safe.contract.functions.isModuleEnabled(self.trading_strategy_module_address).call() == True
+        return bool(self.safe.contract.functions.isModuleEnabled(self.trading_strategy_module_address).call())
 
     def get_deposit_manager(self) -> "LagoonDepositManager":
         """Create Lagoon's ERC-7540 deposit manager.
@@ -1004,11 +1539,12 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
         :return:
             Lagoon-specific extension of the generic ERC-7540 manager.
         """
-        from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
+        # Imported here because the deposit manager imports :class:`LagoonVault`.
+        from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager  # noqa: PLC0415
 
         return LagoonDepositManager(self)
 
-    def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:
+    def get_deposit_manager_capability(self) -> VaultDepositManagerCapability:  # noqa: PLR6301 - Implements the instance-level base API.
         """Declare Lagoon's asynchronously settleable manager lifecycle.
 
         Lagoon accepts the standard ERC-7540 request types and its selected
@@ -1032,26 +1568,93 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):
             supports_anvil_settlement=True,
         )
 
-    def can_check_deposit(self) -> bool:
+    def can_check_deposit(self) -> bool:  # noqa: PLR6301 - Implements the instance-level base API.
         """Lagoon's maxDeposit does not work correctly for deposit availability checks."""
         return False
 
-    def get_link(self, referral: str | None = None) -> str:
-        return f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
+    def fetch_deposit_capacity(self) -> int | None:
+        """Read v0.6 capacity without confusing a queued claim with a new deposit.
+
+        The v0.6 ``ERC7540Lib`` counts both accepted assets and tokens waiting
+        in the deposit holding contract (the silo) against ``maxCap``. Read
+        those balances at one block so deposits between reads cannot distort
+        the limit. Older versions retain their existing request checks.
+
+        :meth:`~eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem.LagoonDepositManager.fetch_depositable_raw_assets`
+        uses this value because ``maxDeposit()`` describes an existing claim,
+        rather than capacity for a new deposit.
+
+        :return: Remaining capacity in the denomination token's smallest units,
+            floored at zero, or ``None`` for other versions.
+        """
+        if self.version is not LagoonVersion.v_0_6_0:
+            return None
+        block = self.default_block_identifier if self.default_block_identifier is not None else self.web3.eth.block_number
+        functions = self.vault_contract.functions
+        cap = functions.maxCap().call(block_identifier=block)
+        accepted = functions.totalAssets().call(block_identifier=block)
+        pending = self.denomination_token.contract.functions.balanceOf(self.silo_address).call(block_identifier=block)
+        return max(0, cap - accepted - pending)
+
+    def fetch_deposit_closed_reason(self) -> str | None:
+        """Report an exhausted cap without treating an empty claim as a deposit closure.
+
+        :meth:`fetch_deposit_capacity` includes deposits still waiting for settlement.
+
+        :return: Closure reason at zero remaining capacity, otherwise the base assessment.
+        """
+        if self.fetch_deposit_capacity() == 0:
+            return "Lagoon maxCap reached, including pending deposits"
+        return super().fetch_deposit_closed_reason()
+
+    @staticmethod
+    def should_invalidate_cost_observation(vault_id: str, direction: str, last_success: dict | None) -> bool:
+        if last_success is not None:
+            return False
+        chain_id = vault_id.partition("-")[0]
+        # A fixed settlement gas allowance could exceed the HyperEVM small-block
+        # limit. Retry those routes and DeTrade's Ethereum exit, whose old result
+        # lacks the specific valuation refusal used by the catalogue.
+        return (chain_id.isdecimal() and is_hyperevm(int(chain_id))) or (vault_id == _DETRADE_MORPHO_X_CHAIN_USDC_ID and direction == "exit")
+
+    @staticmethod
+    def apply_cost_observations_to_export(vault_id: str, record: dict, state_entry: dict, default_costs: dict) -> None:
+        if vault_id != _DETRADE_MORPHO_X_CHAIN_USDC_ID:
+            return
+
+        # DeTrade incident, 7 December 2026, Ethereum block 26,578,131.
+        # https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1872#issuecomment-7480238699
+        # The catalogue showed open deposits. On the fork, the investor completed
+        # a deposit and queued a redemption through requestRedeem. Lagoon then
+        # rejected the unchanged net asset value (NAV) because DeTrade requires
+        # minimum growth. A successful entry can therefore coexist with a valuation
+        # refusal that blocks settlement of the exit queue.
+        statuses = [(default_costs.get(direction, {}).get("last_attempt") or {}).get("status") for direction in DIRECTIONS]
+        if VaultCostStatus.deposit_closed_when_underwater in statuses:
+            state_entry["valuation_refused"] = True
+        elif all(status == VaultCostStatus.success for status in statuses):
+            state_entry.pop("valuation_refused", None)
+
+        # Keep the closure through exports with missing observations. Recovery
+        # requires successful latest attempts in both directions. The retry
+        # scheduler still needs the original account policy and adapter capability.
+        if state_entry.get("valuation_refused"):
+            record["deposits_open"] = False
+            if not record.get("deposit_closed_reason"):
+                record["deposit_closed_reason"] = "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
+                record["deposit_next_open"] = None
+
+    def get_link(self, referral: str | None = None) -> str:  # noqa: ARG002 - Signature follows the shared vault API.
+        return self._get_verified_operator_site() or f"https://app.lagoon.finance/vault/{self.chain_id}/{self.vault_address}"
 
 
 class LagoonFlowManager(VaultFlowManager):
-    """Manage deposit/redemption queue for Lagoon.
+    """Read Lagoon's asynchronous deposit and redemption queues.
 
-    - Lagoon uses `ERC-7540 <https://eips.ethereum.org/EIPS/eip-7540>`__ Asynchronous ERC-4626 Tokenized Vaults for
-      deposits and redemptions flow
-
-    On the Lagoon flow:
-
-        Ok so for settlement you dont have to worry about this metric, the only thing you have to value is the assets inside the safe (what you currently have under management) and update the NAV of the vault by calling updateNewTotalAssets (ex: if you have 1M inside the vault and 500K pending deposit you only need to call updateTotalAssets with the 1M that are currently inside the safe). Then, to settle you just call settleDeposit and the vault calculate everything for you.
-
-        To monitor the pending deposits it's a bit more complicated. You have to check the balanceOf the pendingSilo contract (0xAD1241Ba37ab07fFc5d38e006747F8b92BB217D5) in term of underlying (here USDC) for pending deposit and in term of shares (so the vault itself) for pending withdraw requests
-
+    Lagoon follows the `ERC-7540
+    <https://eips.ethereum.org/EIPS/eip-7540>`__ request-settle-claim lifecycle.
+    Pending deposits are the Silo's denomination-token balance and pending
+    redemptions are its vault-share balance.
     """
 
     def __init__(self, vault: LagoonVault) -> None:
@@ -1065,16 +1668,16 @@ class LagoonFlowManager(VaultFlowManager):
         silo = self.vault.silo_contract
         return self.vault.underlying_token.fetch_balance_of(silo.address, block_identifier)
 
-    def fetch_pending_deposit_events(self, range: BlockRange) -> None:
+    def fetch_pending_deposit_events(self, range: BlockRange) -> None:  # noqa: A002 - Signature follows the flow-manager API.
         raise NotImplementedError()
 
-    def fetch_pending_redemption_event(self, range: BlockRange) -> None:
+    def fetch_pending_redemption_event(self, range: BlockRange) -> None:  # noqa: A002 - Signature follows the flow-manager API.
         raise NotImplementedError()
 
-    def fetch_processed_deposit_event(self, range: BlockRange) -> None:
+    def fetch_processed_deposit_event(self, range: BlockRange) -> None:  # noqa: A002 - Signature follows the flow-manager API.
         pass
 
-    def fetch_processed_redemption_event(self, vault: VaultSpec, range: BlockRange) -> None:
+    def fetch_processed_redemption_event(self, vault: VaultSpec, range: BlockRange) -> None:  # noqa: A002 - Signature follows the flow-manager API.
         raise NotImplementedError()
 
     def calculate_underlying_needed_for_redemptions(self, block_identifier: BlockIdentifier) -> Decimal:

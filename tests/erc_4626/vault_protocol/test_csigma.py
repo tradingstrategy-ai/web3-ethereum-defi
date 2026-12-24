@@ -442,6 +442,7 @@ def test_csuperior_queue_blocks_partial_user_redemption(midnight_web3: Web3) -> 
     manager = vault.get_deposit_manager()
     assert isinstance(manager, CsigmaDepositManager)
     assert manager.fetch_withdrawal_manager_due_raw_shares() == EXPECTED_CSUPERIOR_QUEUE_DUE_RAW_SHARES
+    assert manager.get_min_deposit() == Decimal(0)
 
     owner = midnight_web3.eth.accounts[4]
     requested_raw_shares = 1

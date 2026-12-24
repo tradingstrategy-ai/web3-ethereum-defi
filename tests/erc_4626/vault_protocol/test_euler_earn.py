@@ -55,6 +55,7 @@ def test_euler_earn(
     assert isinstance(vault, EulerEarnVault)
     assert ERC4626Feature.euler_earn_like in vault.features
     assert vault.get_protocol_name() == "Euler"
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
     # EulerEarn has negligible risk (same as EVK)
     assert vault.get_risk() == VaultTechnicalRisk.blacklisted

@@ -1,4 +1,14 @@
-"""Unit tests for guarded vault-deposit probe selection and local state."""
+"""Check how the guarded deposit probe selects vaults and records outcomes.
+
+Catalogue fixtures vary NAV, denomination, protocol and recorded manager
+capability. Probe fixtures then vary the investor's permissions and the
+availability of each direction. This covers the case where a deposit
+succeeds but the probe cannot redeem the resulting shares.
+
+These tests exercise request construction and local status persistence.
+The deployed guard and its custody checks are exercised on forked chains
+under :file:`tests/guard/`.
+"""
 
 import json
 import logging
@@ -15,13 +25,12 @@ from eth_defi.erc_4626 import deposit_probe
 from eth_defi.erc_4626.deposit_probe import DEFAULT_STATUS_PATH, VaultDepositProbeCandidate, VaultDepositProbeOutput, fetch_max_deposit_guidance, log_probe_tables, merge_redemption_flow_failure, prepare_probe_deposit_request, require_simulation, run_from_environment, select_candidates, update_status
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 from eth_defi.erc_4626.vault import CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES, ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.alphaprimer.vault import AlphaPrimerVault
 from eth_defi.erc_4626.vault_protocol.csigma.deposit_redeem import CSUPERIOR_V2_POOL_ADDRESS, CsigmaDepositManager
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2DepositManager
 from eth_defi.erc_4626.vault_protocol.gains.deposit_redeem import GainsDepositManager, GainsRedemptionTicket
 from eth_defi.erc_4626.vault_protocol.kiln.vault import KilnVault
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
-from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
-from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 from eth_defi.erc_4626.vault_protocol.summer.vault import SummerVault
 from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 from eth_defi.vault.base import VaultSpec
@@ -217,22 +226,20 @@ def test_erc4626_subclass_can_use_probe_generic_fallback_after_interface_check()
 
 def test_successful_readers_are_synchronous_manager_certified() -> None:
     """Successful guarded deposit probes enable public manager metadata."""
+    assert "eth_defi.erc_4626.vault_protocol.alphaprimer.vault.AlphaPrimerVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.kiln.vault.KilnVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.summer.vault.SummerVault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
     assert "eth_defi.erc_4626.vault_protocol.yearn.vault.YearnV3Vault" in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
+    assert object.__new__(AlphaPrimerVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(KilnVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(SummerVault).get_deposit_manager_capability().as_initial_public_schema() is not None
     assert object.__new__(YearnV3Vault).get_deposit_manager_capability().as_initial_public_schema() is not None
 
 
-def test_morpho_readers_keep_callable_manager_without_lifecycle_certification() -> None:
-    """Morpho managers remain callable but do not advertise full immediate redemption."""
-    for vault_type in (MorphoV1Vault, MorphoV2Vault):
-        class_name = f"{vault_type.__module__}.{vault_type.__qualname__}"
-        vault = object.__new__(vault_type)
-        assert class_name not in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
-        assert vault.get_deposit_manager_capability() is None
-        assert isinstance(vault.get_deposit_manager(), ERC4626DepositManager)
+def test_generic_deposit_manager_has_unknown_minimum() -> None:
+    """The ERC-4626 interface cannot establish a vault's deposit floor."""
+    vault = ERC4626Vault(SimpleNamespace(), VaultSpec(1, "0x0000000000000000000000000000000000000001"))
+    assert vault.get_deposit_manager().get_min_deposit() is None
 
 
 def test_max_deposit_guidance_is_reported_without_deciding_generic_support() -> None:
@@ -261,15 +268,28 @@ def test_max_deposit_guidance_is_reported_without_deciding_generic_support() -> 
 
 
 def test_generic_redemption_manager_accepts_raw_shares(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The probe can redeem its exact minted share balance without a decimal read."""
+    """The probe can redeem exact raw shares without a token-decimal read.
+
+    The contract is mocked to supply capacity without a network connection.
+
+    1. Provide a raw capacity reader and replace low-level calldata construction.
+    2. Build a redemption request using raw shares alone.
+    3. Verify capacity was checked and the requested quantity was preserved.
+    """
+    # 1. Provide a raw capacity reader and replace low-level calldata construction.
     vault = object.__new__(ERC4626Vault)
+    vault.vault_contract = Mock()
+    vault.vault_contract.functions.maxRedeem.return_value.call.return_value = 123
     manager = ERC4626DepositManager(vault)
     function = object()
     monkeypatch.setattr(erc_4626_deposit_redeem, "redeem_4626", lambda *args, **kwargs: function)
+    # 2. Build a redemption request using raw shares alone.
     request = manager.create_redemption_request(
         owner="0x0000000000000000000000000000000000000001",
         raw_shares=123,
     )
+    # 3. Verify capacity was checked and the requested quantity was preserved.
+    vault.vault_contract.functions.maxRedeem.assert_called_once_with(request.owner)
     assert request.raw_shares == 123
     assert request.funcs == [function]
 

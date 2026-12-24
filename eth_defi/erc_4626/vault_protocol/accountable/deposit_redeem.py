@@ -5,13 +5,25 @@ requested with ``requestRedeem`` and later become claimable through the normal
 ERC-4626 ``redeem`` entry point.  The contract exposes aggregate pending and
 claimable share balances per controller, rather than an independently
 claimable balance per request id.
+
+.. code-block:: text
+
+    investor requestRedeem -> pending shares -> claimable shares -> investor redeem
+                                   |                 ^
+                                   +-- settlement ---+
+
+:class:`AccountableRedemptionTicket` identifies the controller.
+:meth:`AccountableDepositManager.finish_redemption` claims its currently
+claimable aggregate only when the owner, controller and receiver match.
+A partial settlement can leave more shares to claim later. The simulator
+records the request and investor claim as separate steps.
 """
 
 import datetime
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import eth_abi
 from eth_typing import BlockIdentifier, HexAddress
@@ -24,9 +36,11 @@ from web3.exceptions import ABIFunctionNotFound, BadFunctionCallOutput, Contract
 from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract, get_topic_signature_from_event
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest
 from eth_defi.erc_4626.flow import deposit_4626
-from eth_defi.provider.anvil import is_anvil
+from eth_defi.provider.anvil import is_anvil, make_anvil_custom_rpc_request
 from eth_defi.timestamp import get_block_timestamp
+from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.deposit_redeem import (
+    DepositAcceptanceStatus,
     AsyncVaultRequestStatus,
     CannotParseRedemptionTransaction,
     DepositTicket,
@@ -35,7 +49,6 @@ from eth_defi.vault.deposit_redeem import (
     UnsupportedVaultSimulation,
     VaultFlowUnavailable,
     VaultForcedSettlementResult,
-    WhitelistingRequired,
     create_synchronous_settlement_result,
 )
 from eth_defi.vault.flow_events import (
@@ -53,10 +66,9 @@ if TYPE_CHECKING:
 
 
 #: ``InsufficientAmount()`` from the verified AccountableAsyncRedeemVault ABI.
-ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR = HexBytes("0x5945ea56")
-
-#: Accountable redemption settlement requires a strategy-operator action.
-ACCOUNTABLE_ANVIL_SETTLEMENT_UNSUPPORTED_REASON = "accountable_redemption_settlement_is_strategy_operator_controlled"
+ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR: Final[HexBytes] = HexBytes("0x5945ea56")
+#: ``InsufficientShares()`` from the vault and AccountableYield strategy ABIs.
+ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR: Final[HexBytes] = HexBytes("0x39996567")
 
 
 @dataclass(slots=True)
@@ -203,10 +215,14 @@ class AccountableDepositManager(ERC4626DepositManager):
 
     **Anvil settlement (force_settle)**
 
-    Deposits use the shared ``force_settle(None)`` no-op. Redemptions have no safe
-    generic Anvil settlement driver, so ``force_settle(ticket)`` raises
-    :class:`~eth_defi.vault.deposit_redeem.UnsupportedVaultSimulation`;
-    settlement must be driven by the real strategy operator.
+    Deposits use the shared ``force_settle(None)`` no-op. On Anvil, redemptions
+    impersonate the configured strategy and call the vault's authorised
+    ``fulfillRedeemRequest`` for the exact self-controlled ticket. Existing
+    liquidity checks remain enforced and no denomination assets are injected.
+    This exercises vault settlement mechanics, not the strategy's offchain
+    approval policy or its ability to unwind deployed capital. Direct fulfilment
+    can serve this ticket ahead of earlier queued requests; FIFO availability
+    is not validated.
     """
 
     def estimate_deposit(
@@ -307,49 +323,26 @@ class AccountableDepositManager(ERC4626DepositManager):
             accounts.append(to)
         for account in accounts:
             if not self.vault.is_account_whitelisted(account, permission_level):
-                raise WhitelistingRequired(
-                    f"Depositor {account} is not admitted for Accountable vault {self.vault.address} on chain {self.vault.chain_id}",
-                    protocol="Accountable",
-                    vault_address=self.vault.address,
-                    caller=account,
-                    direction="deposit",
-                    phase="preflight",
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.whitelisting_required, f"Depositor {account} is not admitted for Accountable vault {self.vault.address} on chain {self.vault.chain_id}", account, protocol="Accountable")
         if raw_amount is None:
             raw_amount = self.vault.denomination_token.convert_to_raw(amount)
         if raw_amount <= 0:
             raise ValueError("Accountable deposit amount must be positive")
-        minimum = self.vault.fetch_minimum_deposit()
-        minimum_raw = self.vault.denomination_token.convert_to_raw(minimum) if minimum is not None else 0
+        # A known threshold can reject an undersized request even when a
+        # legacy strategy exposes no loan terms. The contract still checks
+        # all applicable thresholds when executing the deposit.
+        vault_minimum, strategy_minimum = self.vault._fetch_deposit_thresholds("latest", raise_on_error=False)
+        minimum_raw = max(vault_minimum or 0, strategy_minimum or 0)
         if raw_amount < minimum_raw:
-            raise VaultFlowUnavailable(
-                f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}",
-                protocol="Accountable",
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-                decoded_error="InsufficientAmount",
-                preflight_result="below_minimum",
-                requested_raw_amount=raw_amount,
-                minimum_raw_amount=minimum_raw,
-                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR,
-            )
+            raise self.refuse_deposit(DepositAcceptanceStatus.below_minimum, f"Accountable deposit amount {raw_amount} is below minimum {minimum_raw}", owner, detail="below_minimum", protocol="Accountable", decoded_error="InsufficientAmount", requested_raw_amount=raw_amount, minimum_raw_amount=minimum_raw, error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR)
         if check_max_deposit:
             max_deposit = int(self.vault.vault_contract.functions.maxDeposit(to).call())
             if raw_amount > max_deposit:
                 reason = "Accountable deposit exceeds current admission capacity"
-                raise VaultFlowUnavailable(
-                    reason,
-                    protocol="Accountable",
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_closed",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=max_deposit,
-                )
+                # Known limitation: an amount above a positive capacity is stated as closed,
+                # not capacity_limited; the vault-trade CLI's closure probe keys on closed.
+                # To be tackled in the future if necessary.
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed, reason, owner, detail="deposit_closed", protocol="Accountable", requested_raw_amount=raw_amount, available_raw_amount=max_deposit)
         func = deposit_4626(
             self.vault,
             owner,
@@ -407,10 +400,9 @@ class AccountableDepositManager(ERC4626DepositManager):
         minimum = self.vault.fetch_minimum_redemption()
         minimum_raw = self.vault.share_token.convert_to_raw(minimum) if minimum is not None else None
         if minimum_raw is not None and raw_shares < minimum_raw:
-            # Strategy-level minRedeem is intentionally not applied here: its
-            # unit (shares vs assets) is not confirmed for this deployment, and
-            # a mis-scaled comparison would false-block. The shared vault
-            # accessor exposes only the source-proven requestRedeem threshold.
+            # The vault checks the dust floor before invoking the strategy hook.
+            vault_minimum = self.vault._fetch_vault_minimum_raw("latest")
+            amount_error = vault_minimum is not None and raw_shares < vault_minimum
             raise VaultFlowUnavailable(
                 f"Accountable redemption shares {raw_shares} are below minimum {minimum_raw}",
                 protocol="Accountable",
@@ -418,11 +410,11 @@ class AccountableDepositManager(ERC4626DepositManager):
                 caller=owner,
                 direction="redeem",
                 phase="preflight",
-                decoded_error="InsufficientAmount",
+                decoded_error="InsufficientAmount" if amount_error else "InsufficientShares",
                 preflight_result="below_minimum",
                 requested_raw_amount=raw_shares,
                 minimum_raw_amount=minimum_raw,
-                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR,
+                error_selector=ACCOUNTABLE_INSUFFICIENT_AMOUNT_SELECTOR if amount_error else ACCOUNTABLE_INSUFFICIENT_SHARES_SELECTOR,
             )
         if self.is_redemption_in_progress(owner):
             raise VaultFlowUnavailable(
@@ -459,6 +451,26 @@ class AccountableDepositManager(ERC4626DepositManager):
             funcs=[self.vault.vault_contract.functions.requestRedeem(raw_shares, owner, owner)],
         )
 
+    def create_redemption_request_for_analysis(self, owner: HexAddress, raw_shares: int) -> AccountableRedemptionRequest:
+        """Reconstruct a submitted withdrawal so its receipt can be analysed.
+
+        A new request is refused while an earlier withdrawal is pending. Applying
+        that check after submission would reject the very request being analysed,
+        so reconstruct it from the saved owner and exact share quantity instead.
+
+        :param owner: Original controller and share owner.
+        :param raw_shares: Exact shares saved before submission.
+        :return: Original request description for receipt analysis.
+        """
+        return AccountableRedemptionRequest(
+            vault=self.vault,
+            owner=owner,
+            to=owner,
+            shares=self.vault.share_token.convert_to_decimals(raw_shares),
+            raw_shares=raw_shares,
+            funcs=[self.vault.vault_contract.functions.requestRedeem(raw_shares, owner, owner)],
+        )
+
     def force_settle(
         self,
         ticket: DepositTicket | RedemptionTicket | None,
@@ -466,51 +478,59 @@ class AccountableDepositManager(ERC4626DepositManager):
         mock: object | None = None,
         ignore_liquidity: bool = False,
     ) -> VaultForcedSettlementResult:
-        """Refuse Accountable asynchronous settlement before any fork broadcast.
+        """Fulfil one exact Accountable ticket using existing fork liquidity.
 
-        The selected deposit direction is synchronous and retains the base
-        no-op result. Accountable redemption settlement is controlled by a
-        strategy operator and does not expose a safe Anvil driver.
+        Impersonate only the vault's configured strategy for its privileged
+        fulfilment call. This does not grant settlement authority to the asset
+        manager or model the strategy's external approval/unwind process.
 
         :param ticket:
-            ``None`` for a synchronous deposit, or an Accountable redemption
-            ticket to refuse.
+            ``None`` for a synchronous deposit, or the self-controlled request.
         :param mock:
             A deployed ``MockERC7540Vault`` only for local mock tests. Its
             ``fulfillRedeemRequest`` call stands in for the strategy operator.
         :param ignore_liquidity:
-            Unsupported because Accountable settlement is strategy-operator
-            controlled rather than an immediate-liquidity gate.
+            Unsupported; the vault must have enough existing free assets.
         :return:
-            Shared synchronous no-op outcome for ``None``.
+            Settlement status and mined transaction evidence, without injected assets.
         :raise UnsupportedVaultSimulation:
-            For an asynchronous redemption ticket with the stable capability
-            reason.
+            For a live provider, mismatched ticket or unsupported liquidity bypass.
         """
+        if not is_anvil(self.web3):
+            raise UnsupportedVaultSimulation("Accountable settlement requires an Anvil provider", unsupported_reason="anvil_provider_required")
         if ignore_liquidity:
             return super().force_settle(ticket, mock=mock, ignore_liquidity=True)
 
         if ticket is None:
             return create_synchronous_settlement_result()
+        if not isinstance(ticket, AccountableRedemptionTicket) or ticket.vault_address.lower() != self.vault.address.lower() or ticket.controller != ticket.owner or ticket.to != ticket.owner:
+            raise UnsupportedVaultSimulation("Accountable settlement requires a matching self-controlled ticket", unsupported_reason="accountable_settlement_ticket_mismatch")
+        before = self.get_redemption_request_status(ticket)
+        if before is AsyncVaultRequestStatus.claimable:
+            if self._claimable_redeem_shares(ticket.controller) != ticket.raw_shares or self._pending_redeem_shares(ticket.controller):
+                raise UnsupportedVaultSimulation("Accountable claimable aggregate does not match the ticket", unsupported_reason="accountable_claimable_ticket_mismatch")
+            return VaultForcedSettlementResult(ticket, False, before, before)
+        if before is not AsyncVaultRequestStatus.pending or self._pending_redeem_shares(ticket.controller) != ticket.raw_shares:
+            raise UnsupportedVaultSimulation("Accountable pending aggregate does not match the ticket", unsupported_reason="accountable_pending_ticket_mismatch")
         if mock is not None:
-            assert isinstance(ticket, AccountableRedemptionTicket), f"Accountable mock settlement requires AccountableRedemptionTicket, got {type(ticket)}"
-            if not is_anvil(self.web3):
-                raise UnsupportedVaultSimulation("Accountable mock settlement requires an Anvil provider", unsupported_reason="anvil_provider_required")
             tx_hash = mock.functions.fulfillRedeemRequest(ticket.request_id).transact({"from": self.web3.eth.accounts[0]})
-            return VaultForcedSettlementResult(
-                ticket=ticket,
-                settlement_required=True,
-                status_before=AsyncVaultRequestStatus.pending,
-                status_after=AsyncVaultRequestStatus.claimable,
-                transaction_hashes=(HexBytes(tx_hash),),
-            )
-        raise UnsupportedVaultSimulation(
-            f"Accountable redemption settlement is strategy-operator controlled for vault {self.vault.address} on chain {self.vault.chain_id}",
-            unsupported_reason=ACCOUNTABLE_ANVIL_SETTLEMENT_UNSUPPORTED_REASON,
-            protocol=self.vault.get_protocol_name(),
-            vault_address=self.vault.address,
-            direction="redeem",
-        )
+            assert_transaction_success_with_explanation(self.web3, tx_hash)
+        else:
+            strategy = self.vault.vault_contract.functions.strategy().call()
+            if int(strategy, 16) == 0 or not self.web3.eth.get_code(strategy):
+                raise UnsupportedVaultSimulation("Accountable strategy is not a deployed contract", unsupported_reason="accountable_strategy_unavailable")
+            make_anvil_custom_rpc_request(self.web3, "anvil_impersonateAccount", [strategy])
+            try:
+                gas_balance = max(self.web3.eth.get_balance(strategy), 10**18)
+                make_anvil_custom_rpc_request(self.web3, "anvil_setBalance", [strategy, hex(gas_balance)])
+                tx_hash = self.vault.vault_contract.functions.fulfillRedeemRequest(ticket.controller, ticket.raw_shares).transact({"from": strategy, "gas": 2_000_000})
+                assert_transaction_success_with_explanation(self.web3, tx_hash)
+            finally:
+                make_anvil_custom_rpc_request(self.web3, "anvil_stopImpersonatingAccount", [strategy])
+        after = self.get_redemption_request_status(ticket)
+        if after is not AsyncVaultRequestStatus.claimable or self._claimable_redeem_shares(ticket.controller) != ticket.raw_shares or self._pending_redeem_shares(ticket.controller):
+            raise UnsupportedVaultSimulation("Accountable settlement did not make the ticket claimable", unsupported_reason="accountable_settlement_incomplete")
+        return VaultForcedSettlementResult(ticket, True, before, after, transaction_hashes=(HexBytes(tx_hash),))
 
     def has_synchronous_deposit(self) -> bool:
         """Return Accountable deposit completion mode.

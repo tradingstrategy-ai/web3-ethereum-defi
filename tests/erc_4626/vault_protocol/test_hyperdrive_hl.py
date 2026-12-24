@@ -1,6 +1,7 @@
 """Test Hyperdrive vault metadata on HyperEVM"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -55,6 +56,7 @@ def test_hyperdrive_hl(
     assert isinstance(vault, HyperdriveVault)
     assert vault.get_protocol_name() == "Hyperdrive"
     assert vault.features == {ERC4626Feature.hyperdrive_hl_like}
+    assert vault.fetch_minimum_deposit(HYPERLIQUID_MIDNIGHT_BLOCK) is None
 
     # Fee data - unknown for unverified contracts
     assert vault.get_management_fee("latest") is None
@@ -74,3 +76,17 @@ def test_hyperdrive_hl(
 
     # Hyperdrive doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+
+def test_hyped_minimum_deposit(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish zero only while the reviewed HYPED implementation is active."""
+    vault = create_vault_instance_autodetect(
+        web3,
+        vault_address="0x4d0ff6a0dd9f7316b674fb37993a3ce28bea340e",
+    )
+
+    assert isinstance(vault, HyperdriveVault)
+    assert vault.fetch_minimum_deposit(HYPERLIQUID_MIDNIGHT_BLOCK) == Decimal(0)
+
+    monkeypatch.setattr(web3.eth, "get_storage_at", lambda *_args, **_kwargs: bytes(32))
+    assert vault.fetch_minimum_deposit(HYPERLIQUID_MIDNIGHT_BLOCK) is None

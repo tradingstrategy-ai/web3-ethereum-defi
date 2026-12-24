@@ -1,4 +1,21 @@
-"""ERC-4626 deposit and redeem requests."""
+"""Build and interpret synchronous ERC-4626 deposit and redemption calls.
+
+:class:`ERC4626DepositManager` binds calls for the investor or its custodian
+to execute. Amounts cross the contract boundary in two different tokens.
+
+.. code-block:: text
+
+    deposit:  denomination token (assets) -> deposit -> vault shares
+    redeem:   vault shares                -> redeem  -> denomination token
+
+A redemption constructed from a previous deposit can carry the exact raw
+share amount all the way to calldata. Protocol managers with known
+capacity-rounding behaviour can check the original request against the
+contract. Silently shrinking the order would leave the caller's position
+different from the one it asked to redeem. Subclasses with queued exits
+supply the request and settlement steps through
+:mod:`eth_defi.vault.deposit_redeem`.
+"""
 
 import datetime
 from decimal import Decimal
@@ -14,7 +31,8 @@ from eth_defi.erc_4626.estimate import estimate_4626_deposit, estimate_4626_rede
 from eth_defi.erc_4626.flow import deposit_4626, redeem_4626
 from eth_defi.timestamp import get_block_timestamp
 from eth_defi.trade import TradeFail, TradeSuccess
-from eth_defi.vault.deposit_redeem import DepositRedeemEventAnalysis, DepositRedeemEventFailure, DepositRequest, DepositTicket, RedemptionRequest, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowUnavailable
+from eth_defi.vault.base import DEPOSIT_CLOSED_PAUSED
+from eth_defi.vault.deposit_redeem import DepositAcceptanceStatus, DepositRedeemEventAnalysis, DepositRedeemEventFailure, DepositRequest, DepositTicket, RedemptionRequest, RedemptionTicket, UnsupportedVaultSimulation, VaultDepositManager, VaultFlowUnavailable, extract_revert_data
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.vault import ERC4626Vault
@@ -76,7 +94,11 @@ class ERC4626DepositManager(VaultDepositManager):
     shares and returning denomination tokens to ``owner`` in the same
     transaction. There is no ticket to track and no separate claim step:
     :meth:`can_finish_redeem` is always ``True`` and :meth:`finish_redemption`
-    raises. A separate ``to`` receiver is not supported.
+    raises. A separate ``to`` receiver is not supported. Request construction
+    preserves the exact requested raw share quantity in both metadata and
+    calldata. It does not apply the low-level helper's percentage corrections.
+    EulerEarn, Morpho V1 and Yearn V3 managers recognise narrowly bounded capacity rounding
+    and require a positive exact-call simulation before accepting it.
 
     **Queues and settlement**
 
@@ -139,16 +161,19 @@ class ERC4626DepositManager(VaultDepositManager):
         try:
             max_deposit = self.vault.vault_contract.functions.maxDeposit(owner).call()
         except (ABIFunctionNotFound, BadFunctionCallOutput, ContractLogicError, ValueError) as e:
-            raise VaultFlowUnavailable(
-                f"Vault {self.vault.address} on chain {self.vault.chain_id} does not expose a readable ERC-4626 maxDeposit(); a protocol-specific deposit manager is required",
-                protocol=self.vault.get_protocol_name(),
-                vault_address=self.vault.address,
-                caller=owner,
-                direction="deposit",
-                phase="preflight",
-            ) from e
+            raise self.refuse_deposit(DepositAcceptanceStatus.unavailable, f"Vault {self.vault.address} on chain {self.vault.chain_id} does not expose a readable ERC-4626 maxDeposit(); a protocol-specific deposit manager is required", owner) from e
 
         return None if max_deposit == 0 else max_deposit
+
+    def get_max_deposit(self, owner: HexAddress) -> Decimal | None:
+        """Reuse the request's capacity preflight when sizing a fork deposit.
+
+        :param owner: Prospective deposit receiver.
+        :return: Available amount in denomination tokens, or None when no
+            bound is advertised by :meth:`fetch_depositable_raw_assets`.
+        """
+        raw_assets = self.fetch_depositable_raw_assets(owner)
+        return self.vault.denomination_token.convert_to_decimals(raw_assets) if raw_assets is not None else None
 
     def create_deposit_request(
         self,
@@ -171,17 +196,7 @@ class ERC4626DepositManager(VaultDepositManager):
         if check_max_deposit:
             closed_reason = self.vault.fetch_deposit_closed_reason()
             if closed_reason is not None:
-                raise VaultFlowUnavailable(
-                    closed_reason,
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    preflight_result="deposit_closed",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=0,
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.paused if closed_reason == DEPOSIT_CLOSED_PAUSED else DepositAcceptanceStatus.closed, closed_reason, owner, detail="deposit_paused" if closed_reason == DEPOSIT_CLOSED_PAUSED else "deposit_closed", requested_raw_amount=raw_amount, available_raw_amount=0)
 
             # Preflight deposit capacity through the overridable hook so
             # non-standard vaults can answer without ERC-4626 maxDeposit.
@@ -192,16 +207,7 @@ class ERC4626DepositManager(VaultDepositManager):
                 # "deposit limit" (not "maxDeposit") because an overridden hook
                 # may source the limit from a protocol reader rather than the
                 # ERC-4626 maxDeposit method.
-                raise VaultFlowUnavailable(
-                    f"Deposit capacity exceeded for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_amount}, deposit limit {limit}",
-                    protocol=self.vault.get_protocol_name(),
-                    vault_address=self.vault.address,
-                    caller=owner,
-                    direction="deposit",
-                    phase="preflight",
-                    requested_raw_amount=raw_amount,
-                    available_raw_amount=limit,
-                )
+                raise self.refuse_deposit(DepositAcceptanceStatus.closed if limit == 0 else DepositAcceptanceStatus.capacity_limited, f"Deposit capacity exceeded for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_amount}, deposit limit {limit}", owner, detail="deposit_closed" if limit == 0 else "deposit_capacity_limited", requested_raw_amount=raw_amount, available_raw_amount=limit)
 
         func = deposit_4626(
             self.vault,
@@ -263,6 +269,15 @@ class ERC4626DepositManager(VaultDepositManager):
             check_enough_token=False,
         )
 
+    def _is_redemption_capacity_rounding(self, raw_shares: int, maximum: int) -> bool:
+        """Whether a protocol's known rounding permits an exact-call check.
+
+        The generic manager never treats insufficient capacity as rounding.
+        Protocol managers may recognise a narrowly bounded discrepancy; request
+        construction must still simulate the exact redemption successfully.
+        """
+        return False
+
     def create_redemption_request(
         self,
         owner: HexAddress,
@@ -279,13 +294,64 @@ class ERC4626DepositManager(VaultDepositManager):
         if not raw_shares:
             raw_shares = self.vault.share_token.convert_to_raw(shares)
 
+        simulate_rounding = False
+        if check_max_redeem:
+            maximum = int(self.vault.vault_contract.functions.maxRedeem(owner).call())
+            # Preserve the existing zero-as-unadvertised convention for adapters
+            # such as Morpho V2, which perform their own exact-call preflight.
+            if maximum != 0 and raw_shares > maximum:
+                simulate_rounding = self._is_redemption_capacity_rounding(raw_shares, maximum)
+                if not simulate_rounding:
+                    raise VaultFlowUnavailable(
+                        f"Insufficient redemption capacity for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_shares}, available {maximum}",
+                        protocol=self.vault.get_protocol_name(),
+                        vault_address=self.vault.address,
+                        caller=owner,
+                        direction="redeem",
+                        phase="preflight",
+                        preflight_result="redemption_capacity_limited",
+                        requested_raw_amount=raw_shares,
+                        available_raw_amount=maximum,
+                    )
+
         func = redeem_4626(
             self.vault,
             owner,
             raw_amount=raw_shares,
             check_enough_token=check_enough_token,
-            check_max_redeem=check_max_redeem,
+            check_max_redeem=False,  # Checked above without silently resizing shares.
+            epsilon=None,
         )
+        if simulate_rounding:
+            try:
+                payout = func.call({"from": owner})
+            except (ContractLogicError, ValueError) as error:
+                revert_data = extract_revert_data(error)
+                if isinstance(error, ValueError) and revert_data is None:
+                    raise
+                raise VaultFlowUnavailable(
+                    f"Exact redemption reverted for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_shares}, advertised capacity {maximum}",
+                    protocol=self.vault.get_protocol_name(),
+                    vault_address=self.vault.address,
+                    caller=owner,
+                    direction="redeem",
+                    phase="preflight",
+                    preflight_result="redemption_call_reverted",
+                    requested_raw_amount=raw_shares,
+                    available_raw_amount=maximum,
+                    raw_revert_data=revert_data,
+                    error_selector=revert_data[:4] if revert_data and len(revert_data) >= 4 else None,
+                ) from error
+        if simulate_rounding and payout <= 0:
+            raise VaultFlowUnavailable(
+                f"Exact redemption would return no assets for vault {self.vault.address} on chain {self.vault.chain_id}: requested {raw_shares}",
+                protocol=self.vault.get_protocol_name(),
+                vault_address=self.vault.address,
+                caller=owner,
+                direction="redeem",
+                phase="preflight",
+                requested_raw_amount=raw_shares,
+            )
         return ERC4626RedemptionRequest(
             vault=self.vault,
             owner=owner,
@@ -323,9 +389,12 @@ class ERC4626DepositManager(VaultDepositManager):
         return True
 
     def has_synchronous_redemption(self) -> bool:
-        """Does this vault support synchronous deposits?
+        """Keep ordinary ERC-4626 exits on the immediate execution path.
 
-        - E.g. ERC-4626 vaults
+        Request-level staging can still require a finish call, so callers also
+        inspect :py:attr:`~eth_defi.vault.deposit_redeem.RedemptionRequest.requires_settlement`.
+
+        :return: True for the manager's ordinary redemption capability.
         """
         return True
 
@@ -385,19 +454,26 @@ class ERC4626DepositManager(VaultDepositManager):
         deposit_ticket: DepositTicket | None,
         *,
         deposit_event_signature: str | None = None,
+        hot_wallet: bool | None = None,
     ) -> DepositRedeemEventAnalysis | DepositRedeemEventFailure:
         """Analyse an ERC-4626 deposit with an optional explicit event signature.
 
-        Vaults with an overloaded Solidity event name can use this hook to
-        select the canonical ERC-4626 ``Deposit`` event without changing the
-        default behaviour for ordinary ERC-4626 deployments.
+        An explicit signature selects the event when a vault defines several
+        ``Deposit`` events or uses a different name, such as Lagoon's
+        ``DepositSync``. Read quantities from the mined receipt so later changes
+        to the vault's deposit mode cannot change how the trade is interpreted.
 
         :param claim_tx_hash:
             Mined deposit transaction hash.
         :param deposit_ticket:
             Optional ticket for a guarded non-vault call.
         :param deposit_event_signature:
-            Solidity event signature when the vault overloads ``Deposit``.
+            Full Solidity signature when the default ``Deposit`` event is ambiguous
+            or the vault uses a different event.
+        :param hot_wallet:
+            Whether the transaction must target the vault directly. ``False``
+            permits a wrapper contract; ``None`` infers this from the ticket and
+            transaction recipient.
         :return:
             Decoded executed deposit quantities or a revert description.
         """
@@ -410,7 +486,7 @@ class ERC4626DepositManager(VaultDepositManager):
             tx_hash=claim_tx_hash,
             tx_receipt=receipt,
             direction="deposit",
-            hot_wallet=not guarded_call,
+            hot_wallet=not guarded_call if hot_wallet is None else hot_wallet,
             deposit_event_signature=deposit_event_signature,
         )
 
@@ -445,14 +521,15 @@ class ERC4626DepositManager(VaultDepositManager):
     ) -> DepositRedeemEventAnalysis | DepositRedeemEventFailure:
         """Analyse a mined ERC-4626 redemption or guarded SimpleVault wrapper.
 
-        A ticket permits a non-vault transaction target for a guarded
-        settlement; the decoded ``Withdraw`` event must still originate from
-        this vault.
+        A wrapper transaction may be synchronous or ticket-based. The decoded
+        ``Withdraw`` event must still originate from this vault, regardless of
+        whether the transaction targets the vault directly or guarded custody.
 
         :param claim_tx_hash:
             Mined redemption transaction hash.
         :param redemption_ticket:
-            Optional ticket for a guarded non-vault call.
+            Optional queued or staged request ticket. Custody wrapping does not
+            require a ticket.
         :return:
             Decoded executed redemption quantities or a revert description.
         """
@@ -474,7 +551,8 @@ class ERC4626DepositManager(VaultDepositManager):
         :param claim_tx_hash:
             Mined redemption transaction hash.
         :param redemption_ticket:
-            Optional ticket for a guarded non-vault call.
+            Retained for the shared manager interface. Synchronous requests need
+            no ticket; custody wrapping is determined from the mined transaction.
         :param redemption_event_signature:
             Solidity event signature when the vault overloads ``Withdraw``.
         :return:
@@ -483,7 +561,13 @@ class ERC4626DepositManager(VaultDepositManager):
         vault = self.vault
         tx = vault.web3.eth.get_transaction(claim_tx_hash)
         receipt = vault.web3.eth.get_transaction_receipt(claim_tx_hash)
-        guarded_call = redemption_ticket is not None and tx["to"].lower() != vault.address.lower()
+        # A synchronous protocol override also enters here with no ticket.
+        # In particular, Morpho's recovery-aware analyser must still accept an
+        # ordinary redemption through a Safe/Guard wrapper. The recipient tells
+        # us whether this is a direct call; requiring a queued ticket confuses
+        # custody wrapping with asynchronous settlement. Event analysis below
+        # still requires exactly one Withdraw emitted by this vault.
+        guarded_call = tx["to"].lower() != vault.address.lower()
         analysis = analyse_4626_flow_transaction(
             vault=vault,
             tx_hash=claim_tx_hash,

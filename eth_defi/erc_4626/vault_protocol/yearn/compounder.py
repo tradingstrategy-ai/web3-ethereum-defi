@@ -10,10 +10,12 @@ processed, diluting the share price rather than charging an investor directly.
 """
 
 import datetime
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier
 
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnDetectedVaultMetadataMixin
 from eth_defi.vault.base import INSTANT_WITHDRAWAL_PERIOD, WithdrawalPeriod
 
 #: Yearn TokenizedStrategy fee precision: 10_000 basis points is 100%.
@@ -31,13 +33,31 @@ _PERFORMANCE_FEE_ABI = [
 ]
 
 
-class YearnCompounderVault(ERC4626Vault):
+class YearnCompounderVault(YearnDetectedVaultMetadataMixin, ERC4626Vault):
     """Read fee data from Yearn TokenizedStrategy compounder vaults.
 
     These vaults expose a performance-fee percentage but no annual management,
     deposit, or standard-withdrawal fee.  The performance fee is accrued during
     strategy reporting and therefore is already reflected in the share price.
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:  # noqa: PLR6301
+        """Keep the floor unknown when a strategy-specific callback accepts deposits.
+
+        The verified `Yearn TokenizedStrategy implementation
+        <https://sourcify.dev/server/v2/contract/1/0xD377919FA87120584B21279a491F82D5265A139c?fields=sources>`__
+        delegates the deposit route to ``deployFunds()``. The verified
+        `Base Moonwell compounder <https://basescan.org/address/0xfdb431e661372fa1146efb70bf120ecded944a78#code>`__
+        and other strategy deployments can supply different callbacks, which
+        are not represented by the shared adapter's ``previewMint(1)`` read.
+
+        :param block_identifier:
+            Block at which the caller requested the minimum.
+        :return:
+            Always ``None`` for this strategy-specific adapter family.
+        """
+        del block_identifier
+        return None
 
     def is_whitelisted_deposit(self) -> bool:  # noqa: PLR6301
         """Report the TokenizedStrategy adapter family's default permission policy.
@@ -94,17 +114,5 @@ class YearnCompounderVault(ERC4626Vault):
         """
         return datetime.timedelta(0)
 
-    def get_withdrawal_period(self) -> WithdrawalPeriod:
+    def get_withdrawal_period(self) -> WithdrawalPeriod:  # noqa: PLR6301
         return INSTANT_WITHDRAWAL_PERIOD
-
-    def get_link(self, referral: str | None = None) -> str:
-        """Return the direct Yearn vault page.
-
-        :param referral:
-            Optional referral identifier, unsupported by Yearn.
-
-        :return:
-            Yearn vault URL for this chain and vault address.
-        """
-        del referral
-        return f"https://yearn.fi/v3/{self.chain_id}/{self.vault_address}"

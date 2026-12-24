@@ -13,6 +13,7 @@ Curve, Pendle and others.
 Links
 ~~~~~
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/forgeyields>`__
 - `Homepage <https://www.forgeyields.com/>`__
 - `App <https://app.forgeyields.com/>`__
 - `Documentation <https://forge-labs.gitbook.io/forge-docs>`__

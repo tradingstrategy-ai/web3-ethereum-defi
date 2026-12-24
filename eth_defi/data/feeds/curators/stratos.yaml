@@ -1,0 +1,18 @@
+feeder-id: stratos
+name: Stratos
+role: curator
+website: https://stratos.cash/
+twitter: stratos_cash
+short_description: Stratos builds futures markets and sells weekly ether and bitcoin options on Derive.
+long_description: |
+  Stratos builds [perpetual futures markets](https://stratos.cash/) that use squared or cubed asset prices.
+  A buyer’s gains grow faster as the asset rises, and a fall in the asset also magnifies the buyer’s losses.
+
+  On [Derive](https://www.derive.xyz/), Stratos sells weekly ether and bitcoin [options](https://tradingstrategy.ai/glossary/options).
+  It sets aside cash to cover payouts below an agreed price and uses its holdings to cover payouts above an agreed price.
+  When either asset’s price trends higher, the vault can trade to benefit from further rises, with [at most half its value exposed to each asset’s price](https://api.derive.xyz/v3/public/get_vault?subaccount_id=123984).
+other-links:
+  - title: Stratos announces its first Derive options vault
+    url: https://x.com/stratos_cash/status/2127433155464556973
+  - title: Derive launches options vaults with Stratos and other outside managers
+    url: https://insights.derive.xyz/options-vaults-are-back/

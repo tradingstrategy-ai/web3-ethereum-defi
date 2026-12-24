@@ -1,5 +1,7 @@
 # Hyperliquid native vault metrics pipeline
 
+See the [affected vaults and valuation examples](../../eth_defi/hyperliquid/problem-vaults.md) for cases where the reported share price is approximate.
+
 ## Overview
 
 Scans Hyperliquid native (non-EVM) vaults, records synthetic scanner prices,
@@ -102,8 +104,8 @@ See `constants.py` for storage paths.
 ```
 vault_metadata                        vault_daily_prices
 ==============                        ==================
-vault_address           VARCHAR PK    vault_address            VARCHAR  \
-name                    VARCHAR       date                     DATE      > composite PK
+vault_address           VARCHAR PK    vault_address            VARCHAR
+name                    VARCHAR       date                     DATE (application key)
 leader                  VARCHAR       share_price              DOUBLE
 description             VARCHAR       tvl                      DOUBLE
 is_closed               BOOLEAN       cumulative_pnl           DOUBLE
@@ -152,9 +154,60 @@ of total vault capital (verified 2026-03-09). The `vaultDetails` API returns a
 `leaderFraction` field representing the leader's current capital share (e.g.
 `0.05` = 5% of vault capital is owned by the leader).
 
-We track this as `leader_fraction` in `vault_daily_prices` to monitor how the
-leader's skin-in-the-game evolves over time. Only the latest daily row carries
-the value; historical rows have `NULL` (we only know the current snapshot).
+We store each observed share as `leader_fraction` in `vault_daily_prices`.
+Older rows without a snapshot have `NULL`. The raw export can carry the last
+share forward for display, but uses only actual observations when applying
+the deposit policy described below.
+
+### Deposit permission and the leader-share policy
+
+The documented 5% rule restricts leader withdrawals. It does not establish
+whether a follower deposit can dilute the leader below 5%. Until that behaviour
+is verified, our trading policy rejects new deposits into normal vaults when
+an observed `leader_fraction` is below 0.055.
+
+`classify_hyperliquid_vault_deposit()` is shared by the exporter and live
+executor. It produces these raw export values:
+
+| Source observation | `deposits_open` | `deposit_closed_reason` | `max_deposit` (USDC) |
+| --- | --- | --- | --- |
+| `isClosed=true` | `"false"` | Permanently closed | null |
+| `allowDeposits=false`, except HLP parents | `"false"` | Deposits disabled by leader | null |
+| Required permission flag missing, with no explicit closure | null | null | null |
+| Open flags and observed normal-vault leader share below 5.5% | `"true"` | null | `0.0` |
+| Open flags, with no observed low-share condition | `"true"` | null | null |
+
+Consumers must check permission as well as the amount limit. A null
+`max_deposit` means no amount limit was recorded; it does not establish that
+deposits are allowed. HLP parents ignore `allowDeposits` and the leader-share
+policy, but still honour `isClosed`.
+
+The collector stores coherent permission responses independently of portfolio
+prices. Export selects eligible whole observations, preserving explicit Unknown
+and original clocks; price-only writes never refresh permission. The separate
+`hypercore-vault-permissions.parquet` retains responses between price points.
+Capacity has its own `capacity_observed_at`; the zero policy limit appears only
+on the first eligible price row for a capacity observation. A later price-only
+row cannot establish whether the low-share policy would block a live deposit.
+
+Legacy corruption requires the dry-run-first, own-backed migration described in
+the [permission recovery runbook](../../docs/README-hypercore-permission-recovery.md).
+Selected backup flags can use original price timestamps with explicit inferred
+provenance; unrecoverable permissions remain Unknown and capacity is not inferred.
+The collector and Hypercore post-processing refuse unmigrated constrained price
+tables. Registered scanner DuckDBs use a private R2 backup gate of at least 48 hours
+between attempts, including failures.
+
+The metadata pickle stores the latest permission separately in
+`_hyperliquid_deposits_open`. The normaliser uses this marker when present;
+older rows fall back to recognised closure or leader-share warning text. An
+absent legacy reason alone leaves permission unknown.
+
+These changes take effect in published historical data after the normal
+scanner regenerates the cleaned price files and readiness manifest. Changing
+the exporter code does not repair previously published R2 objects. Existing
+database values created by the old open-by-default parser also cannot be
+distinguished from observed flags without the original response.
 
 The API also returns a `leaderCommission` field which we store as
 `leader_commission`. The exact semantics of this field are not yet fully
@@ -224,8 +277,8 @@ The cleaned Parquet gains these extra columns. For EVM vaults they are `NA`:
 - `apr` -- Hyperliquid's pre-computed annual percentage rate
 - `cumulative_pnl` -- cumulative total PnL in USD
 - `daily_pnl` -- daily PnL in USD
-- `leader_fraction` -- leader's capital share of the vault (e.g. 0.10 = 10%), latest row only
-- `leader_commission` -- leader commission value from the API (semantics unclear), latest row only
+- `leader_fraction` -- leader's capital share of the vault (e.g. 0.10 = 10%), observed on the latest row and carried forward by the exporter. Only an actual observation can set the zero-deposit policy limit.
+- `leader_commission` -- leader commission value from the API (semantics unclear), observed on the latest row and carried forward by the exporter.
 - `daily_deposit_count` -- number of deposit events on that day
 - `daily_withdrawal_count` -- number of withdrawal events on that day
 - `daily_deposit_usd` -- total USD deposited on that day
@@ -234,8 +287,18 @@ The cleaned Parquet gains these extra columns. For EVM vaults they are `NA`:
 ### Deposit/withdrawal netflow metrics
 
 The pipeline tracks daily deposit and withdrawal flows per vault using the
-Hyperliquid `userNonFundingLedgerUpdates` API. These are aggregated into
-`NetflowMetrics` dataclasses with 1d, 7d, and 30d periods in the JSON output.
+Hyperliquid `userNonFundingLedgerUpdates` API. Complete windows are aggregated
+into `flow_value`, `deposit_value`, `redeem_value`, `deposit_count` and
+`redemption_count` on each entry in the JSON `period_results` list. Because the
+API exposes individual ledger updates, Hypercore can publish both signed flow
+and gross directional fields. Hypercore values are denominated in USD because
+its vault flows settle in USDC. Lifetime flow values remain null because the
+shared dataset does not record the start of complete flow coverage.
+
+The top-level `netflow` list and its `NetflowMetrics` dataclass are deprecated.
+They remain for compatibility: 7d and 30d values are aliases of the canonical
+1W and 1M `period_results` entries, while 1d is calculated directly because
+there is no matching period result.
 
 Flow data is only fetched for **complete days** (up to yesterday 23:59:59 UTC)
 to avoid partial-day artefacts. The backfill window is controlled by the
@@ -243,11 +306,17 @@ to avoid partial-day artefacts. The backfill window is controlled by the
 most recent N complete days and uses `COALESCE` upserts so older data is never
 overwritten with NULL.
 
+The default seven-day backfill is enough for the 1W fields. Longer period
+fields remain null until the database has accumulated or backfilled complete
+daily coverage for the full period; partial totals are never exported.
+
 The `flow_data_earliest_date` column in `vault_metadata` tracks how far back
 flow data has been backfilled per vault.
 
-Chains that do not support netflow (all EVM chains) will have `null` for the
-`netflow` field in the JSON output.
+The current ERC-4626 price scanner does not populate these individual-event
+columns. Stablecoin ERC-4626 records instead estimate signed `flow_value` from
+daily vault state; their gross values and event counts remain null. Their
+deprecated 7d and 30d `netflow` records alias that signed value.
 
 ## Backfilling netflow data for existing vaults
 
@@ -256,7 +325,7 @@ flow data further back than the default 7 days, use `FLOW_BACKFILL_DAYS`:
 
 ```shell
 # Backfill 90 days of deposit/withdrawal flow data
-LOG_LEVEL=info FLOW_BACKFILL_DAYS=90 python scripts/hyperliquid/daily-vault-metrics.py
+LOG_LEVEL=info FLOW_BACKFILL_DAYS=90 poetry run python scripts/hyperliquid/daily-vault-metrics.py
 ```
 
 For a specific set of vaults:
@@ -418,7 +487,7 @@ source of truth for the review decisions.
 
 The sync also writes two derived link columns next to `Review status`:
 
-- `Trading Strategy` — `https://tradingstrategy.ai/trading-view/vaults/address/<address>`
+- `Trading Strategy` — `https://tradingstrategy.ai/vaults/address/<address>`
 - `Hyperliquid` — `https://app.hyperliquid.xyz/vaults/<address>`
 
 Both are regenerated from the vault address on every sync so they never go
@@ -503,17 +572,7 @@ proceed normally.
 
 ### Setting up the sheet and service account
 
-In the Trading Strategy Google Workspace environment, there is one step
-Claude Code cannot currently automate via the Claude-in-Chrome plugin:
-sharing the target spreadsheet with the service account email as
-`Editor`. Every other step of the setup — creating the GCP project,
-enabling the Sheets API, creating the service account, generating the
-JSON key, renaming the worksheet tab via a one-off
-[`google-api-python-client`](https://github.com/googleapis/google-api-python-client)
-call — is automatable, and Claude will pause at the share step and ask
-you to unblock it.
-
-See the operator playbook: [`.claude/docs/gspread.md`](../../.claude/docs/gspread.md).
+Enable the Google Sheets API and share the spreadsheet with the service account as **Editor**. The [Google Sheets test setup](../../.claude/docs/gspread.md) lists the separate credentials and worksheet settings used by the integration tests.
 
 ### Integration tests
 
@@ -564,8 +623,8 @@ configurable down to 1h) using Webshare rotating proxies for parallel throughput
 - **Combined merge**: `merge_hypercore_prices_to_parquet()` reads both daily and
   HF databases together, deduplicates, and writes to parquet — switching modes
   never loses historical data
-- **Shared export helper**: `_prepare_hypercore_export()` handles forward-filling,
-  deposit status, and DataFrame construction for both daily and HF exports
+- **Shared export helper**: `_prepare_hypercore_export()` carries sparse economic
+  metrics and constructs output after independent coherent permission selection
 - **Proxy-aware parallelism**: pre-created session pool with per-worker rate
   limiting via `session.clone_for_worker()`
 
@@ -688,6 +747,23 @@ VAULT_ADDRESSES=0xdfc24b077bc1425ad1dea75bcb6f8158e10df303,0x1e37a337ed460039d1b
 
 The multi-chain `scan-vaults-all-chains.py` script can include Hyperliquid vaults
 when the `SCAN_HYPERCORE` environment variable is set.
+
+### Published readiness for live strategies
+
+The all-chains wrapper records successful HyperCore price collection under
+chain ID `9999` in `vault-price-scan-state.json`. After cleaned prices are
+exported, post-processing publishes an uncached private receipt containing
+that completion time, the cleaned history's latest HyperCore timestamp and
+the uploaded price ETag. See the
+[vault scan manifest guide](../../docs/README-vault-scan-manifest.md) for
+the schema and serving/deployment requirements.
+
+Four-hour observations are expected: neither hourly forward-filled rows nor
+a chain-wide latest timestamp prove every vault has a complete daily candle.
+Standalone native scans do not publish this all-chains receipt. A successful
+local DuckDB update is therefore not evidence that consumers can download
+the corresponding price snapshot yet. `SKIP_POST_PROCESSING=true` also
+prevents the all-chains wrapper from publishing a new receipt.
 
 ### Scan only Hypercore vaults (skip all EVM chains)
 

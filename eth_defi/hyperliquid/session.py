@@ -3,6 +3,10 @@
 This module provides session creation with retry logic and rate limiting
 for Hyperliquid API requests.
 
+Final vault-deposit observations can supply a monotonic deadline to use a
+single bounded public read. That path requires the ``curl`` executable and
+intentionally bypasses outage retries, proxy rotation and blocking rate limits.
+
 Rate limiting is thread-safe using SQLite backend, so the session can be
 shared across multiple threads when using ``joblib.Parallel`` or similar.
 
@@ -30,8 +34,11 @@ with an **independent rate limiter** so that each proxy IP can use its full
 rate allowance independently.
 """
 
+import json
 import logging
 import os
+import shutil
+import subprocess  # noqa: S404 -- the bounded public read uses a fixed curl executable, never a shell
 import tempfile
 import time
 from pathlib import Path
@@ -39,6 +46,7 @@ from pathlib import Path
 import requests as requests_lib
 from pyrate_limiter import SQLiteBucket
 from requests import Session
+from requests.utils import select_proxy
 from requests_ratelimiter import LimiterAdapter
 
 from eth_defi.event_reader.webshare import ProxyRotator
@@ -93,6 +101,9 @@ DEFAULT_REQUESTS_PER_SECOND = 1.0
 #: Maximum proxy rotation attempts in a single post_info() call
 #: before falling back to direct connection
 MAX_PROXY_ROTATIONS = 3
+
+#: Curl's documented total-transfer timeout exit code, distinct from HTTP errors.
+CURL_OPERATION_TIMED_OUT = 28
 
 
 def _create_adapter(
@@ -272,7 +283,86 @@ class HyperliquidSession(Session):
     # API helpers
     # ──────────────────────────────────────────────
 
-    def post_info(self, payload: dict, timeout: float = 30.0) -> requests_lib.Response:
+    def _post_info_before_deadline(self, payload: dict, deadline: float) -> requests_lib.Response:
+        """Fetch a public Info snapshot without extending a settlement deadline.
+
+        Requests socket timeouts measure inactivity, so neither they nor a
+        retry-free adapter bound DNS resolution or a slowly trickling body.
+        Curl is already installed in the executor image for health checks. Its
+        total transfer timeout, backed by a killable subprocess timeout, gives
+        final deposit verification a real elapsed-time budget without leaving
+        a worker thread performing reads after the executor has continued.
+
+        This path is deliberately limited to public vault-equity snapshots.
+        The caller polls at two-second intervals, below the endpoint's normal
+        one-request-per-second allowance. It does not enter the ordinary
+        session's blocking rate limiter, rotate proxies or retry 429 responses;
+        those outage-recovery policies are useful for market data but cannot
+        be allowed to pause settlement beyond its deadline.
+
+        See `curl's total transfer timeout <https://curl.se/docs/manpage.html#-m>`_.
+
+        :param payload: Public ``userVaultEquities`` Info request.
+        :param deadline: Absolute ``time.monotonic()`` deadline shared by all polls.
+        :return: Fully received response, compatible with existing API decoders.
+        :raises requests.Timeout: The transfer could not finish inside the budget.
+        :raises requests.ConnectionError: Curl is unavailable or the transfer failed.
+        """
+        assert payload.get("type") == "userVaultEquities", "Bounded reads are only for vault-equity confirmation"
+        url = f"{self.api_url}/info"
+        settings = self.merge_environment_settings(url, self._build_proxy_dict() or {}, False, None, None)
+        proxy = select_proxy(url, settings["proxies"]) or ""
+
+        # Feed configuration through stdin: a configured proxy can contain
+        # credentials, which must not appear in process arguments or errors.
+        # Disable .curlrc so operator retry/redirect settings cannot silently
+        # change this one-attempt, read-only request into an unbounded wait.
+        configuration = [
+            f"url = {json.dumps(url)}",
+            'header = "Content-Type: application/json"',
+            f"data-binary = {json.dumps(json.dumps(payload))}",
+            f"proxy = {json.dumps(proxy)}",
+        ]
+        if isinstance(settings["verify"], str):
+            configuration.append(f"cacert = {json.dumps(settings['verify'])}")
+        curl_path = shutil.which("curl")
+        if curl_path is None:
+            raise requests_lib.ConnectionError("Bounded HyperCore equity reads require the curl executable")
+        # Measure after preparing the request so setup time cannot renew its
+        # remaining budget. The subprocess and curl use that same allowance.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise requests_lib.Timeout("HyperCore equity request deadline reached before starting the transfer")
+        self._request_count += 1
+        try:
+            result = subprocess.run(  # noqa: S603 -- fixed executable, private configuration through stdin, no shell
+                [curl_path, "--disable", "--silent", "--config", "-", "--max-time", str(remaining), "--write-out", "\n%{http_code}"],
+                input="\n".join(configuration).encode(),
+                capture_output=True,
+                timeout=remaining,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            # subprocess.run kills and reaps the child before raising. There
+            # is no background reader that can outlive the accepted trade.
+            raise requests_lib.Timeout("HyperCore equity request exceeded the settlement deadline") from error
+        except OSError as error:
+            raise requests_lib.ConnectionError("Could not start the bounded HyperCore equity request") from error
+
+        if result.returncode == CURL_OPERATION_TIMED_OUT or time.monotonic() >= deadline:
+            raise requests_lib.Timeout("HyperCore equity request did not complete before the settlement deadline")
+        if result.returncode != 0:
+            # Curl's stderr can describe proxy credentials or other private
+            # transport configuration; the exit code suffices for this warning.
+            raise requests_lib.ConnectionError(f"Bounded HyperCore equity request failed (curl exit {result.returncode})")
+        content, status = result.stdout.rsplit(b"\n", 1)
+        response = requests_lib.Response()
+        response.status_code = int(status)
+        response._content = content
+        response.url = url
+        return response
+
+    def post_info(self, payload: dict, timeout: float = 30.0, *, deadline: float | None = None) -> requests_lib.Response:
         """POST to the Hyperliquid ``/info`` endpoint with graceful proxy rotation.
 
         Uses the session's configured proxy (if any). Rotation policy:
@@ -305,7 +395,13 @@ class HyperliquidSession(Session):
         :param payload:
             JSON request body for the ``/info`` endpoint.
         :param timeout:
-            HTTP request timeout in seconds.
+            HTTP request timeout in seconds. With a deadline, this also caps
+            the complete transfer, rather than only socket inactivity.
+        :param deadline:
+            Optional absolute monotonic deadline for final vault-equity
+            confirmation. Uses a single bounded public read rather than the
+            session's long outage-recovery retries. Other readers retain their
+            existing retry and rate-limit policies.
         :return:
             The :py:class:`requests.Response` object.
         :raises requests.ConnectionError:
@@ -313,6 +409,9 @@ class HyperliquidSession(Session):
         :raises requests.Timeout:
             If the request times out and no proxy rotation is available.
         """
+        if deadline is not None:
+            return self._post_info_before_deadline(payload, min(deadline, time.monotonic() + timeout))
+
         # HTTP statuses that signal "slow down / upstream is overloaded",
         # but the proxy itself is fine. Rotate without marking dead.
         throttle_statuses = {429, 500, 502, 503, 504}
@@ -372,7 +471,11 @@ class HyperliquidSession(Session):
                     continue
                 raise
 
-    def clone_for_worker(self, proxy_start_index: int = 0) -> "HyperliquidSession":
+    def clone_for_worker(
+        self,
+        proxy_start_index: int = 0,
+        requests_per_second: float | None = None,
+    ) -> "HyperliquidSession":
         """Create a lightweight clone for a worker thread.
 
         The clone shares the same API URL. When proxies are configured, the
@@ -388,13 +491,22 @@ class HyperliquidSession(Session):
         proxy IP's full allowance. Without proxies, clones share the parent
         adapters so all direct workers coordinate through the same limiter.
 
+        Passing *requests_per_second* creates a new, worker-local limiter at
+        that rate even without a proxy.  Callers must use this only for a
+        single bounded worker or an endpoint with a separately justified
+        request budget, otherwise direct-IP workers would multiply the
+        effective API request rate.
+
         :param proxy_start_index:
             Starting proxy index for this worker (typically the worker
             ordinal: 0, 1, 2, ...).
+        :param requests_per_second:
+            Override rate for this clone.  ``None`` preserves the parent
+            limiter behaviour.
         :return:
             A new :py:class:`HyperliquidSession` with worker-local proxy
-            rotation state. The rate limiter is independent only when proxy
-            support is enabled.
+            rotation state. The rate limiter is independent when proxy support
+            is enabled or an override rate is supplied.
         """
         clone = HyperliquidSession(api_url=self.api_url)
 
@@ -402,7 +514,7 @@ class HyperliquidSession(Session):
         # proxy IP. Without proxies, every worker shares the same public IP, so
         # clones must share the parent adapter/rate limiter to avoid multiplying
         # the direct-IP request budget.
-        if self._adapter_config is not None and self.proxy_enabled:
+        if self._adapter_config is not None and (self.proxy_enabled or requests_per_second is not None):
             # Create a fresh adapter with a unique SQLite database for this
             # worker/proxy.
             fd, tmp_path = tempfile.mkstemp(
@@ -413,7 +525,7 @@ class HyperliquidSession(Session):
             os.close(fd)
             worker_db = Path(tmp_path)
             adapter = _create_adapter(
-                requests_per_second=self._adapter_config["requests_per_second"],
+                requests_per_second=requests_per_second or self._adapter_config["requests_per_second"],
                 retries=self._adapter_config["retries"],
                 backoff_factor=self._adapter_config["backoff_factor"],
                 pool_maxsize=self._adapter_config["pool_maxsize"],
@@ -422,7 +534,7 @@ class HyperliquidSession(Session):
             )
             clone.mount("http://", adapter)
             clone.mount("https://", adapter)
-            clone._adapter_config = self._adapter_config
+            clone._adapter_config = self._adapter_config | {"requests_per_second": requests_per_second or self._adapter_config["requests_per_second"]}
         else:
             # Direct-IP mode, or no adapter config stored: share the parent's
             # adapters so all clones coordinate through one limiter.

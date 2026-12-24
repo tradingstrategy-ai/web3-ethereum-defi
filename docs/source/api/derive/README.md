@@ -2,12 +2,20 @@
 
 ## Overview
 
-Derive.xyz (formerly Lyra) perpetuals and options DEX integration with
-EIP-191 session key authentication and LightAccount (ERC-4337) wallet support.
+Funding history and instrument discovery use Derive's public v3 API at
+`https://api.derive.xyz/v3`, following the [migration guide](https://docs.derive.xyz/migrating/breaking-changes).
+V3 settles on Ethereum. Existing v2 funding rows are preserved because the v3
+endpoint does not currently expose the full older history. The legacy Derive
+Chain open-interest collector was removed after Derive retired the chain's
+public RPC.
+
+The authentication module below describes the legacy v2 EIP-191 session
+keys and LightAccount wallets. It has not been migrated to v3; changing the
+public-data defaults does not change its endpoints.
 
 ## Architecture
 
-Derive uses a three-tier wallet system:
+The legacy v2 integration uses a three-tier wallet system:
 
 1. **Owner EOA** -- original Ethereum wallet
 2. **Derive Wallet** -- LightAccount smart contract wallet on Derive Chain (ERC-4337)
@@ -20,11 +28,14 @@ Account creation and initial session key registration require the Derive web int
 
 ## Modules
 
-- `constants.py` -- API URLs, chain IDs, contract addresses, EIP-712 constants, enums
+- `constants.py` -- API URLs, rate limits and enums
 - `session.py` -- HTTP session with SQLite-backed rate limiting
+- `api.py` -- v3 public funding rate and instrument reads
+- `historical.py` -- persistent funding rate history
+- `v3_vaults.py` -- public v3 native vault collection
 - `authentication.py` -- DeriveApiClient with EIP-191 personal-sign auth
 - `account.py` -- balance and collateral reading functions
-- `onboarding.py` -- LightAccount address resolution and session key verification
+- `onboarding.py` -- key creation and session key verification
 
 ## Authentication
 
@@ -36,15 +47,6 @@ Uses EIP-191 personal-sign (`encode_defunct(text=timestamp)`) with uppercase hea
 
 Matches the `derive_action_signing` package format (v0.0.13).
 
-## Contract addresses (testnet)
-
-- LightAccountFactory: `0x000000893A26168158fbeaDD9335Be5bC96592E2`
-- EntryPoint: `0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789`
-- Matching: `0x3cc154e220c2197c5337b7Bd13363DD127Bc0C6E`
-- Standard Risk Manager: `0x28bE681F7bEa6f465cbcA1D25A2125fe7533391C`
-- Deposit Module: `0x43223Db33AdA0575D2E100829543f8B04A37a1ec`
-- Bundler: `https://bundler-prod-testnet-0eakp60405.t.conduit.xyz`
-
 ## Testing
 
 ```bash
@@ -54,7 +56,7 @@ export DERIVE_OWNER_PRIVATE_KEY=0x...
 # Session key private key (from Derive developer page: Home → Developers)
 export DERIVE_SESSION_PRIVATE_KEY=0x...
 
-# Optional: Derive wallet address (auto-derived from owner key if not set)
+# Optional: Derive wallet address (defaults to the owner EOA, as in Derive v3)
 export DERIVE_WALLET_ADDRESS=0x...
 
 # Run tests

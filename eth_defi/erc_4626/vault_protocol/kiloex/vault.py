@@ -1,6 +1,7 @@
 """KiloEx Hybrid Vault support."""
 
 import datetime
+from decimal import Decimal
 
 from eth_typing import BlockIdentifier
 
@@ -27,6 +28,24 @@ class KiloExVault(ERC4626Vault):
     - `Fee documentation <https://docs.kiloex.io/kiloex/trading/fees-and-spread>`__
     - `Example kUSDT vault <https://bscscan.com/address/0x1c3f35f7883fc4ea8c4bca1507144dc6087ad0fb>`__
     """
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return the unknown floor for the reviewed Hybrid Vault routes.
+
+        The `official Hybrid Vault documentation <https://docs.kiloex.io/kiloex/about-kiloex/hybrid-vault>`__
+        describes deposits of multiple assets and VUSD accounting. The four
+        registered BNB Chain and Base proxies used two implementation
+        families at blocks 136,936,051 and 64,980,982 respectively. The
+        `BNB target <https://bscscan.com/address/0x7dbdb916b70e0124dddec9e9d48fdc4c5a062d43#code>`__
+        and `Base target <https://basescan.org/address/0xba86fc86f25954829f015b12f80ff3624387bfbb#code>`__
+        lack verified deposit source. The `2024 HybridVault audit <https://scalebit.xyz/reports/20240802-HybridVault-Final-Audit-Report.pdf>`__
+        covers earlier source commits whose deployment match is unconfirmed.
+
+        :param block_identifier: Unused because the deposit rule is unresolved.
+        :return: ``None`` because the registered routes have no verified scalar floor.
+        """
+        del block_identifier
+        return None
 
     def get_strategy_tags(self) -> set[StrategyTag] | None:
         """Return the maintained strategy tags for this KiloEx vault.

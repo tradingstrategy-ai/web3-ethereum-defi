@@ -21,6 +21,12 @@ Environment variables:
 - ``DRY_RUN``: print the discovered migration plan without writing, default ``false``.
 - ``ENZYME_SCAN_PRICES``: scan historical prices and TVL, default ``true``.
 - ``ENZYME_CLEAN_PRICES``: replace selected cleaned histories, default ``true``.
+- ``ENZYME_REFRESH_EXISTING_METADATA``: refresh every Enzyme row's current
+  metadata, default ``false``.
+- ``ENZYME_REFRESH_BLUE_FEES``: refresh every Enzyme Blue row's current fee
+  metadata, default ``false``. Used by ``migrate-blue-fees.py``.
+- ``ENZYME_REFRESH_ENZYME_FEES``: refresh every Enzyme Blue and Onyx row's
+  current fee metadata, default ``false``. Used by ``migrate-enzyme-fees.py``.
 - ``ENZYME_REWRITE_TARGETED``: rewrite every selected vault from deployment,
   default ``false``. Vaults without price rows always start from their factory
   creation block.
@@ -66,13 +72,13 @@ from web3 import Web3
 
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.enzyme.blue_discovery import EnzymeBlueVaultFactoryCandidate, create_enzyme_blue_factory_candidate, fetch_enzyme_blue_dispatchers_for_chain, fetch_enzyme_blue_first_block, fetch_enzyme_blue_vault_deployed_event_topic, is_enzyme_blue_factory_log
-from eth_defi.enzyme.offchain_metadata import create_enzyme_vault_link
+from eth_defi.enzyme.offchain_metadata import ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE, create_enzyme_vault_link
 from eth_defi.enzyme.onyx_discovery import ENZYME_BASE_CHAIN_ID, EnzymeDepositHandlerUpdate, EnzymeVaultFactoryCandidate, create_enzyme_factory_candidate, decode_enzyme_deposit_handler_event, fetch_enzyme_deposit_handler_event_topics, fetch_enzyme_shares_deployed_event_topic, fetch_enzyme_shares_factories_for_chain, is_enzyme_factory_log, reconstruct_active_enzyme_deposit_handlers
 from eth_defi.enzyme.onyx_permission import fetch_onyx_current_deposit_permissions
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.discovery_base import ERC4262VaultDetection, PotentialVaultMatch, create_enzyme_blue_factory_detection, create_enzyme_blue_potential_vault_match, create_enzyme_factory_detection, create_enzyme_potential_vault_match
-from eth_defi.erc_4626.scan import create_vault_scan_record_subprocess
+from eth_defi.erc_4626.scan import fetch_vault_scan_record_in_worker
 from eth_defi.hypersync.hypersync_timestamp import is_hypersync_retryable_runtime_error
 from eth_defi.hypersync.session import open_hypersync_stream
 from eth_defi.hypersync.utils import configure_hypersync_from_env
@@ -82,6 +88,7 @@ from eth_defi.token import TokenDiskCache
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositPermission
+from eth_defi.vault.fee import BROKEN_FEE_DATA, FeeData
 from eth_defi.vault.historical import pformat_scan_result, scan_historical_prices_to_parquet
 from eth_defi.vault.vaultdb import DEFAULT_RAW_PRICE_DATABASE, DEFAULT_READER_STATE_DATABASE, DEFAULT_UNCLEANED_PRICE_DATABASE, DEFAULT_VAULT_DATABASE, VaultDatabase
 
@@ -99,10 +106,19 @@ CHECKPOINT_VERSION = 1
 #: new adapter read even when a resumable checkpoint retains the same head.
 ENZYME_CURRENT_METADATA_VERSION = 2
 
+#: Increment when current Enzyme fee semantics change. The marker permits one
+#: explicit fee migration while retaining batch-level resumability at a fixed
+#: discovery checkpoint.
+ENZYME_FEE_METADATA_VERSION = 1
+
 #: Increment only when Onyx deposit-handler classification changes. Keeping
 #: this separate from the general metadata version avoids rereading thousands
 #: of unaffected Blue vaults for an Onyx-only migration.
 ENZYME_ONYX_PERMISSION_VERSION = 1
+
+#: Increment only when the explicit public Onyx-description policy changes.
+#: This refreshes legacy generic copy without rereading unaffected Blue rows.
+ENZYME_ONYX_DESCRIPTION_VERSION = 1
 
 #: The migration scans these chains independently exactly once.  Blue discovery
 #: uses one persistent Dispatcher event stream per chain; Base remains the
@@ -653,7 +669,9 @@ def has_complete_current_metadata(vault_db: VaultDatabase, candidate: EnzymeFact
     Both Enzyme architectures require a conclusive current permission result.
     Blue reads its PolicyManager; Onyx uses the chain-level active handler
     index and batched current handler configuration. Name, symbol, denomination
-    token, and descriptions are mandatory catalogue identity fields. Current
+    token and architecture-specific description policy are mandatory catalogue
+    identity fields. Blue descriptions are optional official API fields; Onyx
+    must have no short description and the explicit public unavailable marker. Current
     NAV, share supply, and fees remain best-effort values: deprecated or
     invalid vault configurations can no longer execute their valuation or
     release extension calls, and repeatedly retrying them cannot recover those
@@ -669,8 +687,9 @@ def has_complete_current_metadata(vault_db: VaultDatabase, candidate: EnzymeFact
         return False
     if not row.get("Symbol") or not row.get("_denomination_token"):
         return False
-    if not row.get("_short_description") or not row.get("_description"):
-        return False
+    if isinstance(candidate, EnzymeVaultFactoryCandidate):
+        if row.get("_short_description") is not None or row.get("_description") != ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE:
+            return False
     try:
         permission = VaultDepositPermission(row.get("_deposit_permission", VaultDepositPermission.unknown.value))
     except (TypeError, ValueError):
@@ -689,19 +708,53 @@ def should_refresh_metadata(vault_db: VaultDatabase, candidate: EnzymeFactoryCan
     :param vault_db: Existing vault metadata database.
     :param candidate: Factory-discovered Enzyme vault.
     :param end_block: Fixed current-state block for this migration attempt.
-    :return: ``True`` for missing, broken, or explicitly refreshed rows.
+    :return: ``True`` for missing, broken, or stale-version rows.
     """
 
+    row = vault_db.rows.get(VaultSpec(candidate.chain, candidate.address))
     if parse_bool_env("ENZYME_REFRESH_EXISTING_METADATA", default=False):
         return True
-    row = vault_db.rows.get(VaultSpec(candidate.chain, candidate.address))
     if row is not None and row.get("_enzyme_metadata_version") != ENZYME_CURRENT_METADATA_VERSION:
         return True
     if isinstance(candidate, EnzymeVaultFactoryCandidate) and row is not None and row.get("_enzyme_onyx_permission_version") != ENZYME_ONYX_PERMISSION_VERSION:
         return True
+    if isinstance(candidate, EnzymeVaultFactoryCandidate) and row is not None and row.get("_enzyme_onyx_description_version") != ENZYME_ONYX_DESCRIPTION_VERSION:
+        return True
+    if is_fee_metadata_refresh_requested(candidate) and (row is None or row.get("_enzyme_fee_metadata_version") != ENZYME_FEE_METADATA_VERSION):
+        return True
     if row is not None and int(row.get("_enzyme_metadata_checked_block") or 0) >= end_block:
         return False
     return not has_complete_current_metadata(vault_db, candidate)
+
+
+def is_fee_metadata_refresh_requested(candidate: EnzymeFactoryCandidate) -> bool:
+    """Return whether the current migration explicitly refreshes this fee row.
+
+    The all-Enzyme switch selects both architectures. The retained legacy
+    switch selects Blue only, so operators can still run a narrowly scoped
+    repair without changing Onyx rows.
+
+    :param candidate: Factory-confirmed Enzyme vault.
+    :return: ``True`` when this candidate belongs to a requested fee refresh.
+    """
+
+    return parse_bool_env("ENZYME_REFRESH_ENZYME_FEES", default=False) or (isinstance(candidate, EnzymeBlueVaultFactoryCandidate) and parse_bool_env("ENZYME_REFRESH_BLUE_FEES", default=False))
+
+
+def has_successful_fee_metadata_refresh(record: dict) -> bool:
+    """Return whether a metadata row contains a completed fee-reader result.
+
+    ``BROKEN_FEE_DATA`` and an absent value represent a transient or unsupported
+    reader failure. They intentionally remain unversioned so a later run can
+    retry them, while a conclusive ``FeeData`` result receives the durable
+    version marker and participates in batch-level resume skipping.
+
+    :param record: Scanner metadata row returned for one Enzyme vault.
+    :return: ``True`` when the fee reader produced a non-broken ``FeeData``.
+    """
+
+    fees = record.get("_fees")
+    return isinstance(fees, FeeData) and fees is not BROKEN_FEE_DATA
 
 
 def update_enzyme_vault_links(vault_db: VaultDatabase, candidates: Iterable[EnzymeFactoryCandidate]) -> int:
@@ -784,7 +837,7 @@ def fetch_enzyme_metadata_records(
         block_identifier=end_block,
     )
     detections = [create_enzyme_detection(candidate, current_deposit_permissions) for candidate in candidates]
-    rows = Parallel(n_jobs=max_workers, backend="threading")(delayed(create_vault_scan_record_subprocess)(web3factory, detection, end_block) for detection in tqdm(detections, desc=f"Reading Enzyme metadata on chain {chain_id}"))
+    rows = Parallel(n_jobs=max_workers, backend="threading")(delayed(fetch_vault_scan_record_in_worker)(web3factory, detection, end_block) for detection in tqdm(detections, desc=f"Reading Enzyme metadata on chain {chain_id}"))
     return list(zip(candidates, rows, strict=True))
 
 
@@ -953,8 +1006,11 @@ def _run_migration() -> None:  # noqa: PLR0914 - linear migration steps favour o
                 # retries these rows automatically.
                 record["_enzyme_metadata_checked_block"] = run.end_block
                 record["_enzyme_metadata_version"] = ENZYME_CURRENT_METADATA_VERSION
+                if is_fee_metadata_refresh_requested(candidate) and has_successful_fee_metadata_refresh(record):
+                    record["_enzyme_fee_metadata_version"] = ENZYME_FEE_METADATA_VERSION
                 if isinstance(candidate, EnzymeVaultFactoryCandidate):
                     record["_enzyme_onyx_permission_version"] = ENZYME_ONYX_PERMISSION_VERSION
+                    record["_enzyme_onyx_description_version"] = ENZYME_ONYX_DESCRIPTION_VERSION
                 vault_db.rows[VaultSpec(candidate.chain, candidate.address)] = record
                 metadata_upserted += 1
             vault_db_path.parent.mkdir(parents=True, exist_ok=True)

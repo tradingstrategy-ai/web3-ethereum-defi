@@ -68,6 +68,8 @@ def test_vault_street_autodetect_live_prime_usd(web3: Web3) -> None:
     assert vault.name == "Vault Street Prime USD"
     assert vault.symbol == "primeUSD"
     assert vault.denomination_token.symbol == "USDC"
+    assert vault.fetch_minimum_deposit(PRIME_USD_TEST_BLOCK) == Decimal(1)
+    assert vault.fetch_minimum_deposit(PRIME_USD_FIRST_SEEN_AT_BLOCK) is None
     assert vault.fetch_total_supply(PRIME_USD_TEST_BLOCK) == PRIME_USD_EXPECTED_TOTAL_SUPPLY
     assert vault.fetch_share_price(PRIME_USD_TEST_BLOCK) == PRIME_USD_EXPECTED_SHARE_PRICE
     assert vault.fetch_total_assets(PRIME_USD_TEST_BLOCK) == PRIME_USD_EXPECTED_TOTAL_ASSETS
@@ -127,6 +129,7 @@ def test_vault_street_historical_reader_and_scan_record(web3: Web3) -> None:
     assert record["Features"] == "vault_street_like"
     assert record["_nav_source"] == "vault_street_price_storage_getPrice"
     assert record["_deposit_closed_reason"] == VAULT_STREET_PERMISSIONED_FLOW_REASON
+    assert record["_minimum_deposit"] == Decimal(1)
 
 
 @flaky.flaky

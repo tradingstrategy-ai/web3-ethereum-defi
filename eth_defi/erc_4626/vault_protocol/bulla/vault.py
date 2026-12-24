@@ -18,9 +18,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 import eth_abi
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 from web3 import Web3
 
+from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.bulla.offchain_metadata import BullaVaultMetadata, get_bulla_vault_metadata
 from eth_defi.types import Percent
@@ -41,6 +42,11 @@ BULLA_BASIS_POINT_DENOMINATOR = 10_000
 #: Keeping this explicit makes the selector-only reader fail closed if a
 #: deployment returns malformed data instead of a Solidity ``uint`` value.
 BULLA_ABI_WORD_BYTES = 32
+
+#: The only Bulla deployment whose amount floor and queue route have been reviewed.
+BULLA_VERIFIED_MINIMUM_CHAIN_ID = 42161
+BULLA_VERIFIED_MINIMUM_VAULT: HexAddress = HexAddress("0xc099773267308d8e9e805f47eabf9ab13bbc9e37")
+BULLA_VERIFIED_MINIMUM_QUEUE: HexAddress = HexAddress("0x7ae21d80647f35259d1d715184b69c7711d0f295")
 
 
 @dataclass(slots=True, frozen=True)
@@ -416,6 +422,44 @@ class BullaVault(ERC4626Vault):
         """
 
         return BullaInvoiceFeeData.fetch(self, invoice_id, block_identifier)
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the PYUSD floor for the reviewed Arbitrum Bulla pool.
+
+        The `verified BullaFactoringV2_1 deployment
+        <https://sourcify.dev/server/v2/contract/42161/0xc099773267308d8e9e805f47eabf9ab13bbc9e37?fields=all>`__
+        admits authorised callers, then uses OpenZeppelin ERC-4626 deposit
+        logic that permits a zero-share mint. The deposit then processes the
+        `constructor-created redemption queue
+        <https://github.com/bulla-network/factoring-contracts/blob/a2c83e0804bbee8305cc86d142093e73f284c73d/contracts/RedemptionQueue.sol>`__.
+        An empty queue ends processing immediately. Pending redemptions can
+        cause further asset transfers during the deposit.
+
+        The owner can replace the queue. Read the queue address and its state
+        at the same block as the vault. The ABI inventory records the original
+        queue's `deployment provenance
+        <https://github.com/bulla-network/factoring-contracts/blob/a2c83e0804bbee8305cc86d142093e73f284c73d/broadcast/DeployBullaFactoring.s.sol/42161/run-1777060199715.json>`__.
+
+        :param block_identifier: Block to check the vault and redemption queue.
+        :return: Zero for admitted callers when the original queue is empty,
+            or ``None`` for other deployments or queue states.
+        """
+        if self.chain_id != BULLA_VERIFIED_MINIMUM_CHAIN_ID or self.vault_address.lower() != BULLA_VERIFIED_MINIMUM_VAULT:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.vault_address, block_identifier=block):
+            return None
+        vault_contract = get_deployed_contract(self.web3, "bulla/BullaFactoringV2_1.json", self.vault_address)
+        queue_address = vault_contract.functions.redemptionQueue().call(block_identifier=block)
+        if queue_address.lower() != BULLA_VERIFIED_MINIMUM_QUEUE:
+            return None
+
+        queue_contract = get_deployed_contract(self.web3, "bulla/RedemptionQueue.json", queue_address)
+        if not queue_contract.functions.isQueueEmpty().call(block_identifier=block):
+            return None
+
+        return Decimal(0)
 
     def get_fee_data(self) -> FeeData:
         """Map Bulla's pool configuration into the shared fee-data schema.

@@ -19,9 +19,11 @@ from web3 import HTTPProvider, Web3
 from web3._utils.http_session_manager import HTTPSessionManager
 from web3.contract import Contract
 from web3.middleware import ExtraDataToPOAMiddleware, SignAndSendRawMiddlewareBuilder, Web3Middleware
-from web3.providers.rpc.utils import ExceptionRetryConfiguration
+from web3.providers.rpc.utils import REQUEST_RETRY_ALLOWLIST, ExceptionRetryConfiguration
 from web3.types import RPCEndpoint, RPCResponse
 from web3.utils import get_abi_element_info
+
+from eth_defi.rpc_url import register_rpc_url
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ DEFAULT_RETRY_ALLOWLIST = (
     "net_version",
     "eth_blockNumber",
     "eth_gasPrice",
+    "eth_bigBlockGasPrice",
     "eth_estimateGas",
     "eth_getTransactionByHash",
     "eth_getTransactionReceipt",
@@ -183,6 +186,7 @@ def install_retry_middleware_compat(web3: Web3, layer: int = 0):
             errors=(ConnectionError, HTTPError, Timeout),
             retries=10,
             backoff_factor=0.5,
+            method_allowlist=(*REQUEST_RETRY_ALLOWLIST, "eth_bigBlockGasPrice"),
         )
 
 
@@ -287,8 +291,15 @@ def native_datetime_utc_fromtimestamp(timestamp: float) -> datetime.datetime:
     return datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).replace(tzinfo=None)
 
 
-def create_http_provider(*args, **kwargs) -> HTTPProvider:
+def create_http_provider(*args: Any, **kwargs: Any) -> HTTPProvider:
     """Create an HTTPProvider instance.
+
+    Register the endpoint before construction so dependency diagnostics cannot
+    expose it. Request arguments and the provider endpoint remain intact.
+
+    :param args: Positional arguments accepted by :class:`web3.HTTPProvider`.
+    :param kwargs: Keyword arguments accepted by :class:`web3.HTTPProvider`.
+    :return: The configured HTTP provider.
 
     Example:
 
@@ -301,4 +312,10 @@ def create_http_provider(*args, **kwargs) -> HTTPProvider:
             return provider
 
     """
-    return HTTPProvider(*args, **kwargs)
+    endpoint = args[0] if args else kwargs.get("endpoint_uri")
+    if endpoint:
+        register_rpc_url(str(endpoint))
+    provider = HTTPProvider(*args, **kwargs)
+    if not endpoint:
+        register_rpc_url(str(provider.endpoint_uri))
+    return provider

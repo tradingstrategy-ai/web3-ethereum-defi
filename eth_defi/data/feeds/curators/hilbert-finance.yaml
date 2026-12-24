@@ -1,0 +1,16 @@
+feeder-id: hilbert-finance
+name: Hilbert Finance
+role: curator
+website: https://www.hilbert.group/financing-solutions
+twitter: HilbertCapital
+linkedin: hilbert-capital
+short_description: Hilbert Finance lends to institutions, trading firms and companies that pledge digital assets to secure their loans.
+long_description: |
+  [Hilbert Finance](https://www.hilbert.group/financing-solutions) sets loan terms for each borrower and checks the value of the pledged assets against records held by independent custodians.
+
+  Deposits in [hLEND](https://tradingstrategy.ai/vaults/ember-hilbert) fund part of this loan portfolio. Hilbert’s lending team [assesses borrowers](https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk), approves the loans and manages them until repayment.
+other-links:
+  - title: Hilbert Group announces the hLEND partnership with Ember and explains the lending desk's role
+    url: https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk
+  - title: Ember catalogue identifies Hilbert as the manager of the Ethereum and Base hLEND deployments
+    url: https://vaults.api.prod.ember.so/api/v2/vaults

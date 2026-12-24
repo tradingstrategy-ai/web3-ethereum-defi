@@ -9,7 +9,7 @@ from eth_typing import HexAddress, HexStr
 from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.ember.deposit_redeem import EmberDepositManager, EmberRedemptionTicket
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
@@ -71,7 +71,7 @@ def test_guarded_ember_deposit_and_redemption_cycle(web3: Web3, ember_vault: Emb
     deployer = web3.eth.accounts[0]
     asset_manager = web3.eth.accounts[1]
     owner = web3.eth.accounts[2]
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = simple_vault.functions.initialiseOwnership(owner).transact({"from": deployer})
     assert_transaction_success_with_explanation(web3, initialise_hash)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())

@@ -1,6 +1,8 @@
 Barker API
 ==========
 
+See `Barker vaults on Trading Strategy <https://tradingstrategy.ai/vaults/protocols/barker>`__ for the vault listing and performance data.
+
 `Barker <https://barker.money/>`__ is a stablecoin-yield discovery and routing
 platform. Its public application lists opportunities and provides wallet-based
 access to selected destinations.

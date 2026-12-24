@@ -26,6 +26,7 @@ from eth_defi.uniswap_v2.deployment import (
     deploy_uniswap_v2_like,
 )
 from eth_defi.usdc.deployment import deploy_fiat_token
+from eth_defi.utils import get_url_domain
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,18 @@ logger = logging.getLogger(__name__)
 ENZYME_SKIP_REASON = "Legacy Enzyme Blue V4 deployment suite is no longer maintained"
 
 _ENZYME_TEST_DIR = Path(__file__).parent
-_ACTIVE_ENZYME_TEST_FILES = {"test_backfill_history.py", "test_blue_vault.py", "test_enzyme_lifetime_metrics.py", "test_migrate_current_metadata.py", "test_onyx_vault.py", "test_enzyme_offchain_metadata.py", "test_report_whitelist.py"}
+_ACTIVE_ENZYME_TEST_FILES = {
+    "test_backfill_history.py",
+    "test_blue_vault.py",
+    "test_enzyme_lifetime_metrics.py",
+    "test_enzyme_offchain_metadata.py",
+    "test_migrate_blue_fees.py",
+    "test_migrate_enzyme_fees.py",
+    "test_migrate_current_metadata.py",
+    "test_onyx_vault.py",
+    "test_repair_zero_gav_history.py",
+    "test_report_whitelist.py",
+}
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -86,7 +98,7 @@ def anvil(request: FixtureRequest) -> AnvilLaunch:
         # web3 = Web3(HTTPProvider(anvil.json_rpc_url))
         # snapshot_id = make_anvil_custom_rpc_request(web3, "evm_snapshot")
         # assert snapshot_id == "0x0"
-        logger.info("Anvil launched at %s", anvil.json_rpc_url)
+        logger.info("Anvil launched at %s", get_url_domain(anvil.json_rpc_url))
         yield anvil
     finally:
         anvil.close(log_level=log_level)

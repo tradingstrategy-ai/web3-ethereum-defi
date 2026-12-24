@@ -3,19 +3,57 @@
 from __future__ import annotations
 
 import datetime
+import json
+import re
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
+from eth_typing import HexAddress
 
+from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.vault import top_vaults_json
+from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostStatus
+from eth_defi.vault.cost_worker import DATABASE, open_store
+from eth_defi.vault.flag import VaultFlag
+from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
+from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.version_info import VersionInfo
 
 
 def get_top_vaults_json_module():
     """Return the importable top-vaults JSON exporter module."""
     return top_vaults_json
+
+
+def test_explicit_data_dir_anchors_default_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An in-process export keeps its paths together despite process overrides.
+
+    :param tmp_path: Explicit pipeline directory.
+    :param monkeypatch: Set unrelated standalone path overrides.
+    :return: ``None`` after checking all default paths.
+    """
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "other"))
+    monkeypatch.setenv("OUTPUT_JSON", str(tmp_path / "other.json"))
+
+    paths = top_vaults_json._resolve_default_paths(tmp_path)
+
+    assert paths == {
+        "data_dir": tmp_path,
+        "vault_db_path": tmp_path / "vault-metadata-db.pickle",
+        "parquet_path": tmp_path / "cleaned-vault-prices-1h.parquet",
+        "output_path": tmp_path / "stablecoin-vault-metrics.json",
+    }
+    standalone_paths = top_vaults_json._resolve_default_paths()
+    assert standalone_paths["data_dir"] == tmp_path / "other"
+    assert standalone_paths["output_path"] == tmp_path / "other.json"
 
 
 def make_metrics_row(
@@ -57,6 +95,491 @@ def make_lifetime_df(*rows: dict) -> pd.DataFrame:
 def make_export_record(module, **kwargs) -> dict:
     """Build a JSON-safe exported row for state seeding."""
     return module.export_lifetime_row(pd.Series(make_metrics_row(**kwargs)))
+
+
+def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: PLR0914 - Exercise the export through closure and recovery with a shared store.
+    """Retain the DeTrade closure until both directions have recovered."""
+    monkeypatch.delenv("VAULT_EXPORT_STATE_PATH", raising=False)
+    monkeypatch.delenv("VAULT_METRICS_STATE_PATH", raising=False)
+    now = datetime.datetime.fromisoformat("2026-12-07T08:40:11")
+    monkeypatch.setattr(top_vaults_json, "native_datetime_utc_now", lambda: now)
+    detrade = VaultSpec(1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb"))
+    other_lagoon = VaultSpec(1, HexAddress("0x845339546d90e6e21fdb9638cc7d8d15ebb5e4ac"))
+    vaults = (detrade, other_lagoon)
+    VaultDatabase(
+        rows={
+            spec: {
+                "Denomination": "USDC",
+                "Protocol": "Lagoon Finance",
+                "features": {ERC4626Feature.lagoon_like},
+                "_detection_data": SimpleNamespace(chain=1, address=spec.vault_address),
+            }
+            for spec in vaults
+        }
+    ).write(tmp_path / "vault-metadata-db.pickle")
+    pd.DataFrame([{"id": spec.as_string_id(), "chain": 1, "address": spec.vault_address, "share_price": 1.0, "total_assets": 20_000.0, "timestamp": now - datetime.timedelta(days=days), "block_number": 26_578_131 - days} for spec in vaults for days in (1, 0)]).set_index("timestamp").to_parquet(tmp_path / "cleaned-vault-prices-1h.parquet")
+    rows = [
+        {
+            **make_metrics_row(address=spec.vault_address, protocol_slug="lagoon-finance", last_updated_at=now, peak_nav=20_000.0),
+            "denomination": "USDC",
+            "deposits_open": True,
+            "deposit_closed_reason": None,
+            "deposit_permission": "permissionless",
+            "whitelist": {"status": "permissionless", "notes": None},
+            "deposit_manager": {"can_deposit": True, "deposit_permission": "permissionless"},
+        }
+        for spec in vaults
+    ]
+    monkeypatch.setattr(top_vaults_json, "run_vault_export_post_processors", Mock(return_value=set()))
+    metrics = Mock(return_value=make_lifetime_df(*rows))
+    monkeypatch.setattr(top_vaults_json, "calculate_lifetime_metrics", metrics)
+    store = tmp_path / DATABASE
+    success = json.dumps({"status": VaultCostStatus.success, "fork_block": 26_578_131})
+    rejected = json.dumps({"status": VaultCostStatus.deposit_closed_when_underwater, "fork_block": 26_578_131})
+    with closing(open_store(store)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', ?, ?, ?)",
+            [(spec.as_string_id(), f"{ROUTE_REVISION}:lagoon-finance:lagoon_like", direction, previous, attempt) for spec in vaults for direction, previous, attempt in (("entry", success, success), ("exit", None, rejected))],
+        )
+
+    def publish() -> dict[str, dict]:
+        output = top_vaults_json.main(data_dir=tmp_path, core3_db_path=tmp_path / "absent-core3.duckdb", feed_db_path=tmp_path / "absent-feed.duckdb")
+        on_disk = json.loads((tmp_path / top_vaults_json.DEFAULT_OUTPUT_FILENAME).read_text())
+        assert on_disk["vaults"] == output["vaults"]
+        return {record["id"]: record for record in on_disk["vaults"]}
+
+    published = publish()
+    record = published[detrade.as_string_id()]
+    assert record["deposits_open"] is False
+    assert record["deposit_closed_reason"] == "Deposits are closed while the vault awaits a valuation that meets Lagoon's settlement rules."
+    assert record["deposit_next_open"] is None
+    assert record["deposit_permission"] == record["whitelist"]["status"] == "permissionless"
+    assert record["deposit_manager"]["can_deposit"] is True
+    assert record["transaction_costs"]["default"]["entry"]["last_success"]["status"] == "success"
+    assert published[other_lagoon.as_string_id()]["deposits_open"] is True
+    assert published[other_lagoon.as_string_id()]["deposit_closed_reason"] is None
+
+    with closing(open_store(store)) as connection, connection:
+        connection.execute("DELETE FROM observation WHERE vault_id=? AND direction='exit'", (detrade.as_string_id(),))
+    pending = publish()[detrade.as_string_id()]
+    assert "exit" not in pending["transaction_costs"]["default"]
+    assert pending["deposits_open"] is False
+    assert pending["deposit_closed_reason"] == record["deposit_closed_reason"]
+
+    metrics.return_value = pd.DataFrame()
+    fallback = publish()[detrade.as_string_id()]
+    assert fallback["stale_export"] is True
+    assert "transaction_costs" not in fallback
+    assert fallback["deposits_open"] is False
+    assert fallback["deposit_closed_reason"] == record["deposit_closed_reason"]
+
+    scheduled_open = "2026-12-08T08:40:11Z"
+    metrics.return_value = make_lifetime_df({**rows[0], "deposits_open": False, "deposit_closed_reason": "The deposit window is closed.", "deposit_next_open": scheduled_open}, rows[1])
+    independently_closed = publish()[detrade.as_string_id()]
+    assert independently_closed["deposit_closed_reason"] == "The deposit window is closed."
+    assert independently_closed["deposit_next_open"] == scheduled_open
+
+    metrics.return_value = make_lifetime_df(*rows)
+    with closing(open_store(store)) as connection, connection:
+        connection.execute(
+            "INSERT INTO observation (vault_id, revision, scenario, direction, success, attempt) VALUES (?, ?, 'default', 'exit', ?, ?)",
+            (detrade.as_string_id(), f"{ROUTE_REVISION}:lagoon-finance:lagoon_like", success, success),
+        )
+    reopened = publish()[detrade.as_string_id()]
+    assert reopened["deposits_open"] is True
+    assert reopened["deposit_closed_reason"] is None
+
+
+def test_pear_export_removes_name_prefix_and_preserves_route() -> None:
+    """Shorten published Pear names on both fresh export and cached replay.
+
+    The route still uses the original slug. An unrelated protocol with the
+    same prefix keeps its full display name.
+    """
+    now = datetime.datetime.fromisoformat("2026-06-24T12:00:00")
+    state = top_vaults_json.make_empty_sticky_export_state(now)
+    name = "Pear Vault Agent Pear"
+    pear = make_metrics_row(chain_id=999, protocol_slug="pear", name=name)
+    pear["vault_slug"] = "pear-vault-agent-pear"
+    unrelated = make_metrics_row(name=name)
+    options = {"now": now, "threshold_tvl": 5_000.0, "stale_warning_age_days": 14}
+
+    first = top_vaults_json.apply_sticky_export_state(make_lifetime_df(pear, unrelated), state, **options)
+    replay = top_vaults_json.apply_sticky_export_state(make_lifetime_df(), first.state, **options)
+
+    for result in (first, replay):
+        by_protocol = {record["protocol_slug"]: record for record in result.vaults}
+        assert by_protocol["pear"]["name"] == "Agent Pear"
+        assert by_protocol["pear"]["vault_slug"] == "pear-vault-agent-pear"
+        assert by_protocol["morpho"]["name"] == name
+    assert replay.stats.sticky_fallback_exports == 2
+
+
+def test_strategy_category_export_includes_labels_and_tvl_weighted_one_month_apy() -> None:
+    """Export every category with two-sentence rules and additive aggregates.
+
+    A vault with more than one maintained tag contributes to each category,
+    while an unrecognised historical tag is not exposed without catalogue
+    metadata. The one-month APY uses only finite current-TVL weights and finite
+    complete annualised one-month returns.
+    """
+    small_vault_tvl = 100.0
+    large_vault_tvl = 200.0
+    categories = top_vaults_json.build_strategy_categories_for_export(
+        [
+            {
+                "strategy_tags": ["lending", "algorithmic_trading", "lending"],
+                "current_nav": small_vault_tvl,
+                "one_month_cagr": 0.20,
+                "one_month_cagr_net": 0.10,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["lending", "not_a_category"],
+                "current_nav": large_vault_tvl,
+                "one_month_cagr": 0.20,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["unknown"],
+                "current_nav": None,
+                "one_month_cagr": 0.50,
+            },
+        ]
+    )
+
+    assert set(categories) == {tag.value for tag in StrategyTag} | {"basis_trade"}
+    assert categories["lending"] == {
+        "label": "Lending",
+        "description": STRATEGY_TAG_METADATA[StrategyTag.lending]["description"],
+        "vault_count": 2,
+        "tvl_usd": 300.0,
+        "one_month_apy": pytest.approx(1 / 6),
+    }
+    assert categories["algorithmic_trading"]["vault_count"] == 1
+    assert categories["algorithmic_trading"]["tvl_usd"] == small_vault_tvl
+    assert categories["unknown"]["vault_count"] == 0
+    assert categories["unknown"]["tvl_usd"] == 0.0
+    assert categories["unknown"]["one_month_apy"] is None
+
+
+def test_strategy_category_export_excludes_blacklisted_and_invalid_tvl() -> None:
+    """Do not let rejected records distort public category aggregates."""
+    valid_tvl = 100.0
+    valid_return = 0.10
+    categories = top_vaults_json.build_strategy_categories_for_export(
+        [
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": valid_tvl,
+                "one_month_cagr": valid_return,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 1_000_000_000_000.0,
+                "one_month_cagr": 100.0,
+                "risk": top_vaults_json.BLACKLISTED_RISK_LABEL,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 100_000_000_001.0,
+                "one_month_cagr": 100.0,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+        ]
+    )
+
+    assert categories["lending"]["vault_count"] == 1
+    assert categories["lending"]["tvl_usd"] == valid_tvl
+    assert categories["lending"]["one_month_apy"] == valid_return
+
+
+def test_strategy_category_export_requires_complete_bounded_one_month_metric() -> None:
+    """Ignore sentinels, partial periods, and outliers in 1M weighting."""
+    valid_return = 0.10
+    expected_tvl = 3_100.0
+    expected_vault_count = 4
+    categories = top_vaults_json.build_strategy_categories_for_export(
+        [
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 100.0,
+                "one_month_cagr_net": valid_return,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 1_000.0,
+                "one_month_cagr": 0.0,
+            },
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 1_000.0,
+                "one_month_cagr": 5.0,
+                "one_month_start": "2026-08-01T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 31,
+            },
+            {
+                "strategy_tags": ["lending"],
+                "current_nav": 1_000.0,
+                "one_month_cagr": 0.20,
+                "one_month_start": "2026-08-29T00:00:00Z",
+                "one_month_end": "2026-09-01T00:00:00Z",
+                "one_month_samples": 4,
+            },
+        ]
+    )
+
+    assert categories["lending"]["vault_count"] == expected_vault_count
+    assert categories["lending"]["tvl_usd"] == expected_tvl
+    assert categories["lending"]["one_month_apy"] == valid_return
+
+
+def test_strategy_category_export_excludes_stale_records() -> None:
+    """Do not describe replayed or old metrics as current aggregates."""
+    current_tvl = 100.0
+    records = [
+        {
+            "strategy_tags": ["lending"],
+            "current_nav": current_tvl,
+            "one_month_cagr": 0.10,
+            "one_month_start": "2026-08-01T00:00:00Z",
+            "one_month_end": "2026-09-01T00:00:00Z",
+            "one_month_samples": 31,
+        },
+        {
+            "strategy_tags": ["lending"],
+            "current_nav": 1_000_000.0,
+            "one_month_cagr": 1.0,
+            "one_month_start": "2026-08-01T00:00:00Z",
+            "one_month_end": "2026-09-01T00:00:00Z",
+            "one_month_samples": 31,
+            "stale_export": True,
+        },
+        {
+            "strategy_tags": ["lending"],
+            "current_nav": 1_000_000.0,
+            "one_month_cagr": 1.0,
+            "one_month_start": "2026-08-01T00:00:00Z",
+            "one_month_end": "2026-09-01T00:00:00Z",
+            "one_month_samples": 31,
+            "stale_current_row": True,
+        },
+    ]
+
+    categories = top_vaults_json.build_strategy_categories_for_export(records)
+
+    assert categories["lending"]["vault_count"] == 1
+    assert categories["lending"]["tvl_usd"] == current_tvl
+    assert categories["lending"]["one_month_apy"] == 0.10
+
+
+def test_strategy_tag_metadata_covers_every_tag_with_short_descriptions() -> None:
+    """Keep the public category catalogue complete and concise."""
+    max_description_length = 100
+
+    assert set(STRATEGY_TAG_METADATA) == set(StrategyTag)
+    assert all(metadata["label"] and "[" not in metadata["label"] for metadata in STRATEGY_TAG_METADATA.values())
+    descriptions_by_tag = {tag: re.sub(r"\]\([^)]*\)", "]", metadata["description"]) for tag, metadata in STRATEGY_TAG_METADATA.items()}
+    #: These categories include fuller risk explanations, linked examples or related categories.
+    detailed_tags = {StrategyTag.staff_pick, StrategyTag.high_frequency_high_win_rate, StrategyTag.risk_premium_harvest, StrategyTag.amm_stablecoin, StrategyTag.long_short_portfolio, StrategyTag.diversified_low_exposure_long_short_portfolio, StrategyTag.leveraged_portfolio, StrategyTag.portfolio_2x, StrategyTag.portfolio_3x, StrategyTag.unlevered_portfolio}
+    short_descriptions = [description for tag, description in descriptions_by_tag.items() if tag not in detailed_tags]
+    #: Bitcoin-only copy retains the maintainer's exact text without a final stop.
+    assert all(description.count(".") == (0 if tag == StrategyTag.btc_only else 1) for tag, description in descriptions_by_tag.items() if tag not in detailed_tags)
+    assert all(len(description) <= max_description_length for description in short_descriptions)
+    descriptions = descriptions_by_tag.values()
+    assert all("the vault" not in description.lower() and "this vault" not in description.lower() for description in descriptions)
+    assert all("we " not in description.lower() for description in descriptions)
+    assert all("documented assets" not in description.lower() for description in descriptions)
+
+
+def test_long_short_category_links_in_public_export() -> None:
+    """Keep the parent, subtype and example navigable in the exported Markdown."""
+    categories = top_vaults_json.build_strategy_categories_for_export([])
+    parent = categories["long_short_portfolio"]["description"]
+    subtype = categories["diversified_low_exposure_long_short_portfolio"]["description"]
+    assert "(https://tradingstrategy.ai/vaults/strategies/diversified-low-exposure-long-short-portfolio)" in parent
+    assert "(https://tradingstrategy.ai/vaults/strategies/long-short-portfolio)" in subtype
+    assert "[HyperNeutral #1](https://tradingstrategy.ai/vaults/hyperneutral-1)" in subtype
+
+
+@pytest.mark.parametrize("has_vault", [False, True], ids=["empty-category", "tagged-vault"])
+def test_high_frequency_high_win_rate_category_export(has_vault: bool) -> None:
+    """Export the full category metadata even without a participating vault.
+
+    The public string identifier remains stable and the risk description is
+    preserved without truncation in both empty and populated exports.
+
+    :param has_vault: Whether to supply a vault carrying the new tag.
+    :return: ``None`` after checking the exported category record.
+    """
+    tag = StrategyTag.high_frequency_high_win_rate
+    assert tag.value == "high_frequency_high_win_rate"
+    vaults = [{"strategy_tags": [tag.value], "current_nav": 100.0}] if has_vault else []
+
+    categories = top_vaults_json.build_strategy_categories_for_export(vaults)
+
+    assert categories[tag.value] == {
+        "label": "High-frequency, high-win-rate trading",
+        "description": "High-frequency trading, market making, grid strategies or similar approaches. Usually produces multiple small winning trades, but may suffer severe drawdowns if trapped in a position it cannot close profitably.",
+        "vault_count": 1 if has_vault else 0,
+        "tvl_usd": 100.0 if has_vault else 0.0,
+        "one_month_apy": None,
+    }
+
+
+@pytest.mark.parametrize("has_vault", [False, True], ids=["empty-category", "tagged-vault"])
+def test_risk_premium_harvest_category_export(has_vault: bool) -> None:
+    """Preserve the category explanation and linked example in JSON exports.
+
+    The category must be published before a tagged vault qualifies for the
+    export, and its count must reflect participating vaults once present.
+
+    :param has_vault: Whether an eligible record carries the new category.
+    :return: ``None`` after checking serialisation and category aggregation.
+    """
+    tag = StrategyTag("risk_premium_harvest")
+    vaults = [{"strategy_tags": [tag.value], "current_nav": 100.0}] if has_vault else []
+    categories = json.loads(json.dumps(top_vaults_json.build_strategy_categories_for_export(vaults)))
+    category = categories[tag.value]
+    assert category["label"] == "Risk premium harvesting"
+    assert category["description"] == STRATEGY_TAG_METADATA[tag]["description"]
+    assert "https://app.k3.capital/earn/0x56fb80282BB565dE67c196924dda0138e30323BE?chainId=5042" in category["description"]
+    assert category["one_month_apy"] is None
+    assert category["vault_count"] == int(has_vault)
+    assert category["tvl_usd"] == (100.0 if has_vault else 0.0)
+
+
+@pytest.mark.parametrize("has_vault", [False, True], ids=["empty-category", "tagged-vault"])
+def test_amm_stablecoin_category_export(has_vault: bool) -> None:
+    """Publish the stablecoin AMM category with its linked GLV example.
+
+    :param has_vault: Whether an eligible record carries the new category.
+    :return: ``None`` after checking serialisation and category aggregation.
+    """
+    tag = StrategyTag("amm_stablecoin")
+    vaults = [{"strategy_tags": [tag.value], "current_nav": 100.0}] if has_vault else []
+    categories = json.loads(json.dumps(top_vaults_json.build_strategy_categories_for_export(vaults)))
+    category = categories[tag.value]
+    assert category["label"] == "Stablecoin AMM market making"
+    assert category["description"] == STRATEGY_TAG_METADATA[tag]["description"]
+    assert "https://tradingstrategy.ai/vaults/glv-usdg-usdg" in category["description"]
+    assert category["vault_count"] == int(has_vault)
+    assert category["tvl_usd"] == (100.0 if has_vault else 0.0)
+
+
+def test_strategy_category_export_skips_a_tag_without_current_catalogue_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a local export readable during an enum-and-catalogue rollout.
+
+    The catalogue coverage test above still prevents releasing an incomplete
+    registry. This fallback only protects existing sticky rows while a newer
+    persisted enum value is being reconciled with its public description.
+    """
+    monkeypatch.delitem(STRATEGY_TAG_METADATA, StrategyTag.lending)
+
+    categories = top_vaults_json.build_strategy_categories_for_export([{"strategy_tags": [StrategyTag.lending.value], "current_nav": 100.0, "one_month_cagr": 0.10}])
+
+    assert StrategyTag.lending.value not in categories
+
+
+def test_strategy_category_failure_does_not_block_vault_export(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A category failure logs an error without adding a partial JSON key."""
+
+    def fail_category_build(_: list[dict]) -> dict:
+        raise RuntimeError("broken category input")
+
+    monkeypatch.setattr(top_vaults_json, "build_strategy_categories_for_export", fail_category_build)
+    output_data = {"vaults": []}
+
+    with caplog.at_level("ERROR"):
+        success = top_vaults_json.append_strategy_categories_to_export(output_data, [])
+
+    assert success is False
+    assert "categories" not in output_data
+    assert "Strategy category export failed" in caplog.text
+
+
+@pytest.mark.parametrize("use_fallback", [False, True])
+def test_sticky_export_shortens_fresh_and_stored_summaries(*, use_fallback: bool) -> None:
+    """Publish one sentence even when a summary comes from older stored state.
+
+    Replayed records and native vault records use the same final export gate
+    as freshly calculated ERC-4626 metrics.
+
+    :param use_fallback:
+        Reuse the stored record instead of supplying a current metrics row.
+    """
+    row = make_metrics_row()
+    row.update(
+        description="Full strategy.\n\nKeep every sentence.",
+        short_description=r"Earn 4.5% in money markets.\nMore details.",
+        notes="Preserved\nnotes.",
+    )
+    now = datetime.datetime(2026, 10, 28, 12, 0, 0, tzinfo=datetime.UTC).replace(tzinfo=None)
+    result = top_vaults_json.apply_sticky_export_state(
+        make_lifetime_df(row),
+        top_vaults_json.make_empty_sticky_export_state(now),
+        now=now,
+        threshold_tvl=5_000.0,
+        stale_warning_age_days=3,
+    )
+    if use_fallback:
+        result = top_vaults_json.apply_sticky_export_state(
+            make_lifetime_df(),
+            result.state,
+            now=now + datetime.timedelta(days=1),
+            threshold_tvl=5_000.0,
+            stale_warning_age_days=3,
+        )
+
+    assert result.vaults[0]["description"] == "Full strategy.\n\nKeep every sentence."
+    assert result.vaults[0]["short_description"] == "Earn 4.5% in money markets."
+    assert result.vaults[0]["notes"] == "Preserved\nnotes."
+
+
+def test_systemic_descriptions_survive_public_export() -> None:
+    """Publish the individual vault's Markdown and one-sentence listing copy.
+
+    Exercise the final export path separately from the native row builder so
+    normal publication cannot truncate the maintained long description.
+
+    :return: ``None`` after checking the JSON serialised vault record.
+    """
+    address = "0x07fd993f0fa3a185f7207adccd29f7a87404689d"
+    metadata = get_handwritten_vault_metadata(9999, address)
+    assert metadata is not None
+    row = make_metrics_row(chain_id=9999, address=address, name=metadata.name)
+    row.update(description=metadata.description, short_description=metadata.short_description)
+    now = datetime.datetime(2026, 11, 6)
+    result = top_vaults_json.apply_sticky_export_state(
+        make_lifetime_df(row),
+        top_vaults_json.make_empty_sticky_export_state(now),
+        now=now,
+        threshold_tvl=5_000.0,
+        stale_warning_age_days=14,
+    )
+    exported = json.loads(json.dumps(result.vaults))[0]
+    assert exported["description"] == metadata.description
+    assert exported["short_description"] == metadata.short_description
+    assert exported["address"].lower() == address
 
 
 def test_sticky_export_first_qualification_creates_state():
@@ -726,3 +1249,133 @@ def test_sticky_export_invalid_fallback_record_is_suppressed():
     # 4. Assert structural suppression is persisted
     assert result.state["vaults"][key]["status"] == "suppressed"
     assert result.state["vaults"][key]["suppression_reason"] == "invalid_last_exported_record"
+
+
+def test_validate_strict_json_serialisable_rejects_non_finite_floats() -> None:
+    """Non-finite floats are reported by the path walker with their paths.
+
+    1. A NaN and an infinity nested inside the document are both reported.
+    2. A clean document passes without raising.
+    """
+    module = get_top_vaults_json_module()
+    dirty = {
+        "vaults": [
+            {"id": "1-0xa", "cagr": float("nan")},
+            {"id": "1-0xb", "period_results": [{"tvl_end": float("inf")}]},
+        ]
+    }
+
+    # 1
+    with pytest.raises(ValueError, match="Non-serializable values found"):
+        module.validate_strict_json_serialisable(dirty)
+    paths = module.find_non_serializable_paths(dirty)
+    assert len(paths) == 2
+    assert any("nan" in issue for _, issue in paths)
+    assert any("inf" in issue for _, issue in paths)
+
+    # 2
+    module.validate_strict_json_serialisable({"vaults": [{"id": "1-0xa", "cagr": 0.05}]})
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), Decimal("1"), datetime.datetime(2026, 1, 1), np.int64(1)])
+def test_strict_json_writer_preserves_file_on_invalid_value(tmp_path: Path, caplog: pytest.LogCaptureFixture, invalid: object) -> None:
+    """Rejected nested values retain the previous public file.
+
+    :param tmp_path: Isolated output directory.
+    :param caplog: Capture the path-aware validation message.
+    :param invalid: Value rejected by the existing strict validator.
+    :return: ``None`` after checking atomic failure behaviour.
+    """
+    output_path = tmp_path / "top-vaults.json"
+    output_path.write_text("previous output", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Non-serializable values found"):
+        top_vaults_json.write_strict_json(output_path, {"vaults": [{"value": invalid}]})
+
+    assert "vaults -> 0 -> value" in caplog.text
+    assert output_path.read_text(encoding="utf-8") == "previous output"
+
+
+def test_strict_json_writer_rejects_nested_non_string_key(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A non-string key retains the old path-aware validation error."""
+    output_path = tmp_path / "top-vaults.json"
+    output_path.write_text("previous output", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Non-serializable values found"):
+        top_vaults_json.write_strict_json(output_path, {"vaults": [{1: "invalid"}]})
+
+    assert "vaults -> 0 -> 1" in caplog.text
+    assert output_path.read_text(encoding="utf-8") == "previous output"
+
+
+@pytest.mark.parametrize("value", [2**80, 2**64 - 1, -(2**63), np.float64(0.125), VaultFlag.deposit, "NUL:\x00 separator:\u2028 delete:\x7f"])
+def test_strict_json_writer_preserves_accepted_values(tmp_path: Path, value: object) -> None:
+    """The fast encoder and fallback retain standard JSON values."""
+    output_path = tmp_path / "top-vaults.json"
+    document = {"vaults": [{"value": value}]}
+
+    top_vaults_json.write_strict_json(output_path, document)
+
+    expected = json.loads(json.dumps(document, ensure_ascii=False, allow_nan=False))
+    assert json.loads(output_path.read_text(encoding="utf-8")) == expected
+
+
+def test_strict_json_writer_preserves_file_for_invalid_unicode(tmp_path: Path) -> None:
+    """A lone surrogate fails as before without replacing the public file."""
+    output_path = tmp_path / "top-vaults.json"
+    output_path.write_text("previous output", encoding="utf-8")
+
+    with pytest.raises(UnicodeEncodeError):
+        top_vaults_json.write_strict_json(output_path, {"vaults": [{"name": "broken\ud800"}]})
+
+    assert output_path.read_text(encoding="utf-8") == "previous output"
+
+
+def test_sticky_state_writer_rejects_non_finite_value(tmp_path: Path) -> None:
+    """Standalone state writes retain strict NaN rejection."""
+    path = tmp_path / "vault-export-state.json"
+    path.write_text("previous state", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Non-serializable values found"):
+        top_vaults_json.save_sticky_export_state({"vaults": {"bad": {"value": float("nan")}}}, path)
+
+    assert path.read_text(encoding="utf-8") == "previous state"
+
+
+def test_sticky_export_buoy_five_hundred_dollar_threshold() -> None:
+    """Index Buoy at $500 while keeping smaller and ordinary vaults excluded.
+
+    The real sticky export path applies protocol thresholds before building
+    persisted state, so a global $5,000 bar must not hide qualifying Buoy rows.
+
+    :return: None after checking the inclusive protocol-specific threshold.
+    """
+    module = get_top_vaults_json_module()
+    now = datetime.datetime(2026, 11, 14)
+    rows = [make_metrics_row(address="0x" + f"{number:040x}", name=name, peak_nav=tvl, protocol_slug=protocol) for number, name, tvl, protocol in ((1, "Buoy eligible", 500, "buoy"), (2, "Buoy too small", 499, "buoy"), (3, "Control", 500, "morpho"))]
+    result = module.apply_sticky_export_state(make_lifetime_df(*rows), module.make_empty_sticky_export_state(now), now=now, threshold_tvl=5_000.0, stale_warning_age_days=14)
+    assert {row["name"] for row in result.vaults} == {"Buoy eligible"}
+
+
+def test_basis_trade_alias_in_public_export() -> None:
+    """Publish both labels for carry vaults, with matching category metrics."""
+    records = [
+        {"strategy_tags": ["carry_trade", "delta_neutral"], "current_nav": 100.0},
+        {"strategy_tags": ["carry_trade"], "current_nav": 200.0, "stale_export": True},
+        {"strategy_tags": ["lending"], "current_nav": 300.0},
+        {"strategy_tags": None},
+    ]
+    top_vaults_json.add_strategy_tag_aliases(records)
+    top_vaults_json.add_strategy_tag_aliases(records)
+
+    assert [record["strategy_tags"] for record in records] == [
+        ["carry_trade", "delta_neutral", "basis_trade"],
+        ["carry_trade", "basis_trade"],
+        ["lending"],
+        None,
+    ]
+    categories = top_vaults_json.build_strategy_categories_for_export(records)
+    basis = categories["basis_trade"]
+    assert basis["label"] == "Basis trade"
+    assert basis["vault_count"] == categories["carry_trade"]["vault_count"] == 1
+    assert basis["tvl_usd"] == categories["carry_trade"]["tvl_usd"] == 100.0

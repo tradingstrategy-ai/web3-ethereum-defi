@@ -119,7 +119,9 @@ def test_franklin_benji_adapter_reads_issuer_price(web3: Web3, token: str) -> No
     assert vault.get_fee_mode() is None
     assert vault.get_fee_data().fee_mode is None
 
-    assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    manager = vault.get_deposit_manager()
+    assert isinstance(manager, TokenisedFundDepositManager)
+    assert manager.get_min_deposit() is None
     with pytest.raises(NotImplementedError):
         vault.get_flow_manager()
 

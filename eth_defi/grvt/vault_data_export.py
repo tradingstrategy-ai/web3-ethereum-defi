@@ -82,6 +82,12 @@ def create_grvt_vault_row(
     the qualified native-perp ``whitelisted`` compatibility value. Missing or
     unrecognised field combinations export ``unknown``.
 
+    The `GRVT vault facet
+    <https://github.com/gravity-technologies/exchange-contract/blob/ba2bdc22b0b5e32cc10a170a8ee0a41b72ceef8b/contracts/exchange/facets/VaultFacet.sol#L197-L261>`__
+    requires a positive LP-token mint. The amount depends on strategy equity
+    and share supply. The public listing does not expose a per-strategy floor
+    in USDT, so the minimum is unknown.
+
     :param vault_id:
         Vault string ID on the GRVT platform (e.g. ``VLT:xxx``).
     :param chain_vault_id:
@@ -166,6 +172,7 @@ def create_grvt_vault_row(
         "Features": "",
         "_detection_data": detection,
         "_denomination_token": {"address": "0x0000000000000000000000000000000000000000", "symbol": "USDT", "decimals": 6},
+        "_minimum_deposit": None,
         "_share_token": None,
         "_fees": fee_data,
         "_flags": flags,

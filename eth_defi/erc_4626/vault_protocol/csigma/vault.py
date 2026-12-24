@@ -21,13 +21,14 @@ to optimise yield performance.
 
 import datetime
 import logging
+from decimal import Decimal
 from functools import cached_property
 
 from eth_typing import BlockIdentifier, HexAddress
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
-from eth_defi.abi import get_deployed_contract
+from eth_defi.abi import fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.erc_4626.vault_protocol.csigma.deposit_redeem import CSUPERIOR_V2_POOL_ADDRESS, CsigmaDepositManager
 from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultDepositManagerCapability
@@ -43,6 +44,9 @@ CSIGMA_V2_POOL_ADDRESS: HexAddress = CSUPERIOR_V2_POOL_ADDRESS
 
 #: Ethereum mainnet, where the representative V2 pool was verified.
 CSIGMA_V2_POOL_CHAIN_ID = 1
+
+#: Reviewed implementation enforcing the configured V2 investment floor.
+CSIGMA_V2_MINIMUM_DEPOSIT_IMPLEMENTATION = "0xa5b7555775a33ca79818702f63b34b14dc9aec4d"
 
 #: cSigma deployments that use the reserve-limited synchronous ERC-4626
 #: lifecycle (deposit + ``redeem`` up to ``maxRedeem`` capacity; the excess is
@@ -104,6 +108,30 @@ class CsigmaVault(ERC4626Vault):
         cSigma does not charge deposit/withdrawal fees at the smart contract level.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the configured investment floor for a reviewed cSigma V2 pool.
+
+        `CsigmaV2Pool.deposit() and mint() <https://sourcify.dev/server/v2/contract/1/0xa5b7555775a33ca79818702f63b34b14dc9aec4d?fields=sources>`__
+        both require the raw asset amount to reach
+        ``minimumInvestmentLimit()``. The V2 ABI is reused after checking
+        the proxy's implementation at the same block.
+
+        :param block_identifier: Block at which the implementation and limit are read.
+        :return: Decimal denomination-token amount, or ``None`` outside the
+            reviewed V2 route.
+        """
+        if self.chain_id != CSIGMA_V2_POOL_CHAIN_ID or self.address.lower() not in CSIGMA_SYNCHRONOUS_POOL_ADDRESSES:
+            return None
+
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if fetch_eip1967_implementation(self.web3, self.address, block) != CSIGMA_V2_MINIMUM_DEPOSIT_IMPLEMENTATION:
+            return None
+        token = self.denomination_token
+        if token is None:
+            return None
+        raw_minimum = self.vault_contract.functions.minimumInvestmentLimit().call(block_identifier=block)
+        return token.convert_to_decimals(raw_minimum)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Return the management fee represented by this adapter.

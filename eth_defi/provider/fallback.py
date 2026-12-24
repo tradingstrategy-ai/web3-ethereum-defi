@@ -8,6 +8,8 @@ import logging
 import random
 import time
 from collections import Counter, defaultdict
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pprint import pformat
 from typing import Any, cast
 
@@ -19,7 +21,8 @@ from eth_defi.event_reader.fast_json_rpc import get_last_headers
 from eth_defi.middleware import DEFAULT_RETRYABLE_EXCEPTIONS, DEFAULT_RETRYABLE_HTTP_STATUS_CODES, DEFAULT_RETRYABLE_RPC_ERROR_CODES, ProbablyNodeHasNoBlock, SomeCrappyRPCProviderException, is_retryable_http_exception
 from eth_defi.provider.named import BaseNamedProvider, NamedProvider, get_provider_name
 from eth_defi.provider.rpc_failure import classify_rpc_failure
-from eth_defi.provider.rpcdb import RPCRequestStats, normalise_rpc_error
+from eth_defi.provider.rpcdb import RPCOperationRecorder, RPCRequestStats, normalise_rpc_error
+from eth_defi.rpc_url import register_rpc_url
 from eth_defi.utils import get_url_domain
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,32 @@ class ProviderNotAvailable(ChainIdMismatch):
     """
 
 
+@dataclass(frozen=True, slots=True)
+class FallbackRetryConfiguration:
+    """Bound selected fallback retries for one optional contract call.
+
+    :py:class:`EncodedCall` uses this context-local configuration while probing
+    optional Solidity methods. It preserves the caller's retry budget without
+    placing Python exception classes in a JSON-RPC transaction payload.
+
+    :param retry_exceptions:
+        Exception classes which remain retryable despite ``ignore_error``.
+    :param retries:
+        Maximum number of fallback retries after the initial request.
+    :param sleep:
+        Seconds to wait before each selected retry.
+    """
+
+    #: Exception classes which remain retryable despite ``ignore_error``.
+    retry_exceptions: tuple[type[Exception], ...]
+
+    #: Maximum number of fallback retries after the initial request.
+    retries: int
+
+    #: Seconds to wait before each selected retry.
+    sleep: float
+
+
 class FallbackProvider(BaseNamedProvider):
     """Fault-tolerance for JSON-RPC requests with multiple providers.
 
@@ -118,7 +147,7 @@ class FallbackProvider(BaseNamedProvider):
         retries: int = 6,
         state_missing_switch_over_delay: float = 12.0,
         switchover_noisiness=logging.WARNING,
-        rpc_request_stats: RPCRequestStats | None = None,
+        rpc_request_stats: RPCRequestStats | RPCOperationRecorder | None = None,
     ):
         """
         :param providers:
@@ -159,6 +188,12 @@ class FallbackProvider(BaseNamedProvider):
 
         super().__init__()
 
+        #: Context-local retry configuration supplied by :py:meth:`EncodedCall.call`.
+        #:
+        #: Keeping Python exception classes out of the transaction payload prevents
+        #: Web3 from serialising them to JSON-RPC.
+        self.retry_configuration_context: ContextVar[FallbackRetryConfiguration | None] = ContextVar("fallback_retry_configuration", default=None)
+
         self.providers = providers
 
         #: Optional physical request accounting accumulator.
@@ -172,6 +207,8 @@ class FallbackProvider(BaseNamedProvider):
         self.rpc_provider_domains: dict[int, str] = {}
         for provider in providers:
             endpoint_uri = getattr(provider, "endpoint_uri", None)
+            if isinstance(endpoint_uri, str):
+                register_rpc_url(endpoint_uri)
             try:
                 provider_domain = get_url_domain(str(endpoint_uri)) if endpoint_uri else None
             except (TypeError, ValueError):
@@ -212,7 +249,7 @@ class FallbackProvider(BaseNamedProvider):
         #: a different chain.
         self.expected_chain_id: int | None = None
 
-    def set_rpc_request_stats(self, stats: RPCRequestStats | None) -> None:
+    def set_rpc_request_stats(self, stats: RPCRequestStats | RPCOperationRecorder | None) -> None:
         """Attach or detach a request accumulator on a cached provider.
 
         Subprocess readers reuse one Web3 connection for several jobs. They
@@ -220,10 +257,12 @@ class FallbackProvider(BaseNamedProvider):
         ``finally`` so a later task cannot mutate an already-returned object.
 
         :param stats:
-            Task or phase accumulator, or ``None`` to disable accounting.
+            Task/phase accumulator or fixed-label recorder, or ``None`` to disable
+            accounting. Each mutable provider connection belongs to one worker;
+            concurrent workers may share the underlying locked accumulator.
         """
 
-        assert stats is None or isinstance(stats, RPCRequestStats), f"Expected RPCRequestStats or None, got {type(stats)}"
+        assert stats is None or isinstance(stats, (RPCRequestStats, RPCOperationRecorder)), f"Expected request accumulator, operation recorder or None, got {type(stats)}"
         self.rpc_request_stats = stats
 
     def _get_rpc_provider_domain(self, provider: NamedProvider) -> str:
@@ -238,11 +277,20 @@ class FallbackProvider(BaseNamedProvider):
 
         return self.rpc_provider_domains[id(provider)]
 
-    def _record_rpc_call(self, provider: NamedProvider, method: str) -> None:
-        """Record one physical request when accounting is enabled."""
+    def _record_rpc_call(self, provider: NamedProvider, method: str, params: Any = None) -> None:
+        """Record one attempt at the boundary that also sees retries.
+
+        Pass arguments to an opted-in metadata profile so it can count the
+        selector of the physical request. Verification calls have no selector.
+
+        :param provider: Physical endpoint selected for this attempt.
+        :param method: JSON-RPC method name.
+        :param params: Optional request arguments, never stored by the recorder.
+        :return: None. Both counters refer to the same physical attempt.
+        """
 
         if self.rpc_request_stats is not None:
-            self.rpc_request_stats.record_call(self._get_rpc_provider_domain(provider), method)
+            self.rpc_request_stats.record_call(self._get_rpc_provider_domain(provider), method, params=params)
 
     def _record_rpc_error(self, provider: NamedProvider, error: BaseException | dict[str, Any]) -> None:
         """Record one physical request failure when enabled."""
@@ -486,7 +534,7 @@ class FallbackProvider(BaseNamedProvider):
         try:
             return self.providers[self.currently_active_provider]
         except IndexError as e:
-            raise IndexProvider(f"Currently active provider index {self.currently_active_provider} is out of range for configured providers {len(self.providers)}") from e
+            raise IndexError(f"Currently active provider index {self.currently_active_provider} is out of range for configured providers {len(self.providers)}") from e
 
     def get_provider_context_for_log(self, provider: NamedProvider) -> dict[str, Any]:
         """Get provider diagnostics suitable for warning logs.
@@ -542,29 +590,31 @@ class FallbackProvider(BaseNamedProvider):
         - If there are errors try cycle through providers and sleep
           between cycles until one provider works
 
-        - Use a special "ignore_error" parameter to skip retries,
-          if given in ``eth_call`` payload.
+        - ``ignore_error`` marks an expected call failure and disables retries.
+          A context-local retry configuration can selectively re-enable matching
+          transient exception classes with a bounded retry budget.
         """
 
-        # The caller has requested not to retry.
-        # Set in EncodedCall.call(ignore_error=True)
         ignore_error = silent_error = False
         param_1 = params[0] if isinstance(params, (tuple, list)) and len(params) > 0 else None
         if param_1 and isinstance(param_1, dict):
+            param_1 = param_1.copy()
+            params = [param_1, *params[1:]]
             ignore_error = param_1.pop("ignore_error", False)
-            if ignore_error:
-                # Don't pass the flag to RPC
-                params = [param_1, *params[1:]]
-
             silent_error = param_1.pop("silent_error", False)
-            if silent_error:
-                # Don't pass the flag to RPC
-                params = [param_1, *params[1:]]
 
+        retry_configuration = self.retry_configuration_context.get()
+        retry_exceptions: tuple[type[Exception], ...] = ()
+        retries = self.retries
         current_sleep = self.sleep
-        for i in range(self.retries + 1):
+        if ignore_error and retry_configuration is not None:
+            retry_exceptions = retry_configuration.retry_exceptions
+            retries = min(retry_configuration.retries, self.retries)
+            current_sleep = retry_configuration.sleep
+
+        for i in range(retries + 1):
             provider = self.get_active_provider()
-            self._record_rpc_call(provider, str(method))
+            self._record_rpc_call(provider, str(method), params)
             error_recorded = False
             try:
                 # Call the underlying provider
@@ -618,22 +668,25 @@ class FallbackProvider(BaseNamedProvider):
                         name = get_provider_name(provider)
                         logger.error("Provider %s: %s", name, e.response.text)
 
-                # Honour eth eth_call() payload data and don't try retry, logging, etc.
                 if ignore_error:
-                    raise
+                    if not retry_exceptions or not isinstance(e, retry_exceptions):
+                        raise
+                    retryable = True
+                else:
+                    retryable = is_retryable_http_exception(
+                        e,
+                        retryable_rpc_error_codes=self.retryable_rpc_error_codes,
+                        retryable_status_codes=self.retryable_status_codes,
+                        retryable_exceptions=self.retryable_exceptions,
+                        method=method,
+                        params=params,
+                    )
 
-                if is_retryable_http_exception(
-                    e,
-                    retryable_rpc_error_codes=self.retryable_rpc_error_codes,
-                    retryable_status_codes=self.retryable_status_codes,
-                    retryable_exceptions=self.retryable_exceptions,
-                    method=method,
-                    params=params,
-                ):
+                if retryable:
                     if self.has_multiple_providers():
                         self.switch_provider()
 
-                    if i < self.retries:
+                    if i < retries:
                         # Black messes up string new lines here
                         # See https://github.com/psf/black/issues/1837
                         if logger.isEnabledFor(self.switchover_noisiness):
@@ -649,7 +702,7 @@ class FallbackProvider(BaseNamedProvider):
                                 pformat(headers),
                                 current_sleep,
                                 i + 1,
-                                self.retries,
+                                retries,
                             )
                         time.sleep(current_sleep)
                         current_sleep *= self.backoff

@@ -99,6 +99,7 @@ def test_mony_does_not_invent_a_nav_or_public_flow() -> None:
     assert "no on-chain NAV" in vault.get_notes()
     assert vault.get_deposit_manager_capability().as_initial_public_schema() == {"can_deposit": False, "can_redeem": False}
     assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.deposit_manager.get_min_deposit() is None
     with pytest.raises(NotImplementedError):
         vault.get_flow_manager()
 

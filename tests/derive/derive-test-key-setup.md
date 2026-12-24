@@ -65,9 +65,8 @@ source .local-test.env && poetry run pytest tests/derive/ -v --log-cli-level=inf
 ```
 
 The tests will:
-1. Resolve the LightAccount address from your owner key
-2. Authenticate using the session key
-3. Read account collateral and summary data
+1. Authenticate using the session key
+2. Read account collateral and summary data
 
 ## Troubleshooting
 

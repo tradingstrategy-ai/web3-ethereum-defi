@@ -1,13 +1,16 @@
 """ERC-4626 vault type classification.
 
 - Used in vault discovery to figure out what kind of vaults we have autodetected
-- Use multicall based apporach to probe contracts
+- Use Multicall to probe contracts
 """
 
 import datetime
+import hashlib
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
+from pathlib import Path
 
 import eth_abi
 from attr import dataclass
@@ -15,19 +18,37 @@ from eth_typing import HexAddress
 from web3 import Web3
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR
-from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.abi import ZERO_ADDRESS_STR, get_contract, get_deployed_contract
+from eth_defi.erc_4626.core import FLUID_WRAPPER_FEATURES, RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
+from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.constants import ARCUS_BRIDGE_VAULT, ARCUS_CHAIN_ID
-from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_CHAIN_ID, AXIS_STAKED_USDX_VAULT
+from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_CHAIN_ID, AXIS_ETHEREUM_STAKED_USDX_VAULT, AXIS_PLASMA_CHAIN_ID, AXIS_PLASMA_STAKED_USDX_VAULT
+from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.frankencoin.constants import FRANKENCOIN_SHARES_ADDRESS, FRANKENCOIN_SHARES_CHAIN_ID
+from eth_defi.erc_4626.vault_protocol.frankencoin.shares import FrankencoinSharesVault
 from eth_defi.erc_4626.vault_protocol.frankencoin.vault import FRANKENCOIN_SAVINGS_VAULTS
 from eth_defi.erc_4626.vault_protocol.frax.constants import FRAX_STAKING_VAULT_ADDRESSES, FRAX_STAKING_VAULTS_BY_CHAIN, FRAXLEND_DEPLOYERS_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.infinit.constants import INFINIT_CHAIN_ID, INFINIT_PRODUCTS
+from eth_defi.erc_4626.vault_protocol.k3.constants import K3_VAULTS
 from eth_defi.erc_4626.vault_protocol.kiloex.constants import KILOEX_VAULT_ADDRESSES, KILOEX_VAULTS_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.nara.constants import NARAUSD_PLUS_VAULT
+from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_MARKETS_CHAIN_ID, NOVA_POOL_ADDRESS
 from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_VAULT_ADDRESSES, PALLAS_VAULTS_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID, PEAR_VAULT_FACTORY
+from eth_defi.erc_4626.vault_protocol.shift.constants import SHIFT_VAULT_ADDRESSES, SHIFT_VAULTS_BY_CHAIN
+from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_CHAIN_ID, SHIFT_DEFI_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.tori.constants import TORI_CHAIN_ID, TORI_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.tori.vault import ToriVault
+from eth_defi.erc_4626.vault_protocol.vault_morpho.vault import VaultMorphoVault
+from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_CHAIN_ID, VERANTA_VAULT_ADDRESS
+from eth_defi.erc_4626.vault_protocol.yearn.endorsement import add_yearn_registry_exclusion
 from eth_defi.event_reader.multicall_batcher import EncodedCall, EncodedCallResult, MultiprocessMulticallReader, read_multicall_chunked
 from eth_defi.event_reader.web3factory import Web3Factory
 from eth_defi.midas.constants import MIDAS_PRODUCTS, MIDAS_PRODUCTS_BY_TOKEN
+from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.tokenised_fund.asseto.constants import ASSETO_PRODUCTS, ASSETO_PRODUCTS_BY_TOKEN
+from eth_defi.tokenised_fund.asseto.royalty_constants import ROYALTY_CHAIN_ID, ROYALTY_VAULT_ADDRESS
 from eth_defi.tokenised_fund.centrifuge.constants import CENTRIFUGE_TRANCHE_PRODUCTS, CENTRIFUGE_TRANCHE_PRODUCTS_BY_TOKEN
 from eth_defi.tokenised_fund.fdit.constants import FDIT_PRODUCTS, FDIT_PRODUCTS_BY_TOKEN
 from eth_defi.tokenised_fund.franklin.constants import FRANKLIN_PRODUCTS, FRANKLIN_PRODUCTS_BY_TOKEN
@@ -35,7 +56,6 @@ from eth_defi.tokenised_fund.kaio.constants import KAIO_PRODUCTS, KAIO_PRODUCTS_
 from eth_defi.tokenised_fund.libeara.constants import LIBEARA_PRODUCTS, LIBEARA_PRODUCTS_BY_TOKEN
 from eth_defi.tokenised_fund.ondo.constants import ONDO_PRODUCTS, ONDO_PRODUCTS_BY_TOKEN
 from eth_defi.tokenised_fund.openeden.constants import OPENEDEN_CHAIN_ID, OPENEDEN_TBILL_ADDRESS
-from eth_defi.tokenised_fund.shift.constants import SHIFT_VAULT_ADDRESSES, SHIFT_VAULTS_BY_CHAIN
 from eth_defi.tokenised_fund.spiko.constants import SPIKO_PRODUCTS
 from eth_defi.tokenised_fund.superstate.constants import SUPERSTATE_PRODUCTS_BY_CHAIN
 from eth_defi.tokenised_fund.sygnum.constants import SYGNUM_PRODUCTS_BY_CHAIN
@@ -46,11 +66,17 @@ from eth_defi.vault.base import VaultBase, VaultSpec
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
 from eth_defi.vault_street.constants import PRIME_USD_ADDRESS
 from eth_defi.wstgbp.constants import WSTGBP
+from eth_defi.yield_basis.addresses import YIELD_BASIS_ACTIVE_MARKETS
 
 logger = logging.getLogger(__name__)
 
+#: Exact Nova deployment published at https://docs.nova.markets/#/contracts.
+#: Intentionally excludes ``gains_like``: shared code is not protocol identity.
+NOVA_MARKETS_HARDCODED_PROTOCOLS = {NOVA_POOL_ADDRESS: {ERC4626Feature.nova_markets_like}}
+
 #: ABI-encoded address return value length in bytes.
 ABI_ENCODED_ADDRESS_LENGTH = 32
+ABI_ENCODED_UINT256_LENGTH = 32
 
 #: JPMorgan OnChain Liquidity-Token Money Market Fund (JLTXX) ODA-FACT diamond.
 #:
@@ -160,8 +186,18 @@ WSTGBP_HARDCODED_PROTOCOLS = {
 KILOEX_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.kiloex_like} for address in KILOEX_VAULT_ADDRESSES}
 
 #: Pallas has no public deployment registry, so the reviewed custom
-#: asynchronous HyperEVM vaults are classified by address.
+#: asynchronous HyperEVM and Arbitrum vaults are classified by address.
 PALLAS_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.pallas_like} for address in PALLAS_VAULT_ADDRESSES}
+
+#: Deployments whose classification and activity exemptions are chain-scoped.
+#: Their data enters the per-chain signature independently of shared probe rules.
+CHAIN_SCOPED_VAULT_FEATURES = {
+    (ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS): ERC4626Feature.alphaprimer_like,
+    **dict.fromkeys(PALLAS_VAULTS_BY_CHAIN, ERC4626Feature.pallas_like),
+}
+
+#: Cached membership for keeping the address-only compatibility lookup.
+_CHAIN_SCOPED_VAULT_ADDRESSES = frozenset(address for _, address in CHAIN_SCOPED_VAULT_FEATURES)
 
 #: Aave V3 ATokenVault deployments, identified by the Aave-specific
 #: ``ATOKEN()`` accessor. Addresses are chain-aware because several addresses
@@ -319,6 +355,7 @@ AAVE_ATOKEN_VAULTS_BY_CHAIN: dict[int, frozenset[HexAddress]] = {
 }
 #: Frankencoin hardcoded classification flags.
 FRANKENCOIN_HARDCODED_PROTOCOLS = {HexAddress(address): {ERC4626Feature.frankencoin_like} for address in FRANKENCOIN_SAVINGS_VAULTS}
+FRANKENCOIN_HARDCODED_PROTOCOLS[FRANKENCOIN_SHARES_ADDRESS] = {ERC4626Feature.frankencoin_fcs_like}
 
 #: Vault Street hardcoded classification flags.
 #:
@@ -329,9 +366,18 @@ VAULT_STREET_HARDCODED_PROTOCOLS = {PRIME_USD_ADDRESS: {ERC4626Feature.vault_str
 #: the reviewed sFRAX and sfrxUSD deployments are routed by address.
 FRAX_STAKING_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.frax_staking_like} for address in FRAX_STAKING_VAULT_ADDRESSES}
 
-#: Axis's StakedUSDx contract uses generic ERC-4626/ERC-7540 interfaces, so
-#: classify only the reviewed Plasma deployment by address.
-AXIS_HARDCODED_PROTOCOLS = {AXIS_STAKED_USDX_VAULT: {ERC4626Feature.axis_like, ERC4626Feature.erc_7540_like}}
+#: Reviewed current K3 wrappers. Chain matching is enforced before selection.
+K3_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.k3_like, ERC4626Feature.erc_7540_like, ERC4626Feature.erc_7575_like} for chain, address in K3_VAULTS}
+
+#: Axis's reviewed vaults cannot be identified safely from a protocol-specific
+#: accessor. V2 implements ERC-7540 and ERC-7575; Plasma V1 implements neither.
+AXIS_HARDCODED_PROTOCOLS_BY_CHAIN = {
+    (AXIS_ETHEREUM_CHAIN_ID, AXIS_ETHEREUM_STAKED_USDX_VAULT): {ERC4626Feature.axis_like, ERC4626Feature.erc_7540_like, ERC4626Feature.erc_7575_like},
+    (AXIS_PLASMA_CHAIN_ID, AXIS_PLASMA_STAKED_USDX_VAULT): {ERC4626Feature.axis_like},
+}
+
+#: Address-only compatibility index used by :data:`HARDCODED_PROTOCOLS`.
+AXIS_HARDCODED_PROTOCOLS = {address: features for (_chain_id, address), features in AXIS_HARDCODED_PROTOCOLS_BY_CHAIN.items()}
 
 #: NaraUSD+ is Nara's only reviewed production staking vault.
 NARA_HARDCODED_PROTOCOLS = {NARAUSD_PLUS_VAULT: {ERC4626Feature.nara_like}}
@@ -340,6 +386,72 @@ NARA_HARDCODED_PROTOCOLS = {NARAUSD_PLUS_VAULT: {ERC4626Feature.nara_like}}
 #: not an ERC-4626 contract. Classify only Shift's published deployments so an
 #: unrelated contract cannot be selected by its generic ERC-20 surface.
 SHIFT_HARDCODED_PROTOCOLS = {address: {ERC4626Feature.shift_like} for address in SHIFT_VAULT_ADDRESSES}
+
+#: Reviewed Flying Tulip staking products, separated by reward accounting.
+#: Their generic ERC-4626 surface cannot establish protocol identity. Only
+#: reviewed chain/address pairs may select either adapter; no selector probes.
+FLYING_TULIP_PROTOCOLS_BY_CHAIN: dict[tuple[int, str], set[ERC4626Feature]] = {
+    **{(chain_id, address.lower()): {ERC4626Feature.flying_tulip_like, ERC4626Feature.share_price_equivalence} for chain_id, address in FLYING_TULIP_SFTUSD_BY_CHAIN.items()},
+    **{(chain_id, address.lower()): {ERC4626Feature.flying_tulip_stable_like} for chain_id, address in FLYING_TULIP_SSFTUSD_BY_CHAIN.items()},
+}
+
+#: Address-only index retained for discovery eligibility; routing is chain-aware.
+FLYING_TULIP_HARDCODED_PROTOCOLS = {address: features for (_, address), features in FLYING_TULIP_PROTOCOLS_BY_CHAIN.items()}
+
+#: YieldBasis LTs are not ERC-4626 vaults. Keep reviewed Ethereum addresses
+#: routable while the Factory catalogue remains the discovery source of truth.
+YIELD_BASIS_HARDCODED_PROTOCOLS: dict[str, set[ERC4626Feature]] = {
+    review.lt_address.lower(): {
+        ERC4626Feature.yield_basis_lt,
+        ERC4626Feature.amm_pool_like,
+        ERC4626Feature.share_price_equivalence,
+    }
+    for review in YIELD_BASIS_ACTIVE_MARKETS.values()
+}
+
+
+#: Legacy Ember address fallbacks, to be phased out as contract detection takes over.
+#: Each address is scoped to its deployment chain because other chains can reuse it.
+EMBER_LEGACY_VAULTS: dict[HexAddress, int] = {
+    HexAddress("0xf3190a3ecc109f88e7947b849b281918c798a0c4"): 1,  # EmberVault
+    HexAddress("0x373152feef81cc59502da2c8de877b3d5ae2e342"): 1,  # Ember UDL (eUDL)
+    HexAddress("0x0b9342c15143e8f54a83f887c280a922f4c48771"): 1,  # Polymarket Vault
+    HexAddress("0x821fc97196d47566b618d27515df2c5201cc4125"): 1,  # Ember YN (eYN)
+    HexAddress("0xde88c15bbc9c4254a147a964f1fc937bae12712e"): 1,  # Pharos Alpha Vault (pALPHA)
+    HexAddress("0xb920ed46dec7455d0caf52b357d9a9f55b4daeca"): 1,  # Metaversal USD (metaUSD)
+    HexAddress("0x7e1916fa3bb694d4e7a038771e8fe97222e775ca"): 1,  # Ember ETH (etETH)
+    HexAddress("0x9be9294722f8aad37b11a9792be2c782182cafa2"): 1,  # Ember Earn (eEARN)
+    HexAddress("0x2b13311fd553e74b421d4ccc96e348f71e179dcf"): 1,  # Ember Apollo ACRED (eACRED)
+    HexAddress("0x953972ea0c1703c58f09fb6fd2477fdcf0fee074"): 1,  # Ember Y10K (eY10K)
+    HexAddress("0xbc5d3722376d44f3bc316c6ea61c9bd553be8cbe"): 1,  # Bitwise Premium+
+    HexAddress("0x1e739418366065f39ff42dde878004fe1e6c3982"): 1,  # Bitwise Basis Arbitrage
+    HexAddress("0x18e2e2de82de517a14d48d6da8ed3fc5ffc06227"): 42161,  # Bitget Bitwise Basis Arbitrage
+    HexAddress("0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"): 1,  # Ember TulipaPRWA
+    HexAddress("0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"): 143,  # Ember Zodiac Treasury Plus
+    HexAddress("0x9f00c771253fb8d231c08b8d57390a989d48c938"): 1,  # Ember Hilbert
+    HexAddress("0xc3aacb558afb635307b66fdb405188138576fc4c"): 1,  # Ember Pharos Alpha
+}
+
+
+def is_hardcoded_vault(address: HexAddress | str, chain_id: int | None = None) -> bool:
+    """Check whether a vault has a hardcoded entry for activity filtering.
+
+    The legacy Ember exemptions follow the deployment's chain, so a reused
+    address on another chain must pass the usual activity checks.
+
+    :param address: Vault contract address.
+    :param chain_id: EVM chain ID, required for Ember's legacy addresses and
+        used to constrain the Pallas and AlphaPrimer deployment exemptions.
+    :return: Whether the vault can bypass the minimum activity check.
+    """
+    address = address.lower()
+    if address in EMBER_LEGACY_VAULTS:
+        return chain_id == EMBER_LEGACY_VAULTS[address]
+    if chain_id is not None and address in _CHAIN_SCOPED_VAULT_ADDRESSES:
+        # A reviewed deployment allows readers to bypass the generic activity
+        # threshold only on its own chain, where the adapter can recognise it.
+        return (chain_id, address) in CHAIN_SCOPED_VAULT_FEATURES
+    return address in HARDCODED_PROTOCOLS
 
 
 def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | None = None) -> set[ERC4626Feature] | None:
@@ -352,12 +464,39 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
     :param address:
         Vault address.
     :param chain_id:
-        Optional EVM chain id.
+        Optional EVM chain id. Ember's legacy fallback requires an exact chain.
     :return:
         Hardcoded feature set, if any.
     """
 
     normalised_address = HexAddress(address.lower())
+    if normalised_address == VERANTA_VAULT_ADDRESS:
+        return {ERC4626Feature.veranta_like, ERC4626Feature.gains_tranche_like} if chain_id == VERANTA_CHAIN_ID else None
+    if normalised_address == SHIFT_DEFI_VAULT_ADDRESS:
+        return {ERC4626Feature.shift_defi_like} if chain_id == SHIFT_DEFI_CHAIN_ID else None
+    if normalised_address == ALPHAPRIMER_VAULT_ADDRESS:
+        feature = CHAIN_SCOPED_VAULT_FEATURES.get((chain_id, normalised_address))
+        return {feature} if feature is not None else None
+    if normalised_address == TORI_VAULT_ADDRESS:
+        return {ERC4626Feature.tori_like} if chain_id == TORI_CHAIN_ID else None
+    if normalised_address in NOVA_MARKETS_HARDCODED_PROTOCOLS:
+        return NOVA_MARKETS_HARDCODED_PROTOCOLS[normalised_address].copy() if chain_id == NOVA_MARKETS_CHAIN_ID else None
+    if normalised_address == ROYALTY_VAULT_ADDRESS:
+        return {ERC4626Feature.asseto_royalty_like} if chain_id == ROYALTY_CHAIN_ID else None
+    if normalised_address in INFINIT_PRODUCTS:
+        return {ERC4626Feature.infinit_like} if chain_id == INFINIT_CHAIN_ID else None
+    if normalised_address in ANTARCTIC_BY_ADDRESS:
+        return {ERC4626Feature.antarctic_like, ERC4626Feature.share_price_equivalence} if chain_id == ANTARCTIC_CHAIN_ID else None
+    if normalised_address == FRANKENCOIN_SHARES_ADDRESS:
+        return FRANKENCOIN_HARDCODED_PROTOCOLS[normalised_address] if chain_id == FRANKENCOIN_SHARES_CHAIN_ID else None
+    if normalised_address in FLYING_TULIP_HARDCODED_PROTOCOLS:
+        features = FLYING_TULIP_PROTOCOLS_BY_CHAIN.get((chain_id, normalised_address))
+        return set(features) if features is not None else None
+    if normalised_address in YIELD_BASIS_HARDCODED_PROTOCOLS:
+        return YIELD_BASIS_HARDCODED_PROTOCOLS[normalised_address] if chain_id == 1 else None
+
+    if normalised_address in K3_HARDCODED_PROTOCOLS:
+        return set(K3_HARDCODED_PROTOCOLS[normalised_address]) if (chain_id, normalised_address) in K3_VAULTS else None
 
     if chain_id is not None:
         if normalised_address in ODA_FACT_HARDCODED_PROTOCOLS:
@@ -373,10 +512,10 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
             return {ERC4626Feature.kiloex_like}
         if normalised_address in KILOEX_VAULT_ADDRESSES:
             return None
-        if (chain_id, normalised_address) in PALLAS_VAULTS_BY_CHAIN:
-            return {ERC4626Feature.pallas_like}
         if normalised_address in PALLAS_VAULT_ADDRESSES:
-            return None
+            # Keep Pallas's existing precedence among other address rules.
+            feature = CHAIN_SCOPED_VAULT_FEATURES.get((chain_id, normalised_address))
+            return {feature} if feature is not None else None
         if (chain_id, normalised_address) in MIDAS_PRODUCTS:
             return MIDAS_HARDCODED_PROTOCOLS[normalised_address]
         if normalised_address in MIDAS_HARDCODED_PROTOCOLS:
@@ -449,9 +588,9 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
         if normalised_address in FRAX_STAKING_VAULT_ADDRESSES:
             return None
 
+        if axis_features := AXIS_HARDCODED_PROTOCOLS_BY_CHAIN.get((chain_id, normalised_address)):
+            return axis_features
         if normalised_address in AXIS_HARDCODED_PROTOCOLS:
-            if chain_id == AXIS_CHAIN_ID:
-                return AXIS_HARDCODED_PROTOCOLS[normalised_address]
             return None
 
         if normalised_address in NARA_HARDCODED_PROTOCOLS:
@@ -465,6 +604,8 @@ def _get_hardcoded_protocol_features(address: HexAddress | str, chain_id: int | 
         if normalised_address in SHIFT_HARDCODED_PROTOCOLS:
             return None
 
+    if normalised_address in EMBER_LEGACY_VAULTS:
+        return {ERC4626Feature.ember_like} if chain_id == EMBER_LEGACY_VAULTS[normalised_address] else None
     return HARDCODED_PROTOCOLS.get(normalised_address)
 
 
@@ -530,6 +671,8 @@ CHAIN_RESTRICTED_PROBES: dict[str, set[int]] = {
     "getAssetCount": MELLOW_CORE_CHAIN_IDS,  # Mellow Core - Ethereum, Plasma, Arbitrum, Monad
     "getGrossTVL": {42161, 4663},  # T3tris - Arbitrum, Robinhood
     "bridgeVault": {ARCUS_CHAIN_ID},  # Arcus pToken vaults - Robinhood only
+    "collateralAllocated": RYSK_PREMIUM_CHAIN_IDS,
+    "collateralAsset": RYSK_PREMIUM_CHAIN_IDS,
     # Two chain protocols
     "claimableKeeper": {137, 42161},  # Untangle Finance - Polygon, Arbitrum
     # Three chain protocols
@@ -543,8 +686,10 @@ CHAIN_RESTRICTED_PROBES: dict[str, set[int]] = {
     "wards": {1, 8453, 42161},  # Centrifuge - Ethereum, Base, Arbitrum
     "SPOKE_REVISION": {1},  # Aave v4 Tokenization Spoke - Ethereum only
     "withdrawalQueue": {1},  # Symbiotic Core V2 - Ethereum only
-    # NestVaultCore deployments in Nest's first-party catalogue, checked 2026-08-06.
-    "operatorRegistry": {1, 56, 480, 9745, 43114, 98866},
+    # NestVaultCore deployments in Nest's first-party catalogue, checked 2026-10-06.
+    # Arc, Base, Monad and Robinhood selectors were also verified by live eth_call.
+    # Morph (2818) remains excluded until an RPC is configured and verified.
+    "operatorRegistry": {1, 56, 143, 480, 4663, 5042, 8453, 9745, 43114, 98866},
 }
 
 
@@ -670,6 +815,10 @@ def create_probe_calls(
     double_address = eth_abi.encode(["address", "address"], [ZERO_ADDRESS_STR, ZERO_ADDRESS_STR])
     zero_address_payload = eth_abi.encode(["address"], [ZERO_ADDRESS_STR])
 
+    # Encode the no-argument ABI call once, then use each lead as its target.
+    ember_vault = get_contract(Web3(), "ember/EmberVault.json")
+    ember_queue_probe = EncodedCall.from_contract_call(ember_vault.functions.getPendingWithdrawalsLength())
+
     # TODO: Might be bit slowish here, but we are not perf intensive
     for address in addresses:
         # ====================
@@ -702,6 +851,18 @@ def create_probe_calls(
             data=convert_to_shares_payload,
             extra_data=None,
         )
+
+        yield replace(ember_queue_probe, address=address, extra_data=None)
+
+        if chain_id == PEAR_CHAIN_ID:
+            # Explorer verification does not provide a Pear implementation ABI.
+            yield EncodedCall.from_keccak_signature(
+                address=address,
+                signature=Web3.keccak(text="factory()")[:4],
+                function="pear_factory",
+                data=b"",
+                extra_data=None,
+            )
 
         # Mellow Core Vaults are not ERC-4626, but use this same probe
         # envelope so factory leads and autodetect follow the normal adapter
@@ -737,6 +898,28 @@ def create_probe_calls(
             data=b"",
             extra_data=None,
         )
+
+        # Rysk Premium LiquidityPool. The custom EpochPriceSet lead event and this
+        # protocol-specific accounting accessor together distinguish its
+        # non-ERC-4626 LP shares.
+        # https://etherscan.io/address/0x6ca8d390c37acc6883e96fa5283246fc39239741#code
+        if _should_yield_probe("collateralAllocated", chain_id):
+            yield EncodedCall.from_keccak_signature(
+                address=address,
+                signature=Web3.keccak(text="collateralAllocated()")[0:4],
+                function="collateralAllocated",
+                data=b"",
+                extra_data=None,
+            )
+
+        if _should_yield_probe("collateralAsset", chain_id):
+            yield EncodedCall.from_keccak_signature(
+                address=address,
+                signature=Web3.keccak(text="collateralAsset()")[0:4],
+                function="collateralAsset",
+                data=b"",
+                extra_data=None,
+            )
 
         # ====================
         # Protocol-specific probes - some filtered by chain_id
@@ -827,6 +1010,15 @@ def create_probe_calls(
             data=b"",
             extra_data=None,
         )
+
+        # An unattributed VaultMorpho implementation adds a global deposit cap.
+        # Bind the stored contract interface without a provider: the existing
+        # batch reader executes the call alongside the other detection calls.
+        # The contract proxy checksums the address; restore the caller's form
+        # so every probe for one vault carries an identical address string.
+        cap_call = EncodedCall.from_contract_call(get_deployed_contract(Web3(), "vault_morpho/VaultMorpho.json", address).functions.tvlCap(), extra_data=None)
+        cap_call.address = address
+        yield cap_call
 
         # Morpho V2 - newer adapter-based architecture
         # https://docs.morpho.org/learn/concepts/vault-v2/
@@ -1069,6 +1261,14 @@ def create_probe_calls(
                 extra_data=None,
             )
 
+        yield EncodedCall.from_keccak_signature(
+            address=address,
+            signature=Web3.keccak(text="MaatAddressProvider()")[0:4],
+            function="MaatAddressProvider",
+            data=b"",
+            extra_data=None,
+        )
+
         # Yearn TokenizedStrategy / Fluid conflicting
         # https://arbiscan.io/address/0xb739ae19620f7ecb4fb84727f205453aa5bc1ad2#code
         yield EncodedCall.from_keccak_signature(
@@ -1195,6 +1395,10 @@ def create_probe_calls(
             data=b"",
             extra_data=None,
         )
+
+        # Buoy's cached seven-word accounting snapshot; no Core precompile reads.
+        if chain_id == 999:
+            yield EncodedCall.from_keccak_signature(address=address, signature=Web3.keccak(text="getNavSnapshot()")[0:4], function="getNavSnapshot", data=b"", extra_data=None)
 
         # Upshift - TokenizedAccount vaults built on August infrastructure
         # https://etherscan.io/address/0x69fc3f84fd837217377d9dae0212068ceb65818e
@@ -1425,6 +1629,23 @@ def _is_abi_encoded_boolean(result: EncodedCallResult) -> bool:
     return result.success and len(result.result) == ABI_ENCODED_ADDRESS_LENGTH and int.from_bytes(result.result, byteorder="big") in {0, 1}
 
 
+def _has_ember_vault_interface(calls: dict[str, EncodedCallResult]) -> bool:
+    """Identify an Ember vault from its redemption queue and ERC-4626 interface.
+
+    The queue getter is specific to the Ember interface among the bundled ABIs.
+    Reuse the generic probes to check share conversion and reject permissive
+    fallbacks. An empty queue is a valid result.
+
+    :param calls: Probe replies keyed by function name.
+    :return: Whether the replies identify the Ember vault interface.
+    """
+    queue = calls.get("getPendingWithdrawalsLength")
+    shares = calls.get("convertToShares")
+    if queue is None or shares is None:
+        return False
+    return queue.success and shares.success and len(queue.result) == len(shares.result) == ABI_ENCODED_UINT256_LENGTH and not calls["EVM IS BROKEN SHIT"].success
+
+
 def identify_vault_features(
     address: HexAddress,
     calls: dict[str, EncodedCallResult],
@@ -1437,8 +1658,15 @@ def identify_vault_features(
         Call name -> result
     """
 
-    # Shortcut for single vault protocols
+    # Keep explicit assignments for other protocols ahead of interface detection.
+    # Ember addresses are only a fallback when its own probes do not match.
     hardcoded_features = _get_hardcoded_protocol_features(address, chain_id=chain_id)
+    if hardcoded_features is not None and ERC4626Feature.ember_like not in hardcoded_features:
+        return hardcoded_features
+
+    if _has_ember_vault_interface(calls):
+        return {ERC4626Feature.ember_like}
+
     if hardcoded_features is not None:
         return hardcoded_features
 
@@ -1470,23 +1698,47 @@ def identify_vault_features(
     if calls["EVM IS BROKEN SHIT"].success:
         return {ERC4626Feature.broken}
 
+    # Pear conversions read HyperCore precompiles unavailable at some numbered
+    # blocks. The factory getter reads EVM storage and identifies the deployment
+    # independently of the generic conversion test.
+    pear_factory = calls.get("pear_factory")
+    if chain_id == PEAR_CHAIN_ID and pear_factory is not None and pear_factory.success and pear_factory.result == eth_abi.encode(["address"], [PEAR_VAULT_FACTORY]):
+        return {ERC4626Feature.pear_like}
+
     if calls["shareManager"].success and calls["getAssetCount"].success:
         features.add(ERC4626Feature.mellow_like)
 
     # Securitize DSTokens deliberately extend ERC-20, but do not implement
     # ERC-4626's convertToShares(). Detect them before the generic ERC-4626
-    # failure branch below.
+    # failure branch and protocol-specific non-ERC-4626 probes below.
     if (compliance_service := calls.get("COMPLIANCE_SERVICE")) and compliance_service.success:
         return {ERC4626Feature.securitize_like}
+
+    buoy_snapshot = calls.get("getNavSnapshot")
+    if chain_id == 999 and buoy_snapshot is not None and buoy_snapshot.success and len(buoy_snapshot.result) == 224:
+        return {ERC4626Feature.buoy_like}
+
+    rysk_allocated = calls.get("collateralAllocated")
+    rysk_asset = calls.get("collateralAsset")
+    convert_to_shares = calls["convertToShares"]
+    is_non_erc_4626 = not convert_to_shares.success and len(convert_to_shares.result) != ABI_ENCODED_UINT256_LENGTH
+    if rysk_allocated is not None and rysk_asset is not None:
+        has_rysk_shape = rysk_allocated.success and len(rysk_allocated.result) == ABI_ENCODED_UINT256_LENGTH and _is_nonzero_abi_address(rysk_asset)
+        if is_non_erc_4626 and has_rysk_shape:
+            # Rysk publishes operational test pools whose onchain token names begin
+            # with "Rysk Internal". Do not export those as user-facing products.
+            raw_name = calls["name"].result.lower()
+            if b"rysk internal" not in raw_name:
+                features.update({ERC4626Feature.rysk_premium_like, ERC4626Feature.share_price_equivalence})
 
     if calls["assetsWhitelistAddress"].success:
         features.add(ERC4626Feature.upshift_like)
         features.add(ERC4626Feature.upshift_multi_asset_like)
 
     # Should return uint256 share count. Broken proxies may return 0x or similar response.
-    if not calls["convertToShares"].success and len(calls["convertToShares"].result) != 32:
+    if is_non_erc_4626:
         # Not ERC-4626 vault
-        if ERC4626Feature.mellow_like in features or ERC4626Feature.upshift_multi_asset_like in features:
+        if any(feature in features for feature in (ERC4626Feature.mellow_like, ERC4626Feature.upshift_multi_asset_like, ERC4626Feature.rysk_premium_like)):
             return features
         return {ERC4626Feature.broken}
 
@@ -1516,6 +1768,8 @@ def identify_vault_features(
 
     if calls["MORPHO"].success:
         features.add(ERC4626Feature.morpho_like)
+        if calls["tvlCap"].success and len(calls["tvlCap"].result) == 32:
+            features.add(ERC4626Feature.vault_morpho_like)
 
     # Morpho V2 - uses adaptersLength() instead of MORPHO()
     # Must check that MORPHO() fails to distinguish from V1
@@ -1652,6 +1906,10 @@ def identify_vault_features(
         features.add(ERC4626Feature.centrifuge_like)
         features.add(ERC4626Feature.erc_7540_like)
 
+    if calls["MaatAddressProvider"].success:
+        features.discard(ERC4626Feature.fluid_like)
+        features.add(ERC4626Feature.maat_like)
+
     # Royco Protocol - WrappedVault with reward distribution
     # https://etherscan.io/address/0x887d57a509070a0843c6418eb5cffc090dcbbe95
     if calls["previewRateAfterDeposit"].success:
@@ -1757,7 +2015,7 @@ def identify_vault_features(
             features.add(ERC4626Feature.athena_like)
         elif "RightsToken" in name:
             features.add(ERC4626Feature.reserve_like)
-        elif "Fluid" in name:
+        elif "Fluid" in name and not features & (FLUID_WRAPPER_FEATURES | {ERC4626Feature.maat_like}):
             features.add(ERC4626Feature.fluid_like)
         elif "Peapods" in name:
             features.add(ERC4626Feature.peapods_like)
@@ -1766,7 +2024,8 @@ def identify_vault_features(
         elif _is_hypurrfi_name(name):
             features.add(ERC4626Feature.hypurrfi_like)
 
-    return features
+    # Apply the reviewed Yearn list-membership marker after ABI and name probes.
+    return add_yearn_registry_exclusion(chain_id, address, features)
 
 
 def _is_hypurrfi_name(name: str) -> bool:
@@ -1793,6 +2052,28 @@ def _is_hypurrfi_name(name: str) -> bool:
     return bool(re.search(r"hy[^-]+-\s*\d+(?:\x00|$)", name, re.IGNORECASE))
 
 
+#: Bump when shared external classification dependencies or deployment data
+#: change. Pallas and AlphaPrimer registry values are versioned per chain by
+#: :py:func:`eth_defi.erc_4626.lead_discovery_state.create_chain_classifier_signature`.
+#:
+#: Version 2 adds the Pallas Arbitrum deployments from
+#: :py:mod:`eth_defi.erc_4626.vault_protocol.pallas.constants`.
+VAULT_CLASSIFIER_VERSION = 2
+
+
+def create_vault_classifier_signature() -> str:
+    """Version classification helpers, probe definitions and module data together.
+
+    This compatibility API includes comments and formatting. The live scanner
+    uses :py:func:`eth_defi.erc_4626.lead_discovery_state.create_chain_classifier_signature`
+    to exclude documentation and deployments on other chains. Both digests
+    include the explicit version for shared external dependency changes.
+
+    :return: Stable classifier provenance for finite-lived sidecars.
+    """
+    return hashlib.sha256(Path(__file__).read_bytes() + str(VAULT_CLASSIFIER_VERSION).encode()).hexdigest()
+
+
 def probe_vaults(
     chain_id: int,
     web3factory: Web3Factory,
@@ -1800,32 +2081,108 @@ def probe_vaults(
     block_identifier: BlockIdentifier,
     max_workers=8,
     progress_bar_desc: str | None = None,
+    current_state: bool = False,
+    greylist: frozenset[HexAddress] = frozenset(),
 ) -> Iterable[VaultFeatureProbe]:
     """Perform multicalls against each vault address to extract the features of the vault smart contract.
 
+    Lead discovery calls this only for classifications that lack valid cached
+    provenance. Results are buffered per address because a chunk can contain
+    probes for multiple candidates. A task-local feature-probe counter is merged
+    once into the phase accumulator even if a later chunk fails, preserving the
+    physical cost of partial work without transferring parent counter history.
+
+    :param greylist:
+        Caller-selected targets on this chain; defaults to empty. Passed to the
+        chunked reader for isolation while keeping transport failures strict,
+        rather than recording an unavailable RPC response as a contract feature.
+    :param chain_id: Chain namespace for probe selection and worker verification.
+    :param web3factory: Worker connection factory with optional phase accounting.
+    :param addresses: Candidate vault addresses selected for fresh ABI probes.
+    :param block_identifier: Requested source block for historical/default probes.
+    :param max_workers: Maximum concurrent joblib workers.
+    :param progress_bar_desc: Optional label for observable probe progress.
+    :param current_state:
+        Live scans use threads. Live HyperEVM reads refresh a numeric head before
+        each batch to stay within its execution window. Historical callers retain
+        pinned blocks and the multiprocessing backend.
+
     :return:
-        Iterator of what vault smart contract features we detected for each potential vault address
+        Iterator of what vault smart contract features we detected for each
+        potential vault address. Results are grouped case-insensitively and
+        yielded at most once per input address, using the caller's address form.
+    :raise ValueError:
+        If the reader returns a result for an address that was not requested.
     """
 
     assert type(chain_id) == int
 
+    # IP Vault has one explicitly registered deployment and needs no ABI probes,
+    # including when discovery uses this batched path instead of autodetection.
+    if chain_id == ROYALTY_CHAIN_ID and any(address.lower() == ROYALTY_VAULT_ADDRESS for address in addresses):
+        yield VaultFeatureProbe(address=ROYALTY_VAULT_ADDRESS, features={ERC4626Feature.asseto_royalty_like})
+        addresses = [address for address in addresses if address.lower() != ROYALTY_VAULT_ADDRESS]
+        if not addresses:
+            return
+
     probe_calls = list(create_probe_calls(addresses, chain_id=chain_id))
 
-    # Temporary work buffer were we count that all calls to the address have been made,
-    # because results are dropping in one by one
+    # Decode features only once all subcalls have been collected for an address;
+    # batching can split one candidate's ABI probes across multiple chunks.
     results_per_address: dict[HexAddress, dict] = defaultdict(dict)
 
-    for call_result in read_multicall_chunked(
-        chain_id,
-        web3factory,
-        probe_calls,
-        block_identifier=block_identifier,
-        progress_bar_desc=progress_bar_desc,
-        max_workers=max_workers,
-    ):
-        address = call_result.call.address
-        address_calls = results_per_address[address]
-        address_calls[call_result.call.func_name] = call_result
+    # Group by the caller's address, not the call's address string. Probes built
+    # from a Web3 contract proxy, such as ``tvlCap()``, carry a checksummed
+    # address while signature probes keep the caller's (usually lower-case)
+    # form. Grouping by the raw string split each vault into a full result set
+    # and a ``tvlCap``-only set that decoded as ``broken``, yielding two probes
+    # per address and overwriting cached classifications.
+    input_addresses = {address.lower(): address for address in addresses}
+
+    parent_stats = getattr(web3factory, "rpc_request_stats", None)
+    probe_stats = RPCRequestStats(operation="feature_probe") if parent_stats is not None else None
+    try:
+        for call_result in read_multicall_chunked(
+            chain_id,
+            web3factory,
+            probe_calls,
+            block_identifier=block_identifier,
+            progress_bar_desc=progress_bar_desc,
+            max_workers=max_workers,
+            backend="threading" if current_state else "loky",
+            rpc_request_stats=probe_stats,
+            timestamped_results=False,
+            refresh_current_block=current_state and chain_id == 999,
+            greylist=greylist,
+        ):
+            address = input_addresses.get(call_result.call.address.lower())
+            if address is None:
+                # A result for an address we did not request would become an
+                # extra, partial classification. Fail before callers persist it.
+                raise ValueError(f"Vault probe returned a result for unrequested address {call_result.call.address} on chain {chain_id}")
+            address_calls = results_per_address[address]
+            address_calls[call_result.call.func_name] = call_result
+
+    except Exception:
+        # A failed pass cannot publish features, but count the fully served
+        # candidates to measure the replay a future checkpoint could avoid.
+        # Count served reverts as observations and exclude incomplete sets.
+        expected_methods = defaultdict(set)
+        for call in probe_calls:
+            expected_methods[call.address.lower()].add(call.func_name)
+        complete = sum(address_calls.keys() == expected_methods[address.lower()] for address, address_calls in results_per_address.items())
+        logger.warning(
+            "Vault feature probe interrupted chain=%d block=%s complete=%d candidates=%d counted_rpc_attempts=%s",
+            chain_id,
+            block_identifier,
+            complete,
+            len(input_addresses),
+            probe_stats.calls.total() if probe_stats is not None else "unavailable",
+        )
+        raise
+    finally:
+        if parent_stats is not None:
+            parent_stats.merge(probe_stats)
 
     for address, address_call_results in results_per_address.items():
         # Wrap with _ProbeResultsDict to handle missing probes from chain filtering
@@ -1913,6 +2270,7 @@ def detect_vault_features(
     verbose=True,
     web3factory: Web3Factory | None = None,
     chunk_size: int = DETECT_VAULT_FEATURES_CHUNK_SIZE,
+    greylist: frozenset[HexAddress] = frozenset(),
 ) -> set[ERC4626Feature]:
     """Detect the ERC-4626 features of a vault smart contract.
 
@@ -1943,11 +2301,10 @@ def detect_vault_features(
     :param web3:
         Web3 connection to use.
 
-        Legacy parameter, kept first for backwards compatibility. It is wrapped
-        in :py:class:`~eth_defi.event_reader.web3factory.SimpleWeb3Factory` on
-        demand, so existing ``detect_vault_features(web3, address)`` callers get
-        batching without any change. Prefer ``web3factory`` in new code. May be
-        omitted when ``web3factory`` is given.
+        Legacy parameter, kept first for backwards compatibility. The private
+        Multicall reader uses it directly, so existing
+        ``detect_vault_features(web3, address)`` callers retain batching. Supply
+        either a connection used as-is or a factory that creates it once.
 
     :param address:
         Vault smart contract address to probe.
@@ -1956,15 +2313,16 @@ def detect_vault_features(
         Disable for command line scripts
 
     :param web3factory:
-        Factory that creates a Web3 connection. Preferred over ``web3``.
+        Factory that creates a Web3 connection when ``web3`` is omitted.
 
-        Passed to a private
-        :py:class:`~eth_defi.event_reader.multicall_batcher.MultiprocessMulticallReader`;
-        when omitted, ``web3`` is used directly. The reader is constructed per
-        call on purpose — ``read_multicall_chunked()`` memoises one reader per
-        chain id in a thread-local, which would reuse an earlier connection (for
-        example an Anvil fork from a previous test) for a later call on the same
-        chain. Detection always talks to the connection you pass in.
+        Called once: chain/head selection and the private
+        :py:class:`~eth_defi.event_reader.multicall_batcher.MultiprocessMulticallReader`
+        use the same connection. An explicitly supplied ``web3`` takes precedence.
+        The reader is constructed per
+        call on purpose. ``read_multicall_chunked()`` caches worker-local sessions
+        by chain, factory/provider identity and isolation policy. A private reader
+        keeps one-off detection tied to the exact caller-owned connection rather
+        than the lifetime of a reusable worker session.
 
     :param chunk_size:
         How many probe calls to pack into a single Multicall3 request.
@@ -1973,15 +2331,20 @@ def detect_vault_features(
         node rejects a batch on gas or response-size limits; raising it trades
         that risk for fewer round-trips.
 
+    :param greylist:
+        Caller-selected isolated targets on this chain, empty by default. CLI
+        entrypoints select chain policy; this library detector stays generic
+        and retains strict transport failures.
+
     :return:
         Detected vault features, to pass to :py:func:`create_vault_instance`.
     """
 
     assert address.lower() not in BROKEN_VAULT_CONTRACTS, f"Vault {address} is known broken vault contract like, avoid"
 
-    # Accept either calling convention. A bare Web3 is wrapped in
-    # SimpleWeb3Factory on demand, so legacy callers get multicall batching
-    # without changing anything.
+    # Accept both calling conventions while retaining connection ownership.
+    # Factory callers create their connection here; legacy callers supply the
+    # exact Web3 instance the private reader must continue to use.
     assert web3 is not None or web3factory is not None, "Give either web3 or web3factory"
     if web3 is None:
         web3 = web3factory()
@@ -1989,7 +2352,7 @@ def detect_vault_features(
     chain_id = web3.eth.chain_id
 
     hardcoded_flags = _get_hardcoded_protocol_features(address, chain_id=chain_id)
-    if hardcoded_flags:
+    if hardcoded_flags and ERC4626Feature.ember_like not in hardcoded_flags:
         features = hardcoded_flags
         logger.debug("Using hardcoded vault features for %s: %s", address, features)
         return hardcoded_flags
@@ -2002,13 +2365,13 @@ def detect_vault_features(
     # Batch the probes through Multicall3 instead of issuing one eth_call each.
     #
     # Deliberately construct a private reader bound to *this* connection rather
-    # than calling read_multicall_chunked(): that helper memoises a reader per
-    # chain id in a thread-local (`_reader_instance`), so a reader created
-    # earlier on the same thread — e.g. by a test using an Anvil fork — would be
-    # silently reused for a later live-RPC call on the same chain and query the
-    # wrong node ("BlockOutOfRangeError: block height is X but requested Y").
-    # Detection must always talk to the connection the caller handed us.
-    reader = MultiprocessMulticallReader(web3factory or web3, batch_size=chunk_size)
+    # than joining the reusable worker cache in read_multicall_chunked(). The
+    # cache distinguishes provider and policy identity, but one-off detection
+    # still owns an exact connection lifetime (including mutable fork state).
+    # Reuse the connection already used for chain/head selection. Calling the
+    # factory again would pay for setup twice and could probe a different fork
+    # or provider from the one whose block and hardcoded features we selected.
+    reader = MultiprocessMulticallReader(web3, batch_size=chunk_size, greylist=greylist)
 
     results = {}
     for call_result in reader.process_calls(
@@ -2035,45 +2398,41 @@ def create_vault_instance(
     require_denomination_token: bool = False,
     current_deposit_permission: str | None = None,
 ) -> VaultBase | None:
-    """Create a new vault instance class based on the detected features.
+    """Construct the vault adapter selected by :func:`get_vault_class`.
 
-    - Get a protocol-specific Python instance that can e.g. read the fees of the vault (not standardised).
+    Scanner and execution callers can reuse the features recorded at discovery.
+    Given only an address, :func:`create_vault_instance_autodetect` probes the
+    contracts before constructing the adapter. Guard deployment uses
+    :func:`~eth_defi.erc_4626.vault_protocol.lagoon.deployment.setup_guard`
+    to select the policy for its descriptor.
 
-    See also
-    - :py:func:`detect_vault_features` to determine features for a vault address
-
-    :param features:
-        Previously/manually extracted vault feature flags for the type.
-
-        Give empty set for generic ERC-4626 vault class.
-
-    :param auto_detect:
-        Auto-detect the vault protocol.
-
-        Very slow, do not use except in tutorials and scripts.
-        Prefer to manually pass ``feature``.
+    :param web3: Connection to the chain containing the vault.
+    :param address: Vault contract address on that chain.
+    :param features: Previously detected features. An empty set selects the generic ERC-4626 adapter.
+    :param token_cache: Optional shared token metadata cache passed to the adapter.
+    :param auto_detect: Legacy flag requiring an empty feature set. Use
+        :func:`create_vault_instance_autodetect` for onchain detection.
 
     :param default_block_identifier:
-        Override block identifier for on-chain metadata reads.
+        Override block identifier for onchain metadata reads.
 
         Set to ``"latest"`` for freshly deployed vaults whose contracts
         do not exist at the safe-cached block number.
 
     :param require_denomination_token:
         If ``True``, accessing ``denomination_token`` will raise
-        :py:exc:`RuntimeError` when the on-chain lookup returns ``None``.
+        :py:exc:`RuntimeError` when the onchain lookup returns ``None``.
 
     :param current_deposit_permission:
         Optional fixed-block permission snapshot for adapters whose permission
         state must be indexed at chain level, currently Enzyme Onyx.
 
     :return:
-        None if the vault creation is not supported
+        Configured adapter, or None for an unsupported detection.
     """
 
     if not features:
-        # If no features are given, we assume it is a generic ERC-4626 vault
-        features = {}
+        features = set()
 
     if auto_detect:
         assert not features, "Do not pass features when auto-detecting vault type"
@@ -2086,575 +2445,688 @@ def create_vault_instance(
         "require_denomination_token": require_denomination_token,
     }
 
-    if ERC4626Feature.mellow_like in features:
+    vault_class = get_vault_class(features)
+    if vault_class is None:
+        return None
+    if current_deposit_permission is not None:
+        from eth_defi.enzyme.onyx_vault import EnzymeVault
+
+        if vault_class is EnzymeVault:
+            kwargs["current_deposit_permission"] = current_deposit_permission
+    return vault_class(web3, spec, **kwargs)
+
+
+def get_vault_class(features: set[ERC4626Feature]) -> type[VaultBase] | None:
+    """Select the adapter that :func:`create_vault_instance` would construct.
+
+    Catalogue readers can check adapter capabilities without an RPC connection.
+    A vault may advertise several interfaces, so the order below also defines
+    which implementation handles its transactions.
+
+    :param features: Detected catalogue flags. Mixed flags follow factory precedence.
+    :return: Adapter class, or None for an unsupported detection.
+    """
+    if ERC4626Feature.buoy_like in features:
+        from eth_defi.erc_4626.vault_protocol.buoy.vault import BuoyVault
+
+        return BuoyVault
+    elif ERC4626Feature.mellow_like in features:
         from eth_defi.mellow.vault import MellowVault
 
-        return MellowVault(web3, spec, **kwargs)
+        return MellowVault
     elif ERC4626Feature.enzyme_onyx_like in features:
         from eth_defi.enzyme.onyx_vault import EnzymeVault
 
-        return EnzymeVault(web3, spec, current_deposit_permission=current_deposit_permission, **kwargs)
+        return EnzymeVault
     elif ERC4626Feature.enzyme_blue_like in features:
         from eth_defi.enzyme.blue_vault import EnzymeBlueVault
 
-        return EnzymeBlueVault(web3, spec, **kwargs)
+        return EnzymeBlueVault
+    elif ERC4626Feature.gmx_gm in features:
+        from eth_defi.gmx.vault import GMXMarketVault
+
+        return GMXMarketVault
+    elif ERC4626Feature.gmx_glv in features:
+        from eth_defi.gmx.vault import GMXLiquidityVault
+
+        return GMXLiquidityVault
+    elif ERC4626Feature.yield_basis_lt in features:
+        from eth_defi.yield_basis.vault import YieldBasisVault
+
+        return YieldBasisVault
+    elif ERC4626Feature.flying_tulip_stable_like in features:
+        from eth_defi.erc_4626.vault_protocol.flying_tulip.vault import FlyingTulipStableVault
+
+        return FlyingTulipStableVault
+    elif ERC4626Feature.flying_tulip_like in features:
+        from eth_defi.erc_4626.vault_protocol.flying_tulip.vault import FlyingTulipVault
+
+        return FlyingTulipVault
     elif ERC4626Feature.symbiotic_like in features:
         from eth_defi.erc_4626.vault_protocol.symbiotic.vault import SymbioticVault
 
-        return SymbioticVault(web3, spec, **kwargs)
+        return SymbioticVault
     elif ERC4626Feature.securitize_like in features:
         from eth_defi.tokenised_fund.securitize.vault import SecuritizeVault
 
-        return SecuritizeVault(web3, spec, **kwargs)
+        return SecuritizeVault
     elif ERC4626Feature.usyc_like in features:
         from eth_defi.tokenised_fund.usyc.vault import USYCVault
 
-        return USYCVault(web3, spec, **kwargs)
+        return USYCVault
     elif ERC4626Feature.franklin_like in features:
         from eth_defi.tokenised_fund.franklin.vault import FranklinVault
 
-        return FranklinVault(web3, spec, **kwargs)
+        return FranklinVault
     elif ERC4626Feature.superstate_like in features:
         from eth_defi.tokenised_fund.superstate.vault import SuperstateVault
 
-        return SuperstateVault(web3, spec, **kwargs)
+        return SuperstateVault
     elif ERC4626Feature.broken in features:
         return None
     elif ERC4626Feature.ipor_like in features:
         # IPOR instance
         from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 
-        return IPORVault(web3, spec, **kwargs)
+        return IPORVault
     elif ERC4626Feature.lagoon_like in features:
         # Lagoon instance
         from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 
-        return LagoonVault(web3, spec, **kwargs)
+        return LagoonVault
     elif ERC4626Feature.t3tris_like in features:
         from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 
-        return T3trisVault(web3, spec, **kwargs)
+        return T3trisVault
     elif ERC4626Feature.arcus_like in features:
         from eth_defi.erc_4626.vault_protocol.arcus.vault import ArcusVault
 
-        return ArcusVault(web3, spec, **kwargs)
+        return ArcusVault
     elif ERC4626Feature.oda_fact_like in features:
         from eth_defi.tokenised_fund.kinexys.vault import OdaFactVault
 
-        return OdaFactVault(web3, spec, **kwargs)
+        return OdaFactVault
     elif ERC4626Feature.shift_like in features:
-        from eth_defi.tokenised_fund.shift.vault import ShiftVault
+        from eth_defi.erc_4626.vault_protocol.shift.vault import ShiftVault
 
-        return ShiftVault(web3, spec, **kwargs)
+        return ShiftVault
+    elif ERC4626Feature.shift_defi_like in features:
+        from eth_defi.erc_4626.vault_protocol.shift_defi.vault import ShiftDeFiVault
+
+        return ShiftDeFiVault
     elif ERC4626Feature.midas_like in features:
         from eth_defi.midas.vault import MidasVault
 
-        return MidasVault(web3, spec, **kwargs)
+        return MidasVault
     elif ERC4626Feature.fdit_like in features:
         from eth_defi.tokenised_fund.fdit.vault import FditVault
 
-        return FditVault(web3, spec, **kwargs)
+        return FditVault
     elif ERC4626Feature.kaio_like in features:
         from eth_defi.tokenised_fund.kaio.vault import KaioVault
 
-        return KaioVault(web3, spec, **kwargs)
+        return KaioVault
     elif ERC4626Feature.openeden_like in features:
         from eth_defi.tokenised_fund.openeden.vault import OpenEdenVault
 
-        return OpenEdenVault(web3, spec, **kwargs)
+        return OpenEdenVault
+    elif ERC4626Feature.asseto_royalty_like in features:
+        from eth_defi.tokenised_fund.asseto.royalty import AssetoRoyaltyVault  # noqa: PLC0415 - match the lazy protocol factory imports
+
+        return AssetoRoyaltyVault
     elif ERC4626Feature.asseto_like in features:
         from eth_defi.tokenised_fund.asseto.vault import AssetoVault
 
-        return AssetoVault(web3, spec, **kwargs)
+        return AssetoVault
+    elif ERC4626Feature.antarctic_like in features:
+        from eth_defi.erc_4626.vault_protocol.antarctic.vault import AntarcticVault
+
+        return AntarcticVault
+    elif ERC4626Feature.infinit_like in features:
+        from eth_defi.erc_4626.vault_protocol.infinit.vault import InfinitVault  # noqa: PLC0415 - load optional protocol dependencies only after classification
+
+        return InfinitVault
+    elif ERC4626Feature.rysk_premium_like in features:
+        from eth_defi.erc_4626.vault_protocol.rysk.vault import RyskVault
+
+        return RyskVault
+    elif ERC4626Feature.wildcat_like in features:
+        from eth_defi.erc_4626.vault_protocol.wildcat.vault import WildcatMarket
+
+        return WildcatMarket
     elif ERC4626Feature.ondo_like in features:
         from eth_defi.tokenised_fund.ondo.vault import OndoVault
 
-        return OndoVault(web3, spec, **kwargs)
+        return OndoVault
     elif ERC4626Feature.centrifuge_tranche_like in features:
         from eth_defi.tokenised_fund.centrifuge.vault import CentrifugeTrancheVault
 
-        return CentrifugeTrancheVault(web3, spec, **kwargs)
+        return CentrifugeTrancheVault
     elif ERC4626Feature.wisdomtree_like in features:
         from eth_defi.tokenised_fund.wisdomtree.vault import WisdomTreeVault
 
-        return WisdomTreeVault(web3, spec, **kwargs)
+        return WisdomTreeVault
     elif ERC4626Feature.libeara_like in features:
         from eth_defi.tokenised_fund.libeara.vault import LibearaVault
 
-        return LibearaVault(web3, spec, **kwargs)
+        return LibearaVault
     elif ERC4626Feature.spiko_like in features:
         from eth_defi.tokenised_fund.spiko.vault import SpikoVault
 
-        return SpikoVault(web3, spec, **kwargs)
+        return SpikoVault
     elif ERC4626Feature.sygnum_like in features:
         from eth_defi.tokenised_fund.sygnum.vault import SygnumVault
 
-        return SygnumVault(web3, spec, **kwargs)
+        return SygnumVault
     elif ERC4626Feature.theo_itoken_like in features:
         from eth_defi.tokenised_fund.theo.vault import TheoITokenVault
 
-        return TheoITokenVault(web3, spec, **kwargs)
+        return TheoITokenVault
     elif ERC4626Feature.wstgbp_like in features:
         from eth_defi.wstgbp.vault import WSTGBPVault
 
-        return WSTGBPVault(web3, spec, **kwargs)
+        return WSTGBPVault
+    elif ERC4626Feature.gmx_gm in features or ERC4626Feature.gmx_glv in features:
+        from eth_defi.gmx.vault import GMXVault
+
+        return GMXVault
     elif ERC4626Feature.vault_street_like in features:
         from eth_defi.vault_street.vault import VaultStreetVault
 
-        return VaultStreetVault(web3, spec, **kwargs)
+        return VaultStreetVault
 
-    # TODO: Some module deadlock sheningans for Morpho
+    # Check the capped implementation first: it also exposes MORPHO(), but
+    # must not inherit canonical Morpho fees or deposit rules.
+    elif ERC4626Feature.vault_morpho_like in features:
+        return VaultMorphoVault
     elif ERC4626Feature.morpho_like in features:
         # Morpho V1 instance
         from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
         from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 
-        return MorphoV1Vault(web3, spec, **kwargs)
+        return MorphoV1Vault
     elif ERC4626Feature.morpho_v2_like in features:
         # Morpho V2 instance (adapter-based architecture)
         from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
         from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 
-        return MorphoV2Vault(web3, spec, **kwargs)
+        return MorphoV2Vault
     elif ERC4626Feature.panoptic_like in features:
         from eth_defi.erc_4626.vault_protocol.panoptic.vault import PanopticVault
 
-        return PanopticVault(web3, spec, **kwargs)
+        return PanopticVault
     elif ERC4626Feature.euler_earn_like in features:
         # EulerEarn metavault instance
         from eth_defi.erc_4626.vault_protocol.euler.vault import EulerEarnVault
 
-        return EulerEarnVault(web3, spec, **kwargs)
+        return EulerEarnVault
     elif ERC4626Feature.euler_like in features:
         # Euler instance
         from eth_defi.erc_4626.vault_protocol.euler.vault import EulerVault
 
-        return EulerVault(web3, spec, **kwargs)
+        return EulerVault
 
     elif ERC4626Feature.domination_finance_like in features:
         from eth_defi.erc_4626.vault_protocol.gains.vault import DominationFinanceVault
 
-        return DominationFinanceVault(web3, spec, **kwargs)
+        return DominationFinanceVault
     elif ERC4626Feature.kiloex_like in features:
         from eth_defi.erc_4626.vault_protocol.kiloex.vault import KiloExVault
 
-        return KiloExVault(web3, spec, **kwargs)
+        return KiloExVault
     elif ERC4626Feature.kiln_metavault_like in features:
         from eth_defi.erc_4626.vault_protocol.kiln.vault import KilnVault
 
-        return KilnVault(web3, spec, **kwargs)
+        return KilnVault
+    elif ERC4626Feature.nova_markets_like in features:
+        from eth_defi.erc_4626.vault_protocol.nova_markets.vault import NovaMarketsVault  # noqa: PLC0415 - Factory loads protocol adapters on demand.
+
+        return NovaMarketsVault
     elif ERC4626Feature.gains_like in features:
         # Gains instance
         from eth_defi.erc_4626.vault_protocol.gains.vault import GainsVault
 
-        return GainsVault(web3, spec, **kwargs)
+        return GainsVault
+    elif ERC4626Feature.veranta_like in features:
+        from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
+
+        return VerantaVault
     elif ERC4626Feature.ostium_like in features:
         # Ostium instance
         from eth_defi.erc_4626.vault_protocol.gains.vault import OstiumVault
 
-        return OstiumVault(web3, spec, **kwargs)
+        return OstiumVault
     elif ERC4626Feature.umami_like in features:
         from eth_defi.erc_4626.vault_protocol.umami.vault import UmamiVault
 
-        return UmamiVault(web3, spec, **kwargs)
+        return UmamiVault
     elif ERC4626Feature.plutus_like in features:
         from eth_defi.erc_4626.vault_protocol.plutus.vault import PlutusVault
 
-        return PlutusVault(web3, spec, **kwargs)
+        return PlutusVault
 
     elif ERC4626Feature.bulla_like in features:
         from eth_defi.erc_4626.vault_protocol.bulla.vault import BullaVault
 
-        return BullaVault(web3, spec, **kwargs)
+        return BullaVault
 
     elif ERC4626Feature.harvest_finance in features:
         from eth_defi.erc_4626.vault_protocol.harvest.vault import HarvestVault
 
-        return HarvestVault(web3, spec, **kwargs)
+        return HarvestVault
 
     elif ERC4626Feature.d2_like in features:
         from eth_defi.erc_4626.vault_protocol.d2.vault import D2Vault
 
-        return D2Vault(web3, spec, **kwargs)
+        return D2Vault
     elif ERC4626Feature.untangled_like in features:
         from eth_defi.erc_4626.vault_protocol.untangle.vault import UntangleVault
 
-        return UntangleVault(web3, spec, **kwargs)
+        return UntangleVault
     elif ERC4626Feature.threejane_like in features:
         from eth_defi.erc_4626.vault_protocol.threejane.vault import ThreeJaneVault
 
-        return ThreeJaneVault(web3, spec, **kwargs)
+        return ThreeJaneVault
     elif ERC4626Feature.pallas_like in features:
         from eth_defi.erc_4626.vault_protocol.pallas.vault import PallasVault
 
-        return PallasVault(web3, spec, **kwargs)
+        return PallasVault
     elif ERC4626Feature.atoma_like in features:
         from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
 
-        return AtomaVault(web3, spec, **kwargs)
+        return AtomaVault
     elif ERC4626Feature.cap_like in features:
         # Covered Agent Protocol (CAP) uses Yearn V3 infrastructure
         from eth_defi.erc_4626.vault_protocol.cap.vault import CAPVault
 
-        return CAPVault(web3, spec, **kwargs)
+        return CAPVault
     elif ERC4626Feature.foxify_like in features:
         from eth_defi.erc_4626.vault_protocol.foxify.vault import FoxifyVault
 
-        return FoxifyVault(web3, spec, **kwargs)
+        return FoxifyVault
     elif ERC4626Feature.liquid_royalty_like in features:
         from eth_defi.erc_4626.vault_protocol.liquid_royalty.vault import LiquidRoyaltyVault
 
-        return LiquidRoyaltyVault(web3, spec, **kwargs)
+        return LiquidRoyaltyVault
     elif ERC4626Feature.csigma_like in features:
         from eth_defi.erc_4626.vault_protocol.csigma.vault import CsigmaVault
 
-        return CsigmaVault(web3, spec, **kwargs)
+        return CsigmaVault
     elif ERC4626Feature.spark_like in features:
         from eth_defi.erc_4626.vault_protocol.spark.vault import SparkVault
 
-        return SparkVault(web3, spec, **kwargs)
+        return SparkVault
+    elif ERC4626Feature.frankencoin_fcs_like in features:
+        return FrankencoinSharesVault
     elif ERC4626Feature.frankencoin_like in features:
         from eth_defi.erc_4626.vault_protocol.frankencoin.vault import FrankencoinVault
 
-        return FrankencoinVault(web3, spec, **kwargs)
+        return FrankencoinVault
     elif ERC4626Feature.term_finance_like in features:
         from eth_defi.erc_4626.vault_protocol.term_finance.vault import TermFinanceVault
 
-        return TermFinanceVault(web3, spec, **kwargs)
+        return TermFinanceVault
     elif ERC4626Feature.yearn_morpho_compounder_like in features:
         # Yearn V3 vault with Morpho Compounder strategy
         from eth_defi.erc_4626.vault_protocol.yearn.morpho_compounder import YearnMorphoCompounderStrategy
 
-        return YearnMorphoCompounderStrategy(web3, spec, **kwargs)
+        return YearnMorphoCompounderStrategy
     elif ERC4626Feature.yearn_v3_like in features or ERC4626Feature.yearn_tokenised_strategy in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.yearn.vault import YearnV3Vault
 
-        return YearnV3Vault(web3, spec, **kwargs)
+        return YearnV3Vault
     elif ERC4626Feature.yearn_compounder_like in features:
         from eth_defi.erc_4626.vault_protocol.yearn.compounder import YearnCompounderVault
 
-        return YearnCompounderVault(web3, spec, **kwargs)
+        return YearnCompounderVault
     elif ERC4626Feature.goat_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.goat.vault import GoatVault
 
-        return GoatVault(web3, spec, **kwargs)
+        return GoatVault
     elif ERC4626Feature.aave_like in features:
         # Aave v4 Tokenization Spoke - fees accrue in Hub share price, no explicit spoke fee
         from eth_defi.erc_4626.vault_protocol.aave.vault import AaveVault
 
-        return AaveVault(web3, spec, **kwargs)
+        return AaveVault
     elif ERC4626Feature.usdai_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.usdai.vault import StakedUSDaiVault
 
-        return StakedUSDaiVault(web3, spec, **kwargs)
+        return StakedUSDaiVault
     elif ERC4626Feature.autopool_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.autopool.vault import AutoPoolVault
 
-        return AutoPoolVault(web3, spec, **kwargs)
+        return AutoPoolVault
     elif ERC4626Feature.nashpoint_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.nashpoint.vault import NashpointNodeVault
 
-        return NashpointNodeVault(web3, spec, **kwargs)
+        return NashpointNodeVault
+
+    elif ERC4626Feature.alphaprimer_like in features:
+        from eth_defi.erc_4626.vault_protocol.alphaprimer.vault import AlphaPrimerVault
+
+        return AlphaPrimerVault
 
     elif ERC4626Feature.barker_like in features:
         from eth_defi.erc_4626.vault_protocol.barker.vault import BarkerVault
 
-        return BarkerVault(web3, spec, **kwargs)
+        return BarkerVault
 
     elif ERC4626Feature.llamma_like in features:
         # Llama Lend - fees are internalised
         from eth_defi.erc_4626.vault_protocol.llama_lend.vault import LlamaLendVault
 
-        return LlamaLendVault(web3, spec, **kwargs)
+        return LlamaLendVault
 
     elif ERC4626Feature.summer_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.summer.vault import SummerVault
 
-        return SummerVault(web3, spec, **kwargs)
+        return SummerVault
 
     elif ERC4626Feature.silo_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.silo.vault import SiloVault
 
-        return SiloVault(web3, spec, **kwargs)
+        return SiloVault
 
     elif ERC4626Feature.truefi_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.truefi.vault import TrueFiVault
 
-        return TrueFiVault(web3, spec, **kwargs)
+        return TrueFiVault
 
     elif ERC4626Feature.superform_like in features:
         # Both of these have fees internatilised
         from eth_defi.erc_4626.vault_protocol.superform.vault import SuperformVault
 
-        return SuperformVault(web3, spec, **kwargs)
+        return SuperformVault
 
     elif ERC4626Feature.teller_like in features:
         from eth_defi.erc_4626.vault_protocol.teller.vault import TellerVault
 
-        return TellerVault(web3, spec, **kwargs)
+        return TellerVault
 
     elif ERC4626Feature.deltr_like in features:
         from eth_defi.erc_4626.vault_protocol.deltr.vault import DeltrVault
 
-        return DeltrVault(web3, spec, **kwargs)
+        return DeltrVault
 
     elif ERC4626Feature.upshift_like in features:
         from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
 
-        return UpshiftVault(web3, spec, **kwargs)
+        return UpshiftVault
     elif ERC4626Feature.sky_like in features:
         from eth_defi.erc_4626.vault_protocol.sky.vault import SkyVault
 
-        return SkyVault(web3, spec, **kwargs)
+        return SkyVault
 
     elif ERC4626Feature.maple_like in features:
         from eth_defi.erc_4626.vault_protocol.maple.vault import SyrupVault
 
-        return SyrupVault(web3, spec, **kwargs)
+        return SyrupVault
 
     elif ERC4626Feature.maple_aqru_like in features:
         from eth_defi.erc_4626.vault_protocol.maple.aqru_vault import AQRUPoolVault
 
-        return AQRUPoolVault(web3, spec, **kwargs)
+        return AQRUPoolVault
 
     elif ERC4626Feature.centrifuge_like in features:
         from eth_defi.erc_4626.vault_protocol.centrifuge.vault import CentrifugeVault
 
-        return CentrifugeVault(web3, spec, **kwargs)
+        return CentrifugeVault
 
     elif ERC4626Feature.ethena_like in features:
         from eth_defi.erc_4626.vault_protocol.ethena.vault import EthenaVault
 
-        return EthenaVault(web3, spec, **kwargs)
+        return EthenaVault
+
+    elif ERC4626Feature.tori_like in features:
+        return ToriVault
 
     elif ERC4626Feature.usdd_like in features:
         from eth_defi.erc_4626.vault_protocol.usdd.vault import USSDVault
 
-        return USSDVault(web3, spec, **kwargs)
+        return USSDVault
 
     elif ERC4626Feature.zerolend_like in features:
         from eth_defi.erc_4626.vault_protocol.zerolend.vault import ZeroLendVault
 
-        return ZeroLendVault(web3, spec, **kwargs)
+        return ZeroLendVault
 
     elif ERC4626Feature.royco_tranche_like in features:
         from eth_defi.erc_4626.vault_protocol.royco.vault import RoycoTrancheVault
 
-        return RoycoTrancheVault(web3, spec, **kwargs)
+        return RoycoTrancheVault
 
     elif ERC4626Feature.royco_like in features:
         from eth_defi.erc_4626.vault_protocol.royco.vault import RoycoVault
 
-        return RoycoVault(web3, spec, **kwargs)
+        return RoycoVault
 
     elif ERC4626Feature.eth_strategy_like in features:
         from eth_defi.erc_4626.vault_protocol.eth_strategy.vault import EthStrategyVault
 
-        return EthStrategyVault(web3, spec, **kwargs)
+        return EthStrategyVault
 
     elif ERC4626Feature.yuzu_money_like in features:
         from eth_defi.erc_4626.vault_protocol.yuzu_money.vault import YuzuMoneyVault
 
-        return YuzuMoneyVault(web3, spec, **kwargs)
+        return YuzuMoneyVault
 
     elif ERC4626Feature.altura_like in features:
         from eth_defi.erc_4626.vault_protocol.altura.vault import AlturaVault
 
-        return AlturaVault(web3, spec, **kwargs)
+        return AlturaVault
 
     elif ERC4626Feature.spectra_usdn_wrapper_like in features or ERC4626Feature.spectra_erc4626_wrapper_like in features:
         from eth_defi.erc_4626.vault_protocol.spectra.erc4626_wrapper_vault import SpectraERC4626WrapperVault
 
-        return SpectraERC4626WrapperVault(web3, spec, **kwargs)
+        return SpectraERC4626WrapperVault
 
     elif ERC4626Feature.gearbox_like in features:
         from eth_defi.erc_4626.vault_protocol.gearbox.vault import GearboxVault
 
-        return GearboxVault(web3, spec, **kwargs)
+        return GearboxVault
 
     elif ERC4626Feature.mainstreet_like in features:
         from eth_defi.erc_4626.vault_protocol.mainstreet.vault import MainstreetVault
 
-        return MainstreetVault(web3, spec, **kwargs)
+        return MainstreetVault
 
     elif ERC4626Feature.yieldfi_like in features:
         from eth_defi.erc_4626.vault_protocol.yieldfi.vault import YieldFiVault
 
-        return YieldFiVault(web3, spec, **kwargs)
+        return YieldFiVault
 
     elif ERC4626Feature.resolv_like in features:
         from eth_defi.erc_4626.vault_protocol.resolv.vault import ResolvVault
 
-        return ResolvVault(web3, spec, **kwargs)
+        return ResolvVault
 
     elif ERC4626Feature.curvance_like in features:
         from eth_defi.erc_4626.vault_protocol.curvance.vault import CurvanceVault
 
-        return CurvanceVault(web3, spec, **kwargs)
+        return CurvanceVault
 
     elif ERC4626Feature.singularity_like in features:
         from eth_defi.erc_4626.vault_protocol.singularity.vault import SingularityVault
 
-        return SingularityVault(web3, spec, **kwargs)
+        return SingularityVault
 
     elif ERC4626Feature.brink_like in features:
         from eth_defi.erc_4626.vault_protocol.brink.vault import BrinkVault
 
-        return BrinkVault(web3, spec, **kwargs)
+        return BrinkVault
 
     elif ERC4626Feature.accountable_like in features:
         from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
 
-        return AccountableVault(web3, spec, **kwargs)
+        return AccountableVault
 
     elif ERC4626Feature.yieldnest_like in features:
         from eth_defi.erc_4626.vault_protocol.yieldnest.vault import YieldNestVault
 
-        return YieldNestVault(web3, spec, **kwargs)
+        return YieldNestVault
 
     elif ERC4626Feature.nest_like in features:
         from eth_defi.erc_4626.vault_protocol.nest.vault import NestVault
 
-        return NestVault(web3, spec, **kwargs)
+        return NestVault
 
     elif ERC4626Feature.secured_finance_like in features:
         from eth_defi.erc_4626.vault_protocol.secured_finance.vault import SecuredFinanceVault
 
-        return SecuredFinanceVault(web3, spec, **kwargs)
+        return SecuredFinanceVault
 
     elif ERC4626Feature.dolomite_like in features:
         from eth_defi.erc_4626.vault_protocol.dolomite.vault import DolomiteVault
 
-        return DolomiteVault(web3, spec, **kwargs)
+        return DolomiteVault
 
     elif ERC4626Feature.hypurrfi_like in features:
         from eth_defi.erc_4626.vault_protocol.hypurrfi.vault import HypurrFiVault
 
-        return HypurrFiVault(web3, spec, **kwargs)
+        return HypurrFiVault
 
+    elif ERC4626Feature.maat_like in features:
+        from eth_defi.erc_4626.vault_protocol.maat.vault import MaatVault
+
+        return MaatVault
     elif ERC4626Feature.fluid_like in features:
         from eth_defi.erc_4626.vault_protocol.fluid.vault import FluidVault
 
-        return FluidVault(web3, spec, **kwargs)
+        return FluidVault
 
     elif ERC4626Feature.usdx_money_like in features:
         from eth_defi.erc_4626.vault_protocol.usdx_money.vault import USDXMoneyVault
 
-        return USDXMoneyVault(web3, spec, **kwargs)
+        return USDXMoneyVault
 
     elif ERC4626Feature.nara_like in features:
         from eth_defi.erc_4626.vault_protocol.nara.vault import NaraVault
 
-        return NaraVault(web3, spec, **kwargs)
+        return NaraVault
 
     elif ERC4626Feature.hyperlend_like in features:
         from eth_defi.erc_4626.vault_protocol.hyperlend.vault import WrappedHLPVault
 
-        return WrappedHLPVault(web3, spec, **kwargs)
+        return WrappedHLPVault
 
     elif ERC4626Feature.sentiment_like in features:
         from eth_defi.erc_4626.vault_protocol.sentiment.vault import SentimentVault
 
-        return SentimentVault(web3, spec, **kwargs)
+        return SentimentVault
 
     elif ERC4626Feature.infinifi_like in features:
         from eth_defi.erc_4626.vault_protocol.infinifi.vault import InfiniFiVault
 
-        return InfiniFiVault(web3, spec, **kwargs)
+        return InfiniFiVault
 
     elif ERC4626Feature.renalta_like in features:
         from eth_defi.erc_4626.vault_protocol.renalta.vault import RenaltaVault
 
-        return RenaltaVault(web3, spec, **kwargs)
+        return RenaltaVault
 
     elif ERC4626Feature.avant_like in features:
         from eth_defi.erc_4626.vault_protocol.avant.vault import AvantVault
 
-        return AvantVault(web3, spec, **kwargs)
+        return AvantVault
 
     elif ERC4626Feature.aarna_like in features:
         from eth_defi.erc_4626.vault_protocol.aarna.vault import AarnaVault
 
-        return AarnaVault(web3, spec, **kwargs)
+        return AarnaVault
 
     elif ERC4626Feature.aera_like in features:
         from eth_defi.erc_4626.vault_protocol.aera.vault import AeraVault
 
-        return AeraVault(web3, spec, **kwargs)
+        return AeraVault
 
     elif ERC4626Feature.yo_like in features:
         from eth_defi.erc_4626.vault_protocol.yo.vault import YoVault
 
-        return YoVault(web3, spec, **kwargs)
+        return YoVault
 
     elif ERC4626Feature.frax_staking_like in features:
         from eth_defi.erc_4626.vault_protocol.frax.vault import FraxStakingVault
 
-        return FraxStakingVault(web3, spec, **kwargs)
+        return FraxStakingVault
 
     elif ERC4626Feature.frax_like in features:
         from eth_defi.erc_4626.vault_protocol.frax.vault import FraxlendPairVault
 
-        return FraxlendPairVault(web3, spec, **kwargs)
+        return FraxlendPairVault
+
+    elif ERC4626Feature.k3_like in features:
+        from eth_defi.erc_4626.vault_protocol.k3.vault import K3Vault
+
+        return K3Vault
 
     elif ERC4626Feature.axis_like in features:
         from eth_defi.erc_4626.vault_protocol.axis.vault import AxisVault
 
-        return AxisVault(web3, spec, **kwargs)
+        return AxisVault
 
     elif ERC4626Feature.hyperdrive_hl_like in features:
         from eth_defi.erc_4626.vault_protocol.hyperdrive_hl.vault import HyperdriveVault
 
-        return HyperdriveVault(web3, spec, **kwargs)
+        return HyperdriveVault
 
     elif ERC4626Feature.basevol_like in features:
         from eth_defi.erc_4626.vault_protocol.basevol.vault import BaseVolVault
 
-        return BaseVolVault(web3, spec, **kwargs)
+        return BaseVolVault
 
     elif ERC4626Feature.sbold_like in features:
         from eth_defi.erc_4626.vault_protocol.sbold.vault import SBOLDVault
 
-        return SBOLDVault(web3, spec, **kwargs)
+        return SBOLDVault
 
     elif ERC4626Feature.ember_like in features:
         from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 
-        return EmberVault(web3, spec, **kwargs)
+        return EmberVault
 
     elif ERC4626Feature.inverse_finance_like in features:
         from eth_defi.erc_4626.vault_protocol.inverse_finance.vault import InverseFinanceVault
 
-        return InverseFinanceVault(web3, spec, **kwargs)
+        return InverseFinanceVault
 
     elif ERC4626Feature.forty_acres_like in features:
         from eth_defi.erc_4626.vault_protocol.forty_acres.vault import FortyAcresVault
 
-        return FortyAcresVault(web3, spec, **kwargs)
+        return FortyAcresVault
 
     elif ERC4626Feature.forgeyields_like in features:
         from eth_defi.erc_4626.vault_protocol.forgeyields.vault import ForgeYieldsVault
 
-        return ForgeYieldsVault(web3, spec, **kwargs)
+        return ForgeYieldsVault
+
+    elif ERC4626Feature.arcadia_finance_like in features:
+        from eth_defi.erc_4626.vault_protocol.arcadia.vault import ArcadiaVault
+
+        return ArcadiaVault
 
     elif ERC4626Feature.crystalclear_like in features:
         from eth_defi.erc_4626.vault_protocol.crystalclear.vault import CrystalClearVault
 
-        return CrystalClearVault(web3, spec, **kwargs)
+        return CrystalClearVault
+
+    elif ERC4626Feature.pear_like in features:
+        from eth_defi.erc_4626.vault_protocol.pear.vault import PearVault
+
+        return PearVault
 
     else:
         # Generic ERC-4626 without fee data
         from eth_defi.erc_4626.vault import ERC4626Vault
 
-        return ERC4626Vault(web3, spec, **kwargs)
+        return ERC4626Vault
 
 
 def create_vault_instance_autodetect(
@@ -2678,6 +3150,11 @@ def create_vault_instance_autodetect(
 #: For these, we need to do by vault contract address whitelisting here.
 #:
 HARDCODED_PROTOCOLS = {
+    ALPHAPRIMER_VAULT_ADDRESS: {ERC4626Feature.alphaprimer_like},
+    TORI_VAULT_ADDRESS: {ERC4626Feature.tori_like},
+    **NOVA_MARKETS_HARDCODED_PROTOCOLS,
+    **{address: {ERC4626Feature.infinit_like} for address in INFINIT_PRODUCTS},
+    **{address: {ERC4626Feature.antarctic_like, ERC4626Feature.share_price_equivalence} for address in ANTARCTIC_BY_ADDRESS},
     **ODA_FACT_HARDCODED_PROTOCOLS,
     **MIDAS_HARDCODED_PROTOCOLS,
     **ONDO_HARDCODED_PROTOCOLS,
@@ -2695,8 +3172,11 @@ HARDCODED_PROTOCOLS = {
     **FRANKENCOIN_HARDCODED_PROTOCOLS,
     **VAULT_STREET_HARDCODED_PROTOCOLS,
     **FRAX_STAKING_HARDCODED_PROTOCOLS,
+    **K3_HARDCODED_PROTOCOLS,
     **AXIS_HARDCODED_PROTOCOLS,
     **NARA_HARDCODED_PROTOCOLS,
+    **FLYING_TULIP_HARDCODED_PROTOCOLS,
+    **YIELD_BASIS_HARDCODED_PROTOCOLS,
     # Barker - H1 USDC vault on HyperEVM.
     # The proxy implementation is not verified on HyperEVM Scan, so this is
     # deliberately classified only by the reviewed deployment address.
@@ -2704,6 +3184,8 @@ HARDCODED_PROTOCOLS = {
     "0x54251e24e7e5dfc66c02ea02f41bcb2419380bad": {ERC4626Feature.barker_like},
     **SHIFT_HARDCODED_PROTOCOLS,
     **PALLAS_HARDCODED_PROTOCOLS,
+    # Asseto IP Vault: chain-scoped by _get_hardcoded_protocol_features().
+    ROYALTY_VAULT_ADDRESS: {ERC4626Feature.asseto_royalty_like},
     # 3Jane - USD3 senior tranche credit vault on Ethereum
     # https://etherscan.io/address/0x056B269Eb1f75477a8666ae8C7fE01b64dD55eCc
     "0x056b269eb1f75477a8666ae8c7fe01b64dd55ecc": {ERC4626Feature.threejane_like},
@@ -2915,7 +3397,16 @@ HARDCODED_PROTOCOLS = {
     "0x7f2b789ac6d93521fae86cbc838efcfc4f2b004b": {ERC4626Feature.hyperdrive_hl_like},
     # Hyperdrive vault
     "0x5743aec1f06e896544d1638e0febd15098855cb5": {ERC4626Feature.hyperdrive_hl_like},
-    # Hyperdrive vault
+    # Hyperdrive Liquid Staked Hype (HYPED) - ERC-7535 native HYPE staking vault.
+    # Deliberately kept on the list even though its historical price scans fail:
+    # totalAssets(), convertToAssets() and maxDeposit() read HyperCore through the
+    # read precompiles, so goldsky and dRPC attribute tens of millions of gas to
+    # them (-32003 "out of gas" for the whole Multicall3 batch) and they revert
+    # with CoreReaderLib.ReadFailure (0x18c34104) once the node no longer holds the
+    # matching HyperCore view. The vault itself is live and its implementation
+    # 0x6CA870794cd307243FCc8711899e46C74B2D3f2f is source-verified as
+    # StakingVaultUpgradeable, so this is not a blacklist case.
+    # See docs/README-hyperevm-hypercore-read-gas.md and PR #1536.
     "0x4d0ff6a0dd9f7316b674fb37993a3ce28bea340e": {ERC4626Feature.hyperdrive_hl_like},
     # sBOLD - K3 Capital yield-bearing tokenised Liquity V2 Stability Pool deposit
     # https://etherscan.io/address/0x50bd66d59911f5e086ec87ae43c811e0d059dd11
@@ -2926,36 +3417,9 @@ HARDCODED_PROTOCOLS = {
     # Domination Finance - dfUSDC vault on Base
     # https://basescan.org/address/0xA194082Aabb75Dd1Ca9Dc1BA573A5528BeB8c2Fb
     "0xa194082aabb75dd1ca9dc1ba573a5528beb8c2fb": {ERC4626Feature.domination_finance_like},
-    # Ember Protocol - EmberVault on Ethereum
-    # https://etherscan.io/address/0xf3190a3ecc109f88e7947b849b281918c798a0c4
-    "0xf3190a3ecc109f88e7947b849b281918c798a0c4": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember UDL (eUDL) on Ethereum
-    # https://etherscan.io/address/0x373152feef81cc59502da2c8de877b3d5ae2e342
-    "0x373152feef81cc59502da2c8de877b3d5ae2e342": {ERC4626Feature.ember_like},
-    # Ember Protocol - Polymarket Vault on Ethereum
-    # https://etherscan.io/address/0x0b9342c15143e8f54a83f887c280a922f4c48771
-    "0x0b9342c15143e8f54a83f887c280a922f4c48771": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember YN (eYN) on Ethereum
-    # https://etherscan.io/address/0x821fc97196d47566b618d27515df2c5201cc4125
-    "0x821fc97196d47566b618d27515df2c5201cc4125": {ERC4626Feature.ember_like},
-    # Ember Protocol - Pharos Alpha Vault (pALPHA) on Ethereum
-    # https://etherscan.io/address/0xde88c15bbc9c4254a147a964f1fc937bae12712e
-    "0xde88c15bbc9c4254a147a964f1fc937bae12712e": {ERC4626Feature.ember_like},
-    # Ember Protocol - Metaversal USD (metaUSD) on Ethereum
-    # https://etherscan.io/address/0xb920ed46dec7455d0caf52b357d9a9f55b4daeca
-    "0xb920ed46dec7455d0caf52b357d9a9f55b4daeca": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember ETH (etETH) on Ethereum
-    # https://etherscan.io/address/0x7e1916fa3bb694d4e7a038771e8fe97222e775ca
-    "0x7e1916fa3bb694d4e7a038771e8fe97222e775ca": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Earn (eEARN) on Ethereum
-    # https://etherscan.io/address/0x9be9294722f8aad37b11a9792be2c782182cafa2
-    "0x9be9294722f8aad37b11a9792be2c782182cafa2": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Apollo ACRED (eACRED) on Ethereum
-    # https://etherscan.io/address/0x2b13311fd553e74b421d4ccc96e348f71e179dcf
-    "0x2b13311fd553e74b421d4ccc96e348f71e179dcf": {ERC4626Feature.ember_like},
-    # Ember Protocol - Ember Y10K (eY10K) on Ethereum
-    # https://etherscan.io/address/0x953972ea0C1703c58F09FB6fD2477Fdcf0FEe074
-    "0x953972ea0c1703c58f09fb6fd2477fdcf0fee074": {ERC4626Feature.ember_like},
+    # Keep legacy entries visible in this address-only index. Use
+    # is_hardcoded_vault() for chain-aware activity exemptions.
+    **{address: {ERC4626Feature.ember_like} for address in EMBER_LEGACY_VAULTS},
     # Inverse Finance - sDOLA vault on Ethereum
     # https://etherscan.io/address/0xb45ad160634c528Cc3D2926d9807104FA3157305
     "0xb45ad160634c528cc3d2926d9807104fa3157305": {ERC4626Feature.inverse_finance_like},

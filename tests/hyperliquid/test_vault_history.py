@@ -18,14 +18,14 @@ from eth_defi.hyperliquid.position import Fill, PositionDirection, PositionEvent
 
 
 @pytest.fixture(scope="module")
-def vault_fills(session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> list[Fill]:
+def vault_fills(archived_vault_fill_session, hyperliquid_sample_vault, hyperliquid_test_period_start, hyperliquid_test_period_end) -> list[Fill]:
     """Fetch fills for the test vault.
 
     Uses fixed time range 2025-12-01 to 2025-12-28 for reproducibility.
     """
     fills = list(
         fetch_vault_fills(
-            session,
+            archived_vault_fill_session,
             hyperliquid_sample_vault,
             start_time=hyperliquid_test_period_start,
             end_time=hyperliquid_test_period_end,
@@ -41,7 +41,7 @@ def position_events(vault_fills) -> list[PositionEvent]:
 
 
 def test_fetch_returns_fills(vault_fills: list[Fill]):
-    """Test that we get fills from the API."""
+    """The historical API response is parsed into fills."""
     assert len(vault_fills) > 0, "Expected vault to have trading history"
 
 
@@ -72,14 +72,14 @@ def test_fill_data_structure(vault_fills: list[Fill]):
     assert isinstance(fill.fee, Decimal)
 
 
-def test_fetch_with_time_range(session, hyperliquid_sample_vault):
+def test_fetch_with_time_range(archived_vault_fill_session, hyperliquid_sample_vault):
     """Test fetching with specific time range."""
     start_time = datetime(2025, 12, 15)
     end_time = datetime(2025, 12, 20)
 
     fills = list(
         fetch_vault_fills(
-            session,
+            archived_vault_fill_session,
             hyperliquid_sample_vault,
             start_time=start_time,
             end_time=end_time,
@@ -90,6 +90,7 @@ def test_fetch_with_time_range(session, hyperliquid_sample_vault):
     start_ms = int(start_time.timestamp() * 1000)
     end_ms = int(end_time.timestamp() * 1000)
 
+    assert fills, "Expected archived fills within the selected range"
     assert all(start_ms <= fill.timestamp_ms <= end_ms for fill in fills), "All fills should be within the specified time range"
 
 
@@ -181,14 +182,14 @@ def test_pagination_handles_empty_result(session, hyperliquid_sample_vault):
     assert fills == [], "Should return empty list for time range with no fills"
 
 
-def test_pagination_respects_start_time(session, hyperliquid_sample_vault):
+def test_pagination_respects_start_time(archived_vault_fill_session, hyperliquid_sample_vault):
     """Test that pagination stops at start_time boundary."""
     start_time = datetime(2025, 12, 20)
     end_time = datetime(2025, 12, 25)
 
     fills = list(
         fetch_vault_fills(
-            session,
+            archived_vault_fill_session,
             hyperliquid_sample_vault,
             start_time=start_time,
             end_time=end_time,
@@ -197,4 +198,5 @@ def test_pagination_respects_start_time(session, hyperliquid_sample_vault):
 
     start_ms = int(start_time.timestamp() * 1000)
 
+    assert fills, "Expected archived fills after the requested start"
     assert all(fill.timestamp_ms >= start_ms for fill in fills), "All fills should be at or after start_time"

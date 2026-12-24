@@ -174,11 +174,13 @@ from eth_defi.chain import get_chain_name
 from eth_defi.confirmation import broadcast_and_wait_transactions_to_complete
 from eth_defi.erc_4626.vault_protocol.lagoon.config_event_scanner import build_multichain_guard_config, fetch_guard_config_events, format_guard_config_report
 from eth_defi.erc_4626.vault_protocol.lagoon.deployment import LagoonAutomatedDeployment, LagoonDeploymentParameters, deploy_automated_lagoon_vault
-from eth_defi.erc_4626.vault_protocol.lagoon.testing import fund_lagoon_vault, redeem_vault_shares
+from eth_defi.erc_4626.vault_protocol.lagoon.funding import fund_lagoon_vault
+from eth_defi.erc_4626.vault_protocol.lagoon.testing import redeem_vault_shares
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.gas import apply_gas, estimate_gas_price
 from eth_defi.gmx.ccxt import GMX
 from eth_defi.gmx.contracts import NETWORK_TOKENS, get_contract_addresses, get_reader_contract
+from eth_defi.gmx.core.abi_named import reader_named_output
 from eth_defi.gmx.lagoon.approvals import UNLIMITED, approve_gmx_collateral_via_vault
 from eth_defi.gmx.lagoon.wallet import LagoonGMXTradingWallet
 from eth_defi.gmx.whitelist import GMX_POPULAR_MARKETS, GMXDeployment, resolve_gmx_market_labels
@@ -187,7 +189,7 @@ from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.token import USDC_NATIVE_TOKEN, USDC_WHALE, WRAPPED_NATIVE_TOKEN, fetch_erc20_details
 from eth_defi.trace import assert_transaction_success_with_explanation
-from eth_defi.utils import setup_console_logging
+from eth_defi.utils import get_url_domain, setup_console_logging
 
 # ============================================================================
 # Network configuration
@@ -726,7 +728,7 @@ def deposit_to_vault(
 ) -> None:
     """Deposit USDC into the Lagoon vault.
 
-    Uses :func:`~eth_defi.erc_4626.vault_protocol.lagoon.testing.fund_lagoon_vault`
+    Uses :func:`~eth_defi.erc_4626.vault_protocol.lagoon.funding.fund_lagoon_vault`
     to handle the full ERC-7540 async deposit flow (request → settle → finalise).
 
     :param web3: Web3 instance
@@ -856,7 +858,8 @@ def wait_for_position(
         positions = reader.functions.getAccountPositions(datastore, safe_address, 0, 10).call()
         if bool(positions) == expect_open:
             if positions:
-                size_usd = positions[0][1][0] / 10**30
+                named_positions = reader_named_output(positions, "getAccountPositions")
+                size_usd = named_positions[0]["numbers"]["sizeInUsd"] / 10**30
                 print(f"  keeper filled: position open, sizeUsd=${size_usd:,.2f}")
             else:
                 print("  keeper settled: account flat")
@@ -1250,7 +1253,7 @@ def setup_simulation_environment(
         default_http_timeout=(3.0, 180.0),
     )
 
-    print(f"  Anvil fork running at: {anvil_launch.json_rpc_url}")
+    print(f"  Anvil fork running at: {get_url_domain(anvil_launch.json_rpc_url)}")
     print(f"  Forked at block: {web3.eth.block_number:,}")
 
     # Create a test wallet

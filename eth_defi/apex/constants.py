@@ -12,9 +12,12 @@ APEX_CHAIN_ID: int = 9995
 #: ApeX Omni public REST API base URL.
 APEX_API_BASE_URL: str = "https://omni.apex.exchange/api/v3"
 
-#: Public destination URL template for one ApeX Omni vault.
+#: Public destination URL template for an ApeX Omni user-created vault.
+APEX_VAULT_URL_TEMPLATE: str = "https://omni.apex.exchange/vaultInfo/{vault_id}"
+
+#: Official protocol vaults use a separate view selected by the trailing ``/1``.
 #: See https://www.apex.exchange/blog/detail/weekly-update-11may2026.
-APEX_VAULT_URL_TEMPLATE: str = "https://omni.apex.exchange/vaultInfo/{vault_id}/1"
+APEX_OFFICIAL_VAULT_URL_TEMPLATE: str = "https://omni.apex.exchange/vaultInfo/{vault_id}/1"
 
 #: Default local metrics database.
 APEX_METRICS_DATABASE: Path = Path("~/.tradingstrategy/vaults/apex-vaults.duckdb").expanduser()
@@ -138,7 +141,6 @@ APEX_OFFICIAL_VAULTS: tuple[ApexOfficialVault, ...] = (
             "negative yield.\n\n"
             "Key parameters published by ApeX:\n\n"
             "- Denominated in USDT\n"
-            "- Minimum deposit of 10 USDT\n"
             "- Total vault cap raised over time to around 20,000,000 USDT, with a per-user cap raised "
             "from 200,000 USDT up to around 1,000,000 USDT\n"
             "- Daily NAV update at 08:00 UTC; shares are issued at the next NAV after a deposit\n"

@@ -119,15 +119,17 @@ Identical structure — same 3 inner calls. The differences from a short are:
 | Field | Short | Long |
 |-------|-------|------|
 | `isLong` | `false` | `true` |
-| `swapPath` | `[]` | `[ETH_USD_market_address]` |
+| `swapPath` | `[]` | `[]` |
 | `acceptablePrice` | `oracle * (1 - slippage)` | `oracle * (1 + slippage)` |
 
-When going long with USDC, GMX needs a `swapPath` to swap USDC → WETH at the market, because the native long collateral is WETH. The swap happens atomically during keeper execution.
+No swap is needed. GMX v2 markets accept either their long token or their short token as collateral for either position direction, and `_classify_collateral_support()` in [order_argument_parser.py](order/order_argument_parser.py) checks the collateral against both `long_token_address` and `short_token_address` regardless of `isLong`. USDC is the ETH/USD market's short token, so it is accepted directly for a long position: `start_token == collateral`, `_handle_missing_swap_path()` takes the no-swap branch, and `swapPath` stays `[]` — exactly like the short case above.
+
+On the ETH/USD market, GMX pays long profits in WETH. A long opened with USDC collateral can therefore return two assets on close. `decreasePositionSwapType` controls conversion to collateral and `shouldUnwrapNativeToken` controls unwrapping. The [payout regression tests](../../tests/gmx/lagoon/test_gmx_close_pnl_token.py) check what the Safe receives.
 
 **Token flow (long with USDC):**
 
 ```
-Safe USDC  ──sendTokens──▶  OrderVault  ──keeper: swap USDC→WETH──▶  GMX long position (WETH collateral)
+Safe USDC  ──sendTokens──▶  OrderVault  ──keeper executes──▶  GMX long position (owned by Safe, USDC collateral)
 Safe ETH   ──sendWnt────▶  OrderVault  ──keeper fee
 ```
 
@@ -151,7 +153,7 @@ CreateOrderParams {
         cancellationReceiver:   Safe_address,
         market:                 ETH_USD_market_address,
         initialCollateralToken: USDC_address,     // (or WETH for longs)
-        swapPath:               [],               // (or [market] for long→USDC)
+        swapPath:               [],               // always empty — see below
         ...
     },
     numbers: {
@@ -165,12 +167,16 @@ CreateOrderParams {
 }
 ```
 
+`swapPath` is always `[]` on close: it is not part of the `is_decrease` required-key list in [order_argument_parser.py](order/order_argument_parser.py), so it is never populated, and every close call site (`trading.py`'s `close_position()`, and `order.py`'s `create_decrease_order()` and `close_position_by_key()`) falls through to `.get("swap_path", [])`.
+
 **Token flow (close):**
 
 ```
 GMX position  ──keeper executes──▶  collateral + PnL returned to Safe (receiver)
 Safe ETH      ──sendWnt──────────▶  OrderVault (keeper fee)
 ```
+
+> **Note**: for a USDC-collateralised long, "collateral + PnL" above is two separate token transfers, not one — see the note under "Opening a long" above.
 
 ## Guard validation
 
@@ -360,7 +366,7 @@ However, the asset manager **cannot steal funds** because:
 
 ## Testnet (Arbitrum Sepolia)
 
-GMX V2 is deployed on Arbitrum Sepolia (chain ID 421614) with full keeper support, so the complete trading flow (open/close positions, keeper execution) works on testnet.
+GMX V2 is deployed on Arbitrum Sepolia (chain ID 421614) with keeper support. Reader-dependent trading and market enumeration are unsupported until Sepolia is migrated: the Reader helper refuses to bind the vendored v2.2.1 ABI because Sepolia still returns the older v2.2c-era tuple layout. Address-only inspection remains available from `NETWORK_CONTRACTS`.
 
 ### Deployment differences
 
@@ -399,18 +405,17 @@ Using the wrong USDC variant causes `"Not a valid collateral for selected market
 
 ### GMX contract addresses
 
-All contract addresses resolve through `get_contract_addresses(chain)` in `eth_defi/gmx/contracts.py`, and all of them are **pinned** — nothing is fetched from GitHub on the order path.
+By default, contract addresses resolve through `get_contract_addresses(chain)` in `eth_defi/gmx/contracts.py` and are **pinned** — nothing is fetched from GitHub on the order path. Explicit remote resolution fetches GMX's published file and verifies it against the Arbitrum v2.2.1 pin.
 
-- **Mainnet** (`arbitrum`, `avalanche`) resolves from `PINNED_CONTRACTS`, keyed by GMX release. The default is `GMX_DEFAULT_CONTRACT_RELEASE` (`v2.2c`).
-- **Testnet** (`arbitrum_sepolia`) resolves from the static `NETWORK_CONTRACTS` registry and is not release-pinned — it has a single known deployment.
+- **Mainnet** resolves from `PINNED_CONTRACTS`, keyed by GMX release. Only `GMX_VENDORED_ABI_RELEASE` is accepted, because the vendored ABIs decode that release only; v2.2.1 is pinned for `arbitrum` only. The default is `GMX_DEFAULT_CONTRACT_RELEASE` (`v2.2.1`).
+- **Testnet** (`arbitrum_sepolia`) addresses remain available in the static `NETWORK_CONTRACTS` registry, but the Reader helper refuses to bind the Arbitrum-mainnet v2.2.1 ABI until Sepolia's Reader is migrated.
 
 Pinning exists because the guard enforces a fixed address allowlist while GMX rotates its `ExchangeRouter` between releases. Addresses used to be fetched per order from the `updates` branch of `gmx-io/gmx-synthetics`, falling back to `main`. That meant the router a live bot traded through could change because of an upstream push — or flip back to the previous release when GitHub returned HTTP 429. When GMX shipped v2.2c, the resolved router moved to an address the guard did not allow and **every order, including exits, reverted with `Target not allowed`**.
 
-To roll back to a previous release without a code change, or to follow GMX's published addresses live:
+Rolling back to a previous GMX release means deploying the previous image/tag of this library, which ships the matching ABIs. Setting `GMX_CONTRACT_RELEASE` to another release raises `GMXReleaseMismatchError` (see `eth_defi/abi/gmx/README.md`). Remote resolution is accepted only when all published contract addresses match the Arbitrum v2.2.1 pinned set. GMOracleProvider is omitted by GMX's contracts file and does not participate in this check:
 
 ```shell
-export GMX_CONTRACT_RELEASE=v2.2b      # any key of PINNED_CONTRACTS
-export GMX_CONTRACT_RELEASE=remote     # live resolution, cached for 1h
+export GMX_CONTRACT_RELEASE=remote     # remote resolution, cached for 1h
 ```
 
 Whenever GMX rotates the router, whitelist the new address on the guard **before** moving the pin:
@@ -440,8 +445,8 @@ Call `assert_gmx_router_whitelisted()` at startup so a mismatch fails immediatel
 | createOrder cancellationReceiver | `test_receiver_whitelisted` | via real GMX |
 | createOrder market whitelisted | `test_gmx_market_whitelisted` | via real GMX |
 | createOrder collateral whitelisted | `test_any_asset_allows_non_whitelisted_asset` | via real GMX |
-| createOrder swapPath whitelisted | `test_security_attack_scenario_non_whitelisted_swap_path` | via real GMX |
-| swapPath with anyAsset | `test_any_asset_allows_non_whitelisted_swap_path_market` | - |
+| Market allowlist getter rejects unlisted markets | `test_gmx_market_not_whitelisted` | - |
+| Market allowlist getter honours anyAsset | `test_any_asset_allows_non_whitelisted_market` | - |
 
 ## Referral codes
 
@@ -453,7 +458,7 @@ GMX offers a [referral programme](https://docs.gmx.io/docs/referrals/) that disc
 | 2 | 10% | 10% | 15+ weekly users, $5M+ volume |
 | 3 | 10% | 15% ETH/AVAX + 5% esGMX | 30+ weekly users, $25M+ volume |
 
-### How it works on-chain
+### How it works onchain
 
 Referral codes are stored in the [ReferralStorage](https://arbiscan.io/address/0xe6fab3F0c7199b0d34d7FbE83394fc0e0D06e99d) contract (shared between GMX V1 and V2). When `ExchangeRouter.createOrder()` receives a non-zero `referralCode` bytes32 parameter, it calls [ReferralUtils.setTraderReferralCode()](https://github.com/gmx-io/gmx-synthetics/blob/main/contracts/referral/ReferralUtils.sol) which persists the code for the trader account. Once set, the discount applies automatically to all subsequent orders from that account.
 
@@ -490,7 +495,7 @@ config = GMXConfig(
 wallet = LagoonGMXTradingWallet(vault, asset_manager, forward_eth=True)
 ```
 
-### Verifying a code on-chain
+### Verifying a code onchain
 
 To check that a referral code is registered and that the encoding is correct, query `ReferralStorage.codeOwners()`:
 

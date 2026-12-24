@@ -17,7 +17,20 @@ discovers every reviewed Blue vault on Ethereum, Polygon, Base and Arbitrum from
 persistent Dispatcher ``VaultProxyDeployed`` event. It records the canonical
 VaultProxy together with its ComptrollerProxy accessor, reads current GAV,
 share supply and fees through a direct VaultBase adapter, and backfills GAV,
-TVL and gross share price using one historical Multicall batch per chain.
+TVL and gross share price using batched historical Multicall reads.
+Blue and Onyx factory detections retain a zero ERC-4626 deposit count because
+their investor actions use protocol-specific events. Their feature flags bypass
+the generic activity threshold so recurring scans continue both histories.
+
+The historical Blue reader derives gross share value from GAV and share supply.
+The future exact source is Enzyme's release-aware
+`FundValueCalculatorRouter.calcNetShareValue()
+<https://github.com/enzymefinance/protocol/blob/dev/contracts/persistent/fund-value-calculator/FundValueCalculatorRouter.sol>`__,
+called through ``eth_call`` so fee settlement is simulated but not persisted.
+It requires a third call per vault and sampled block. Until that is implemented,
+the frontend fee-fill step will subtract the current exported fees to estimate
+net value. Historical fee rates and performance-fee state can change, so this
+is not an exact historical net share value.
 
 Enzyme onyx
 -----------
@@ -61,17 +74,37 @@ page using its canonical VaultProxy or Shares address and deployment network.
 Protocol-level metadata and the links section below may still use the generic
 discovery catalogue because they do not identify an individual vault.
 
-Listing descriptions
---------------------
+Listing metadata
+----------------
 
-Enzyme share-token contracts provide a vault name, but do not require a
-manager to publish a strategy narrative. The catalogue accepts an optional
-address-specific curated description and supplies neutral short and long
-descriptions for every discovered Blue and Onyx vault when no such narrative
-is available. The fallback copy identifies only the relevant Enzyme
-architecture and explicitly says that manager-provided strategy detail is not
-available; it does not infer a strategy from the vault name, holdings or
-historical returns.
+Enzyme share-token contracts provide a vault name but not a manager-entered
+strategy narrative. Blue's vault-detail app currently reads profiles through
+an undocumented, unauthenticated GraphQL ``vaultProfile`` query. It supplies
+the ``tagline`` and ``description`` used by the catalogue, plus manager
+biography and public contact channels. This reader is not a stable public API
+contract and must be reviewed when the app changes.
+
+The scanner does not call the app for each vault during a chain scan. The
+metadata migration gathers all existing Blue rows through small serial GraphQL
+batches and writes a versioned JSON cache under
+``~/.tradingstrategy/cache/enzyme/vault-metadata.json``. Blue adapters read
+that cache without contacting the app, so a temporary app failure cannot cause
+a database-wide description rewrite. An empty successful profile is evidence
+that the manager supplied no public copy, not a failed lookup.
+
+The scanner remains compatible with the previous cache schema during an
+upgrade, preserving existing Blue descriptions until the offchain migration
+completes. That migration ignores the older schema and refreshes every Blue
+profile before publishing contact fields in cache version two.
+
+Onyx supports manager-editable vault and collection taglines and descriptions
+in its management application, but Enzyme does not document a public API for
+this data. The scanner therefore does not scrape a gated interface or consume
+an undocumented endpoint. Every refreshed Onyx row has an empty short
+description and the exact long-description marker ``Description is not
+publicly available``; a dedicated migration marker refreshes older generic
+copy once. Blue leaves each description field empty when its app profile has
+no manager text.
 
 Deposit permission and availability
 -----------------------------------
@@ -149,20 +182,27 @@ Management and performance rates are annual fractions; entrance and exit rates
 reduce the investor's issued or redeemed shares. The standard FeeHandler has no
 separate global protocol-fee setting, so the exported Onyx management fee is
 already the full user-facing recurring charge and does not double-count a
-platform charge.
+platform charge. A configured zero address for the FeeHandler or one of its
+trackers proves that the corresponding fee is disabled, so the adapter exports
+``0.0`` rather than an unknown value.
 Historical fee rates are not yet exported, because the fee handler or tracker
 can change over a vault's lifetime; that backfill needs component-change,
 ``RateSet``, ``EntranceFeeSet`` and ``ExitFeeSet`` event handling.
 
 Blue has a different fee model. Its fund-level FeeManager configuration can be
-combined with an additional protocol fee. The `protocol-access mechanism
-<https://specs.enzyme.finance/topics/protocol-fee>`__ can settle that charge
-either by minting shares to the ProtocolFeeReserve or by paying MLN. The
-current export's management fee is the user-facing sum of the manager and
-ProtocolFeeTracker rates. It also publishes the protocol rate separately as a
-breakdown; consumers must not add it to management a second time. Blue
-management, performance, entrance, exit and protocol rates are current reads
-only.
+combined with an additional protocol fee. Enzyme's `Protocol Fees
+<https://docs.enzyme.finance/user-documentation/blue-general-info/protocol-fees>`__
+documentation defines this as a fee on Assets Under Technology, settled by
+share inflation or MLN payment, rather than a high-water-mark performance fee.
+The current export therefore includes the ProtocolFeeTracker rate in the
+user-facing management fee. It also retains the protocol rate separately, so
+consumers can calculate the manager-only rate as ``Mgmt fee - Protocol fee``.
+Blue management, performance, entrance and exit rates are current reads only.
+FeeManager is the authoritative enumeration of Blue plugins: when it omits a
+standard fee plugin, that fee is exported as ``0.0``. Across both Enzyme
+architectures, ``null`` is reserved for an unavailable or inconclusive read,
+never for a fee that the current configuration has proved disabled. This keeps
+the investor-facing fee schedule complete whenever Enzyme makes it available.
 Historical Blue fee configuration remains TODO because releases, FeeManager
 plugins and protocol-fee trackers can change at migration boundaries.
 
@@ -199,8 +239,9 @@ Current metadata migration
 --------------------------
 
 ``scripts/enzyme/migrate-current-metadata.py`` is the safe production entry
-point for adding complete descriptions, direct address-specific links and
-current Blue and Onyx permission data to existing Enzyme rows. It reuses the
+point for applying cached optional Blue descriptions,
+the explicit Onyx unavailable marker, direct address-specific links and current
+Blue and Onyx permission data to existing Enzyme rows. It reuses the
 targeted factory discovery and durable metadata batching while forcibly
 disabling historical price and cleaned-Parquet writes. Factory and Onyx handler
 events use the same per-chain Hypersync stream, and all active Onyx handlers
@@ -212,12 +253,57 @@ shared scanner writer lock while the metadata pickle is loaded and replaced.
 Blue permission reads cover Sulu and the deprecated Encore and Phoenix policy
 managers and whitelist identifiers used by the Enzyme website. Current NAV and
 fee fields remain blank when a deprecated vault can no longer execute its old
-release calls; name, symbol, denomination and descriptions remain mandatory.
+release calls; name, symbol, denomination and the architecture-specific
+description policy remain mandatory. Blue app-profile fields are optional, whereas
+Onyx must have an empty short description and the explicit unavailable
+long-description marker.
 
 .. code-block:: shell
 
     DRY_RUN=true poetry run python scripts/enzyme/migrate-current-metadata.py
     MAX_WORKERS=8 poetry run python scripts/enzyme/migrate-current-metadata.py
+
+Offchain description migration
+------------------------------
+
+``scripts/enzyme/migrate-offchain-metadata.py`` snapshots the app-profile
+fields for every discovered Blue vault, warms the durable adapter cache and
+updates the public metadata pickle. It retains a vault tagline and description,
+manager biography, free-form contact information, email, Telegram, X/Twitter
+and website. The manager identifier uses Twitter, Telegram or a non-generic
+email local part; where none exists, it falls back to the website domain.
+
+The migration is separate from scanning: it has no JSON-RPC or Hypersync work,
+does not change historical prices, and does not query Onyx. It starts in
+dry-run mode. An app-profile failure prevents publication. A real run creates a
+timestamped database backup, writes completed profile batches to
+``enzyme-offchain-metadata-state.json``, then removes the checkpoint only after
+both the cache and database write succeed. Set ``ENZYME_METADATA_STATE_PATH``
+to override its location.
+
+Every discovered Blue vault is collected regardless of NAV or denomination.
+The migration also clears the exact retired generated Blue fallback fields
+locally for every Blue row, ensuring older rows do not retain invented copy.
+After a complete cache/database update, later runs reuse the cache. Set
+``ENZYME_METADATA_REFRESH=true`` to fetch all Blue rows again.
+``ENZYME_REQUEST_INTERVAL_SECONDS`` defaults to one second between request
+batches to avoid backend and Cloudflare rate limits during a full refresh.
+Requests are strictly serial and each batch contains at most five aliases,
+which is the current app-enforced limit.
+
+Run the migration as follows:
+
+.. code-block:: shell
+
+    source .local-test.env
+    poetry run python scripts/enzyme/migrate-offchain-metadata.py
+
+    DRY_RUN=false poetry run python scripts/enzyme/migrate-offchain-metadata.py
+
+For production, first stop ``vault-scanner-looped`` and run this command in
+the one-shot container described above, so the cache and metadata database are
+the same mounted persistent state used by the scanner. Restart the looped
+scanner after the migration completes.
 
 For production maintenance, first inspect ``docker-compose.yml`` and stop the
 looped scanner. Run the migration through the one-shot service so it uses the
@@ -229,13 +315,35 @@ mounted production state, then restart the looped service:
     cd ~/vault-scanner/web3-ethereum-defi
     docker compose stop vault-scanner-looped
     docker compose run --rm --entrypoint /bin/bash \
-        -e MAX_WORKERS=8 vault-scanner-oneshot \
-        -lc 'poetry run python scripts/enzyme/migrate-current-metadata.py'
+        vault-scanner-oneshot \
+        -c 'poetry run python scripts/enzyme/migrate-offchain-metadata.py'
     docker compose start vault-scanner-looped
+
+Vault export
+------------
+
+``scripts/enzyme/export-vaults.py`` prints the local Enzyme database as a
+Markdown table, including its stored short-description column. It is read-only
+and never contacts Enzyme, JSON-RPC or Hypersync. Its
+``Total value (accounting unit)`` column
+is the vault's accounting-unit NAV, not USD-normalised TVL, so rows with
+different denominations must not be ranked together. To review the twenty
+largest rows among selected USD-pegged accounting units, run:
+
+.. code-block:: shell
+
+    VALUE_UNITS=USDC,DAI,USDT SORT_BY_TOTAL_VALUE=true LIMIT=20 \
+        poetry run python scripts/enzyme/export-vaults.py
+
+``VALUE_UNITS`` is a case-insensitive comma-separated filter,
+``SORT_BY_TOTAL_VALUE=true`` sorts the selected records descending by their
+reported NAV, and ``LIMIT`` caps the output. The command does not infer a
+live USD exchange rate or guarantee that a pegged asset is worth one dollar.
 
 Links
 -----
 
+- `Listing <https://tradingstrategy.ai/vaults/protocols/enzyme>`__
 - `Discover Onyx Base vaults <https://app.enzyme.finance/discover/vaults?network=base>`__
 - `Base contract deployments <https://docs.enzyme.finance/onyx-protocol/contract-addresses>`__
 - `Onyx security information <https://docs.enzyme.finance/onyx-protocol/security>`__

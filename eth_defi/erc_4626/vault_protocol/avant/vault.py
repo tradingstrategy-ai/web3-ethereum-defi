@@ -19,13 +19,20 @@ Key features:
 
 import datetime
 import logging
+from decimal import Decimal
 
-from eth_typing import BlockIdentifier
+from eth_typing import BlockIdentifier, HexAddress
 
 from eth_defi.erc_4626.vault import ERC4626Vault
 from eth_defi.vault.base import WithdrawalDelayType, WithdrawalPeriod
 
 logger = logging.getLogger(__name__)
+
+#: Avalanche savUSD vault with verified, immutable deposit logic.
+_REVIEWED_SAVUSD = HexAddress("0x06d47f3fb376649c3a9dafe069b3d6e35572219e")
+
+#: Smallest permitted nonzero share supply from StakedAvUSDV2.MIN_SHARES.
+_MIN_SHARE_SUPPLY = 10**18
 
 
 class AvantVault(ERC4626Vault):
@@ -47,6 +54,33 @@ class AvantVault(ERC4626Vault):
         smart contract level.
         """
         return False
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read the amount needed to satisfy Avant's post-deposit share floor.
+
+        The `verified Avalanche savUSD source response <https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0x06d47f3fb376649c3a9dafe069b3d6e35572219e>`__
+        identifies this address as a direct, non-proxy ``StakedAvUSDV2``
+        deployment. Its constructor fixes ``asset()`` to avUSD at
+        ``0x24de8771bc5ddb3362db529fc3358f2df3a0e346``. The
+        `verified avUSD source response <https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0x24de8771bc5ddb3362db529fc3358f2df3a0e346>`__
+        confirms the denomination token. Its ``contracts/StakedAvUSD.sol``
+        base overrides the inherited ERC-4626 ``_deposit()`` hook to reject
+        zero assets and shares, then calls ``_checkMinShares()`` after the
+        inherited asset transfer and share mint. Caller and receiver
+        soft-restriction roles can reject an otherwise valid amount
+        independently of this amount floor. Since zero shares are rejected,
+        every successful deposit leaves positive supply and must leave at
+        least ``MIN_SHARES`` (one full 18-decimal share). Calculate the larger
+        of the missing raw shares and one raw share, then use ceiling-rounded
+        ERC-4626 ``previewMint()`` at the same block. This also captures the
+        positive-share rule when existing supply already meets the threshold.
+
+        :param block_identifier: Block at which both supply and mint rate are read.
+        :return: Decimal avUSD amount, or None outside the reviewed deployment.
+        """
+        if self.chain_id != 43114 or self.vault_address.lower() != _REVIEWED_SAVUSD:
+            return None
+        return self._fetch_minimum_deposit_for_share_supply(_MIN_SHARE_SUPPLY, block_identifier)
 
     def get_management_fee(self, block_identifier: BlockIdentifier) -> float | None:
         """Get the current management fee as a percent.

@@ -33,7 +33,7 @@ links:
   defillama: https://defillama.com/protocol/forgeyields
   audits: https://forge-labs.gitbook.io/forge-docs/other/audits
   fees:
-  trading_strategy:
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/forgeyields
   integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/forgeyields/index.html
 example_smart_contracts:
   - https://etherscan.io/address/0x943109DC7C950da4592d85ebd4Cfed007Af64670

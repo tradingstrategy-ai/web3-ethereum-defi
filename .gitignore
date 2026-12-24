@@ -21,6 +21,7 @@ docs/source/**/_autosummary*
 uni-v2-last-block-state.txt
 
 *.csv
+!docs/curator-research-2026-10-21.csv
 
 # Ignore Aave v3 authentication file
 docs/source/tutorials/aave.json
@@ -33,6 +34,8 @@ contracts/aave-v3-deploy/hardhat-deployment-export.json
 
 # environment files
 .env
+# Track the symlink to the optional RPC file outside the checkout.
+!/.compose/.env
 
 logs/
 
@@ -48,3 +51,5 @@ node_modules/.cache
 
 # Claude working on work trees
 .claude/worktrees
+# Local state and reports from the manual capacity refresh runner
+/data/withdrawal-capacity/

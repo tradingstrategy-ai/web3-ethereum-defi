@@ -65,15 +65,20 @@ class UpshiftAPYOverride(TypedDict):
 
 
 class UpshiftPlatformFeeOverride(TypedDict):
-    """Platform-fee override configured for an Upshift vault.
+    """Management fee displayed by the Upshift app.
 
-    Example response: ``{"management_fee": 0, "is_fee_waived": False}``.
+    Despite the name, this is the displayed vault management fee, set by hand
+    in Upshift's backend, not a separate platform fee. It can differ from the
+    onchain ``managementFeePercent()`` that the vault charges. See
+    :py:class:`~eth_defi.erc_4626.vault_protocol.upshift.vault.UpshiftVault`.
+
+    Example response: ``{"management_fee": 2, "is_fee_waived": False}``.
     """
 
-    #: Platform management-fee fraction. Example: ``0``.
-    management_fee: Percent | None
+    #: Displayed annual management fee as a whole percentage. Example: ``2`` for 2%.
+    management_fee: float | None
 
-    #: Whether Upshift waives the platform fee. Example: ``False``.
+    #: Master switch for the app's "Fee waived" badge. Example: ``False``.
     is_fee_waived: bool
 
 
@@ -489,7 +494,9 @@ class UpshiftVaultAPIResponse(TypedDict):
     #: Whether Upshift displays the vault publicly. Example: ``True``.
     is_visible: bool | None
 
-    #: Weekly performance fee in basis points. Example: ``20.0``.
+    #: Displayed performance fee as a whole percentage, despite the ``_bps``
+    #: suffix. It can differ from the onchain ``performanceFeeRate()``.
+    #: Example: ``20.0`` for 20%.
     weekly_performance_fee_bps: float | None
 
     #: Optional platform-fee override. Example: ``{"management_fee": 0, "is_fee_waived": False}``.

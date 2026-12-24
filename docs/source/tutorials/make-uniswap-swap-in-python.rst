@@ -36,7 +36,7 @@ This script will
 - Wait for the transactions to complete and display the reason if the trade failed
 
 To find tokens to trade you can use `Trading Strategy search <https://tradingstrategy.ai/search>`__
-or `market data listings <https://tradingstrategy.ai/trading-view>`__.
+or `market data listings <https://tradingstrategy.ai/trading-view/exchanges>`__.
 `For any questions please join to Discord chat <https://tradingstrategy.ai/community>`__.
 
 To run:

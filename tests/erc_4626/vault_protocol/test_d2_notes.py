@@ -1,5 +1,7 @@
 """Test D2 Finance vault notes."""
 
+import pytest
+
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.scan import _normalise_scan_note
 from eth_defi.erc_4626.vault_protocol.d2.vault import (
@@ -9,7 +11,7 @@ from eth_defi.erc_4626.vault_protocol.d2.vault import (
     D2Vault,
 )
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.flag import SUBVAULT, VaultFlag, get_vault_special_flags, is_flagged_vault
+from eth_defi.vault.flag import BAD_FLAGS, SUBVAULT, VAULT_FLAGS_AND_NOTES, VaultFlag, get_vault_special_flags, is_flagged_vault
 
 
 def make_d2_vault(address: str) -> D2Vault:
@@ -33,12 +35,16 @@ def test_d2_protocol_vault_note_is_not_bad_flag() -> None:
     note = vault.get_notes()
 
     assert note is not None
-    assert "D2 Finance strategy vault" in note
-    assert "**Summary:**" in note
-    assert "[D2 strategy page](https://d2.finance/strategies/0x75288264fdfea8ce68e6d852696ab1ce2f3e5004)" in note
-    assert "[D2 strategy article](https://medium.com/@D2.Finance/hype-strategy-faq-654bc8d0efc9)" in note
-    assert get_vault_special_flags(address) == set()
-    assert not is_flagged_vault(address)
+    assert "#### Withdrawal restrictions" in note
+    assert "**Summary:**" not in note
+    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
+    assert "https://docs.d2.finance/docs/vault-design" in note
+    assert "not a guaranteed withdrawal deadline" in note
+    assert "[investment strategy](https://d2.finance/strategies/0x75288264fdfea8ce68e6d852696ab1ce2f3e5004)" in note
+    assert "[strategy background](https://medium.com/@D2.Finance/hype-strategy-faq-654bc8d0efc9)" in note
+    assert get_vault_special_flags(address, "D2 Finance") == {VaultFlag.withdrawal_restrictions}
+    assert VaultFlag.withdrawal_restrictions not in BAD_FLAGS
+    assert not is_flagged_vault(address, "D2 Finance")
 
 
 def test_d2_vault_note_handles_checksum_address() -> None:
@@ -47,7 +53,7 @@ def test_d2_vault_note_handles_checksum_address() -> None:
     note = vault.get_notes()
 
     assert note is not None
-    assert "[D2 strategy page](https://d2.finance/strategies/0x75288264fdfea8ce68e6d852696ab1ce2f3e5004)" in note
+    assert "[investment strategy](https://d2.finance/strategies/0x75288264fdfea8ce68e6d852696ab1ce2f3e5004)" in note
 
 
 def test_d2_vault_link_matrix_covers_every_known_vault() -> None:
@@ -66,11 +72,13 @@ def test_d2_unknown_protocol_vault_gets_generic_note() -> None:
     vault = make_d2_vault(address)
     note = vault.get_notes()
 
+    assert get_vault_special_flags(address, "D2 Finance") == {VaultFlag.withdrawal_restrictions}
+    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
     assert address not in D2_VAULT_ADDRESSES
     assert note is not None
-    assert "D2 Finance strategy vault" in note
-    assert "[D2 strategy page](https://d2.finance/strategies/0x000000000000000000000000000000000000d2d2)" in note
-    assert not is_flagged_vault(address)
+    assert "#### Withdrawal restrictions" in note
+    assert "[investment strategy](https://d2.finance/strategies/0x000000000000000000000000000000000000d2d2)" in note
+    assert not is_flagged_vault(address, "D2 Finance")
 
 
 def test_d2_texas_hedge_vault_note_is_not_bad_flag() -> None:
@@ -79,12 +87,16 @@ def test_d2_texas_hedge_vault_note_is_not_bad_flag() -> None:
     note = vault.get_notes()
 
     assert note is not None
-    assert "D2 Finance texasHedge (TXHEDGE)" in note
-    assert "**Summary:**" in note
-    assert "HyperEVM USDC tactical strategy vault" in note
-    assert "[Texas Hedge Epoch 2 blog post](https://medium.com/@D2.Finance/texas-hedge-epoch-2-elon-takes-us-to-space-x-fec66a354ad3)" in note
-    assert "[D2 strategy page](https://d2.finance/strategies/0x208f63a7f60c319597c05fa5ec67fde41839bad6)" in note
-    assert "not a market-neutral yield product" in note
+    assert "USDC funds actively managed bets" in note
+    assert "**Summary:**" not in note
+    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
+    assert "https://docs.d2.finance/docs/vault-design" in note
+    assert "not a guaranteed withdrawal deadline" in note
+    assert "#### Historical strategy" in note
+    assert "does not establish the vault's current holdings" in note
+    assert "[June 2026 trading cycle](https://medium.com/@D2.Finance/texas-hedge-epoch-2-elon-takes-us-to-space-x-fec66a354ad3)" in note
+    assert "[investment strategy](https://d2.finance/strategies/0x208f63a7f60c319597c05fa5ec67fde41839bad6)" in note
+    assert "**The entire deposit can be lost.**" in note
     assert not is_flagged_vault(D2_TEXAS_HEDGE_ADDRESS)
 
 
@@ -96,10 +108,13 @@ def test_d2_api_only_vault_note_is_not_bad_flag() -> None:
 
     assert address in D2_VAULT_ADDRESSES
     assert note is not None
-    assert "**Summary:**" in note
-    assert "[D2 strategy page](https://d2.finance/strategies/0xf650ba4303ce164e1f6b215d4cbb5e212d307056)" in note
-    assert "[D2 strategy article](https://medium.com/@D2.Finance/hypereuler-x-pol-pol-is-here-is-time-to-supercharge-your-bera-4dfaa8805d23)" in note
-    assert not is_flagged_vault(address)
+    assert "**Summary:**" not in note
+    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
+    assert "https://docs.d2.finance/docs/vault-design" in note
+    assert "not a guaranteed withdrawal deadline" in note
+    assert "[investment strategy](https://d2.finance/strategies/0xf650ba4303ce164e1f6b215d4cbb5e212d307056)" in note
+    assert "[strategy background](https://medium.com/@D2.Finance/hypereuler-x-pol-pol-is-here-is-time-to-supercharge-your-bera-4dfaa8805d23)" in note
+    assert not is_flagged_vault(address, "D2 Finance")
 
 
 def test_trading_strategy_only_d2_vault_note_is_not_bad_flag() -> None:
@@ -110,10 +125,13 @@ def test_trading_strategy_only_d2_vault_note_is_not_bad_flag() -> None:
 
     assert address in D2_VAULT_ADDRESSES
     assert note is not None
-    assert "**Summary:**" in note
-    assert "[D2 strategy page](https://d2.finance/strategies/0x4ada76cc8755f62508a2df65d7fafa4fd26e76c6)" in note
-    assert "D2 strategy article" not in note
-    assert not is_flagged_vault(address)
+    assert "**Summary:**" not in note
+    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
+    assert "https://docs.d2.finance/docs/vault-design" in note
+    assert "not a guaranteed withdrawal deadline" in note
+    assert "[investment strategy](https://d2.finance/strategies/0x4ada76cc8755f62508a2df65d7fafa4fd26e76c6)" in note
+    assert "strategy background" not in note
+    assert not is_flagged_vault(address, "D2 Finance")
 
 
 def test_d2_vault_note_does_not_override_bad_manual_flag() -> None:
@@ -123,7 +141,7 @@ def test_d2_vault_note_does_not_override_bad_manual_flag() -> None:
     note = vault.get_notes()
 
     assert address in D2_VAULT_ADDRESSES
-    assert get_vault_special_flags(address) == {VaultFlag.subvault}
+    assert get_vault_special_flags(address, "D2 Finance") == {VaultFlag.subvault, VaultFlag.withdrawal_restrictions}
     assert is_flagged_vault(address)
     assert note == SUBVAULT
 
@@ -137,3 +155,37 @@ def test_scan_note_normalisation_drops_duplicate_descriptions() -> None:
     assert _normalise_scan_note(description, description, None) is None
     assert _normalise_scan_note(description, None, description) is None
     assert _normalise_scan_note(distinct_note, description, None) == distinct_note
+    assert _normalise_scan_note("Protocol supplied\n\nvault description", description, None) is None
+    assert _normalise_scan_note(r"Protocol supplied\nvault description", None, description) is None
+    distinct_multiline_note = "Risk warning.\n\n[Source](https://example.com)."
+    assert _normalise_scan_note(distinct_multiline_note, description, None) == distinct_multiline_note
+
+
+def test_d2_incident_note_keeps_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve manual incident warnings alongside the descriptive exit flag.
+
+    An incident-specific note must not be replaced by the generic epoch note.
+
+    :param monkeypatch: Isolated manual warning table.
+    :return: ``None`` after verifying note and flag precedence.
+    """
+    address = "0x000000000000000000000000000000000000d2d2"
+    monkeypatch.setitem(VAULT_FLAGS_AND_NOTES, address, (VaultFlag.illiquid, "Manual incident warning"))
+    vault = make_d2_vault(address)
+    assert vault.get_notes() == "Manual incident warning"
+    assert get_vault_special_flags(address, "D2 Finance") == {VaultFlag.illiquid, VaultFlag.withdrawal_restrictions}
+
+
+@pytest.mark.parametrize("chain_id,article", [(1, "hype-strategy-faq-654bc8d0efc9"), (8453, "hype-base-institutional-grade-defi-bdce160e66b6")])
+def test_d2_shared_address_article(chain_id: int, article: str) -> None:
+    """Select the deployment's announcement when an address is shared.
+
+    Ethereum HYPE++ Ethena and Base Alpha Strategies have different source
+    articles even though their contract addresses are identical.
+
+    :param chain_id: Reviewed deployment chain.
+    :param article: Expected Medium article slug.
+    :return: ``None`` after checking the adapter's note.
+    """
+    vault = D2Vault(None, VaultSpec(chain_id, "0x2406aacbdF8463176DeB285AdAa81768415B6c7E"), features={ERC4626Feature.d2_like})
+    assert f"https://medium.com/@D2.Finance/{article}" in vault.get_notes()

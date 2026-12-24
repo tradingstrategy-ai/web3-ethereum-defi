@@ -1,23 +1,33 @@
 """Anvil integration.
 
-_ ..anvil:
+.. _anvil:
 
-This module provides Python integration for Anvil.
+`Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
+is the local EVM node supplied by Foundry and used by the fork tests.
+It can also serve as the backend for integration tests that would otherwise
+use :class:`eth_tester.main.EthereumTester` or :mod:`eth_defi.ganache`.
 
-- `Anvil <https://github.com/foundry-rs/foundry/tree/master?tab=readme-ov-file#anvil>`__
-  is a blazing-fast local testnet node implementation in Rust from
-  `Foundry project <https://github.com/foundry-rs/foundry>`__
+:func:`launch_anvil` starts the local process and returns an
+:class:`AnvilLaunch` handle. For a fork, the remote endpoint supplies
+the state at the selected block. Transactions sent to the local endpoint
+advance the fork independently.
 
-- Anvil can replace :py:class:`eth_tester.main.EthereumTester` as the unit/integration test backend.
+.. code-block:: text
 
-- Anvil is mostly used in mainnet fork test cases.
+    test or worker -- transactions --> local Anvil
+                                            |
+                                     missing fork state
+                                            |
+                                            v
+                                     upstream read RPC
 
-- Anvil is a more stable an alternative to Ganache (:py:mod:`eth_defi.ganache`)
+:func:`snapshot` and :func:`revert` isolate successive jobs on a
+reusable fork. The owner closes the launch handle when switching chains
+or disposing of an unhealthy fork. See :mod:`eth_defi.vault.cost_worker`
+for a caller that owns one such process per simulation worker.
 
-- Anvil is part of `Foundry <https://github.com/foundry-rs/foundry>`__,
-  a toolkit for Ethereum application development.
-
-To install Anvil on:
+Installing Anvil
+----------------
 
 .. code-block:: shell
 
@@ -40,15 +50,27 @@ archive provider — e.g. to diagnose ``read_timeout`` fork-setup failures on CI
 healthy cold fork completes in ~seconds, so a 60 s timeout means a slow or
 rate-limited upstream, not an undersized timeout.
 
-The code was originally lifted from Brownie project.
+For the complete operator checklist, including provider cache misses, wedged
+local Anvil processes, graceful-shutdown cache loss, and Foundry saved-state
+compatibility, see the `Anvil failure modes
+<https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+section in :file:`eth_defi/testing/README.md`. The observed Foundry-version
+failures and the successful pinned-release combination are recorded in `PR
+#1589 <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
+
+The integration was originally adapted from Brownie.
 """
 
+import collections
 import fcntl
+import functools
 import inspect
+import json
 import logging
 import os
 import random
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -59,16 +81,26 @@ from decimal import Decimal
 from functools import wraps
 from pathlib import Path
 from subprocess import DEVNULL, PIPE
-from typing import Any, Callable, Concatenate, Optional, ParamSpec, TextIO, Union
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Concatenate, Optional, ParamSpec, TextIO, Union
 
 import psutil
 import requests
+import zstandard
 from eth_typing import HexAddress
 from requests.exceptions import ConnectionError as RequestsConnectionError
-from web3 import HTTPProvider, Web3
+from web3 import Web3
+from web3.contract import Contract
+from web3.exceptions import ContractLogicError
 
-from eth_defi.provider.rpc_proxy import RPCProxy, RPCProxyConfig, start_rpc_proxy
+from eth_defi.chain import get_foundry_network_name
+from eth_defi.compat import create_http_provider
+from eth_defi.provider.rpc_proxy import TRANSACTION_LOOKUP_METHODS, RPCProxy, RPCProxyConfig, start_rpc_proxy
+from eth_defi.rpc_url import get_url_domain, redact_rpc_urls, register_rpc_url
+from eth_defi.testing.rpc_cache import get_foundry_rpc_cache_dir
 from eth_defi.utils import is_localhost_port_listening, shutdown_hard
+
+if TYPE_CHECKING:
+    from eth_defi.hotwallet import HotWallet
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +130,211 @@ ANVIL_PROXY_TOTAL_TIMEOUT: float = 55.0
 #: keeps teardown from hanging.
 ANVIL_GRACEFUL_SHUTDOWN_TIMEOUT: float = 5.0
 
+
+@functools.cache
+def _supported_anvil_flags(cmd: str) -> frozenset[str]:
+    """Return the optional fork-probe flags the installed Anvil accepts.
+
+    Anvil >= 1.8 probes a fork upstream for a block access list
+    (``eth_getBlockAccessList``) and for a nested Anvil (``anvil_nodeInfo``).
+    Public providers reject or retry both, so forks launch with ``--no-bal``
+    and ``--no-fork-node-info`` when available. Older releases reject the
+    unknown flags, hence the capability check.
+
+    :param cmd:
+        Anvil executable.
+    :return:
+        Supported subset of ``{"--no-bal", "--no-fork-node-info"}``.
+    """
+    try:
+        help_text = subprocess.run([cmd.split(" ")[0], "--help"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    return frozenset(flag for flag in ("--no-bal", "--no-fork-node-info") if flag in help_text)
+
+
+#: Gateway statuses the archive preflight retries within its attempt budget.
+#: The local failover proxy returns 502 after every upstream attempt failed.
+_TRANSIENT_GATEWAY_STATUSES = frozenset({502, 503, 504})
+
+#: Environment variable capping how many upstream compute units per second a
+#: forked Anvil spends (``anvil --compute-units-per-second``, default 330).
+#: Several parallel fork workers sharing one provider key exceed the provider's
+#: budget and get HTTP 429 replies, which stall Anvil mid-request; CI sets a
+#: lower cap so cold reads queue locally instead of being rejected upstream.
+ANVIL_COMPUTE_UNITS_PER_SECOND_ENV = "ANVIL_COMPUTE_UNITS_PER_SECOND"
+
+
+def _fork_cache_paths(fork_url: str | None, fork_block_number: int | None, chain_id: int | None) -> tuple[Path, Path] | None:
+    """Return the shared and per-endpoint Foundry fork cache files for a fork.
+
+    Anvil 1.8 keys its fork RPC cache by endpoint:
+    ``~/.foundry/cache/rpc/<network>/<block>/storage-<keccak256(fork_url)>.json``.
+    Every launch here forks through a local failover proxy on a fresh port, so
+    the per-endpoint file would never be reused and the committed seeds in the
+    release-agnostic ``storage.json`` would never be read. The launch code
+    therefore aliases ``storage.json`` to the endpoint file before Anvil starts
+    (:func:`_seed_fork_cache_alias`) and merges it back after a graceful
+    shutdown (:func:`_merge_fork_cache_alias`).
+
+    :param fork_url:
+        Exact ``--fork-url`` string given to Anvil.
+    :param fork_block_number:
+        Fixed fork block. Mutable-tip forks are not cacheable.
+    :param chain_id:
+        Upstream chain id, used to pick Foundry's network directory name.
+    :return:
+        ``(storage.json, storage-<hash>.json)`` paths, or ``None`` when the
+        fork is not cacheable.
+    """
+    if not fork_url or not fork_block_number or chain_id is None:
+        return None
+    network = get_foundry_network_name(chain_id) or str(chain_id)
+    cache_dir = get_foundry_rpc_cache_dir() / network / str(fork_block_number)
+    digest = Web3.keccak(text=fork_url).hex().removeprefix("0x")
+    return cache_dir / "storage.json", cache_dir / f"storage-{digest}.json"
+
+
+def _fork_source_id(fork_url: str) -> str:
+    """Compute Anvil 1.8's fork source identity for a single fork URL.
+
+    Mirrors ``fork_source_id()`` in Anvil's
+    `config.rs <https://github.com/foundry-rs/foundry/blob/master/crates/anvil/src/config.rs>`__:
+    keccak256 over the length-prefixed list of fork URLs followed by the
+    length-prefixed list of fork headers. We never pass ``--fork-header``.
+
+    :param fork_url:
+        Exact ``--fork-url`` string given to Anvil.
+    :return:
+        ``0x``-prefixed hex digest, as stored in the cache ``meta.source_id``.
+    """
+    url = fork_url.encode()
+    encoded = (1).to_bytes(8, "big") + len(url).to_bytes(8, "big") + url + (0).to_bytes(8, "big")
+    return "0x" + Web3.keccak(encoded).hex().removeprefix("0x")
+
+
+def _seed_fork_cache_alias(fork_url: str | None, fork_block_number: int | None, chain_id: int | None) -> None:
+    """Expose the shared ``storage.json`` fork cache under Anvil 1.8's endpoint name.
+
+    See :func:`_fork_cache_paths`. The copy gets this launch's
+    ``meta.source_id`` (see :func:`_fork_source_id`), otherwise Anvil 1.8
+    rejects it as a cache for a different fork source. A missing shared cache
+    or an existing endpoint file leaves the directory untouched.
+
+    :param fork_url:
+        Exact ``--fork-url`` string given to Anvil.
+    :param fork_block_number:
+        Fixed fork block.
+    :param chain_id:
+        Upstream chain id.
+    """
+    paths = _fork_cache_paths(fork_url, fork_block_number, chain_id)
+    if paths is None:
+        return
+    shared, endpoint = paths
+    if not shared.exists() or endpoint.exists():
+        return
+    try:
+        data = _read_fork_cache(shared)
+        # The shared file carries the source id of whichever proxy port last wrote it
+        data.setdefault("meta", {})["source_id"] = _fork_source_id(fork_url)
+        _write_fork_cache(endpoint, data)
+    except (OSError, ValueError) as e:
+        logger.warning("Could not alias fork cache %s to %s: %s", shared, endpoint.name, e)
+
+
+#: zstd frame magic number; Anvil >= 1.8 compresses its fork cache files.
+_ZSTD_MAGIC = bytes.fromhex("28b52ffd")
+
+
+def _read_fork_cache(path: Path) -> dict:
+    """Read a Foundry fork cache file, plain JSON or zstd-compressed.
+
+    :param path:
+        ``storage.json`` or ``storage-<hash>.json``.
+    :return:
+        Decoded cache with ``meta``, ``accounts``, ``storage`` and ``block_hashes``.
+    :raise ValueError:
+        If the file is not a valid cache.
+    """
+    raw = path.read_bytes()
+    if raw[: len(_ZSTD_MAGIC)] == _ZSTD_MAGIC:
+        try:
+            raw = zstandard.ZstdDecompressor().decompressobj().decompress(raw)
+        except zstandard.ZstdError as e:
+            raise ValueError(f"Corrupt zstd fork cache {path}: {e}") from e
+    data = json.loads(raw)
+    if not isinstance(data, dict) or "accounts" not in data:
+        raise ValueError(f"Unexpected fork cache layout in {path}")
+    return data
+
+
+def _write_fork_cache(path: Path, data: dict) -> None:
+    """Atomically write a fork cache as zstd-compressed JSON, the Anvil 1.8 format.
+
+    :param path:
+        Destination cache file.
+    :param data:
+        Cache contents.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(zstandard.ZstdCompressor().compress(json.dumps(data).encode()))
+    os.replace(tmp, path)
+
+
+def _merge_fork_cache_alias(fork_url: str | None, fork_block_number: int | None, chain_id: int | None) -> None:
+    """Fold Anvil 1.8's endpoint fork cache back into the shared ``storage.json``.
+
+    Anvil loaded the shared cache through the alias, but on shutdown it writes
+    only the entries this session touched. The endpoint file is therefore
+    merged into the shared file as a union of accounts, storage slots and block
+    hashes, then removed so per-port files do not accumulate. See
+    :func:`_fork_cache_paths`.
+
+    :param fork_url:
+        Exact ``--fork-url`` string given to Anvil.
+    :param fork_block_number:
+        Fixed fork block.
+    :param chain_id:
+        Upstream chain id.
+    """
+    paths = _fork_cache_paths(fork_url, fork_block_number, chain_id)
+    if paths is None:
+        return
+    shared, endpoint = paths
+    if not endpoint.exists():
+        return
+    try:
+        try:
+            fresh = _read_fork_cache(endpoint)
+        except ValueError as e:
+            logger.warning("Discarding unreadable fork cache %s: %s", endpoint.name, e)
+            endpoint.unlink()
+            return
+        # Workers for the same source block have different endpoint caches.
+        # Hold the shared lock across the read and merge so each flush survives.
+        with shared.with_suffix(".lock").open("a") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            merged: dict = {}
+            if shared.exists():
+                try:
+                    merged = _read_fork_cache(shared)
+                except ValueError as e:
+                    logger.warning("Replacing unreadable shared fork cache %s: %s", shared, e)
+                    merged = {}
+            # The next alias rewrites ``source_id``, so the fresh metadata is enough
+            merged["meta"] = fresh.get("meta", merged.get("meta", {}))
+            for key in ("accounts", "block_hashes"):
+                merged.setdefault(key, {}).update(fresh.get(key, {}))
+            storage = merged.setdefault("storage", {})
+            for address, slots in fresh.get("storage", {}).items():
+                storage.setdefault(address, {}).update(slots)
+            _write_fork_cache(shared, merged)
+        endpoint.unlink()
+    except OSError as e:
+        logger.warning("Could not merge fork cache %s into %s: %s", endpoint.name, shared, e)
+
+
 #: Per-thread state tracking the last used RPC index for multi-RPC fork URLs.
 #: This is a workaround for test flakiness on CI: when multiple RPC endpoints
 #: are available (space-separated in fork_url), each call to launch_anvil()
@@ -105,6 +342,9 @@ ANVIL_GRACEFUL_SHUTDOWN_TIMEOUT: float = 5.0
 #: This spreads the load across RPC providers and avoids repeatedly hitting
 #: a flaky endpoint across multiple test fixtures.
 _anvil_rpc_state = threading.local()
+
+#: Serialise the first detection on a connection shared by scanner threads.
+_anvil_detection_lock = threading.RLock()
 
 
 @dataclass(slots=True, frozen=True)
@@ -331,7 +571,7 @@ def _get_anvil_launch_metadata(json_rpc_url: str) -> AnvilForkMetadata | None:
         return _anvil_launch_metadata.get(json_rpc_url)
 
 
-def _create_default_anvil_proxy_config(provider_count: int) -> RPCProxyConfig:
+def _create_default_anvil_proxy_config(provider_count: int, pre_fork_transaction_lookups: bool = False) -> RPCProxyConfig:
     """Create the bounded policy for automatic Anvil upstream failover.
 
     Automatic proxying tries every configured provider once without sleeping
@@ -351,11 +591,19 @@ def _create_default_anvil_proxy_config(provider_count: int) -> RPCProxyConfig:
     :param provider_count:
         Number of usable upstream JSON-RPC providers.
 
+    :param pre_fork_transaction_lookups:
+        Forward transaction lookups by hash upstream, hedged across providers,
+        instead of answering them locally with ``null``. See the
+        ``pre_fork_transaction_lookups`` argument of :py:func:`launch_anvil`.
+
     :return:
         Bounded automatic proxy configuration.
     """
-    assert provider_count > 1, f"Anvil proxy needs multiple providers, got {provider_count}"
-    per_provider_budget = ANVIL_PROXY_TOTAL_TIMEOUT / provider_count
+    assert provider_count >= 1, f"Anvil proxy needs at least one provider, got {provider_count}"
+    # A single upstream still gets two bounded attempts so one slow reply does
+    # not fail a fork; several upstreams get one attempt each.
+    retries = max(provider_count, 2)
+    per_provider_budget = ANVIL_PROXY_TOTAL_TIMEOUT / retries
     if per_provider_budget <= 10:
         # Requests applies the same value separately to connect and read when
         # both fit below its five-second connect cap.
@@ -364,11 +612,39 @@ def _create_default_anvil_proxy_config(provider_count: int) -> RPCProxyConfig:
         attempt_timeout = per_provider_budget - 5
     return RPCProxyConfig(
         timeout=min(ANVIL_PROXY_MAX_ATTEMPT_TIMEOUT, attempt_timeout),
-        retries=provider_count,
+        retries=retries,
         backoff=0.0,
         # Surface per-upstream failover reasons in CI (pytest captures WARNING+).
         switchover_log_level=logging.WARNING,
+        # Anvil >= 1.8 forwards receipt polls for its own unmined transactions
+        # upstream, in case the hash predates the fork. A test's transactions
+        # are only ever mined by the fork itself, so answer null locally,
+        # unless the test reads transactions mined before the fork block.
+        local_null_methods=frozenset() if pre_fork_transaction_lookups else TRANSACTION_LOOKUP_METHODS,
+        hedged_methods=TRANSACTION_LOOKUP_METHODS if pre_fork_transaction_lookups else frozenset(),
     )
+
+
+def _get_proxy_client_timeout(proxy: RPCProxy, minimum_timeout: float) -> float:
+    """Return a client timeout that permits one bounded proxy request.
+
+    ``requests`` applies the upstream timeout to connection and response
+    phases. Include both, retry sleeps and a small local response margin.
+
+    :param proxy:
+        Running proxy whose effective configuration determines the budget.
+
+    :param minimum_timeout:
+        Caller-configured lower bound for a non-proxied request.
+
+    :return:
+        Timeout in seconds.
+    """
+    config = proxy.config
+    retry_sleep = sum(config.backoff * 1.5**attempt for attempt in range(max(config.retries - 1, 0)))
+    upstream_attempt = min(config.timeout, 5.0) + config.timeout
+    full_proxy_pass = config.retries * upstream_attempt + retry_sleep
+    return max(minimum_timeout, full_proxy_pass + 1.0)
 
 
 def _register_anvil_launch_metadata(
@@ -450,7 +726,9 @@ class ArchiveNodeRequired(Exception):
         available_block: int | None = None,
         response_headers: dict | None = None,
     ):
-        super().__init__(message)
+        if rpc_url:
+            register_rpc_url(rpc_url)
+        super().__init__(redact_rpc_urls(message))
         self.rpc_url = rpc_url
         self.requested_block = requested_block
         self.available_block = available_block
@@ -463,6 +741,9 @@ CLI_FLAGS = {
     "host": "--host",
     "fork": "--fork-url",
     "fork_block_number": "--fork-block-number",
+    "compute_units_per_second": "--compute-units-per-second",
+    "no_bal": "--no-bal",
+    "no_fork_node_info": "--no-fork-node-info",
     "hardfork": "--hardfork",
     "chain_id": "--chain-id",
     "default_balance": "--balance",
@@ -479,6 +760,8 @@ def _launch(cmd: str, inherit_stdio: bool = False, **kwargs) -> tuple[psutil.Pop
 
     Args:
         cmd: command string to execute as subprocess"""
+    if kwargs.get("fork"):
+        register_rpc_url(str(kwargs["fork"]))
     if sys.platform == "win32" and not cmd.split(" ")[0].endswith(".cmd"):
         if " " in cmd:
             cmd = cmd.replace(" ", ".cmd ", 1)
@@ -495,7 +778,7 @@ def _launch(cmd: str, inherit_stdio: bool = False, **kwargs) -> tuple[psutil.Pop
                 cmd_list.extend([CLI_FLAGS[key], str(value)])
         except KeyError:
             warnings.warn(
-                f'Ignoring invalid commandline setting for anvil: "{key}" with value "{value}".',
+                f'Ignoring invalid commandline setting for anvil: "{key}".',
                 InvalidArgumentWarning,
             )
 
@@ -505,20 +788,124 @@ def _launch(cmd: str, inherit_stdio: bool = False, **kwargs) -> tuple[psutil.Pop
     # cmd_list += ["--code-size-limit", "99999"]
 
     final_cmd_str = " ".join(cmd_list)
-    logger.info("Launching anvil: %s", final_cmd_str)
-    if inherit_stdio:
-        out = None
-    else:
-        out = DEVNULL if sys.platform == "win32" else PIPE
+    logger.info("Launching anvil: %s", redact_rpc_urls(final_cmd_str))
+    out = PIPE if inherit_stdio or sys.platform != "win32" else DEVNULL
     env = os.environ.copy()
     env["RUST_BACKTRACE"] = "1"  # Get tracebacks from crashed anvil
-    return psutil.Popen(cmd_list, stdin=DEVNULL, stdout=out, stderr=out, env=env), cmd_list
+    process = psutil.Popen(cmd_list, stdin=DEVNULL, stdout=out, stderr=out, env=env)
+    if inherit_stdio:
+        # Transfer ownership to one forwarder per stream. Lifecycle helpers
+        # must not concurrently consume these pipes via communicate/readlines.
+        threads = []
+        for pipe, destination in ((process.stdout, sys.stdout), (process.stderr, sys.stderr)):
+            thread = threading.Thread(target=_forward_anvil_output, args=(pipe, destination), daemon=True, name="anvil-output")
+            thread.start()
+            threads.append(thread)
+        process.stdout = process.stderr = None
+        process._rpc_output_threads = threads
+    elif out is PIPE:
+        # Never leave Anvil writing into pipes nobody reads; see _DrainedPipe.
+        process.stdout = _DrainedPipe(process.stdout)
+        process.stderr = _DrainedPipe(process.stderr)
+    return process, cmd_list
+
+
+#: Most recent output lines kept per Anvil stream for shutdown diagnostics.
+ANVIL_OUTPUT_TAIL_LINES = 2000
+
+
+class _DrainedPipe:
+    """Continuously drained child pipe that keeps only a bounded output tail.
+
+    Anvil logs every request and transaction. When nothing reads its stdout
+    and stderr pipes, a long-lived fork fills the 64 KiB pipe buffer, Anvil's
+    logger blocks and the node stops answering JSON-RPC: localhost read
+    timeouts and transactions that never receive a receipt. A daemon thread
+    therefore consumes each pipe for the life of the process.
+
+    The object offers the ``readlines()``, ``closed`` and ``close()`` subset
+    that :py:func:`eth_defi.utils.shutdown_hard` uses, so shutdown logging and
+    the returned output keep working with the most recent lines.
+
+    :param pipe:
+        Binary subprocess pipe owned by the drain thread from now on.
+    """
+
+    def __init__(self, pipe: BinaryIO):
+        self._lines: collections.deque[bytes] = collections.deque(maxlen=ANVIL_OUTPUT_TAIL_LINES)
+        self.closed = False
+        self._thread = threading.Thread(target=self._drain, args=(pipe,), daemon=True, name="anvil-output-drain")
+        self._thread.start()
+
+    def _drain(self, pipe: BinaryIO) -> None:
+        """Read the pipe until end of file, keeping the newest lines.
+
+        :param pipe:
+            Binary subprocess pipe.
+        """
+        try:
+            for line in iter(pipe.readline, b""):
+                self._lines.append(line)
+        finally:
+            pipe.close()
+
+    def readlines(self, timeout: float = 5.0) -> list[bytes]:
+        """Return the retained output tail once the process has closed the pipe.
+
+        :param timeout:
+            Seconds to wait for the drain thread to reach end of file.
+        :return:
+            Most recent output lines, oldest first.
+        """
+        self._thread.join(timeout)
+        return list(self._lines)
+
+    def close(self) -> None:
+        """Mark the tail as consumed; the drain thread closes the real pipe."""
+        self.closed = True
+
+
+def _collect_exited_output(process: psutil.Popen) -> tuple[bytes | None, bytes | None]:
+    """Return stdout and stderr of an exited Anvil for diagnostics.
+
+    :param process:
+        Anvil child process, with drained, inherited or raw pipes.
+    :return:
+        ``(stdout, stderr)``; ``None`` for a stream that was not captured.
+    """
+    if isinstance(process.stdout, _DrainedPipe) or isinstance(process.stderr, _DrainedPipe):
+        return tuple(b"".join(stream.readlines()) if isinstance(stream, _DrainedPipe) else None for stream in (process.stdout, process.stderr))
+    return process.communicate()
+
+
+def _forward_anvil_output(pipe: BinaryIO, destination: TextIO) -> None:
+    """Forward a child stream while removing registered RPC credentials.
+
+    The forwarder exclusively owns and closes its pipe. It deliberately bypasses
+    log levels so ``inherit_stdio`` continues to show live child output.
+
+    :param pipe: Binary subprocess pipe owned by this thread.
+    :param destination: Parent's corresponding text stream.
+    :return: ``None``.
+    """
+    try:
+        for line in pipe:
+            destination.write(redact_rpc_urls(line.decode("utf-8", errors="replace")))
+            destination.flush()
+    finally:
+        pipe.close()
 
 
 def make_anvil_custom_rpc_request(web3: Web3, method: str, args: Optional[list] = None) -> Any:
     """Make a request to special named EVM JSON-RPC endpoint.
 
     - `See the Anvil custom RPC methods here <https://book.getfoundry.sh/reference/anvil/>`__.
+
+    These methods address the local Anvil process. A timeout can therefore be
+    caused by a wedged local process or, for a fork, by Anvil waiting for an
+    uncached upstream reply. Use the `Anvil failure modes
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+    section to classify the failure before retrying it.
 
     :param method:
         RPC endpoint name
@@ -602,7 +989,7 @@ def _warm_up_fork_block(
 
 @dataclass
 class AnvilLaunch:
-    """Control Anvil processes launched on background.
+    """Control Anvil processes launched in the background.
 
     Comes with a helpful :py:meth:`close` method when it is time to put Anvil rest.
 
@@ -611,6 +998,16 @@ class AnvilLaunch:
     callers. The module-level metadata registry mirrors these values only so
     that later ``create_multi_provider_web3(launch.json_rpc_url)`` calls can
     attach the same context to retry diagnostics.
+
+    A fixed ``fork_block_number`` does not make the fork independent of its
+    archive provider: uncached replies and bootstrap checks can still be live
+    RPC calls. A local ``ReadTimeout`` may therefore mean that Anvil is waiting
+    for an upstream provider, that the local process is wedged, or that a
+    saved-state/Foundry release combination is incompatible. See the
+    `Anvil failure modes
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+    section and `PR #1589
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
     """
 
     #: Which port was bound by the Anvil
@@ -675,10 +1072,18 @@ class AnvilLaunch:
             Block the execution until anvil is gone
 
         :param block_timeout:
-            How long time we try to kill Anvil until giving up.
+            How long we wait for Anvil to exit before giving up.
+
+        A graceful shutdown gives Anvil time to flush
+        ``~/.foundry/cache/rpc/<network>/<block>/storage.json``. If the
+        process does not exit within the bounded graceful-shutdown timeout,
+        this method falls back to ``SIGKILL`` and the fork cache may be
+        incomplete. See the `Anvil failure modes
+        <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+        section.
 
         :return:
-            Anvil stdout, stderr as string
+            Anvil stdout and stderr as bytes.
         """
         try:
             stdout, stderr = shutdown_hard(
@@ -691,7 +1096,8 @@ class AnvilLaunch:
                 # warm cache accumulates across runs (see the constant docstring).
                 graceful_timeout=ANVIL_GRACEFUL_SHUTDOWN_TIMEOUT,
             )
-            logger.info("Anvil shutdown %s", self.json_rpc_url)
+            logger.info("Anvil shutdown %s", get_url_domain(self.json_rpc_url))
+            _merge_fork_cache_alias(self.effective_fork_url, self.fork_block_number, self.chain_id)
             return stdout, stderr
         finally:
             # Cleanup must run even when shutdown diagnostics raise. Retaining
@@ -842,12 +1248,13 @@ def _verify_archive_node_access(
     fork_block_number: int,
     current_block: int,
     timeout: float = 3.0,
+    max_attempts: int = 2,
 ) -> None:
     """Verify that the RPC endpoint can access historical blocks.
 
     Makes a test call to the fork block number to ensure the RPC
     provides archive node access. If the call fails, raises an
-    informative exception with HTTP response headers for debugging.
+    informative exception with the response details available at the tested URL.
 
     .. note::
 
@@ -879,33 +1286,78 @@ def _verify_archive_node_access(
     :param timeout:
         Request timeout in seconds
 
+    :param max_attempts:
+        Maximum transport attempts. Direct probes retry a timeout or connection
+        failure once; proxied probes use one attempt because the proxy already
+        owns the bounded failover budget. RPC and archive-state errors are never
+        retried here.
+
     :raises ArchiveNodeRequired:
         If the RPC cannot access the historical block
     """
-    import json
+    register_rpc_url(rpc_url)
+    assert max_attempts >= 1
 
     # Try to get balance at the historical block - this is a cheap call
     # that will fail if the RPC doesn't have archive data
     test_address = "0x0000000000000000000000000000000000000000"
 
     try:
-        # Make a direct HTTP request so we can capture response headers
+        # Make a direct HTTP request so we can retain response details.
         payload = {
             "jsonrpc": "2.0",
             "method": "eth_getBalance",
             "params": [test_address, hex(fork_block_number)],
             "id": 1,
         }
-        response = requests.post(
-            rpc_url,
-            json=payload,
-            timeout=timeout,
-            headers={"Content-Type": "application/json"},
-        )
+        for attempt in range(max_attempts):
+            try:
+                response = requests.post(
+                    rpc_url,
+                    json=payload,
+                    timeout=timeout,
+                    headers={"Content-Type": "application/json"},
+                )
+                if response.status_code in _TRANSIENT_GATEWAY_STATUSES and attempt + 1 < max_attempts:
+                    # The local failover proxy answers HTTP 502 when every upstream
+                    # attempt timed out. That is a transport failure of this probe,
+                    # not evidence that the provider lacks archive state.
+                    logger.warning(
+                        "Archive access probe for %s at block %d got HTTP %d; retrying transport (%d/%d)",
+                        get_url_domain(rpc_url),
+                        fork_block_number,
+                        response.status_code,
+                        attempt + 2,
+                        max_attempts,
+                    )
+                    continue
+                break
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                if attempt + 1 == max_attempts:
+                    raise
+                logger.warning(
+                    "Archive access probe for %s at block %d failed with %s; retrying transport (%d/%d)",
+                    get_url_domain(rpc_url),
+                    fork_block_number,
+                    type(e).__name__,
+                    attempt + 2,
+                    max_attempts,
+                )
         response_headers = dict(response.headers)
         response_data = response.json()
 
-        # Check for JSON-RPC error indicating missing block data
+        if not response.ok:
+            raise ArchiveNodeRequired(
+                f"RPC endpoint {rpc_url} returned HTTP {response.status_code} while checking block {fork_block_number:,}: {response_data}. Response headers: {json.dumps(response_headers, indent=2)}",
+                rpc_url=rpc_url,
+                requested_block=fork_block_number,
+                available_block=current_block,
+                response_headers=response_headers,
+            )
+
+        # A proxy reports exhausted upstreams as JSON-RPC errors. Treat every
+        # error as a failed preflight; only some errors identify a missing
+        # archive specifically.
         if "error" in response_data:
             error = response_data["error"]
             error_message = error.get("message", str(error))
@@ -931,6 +1383,13 @@ def _verify_archive_node_access(
                     available_block=current_block,
                     response_headers=response_headers,
                 )
+            raise ArchiveNodeRequired(
+                f"RPC endpoint {rpc_url} returned an error while checking block {fork_block_number:,}: {error_message}. Response headers: {json.dumps(response_headers, indent=2)}",
+                rpc_url=rpc_url,
+                requested_block=fork_block_number,
+                available_block=current_block,
+                response_headers=response_headers,
+            )
 
     except requests.exceptions.RequestException as e:
         # Network error - wrap with context
@@ -952,7 +1411,7 @@ def _verify_archive_node_access(
             response_headers={},
         )
 
-    logger.debug("Archive node access verified for %s at block %d", rpc_url, fork_block_number)
+    logger.debug("Archive node access verified for %s at block %d", get_url_domain(rpc_url), fork_block_number)
 
 
 def _select_safe_fork_block_number(
@@ -1038,6 +1497,7 @@ def launch_anvil(
     warm_up_block: bool = False,
     archive: bool = True,
     proxy_multiple_upstream: "RPCProxy | RPCProxyConfig | bool" = True,
+    pre_fork_transaction_lookups: bool = False,
 ) -> AnvilLaunch:
     """Creates Anvil unit test backend or mainnet fork.
 
@@ -1052,6 +1512,16 @@ def launch_anvil(
 
     This function waits `launch_wait_seconds` in order to `anvil` process to start
     and complete the chain fork.
+
+    .. note::
+
+        A fixed ``fork_block_number`` makes cache keys and test assertions
+        reproducible, but it does not make the fork offline. Anvil still reads
+        uncached state from the upstream archive. For failure classification and
+        the required warm-cache workflow, see the `Anvil failure modes
+        <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+        section and `PR #1589
+        <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
 
     **Unit test backend**:
 
@@ -1098,7 +1568,7 @@ def launch_anvil(
             # Set up a local unit testing blockchain
             # https://web3py.readthedocs.io/en/stable/examples.html#contract-unit-tests-in-python
             web3 = Web3(HTTPProvider(anvil_bnb_chain_fork))
-            # Anvil needs POA middlware if parent chain needs POA middleware
+            # Anvil needs POA middleware if the parent chain needs POA middleware.
             install_chain_middleware(web3)
             web3.eth.set_gas_price_strategy(node_default_gas_price_strategy)
             return web3
@@ -1209,7 +1679,7 @@ def launch_anvil(
     :param hardfork:
         EVM version to use
 
-    :param step_tracing:
+    :param steps_tracing:
         Enable Anvil step tracing.
 
         Needed to get structured logs.
@@ -1219,10 +1689,12 @@ def launch_anvil(
         See https://book.getfoundry.sh/reference/anvil/
 
     :param test_request_timeout:
-        Set the timeout fro the JSON-RPC requests that attempt to determine if Anvil was successfully launched.
+        Set the timeout for direct JSON-RPC readiness checks. With a failover
+        proxy, bootstrap uses at least the proxy's complete bounded request
+        budget so it can receive the fallback result.
 
     :param fork_block_number:
-        For at a specific block height of the parent chain.
+        Fork at a specific block height of the parent chain.
 
         If not given, fork at the latest block.
         Needs an archive node to work.
@@ -1234,23 +1706,23 @@ def launch_anvil(
         upstream RPC responds with ``{"message":"Unknown block","code":26}``
         while resolving ``latest`` during genesis creation.
 
-    :parma code_size_limit:
-        Max smart contract size
+    :param code_size_limit:
+        Maximum smart contract size.
 
     :param rpc_smoke_test:
         Check that the RPC is working before attempting to start Anvil
 
-    :parma log_wait:
-        Display info level logging while waiting for Anvil to start.
+    :param log_wait:
+        Display info-level logging while waiting for Anvil to start.
 
     :param verbose:
-        Make Anvil the proces to dump a lot of stuff to stdout/stderr.
+        Make Anvil the process dump a lot of output to stdout/stderr.
 
         See -vvvv https://getfoundry.sh/anvil/reference/anvil
 
     :param inherit_stdio:
-        If ``True``, let the Anvil subprocess inherit the parent process
-        stdout/stderr instead of capturing them in pipes.
+        If ``True``, forward Anvil stdout/stderr live to the parent streams,
+        shortening registered RPC URLs before displaying each line.
 
         This is useful in Docker and other supervised environments where you
         want Anvil logs to appear live in the container logs.
@@ -1276,7 +1748,20 @@ def launch_anvil(
         When True (default) and ``fork_block_number`` is specified,
         performs a smoke test to verify the RPC can access historical blocks.
         If the RPC cannot access the requested block, raises :py:class:`ArchiveNodeRequired`
-        with HTTP response headers to help identify the problematic RPC provider.
+        with response details from the tested endpoint.
+
+    :param pre_fork_transaction_lookups:
+        Set when the test reads transactions mined before the fork block,
+        for example production transaction hashes from a replayed state file.
+
+        By default the fork proxy answers ``eth_getTransactionReceipt`` and
+        ``eth_getTransactionByHash`` itself with ``null``: Anvil >= 1.8 asks
+        the upstream about every transaction it has not mined yet, a slow
+        provider made that cost seconds per transaction, and a test's own
+        transactions are only ever mined by the fork. With this flag the
+        proxy instead sends those lookups to every upstream at once and
+        keeps the first reply, so pre-fork transactions resolve. Ignored
+        when ``proxy_multiple_upstream`` is an explicit config or proxy.
 
     :param proxy_multiple_upstream:
         Controls how multiple upstream RPC providers in ``fork_url`` are handled.
@@ -1332,6 +1817,8 @@ def launch_anvil(
         historical block.
     """
 
+    if fork_url:
+        register_rpc_url(fork_url)
     attempts_left = attempts
     process = None
     final_cmd = None
@@ -1360,58 +1847,43 @@ def launch_anvil(
     # Track whether we manage the proxy lifecycle (True) or the caller does (False)
     proxy_managed = True
 
-    if fork_url and " " in fork_url:
+    if fork_url:
         # Multi-RPC syntax: filter out mev+ prefixed endpoints
         # (MEV-protected sequencer endpoints that don't support standard RPC calls).
         all_rpcs = [u for u in fork_url.split(" ") if u]
         available_rpcs = [u for u in all_rpcs if not u.startswith("mev+")]
         if not available_rpcs:
-            # All endpoints are mev+, strip the prefix as a fallback
             available_rpcs = [u.replace("mev+", "", 1) for u in all_rpcs]
         upstream_rpc_urls = tuple(available_rpcs)
-
-        if len(available_rpcs) > 1 and proxy_multiple_upstream is not False:
+        # Every fork goes through the local proxy, also with a single upstream:
+        # it answers Anvil >= 1.8's probe methods and unknown-hash transaction
+        # lookups locally (see RPCProxyConfig.unsupported_methods and
+        # RPCProxyConfig.local_null_methods), bounds each upstream attempt and
+        # logs the reason whenever a cold read fails or stalls.
+        if proxy_multiple_upstream is not False:
             if isinstance(proxy_multiple_upstream, RPCProxy):
-                # Caller provided a pre-built proxy — use it, but don't
-                # manage its lifecycle (caller is responsible for close()).
                 proxy = proxy_multiple_upstream
                 proxy_managed = False
                 cleaned_fork_url = proxy.url
-                logger.info(
-                    "Using caller-provided RPC proxy at %s",
-                    proxy.url,
-                )
+                logger.info("Using caller-provided RPC proxy at %s", proxy.url)
             else:
-                # Start a failover proxy that sits between Anvil and multiple
-                # upstream RPCs, providing retry/timeout/switchover handling.
                 if isinstance(proxy_multiple_upstream, RPCProxyConfig):
                     config = proxy_multiple_upstream
                 else:
-                    # Automatic Anvil proxying makes one bounded pass across
-                    # the configured providers. Retrying the same provider
-                    # again is left to an explicit caller configuration.
-                    config = _create_default_anvil_proxy_config(len(available_rpcs))
+                    config = _create_default_anvil_proxy_config(len(available_rpcs), pre_fork_transaction_lookups=pre_fork_transaction_lookups)
                 proxy = start_rpc_proxy(available_rpcs, config=config, suppress_client_disconnect_errors=True)
                 cleaned_fork_url = proxy.url
-                logger.info(
-                    "Started RPC failover proxy at %s for %d upstream providers",
-                    proxy.url,
-                    len(available_rpcs),
-                )
+                logger.info("Started RPC failover proxy at %s for %d upstream providers", proxy.url, len(available_rpcs))
         else:
-            # proxy_multiple_upstream is False, or only one RPC available —
-            # fall back to legacy round-robin across launches.
             if not hasattr(_anvil_rpc_state, "rpc_index"):
                 _anvil_rpc_state.rpc_index = random.randint(0, len(available_rpcs) - 1)
             else:
                 _anvil_rpc_state.rpc_index += 1
             rpc_index = _anvil_rpc_state.rpc_index % len(available_rpcs)
             cleaned_fork_url = available_rpcs[rpc_index]
-            logger.info("Using Anvil at RPC endpoint %d/%d: %s", rpc_index + 1, len(available_rpcs), cleaned_fork_url)
+            logger.info("Using Anvil at RPC endpoint %d/%d: %s", rpc_index + 1, len(available_rpcs), get_url_domain(cleaned_fork_url))
     else:
-        cleaned_fork_url = fork_url if not fork_url or not fork_url.startswith("mev+") else fork_url.replace("mev+", "", 1)
-        if cleaned_fork_url:
-            upstream_rpc_urls = (cleaned_fork_url,)
+        cleaned_fork_url = None
 
     # From this point onwards the wrapper owns managed proxy cleanup until a
     # fully initialised AnvilLaunch is returned. Caller-provided proxies are
@@ -1419,14 +1891,12 @@ def launch_anvil(
     _startup_guard.proxy = proxy
     _startup_guard.proxy_managed = proxy_managed
 
-    # Check given RPC works.
-    # When a proxy is active, smoke-test one of the upstream URLs directly
-    # rather than through the proxy. The proxy has its own (longer) timeout
-    # budget for failover; testing it with the short smoke-test timeout
-    # would defeat the purpose and raise false positives.
+    # Bootstrap calls must use the same failover proxy as Anvil. The Foundry
+    # cache only serves Anvil's later historical reads, not this preflight.
     if fork_url and rpc_smoke_test:
-        smoke_test_url = available_rpcs[0] if (proxy is not None and available_rpcs) else cleaned_fork_url
-        web3 = Web3(HTTPProvider(smoke_test_url, request_kwargs={"timeout": test_request_timeout}))
+        smoke_test_url = cleaned_fork_url
+        smoke_test_timeout = _get_proxy_client_timeout(proxy, test_request_timeout) if proxy is not None else test_request_timeout
+        web3 = Web3(create_http_provider(smoke_test_url, request_kwargs={"timeout": smoke_test_timeout}))
         # Will raise an exception if not working
         try:
             current_rpc_block = web3.eth.block_number
@@ -1436,7 +1906,7 @@ def launch_anvil(
             # being mistaken for the Anvil fork we intended to start.
             expected_chain_id = web3.eth.chain_id
         except Exception as e:
-            raise ValueError(f"RPC smoke test failed for {smoke_test_url}: {e}") from e
+            raise ValueError(redact_rpc_urls(f"RPC smoke test failed for {smoke_test_url}: {e}")) from e
 
         fork_block_number = _select_safe_fork_block_number(
             web3=web3,
@@ -1451,7 +1921,12 @@ def launch_anvil(
                 rpc_url=smoke_test_url,
                 fork_block_number=fork_block_number,
                 current_block=current_rpc_block,
-                timeout=test_request_timeout,
+                # The preflight uses the same proxied request budget as the
+                # smoke test, not the shorter direct-provider timeout.
+                timeout=smoke_test_timeout,
+                # The proxy owns the failover budget (two bounded attempts for a
+                # single upstream, one per upstream otherwise), so probe it once.
+                max_attempts=1 if proxy is not None else 2,
             )
 
     # Validate command options before taking a port lease. These assertions do
@@ -1488,10 +1963,20 @@ def launch_anvil(
     if fork_block_number:
         args["fork_block_number"] = fork_block_number
 
+    if cleaned_fork_url:
+        supported = _supported_anvil_flags(cmd)
+        args["no_bal"] = "--no-bal" in supported
+        args["no_fork_node_info"] = "--no-fork-node-info" in supported
+
+    if cleaned_fork_url and os.environ.get(ANVIL_COMPUTE_UNITS_PER_SECOND_ENV):
+        args["compute_units_per_second"] = int(os.environ[ANVIL_COMPUTE_UNITS_PER_SECOND_ENV])
+
     if block_time not in (0, None):
         args["block_time"] = block_time
 
     current_block = chain_id = None
+
+    _seed_fork_cache_alias(cleaned_fork_url, fork_block_number, expected_chain_id)
 
     while attempts_left > 0:
         current_block = None
@@ -1507,7 +1992,7 @@ def launch_anvil(
         timeout = time.time() + launch_wait_seconds
 
         # Use shorter read timeout here - otherwise requests will wait > 10s if something is wrong
-        web3 = Web3(HTTPProvider(url, request_kwargs={"timeout": test_request_timeout}))
+        web3 = Web3(create_http_provider(url, request_kwargs={"timeout": test_request_timeout}))
         while time.time() < timeout:
             try:
                 # Fetch both identity values into temporary variables. Do not
@@ -1532,14 +2017,14 @@ def launch_anvil(
             # bind race could exit while another worker's Anvil answered these
             # requests. Never accept readiness from a dead subprocess.
             if process.poll() is not None:
-                stdout, stderr = process.communicate()
+                stdout, stderr = _collect_exited_output(process)
                 # ``communicate()`` returns ``None`` streams when Anvil
                 # inherited the parent's stdio. Normalise these only for
                 # diagnostics so the intended startup error is preserved.
                 stdout_tail = stdout[-500:] if stdout else b""
                 stderr_tail = stderr[-500:] if stderr else b""
                 raise RuntimeError(
-                    f"Anvil process exited during startup while localhost:{port} answered JSON-RPC; possible foreign listener or bind failure. stdout={stdout_tail!r}, stderr={stderr_tail!r}",
+                    redact_rpc_urls(f"Anvil process exited during startup while localhost:{port} answered JSON-RPC; possible foreign listener or bind failure. stdout={stdout_tail!r}, stderr={stderr_tail!r}"),
                 )
 
             # The upstream smoke test establishes the fork identity. A mismatch
@@ -1554,7 +2039,7 @@ def launch_anvil(
             break
 
         if current_block is None:
-            logger.error("Could not read the latest block from anvil %s within %f seconds, shutting down and dumping output", url, launch_wait_seconds)
+            logger.error("Could not read the latest block from anvil %s within %f seconds, shutting down and dumping output", get_url_domain(url), launch_wait_seconds)
             stdout, stderr = shutdown_hard(
                 process,
                 log_level=logging.ERROR,
@@ -1651,7 +2136,7 @@ def launch_anvil(
             # We have a successful launch
             break
     # Use f-string for a thousand separator formatting
-    logger.info(f"anvil forked network {chain_id}, the current block is {current_block:,}, Anvil JSON-RPC is {url}")
+    logger.info("anvil forked network %d, the current block is %s, Anvil JSON-RPC is %s", chain_id, f"{current_block:,}", get_url_domain(url))
 
     fork_metadata = AnvilForkMetadata(
         chain_id=chain_id,
@@ -1754,7 +2239,12 @@ class AnvilSnapshotState:
         chain). Additionally, module-scoped Anvil forks combined with repeated
         snapshot/revert cycles can hang on CI runners under ``pytest-xdist``
         parallel execution, likely due to Anvil process responsiveness
-        degradation after many revert cycles.
+        degradation after many revert cycles. This is a local Anvil failure
+        mode, distinct from an upstream provider timeout. See the `Anvil
+        failure modes
+        <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+        section and `PR #1589
+        <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
 
     Example:
 
@@ -1821,13 +2311,49 @@ def reset_anvil_snapshot(web3: Web3, state: AnvilSnapshotState) -> None:
     state.snapshot_id = snapshot(web3)
 
 
-def dump_state(web3: Web3) -> int:
-    """Call evm_snapshot on Anvil"""
+def dump_state(web3: Web3) -> str:
+    """Serialise the current Anvil EVM state.
+
+    Calls Anvil's ``anvil_dumpState`` custom RPC method. The returned text can
+    be written to a ``*.anvilstate`` file and restored with
+    :func:`load_state`. The saved-state format is tied to the Foundry/Anvil
+    release that produced it; pair the file with the same pinned toolchain.
+
+    See the `Anvil failure modes
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+    section and `PR #1589
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
+
+    :param web3:
+        Web3 connection to the local Anvil JSON-RPC endpoint.
+
+    :return:
+        Anvil's serialised EVM state.
+    """
     return make_anvil_custom_rpc_request(web3, "anvil_dumpState")
 
 
-def load_state(web3: Web3, state: str) -> int:
-    """Call evm_snapshot on Anvil"""
+def load_state(web3: Web3, state: str) -> Any:
+    """Restore a serialised EVM state into Anvil.
+
+    Calls Anvil's ``anvil_loadState`` custom RPC method with text returned by
+    :func:`dump_state`. A timeout from this method is a local saved-state or
+    Foundry/Anvil compatibility failure when the request is addressed to
+    ``localhost``; retrying the upstream archive provider does not repair it.
+    See the `Anvil failure modes
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__
+    section and `PR #1589
+    <https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
+
+    :param web3:
+        Web3 connection to the local Anvil JSON-RPC endpoint.
+
+    :param state:
+        Serialised state returned by :func:`dump_state`.
+
+    :return:
+        The raw result returned by Anvil's custom RPC method.
+    """
     return make_anvil_custom_rpc_request(web3, "anvil_loadState", [state])
 
 
@@ -1843,11 +2369,27 @@ def set_balance(web3: Web3, address: str, raw_amount: int) -> int:
     )
 
 
+def invalidate_anvil_detection(web3: Web3) -> None:
+    """Forget node-kind detection and the derived block-tip delay after reconnecting.
+
+    Provider replacement is detected automatically; an operator restarting a
+    different node behind an unchanged endpoint can invalidate explicitly.
+
+    :param web3: Connection whose cached successful detection is discarded.
+    :return: None.
+    """
+    with _anvil_detection_lock:
+        web3.__dict__.pop("_eth_defi_anvil_detection", None)
+        web3.__dict__.pop("_eth_defi_default_block_tip_latency", None)
+
+
 def is_anvil(web3: Web3) -> bool:
     """Are we connected to Anvil node.
 
-    You need to change some behavior depending if you are
-    connected to a real node or Anvil simulation.
+    Callers adapt behaviour for a real node or an Anvil simulation. Successful
+    detection is cached per connection and provider identity; failed requests
+    are retried on the next check.
+    Use :py:func:`invalidate_anvil_detection` after restarting a local endpoint.
 
     This can be either
 
@@ -1869,8 +2411,17 @@ def is_anvil(web3: Web3) -> bool:
     :return:
         True if we think we are connected to Anvil
     """
-    # 'anvil/v0.2.0'
-    return "anvil/" in web3.client_version
+    # Cache per connection and provider identity, never per chain ID: a fork
+    # has the same chain ID as its remote upstream. Failed reads are not cached.
+    provider = web3.provider
+    identity = (provider, getattr(provider, "endpoint_uri", None))
+    with _anvil_detection_lock:
+        cached = getattr(web3, "_eth_defi_anvil_detection", None)
+        if cached is not None and cached[0] == identity:
+            return cached[1]
+        result = "anvil/" in web3.client_version
+        web3._eth_defi_anvil_detection = (identity, result)
+        return result
 
 
 def is_mainnet_fork(web3: Web3) -> bool:
@@ -1892,7 +2443,7 @@ def create_fork_funded_wallet(
     large_usdc_holder: HexAddress,
     usdc_amount=Decimal("10000"),
     eth_amount=Decimal("10"),
-) -> "eth_defi.hot_wallet.HotWallet":
+) -> "HotWallet":
     """On Anvil forked mainnet, create a wallet with some USDC funds.
 
     - Make a new private key account on a forked mainnet
@@ -1900,9 +2451,9 @@ def create_fork_funded_wallet(
     """
 
     from eth_defi.hotwallet import HotWallet
+    from eth_defi.middleware import construct_sign_and_send_raw_middleware_anvil
     from eth_defi.token import fetch_erc20_details
     from eth_defi.trace import assert_transaction_success_with_explanation
-    from eth_defi.middleware import construct_sign_and_send_raw_middleware_anvil
 
     assert large_usdc_holder.startswith("0x"), f"Large USDC holder address must start with 0x: {large_usdc_holder}"
 
@@ -1952,6 +2503,22 @@ ANVIL_OWNER_1 = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 ANVIL_OWNER_2 = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 
 
+#: Minimal ABI for reading balances in the Anvil funding helpers.
+_ERC20_BALANCE_OF_ABI: list[dict] = [
+    {
+        "constant": True,
+        "inputs": [{"name": "", "type": "address"}],
+        "name": "balanceOf",
+        "outputs": [{"name": "", "type": "uint256"}],
+        "type": "function",
+    }
+]
+
+
+class ERC20BalanceSlotNotFound(RuntimeError):
+    """The Anvil probe could not locate a writable ERC-20 balance slot."""
+
+
 def find_erc20_balance_slot(
     web3: Web3,
     token_address: HexAddress | str,
@@ -1979,44 +2546,39 @@ def find_erc20_balance_slot(
     :return:
         Storage slot number (0-19).
 
-    :raises RuntimeError:
+    :raises ERC20BalanceSlotNotFound:
         If no matching slot is found in the first 20 slots.
     """
-    erc20_abi = [
-        {
-            "constant": True,
-            "inputs": [{"name": "", "type": "address"}],
-            "name": "balanceOf",
-            "outputs": [{"name": "", "type": "uint256"}],
-            "type": "function",
-        }
-    ]
     token = web3.eth.contract(
         address=Web3.to_checksum_address(token_address),
-        abi=erc20_abi,
+        abi=_ERC20_BALANCE_OF_ABI,
     )
     test_amount = 10**18
 
     for slot in range(20):
-        snap = web3.provider.make_request("evm_snapshot", [])["result"]
+        snapshot_id = snapshot(web3)
         key = Web3.solidity_keccak(
             ["uint256", "uint256"],
             [int(holder_address, 16), slot],
         )
-        web3.provider.make_request(
-            "anvil_setStorageAt",
-            [
-                Web3.to_checksum_address(token_address),
-                "0x" + key.hex(),
-                "0x" + test_amount.to_bytes(32, "big").hex(),
-            ],
-        )
-        bal = token.functions.balanceOf(Web3.to_checksum_address(holder_address)).call()
-        web3.provider.make_request("evm_revert", [snap])
-        if bal == test_amount:
+        try:
+            make_anvil_custom_rpc_request(
+                web3,
+                "anvil_setStorageAt",
+                [
+                    Web3.to_checksum_address(token_address),
+                    "0x" + key.hex(),
+                    "0x" + test_amount.to_bytes(32, "big").hex(),
+                ],
+            )
+            balance = token.functions.balanceOf(Web3.to_checksum_address(holder_address)).call()
+        finally:
+            if not revert(web3, snapshot_id):
+                raise RPCRequestError("Could not restore the ERC-20 balance-slot probe snapshot")
+        if balance == test_amount:
             return slot
 
-    raise RuntimeError(f"Could not find balance slot for token {token_address}")
+    raise ERC20BalanceSlotNotFound(f"Could not find balance slot for token {token_address}")
 
 
 def fund_erc20_on_anvil(
@@ -2024,12 +2586,14 @@ def fund_erc20_on_anvil(
     token_address: HexAddress | str,
     recipient: HexAddress | str,
     amount: int,
-) -> int:
+) -> int | None:
     """Fund an address with ERC-20 tokens by directly setting Anvil storage.
 
     Auto-detects the ``balanceOf`` mapping slot using
     :func:`find_erc20_balance_slot`, then writes the amount directly
-    to the token's storage.
+    to the token's storage. Tokens whose balances live outside a Solidity
+    mapping at slots 0–19 fall back to :func:`set_erc20_balance_on_anvil`,
+    which can leave a share-based balance a few raw units above ``amount``.
 
     Example — mint 1000 USDC on an Arbitrum Anvil fork:
 
@@ -2070,10 +2634,22 @@ def fund_erc20_on_anvil(
         Token amount in raw wei.
 
     :return:
-        The storage slot that was written to.
+        The storage slot that was written to, or ``None`` when the fallback
+        found the balance word another way.
+
+    :raises ERC20BalanceSlotNotFound:
+        If neither method finds a storage word that gives the balance.
     """
-    slot = find_erc20_balance_slot(web3, token_address, recipient)
-    web3.provider.make_request(
+    try:
+        slot = find_erc20_balance_slot(web3, token_address, recipient)
+    except ERC20BalanceSlotNotFound:
+        # Upgradeable proxies, ERC-7201 namespaces, Vyper mappings and packed
+        # or share-based words need the access-list probe.
+        set_erc20_balance_on_anvil(web3, token_address, recipient, amount)
+        logger.info("Funded %s with %d tokens (wei) at %s via the access-list balance probe", recipient, amount, token_address)
+        return None
+    make_anvil_custom_rpc_request(
+        web3,
         "anvil_setStorageAt",
         [
             Web3.to_checksum_address(token_address),
@@ -2093,6 +2669,240 @@ def fund_erc20_on_anvil(
         slot,
     )
     return slot
+
+
+#: Second holder whose ``balanceOf()`` storage reads are compared with the
+#: target holder's. A word read for both holders is shared state, such as a
+#: rebasing index or a pause flag, and is never a candidate balance word.
+_UNRELATED_HOLDER: HexAddress = HexAddress("0x000000000000000000000000000000000000dEaD")
+
+#: Value written to a candidate balance word during probing. Large enough that
+#: a share-based word still yields a non-zero balance, small enough that the
+#: token's share arithmetic does not overflow.
+_BALANCE_PROBE: int = 2**100
+
+
+@dataclass(slots=True, frozen=True)
+class ERC20BalanceStorage:
+    """Storage word that holds one holder's ERC-20 balance on an Anvil fork.
+
+    :func:`find_erc20_balance_storage` finds the word and
+    :func:`set_erc20_balance_on_anvil` writes it. The vault cost simulator
+    keeps one per token so that later vaults with the same denomination
+    token skip the probe.
+    """
+
+    #: Contract whose storage holds the word: usually the token, but some tokens keep balances in a separate storage contract.
+    address: HexAddress
+
+    #: Storage key of the word, as a 0x-prefixed 32-byte hex string.
+    key: str
+
+    #: Balance read back after writing :data:`_BALANCE_PROBE` to the word.
+    #: Equal to the probe when the word is the balance. Different when the
+    #: word is packed with flags or stores rebasing shares.
+    probe_balance: int
+
+    def word_for(self, amount: int) -> int:
+        """Return the word that gives at least ``amount``, assuming the balance is proportional to the word."""
+        return -(-amount * _BALANCE_PROBE // self.probe_balance)
+
+
+def _write_storage_word(web3: Web3, address: HexAddress | str, key: str, value: int) -> None:
+    """Replace one 32-byte storage word on the fork.
+
+    :param address: Contract whose storage is written.
+    :param key: Storage key as a 0x-prefixed 32-byte hex string.
+    :param value: New word as an unsigned integer below ``2**256``.
+    :raise RPCRequestError: If Anvil rejects the write.
+    """
+    make_anvil_custom_rpc_request(web3, "anvil_setStorageAt", [Web3.to_checksum_address(address), key, "0x" + value.to_bytes(32, "big").hex()])
+
+
+def _fetch_balance_storage_reads(web3: Web3, token: Contract, holder: HexAddress | str) -> list[tuple[str, str]] | None:
+    """List the storage words that ``balanceOf(holder)`` reads, or ``None`` if the backend cannot tell.
+
+    Anvil's ``eth_createAccessList`` lists every storage key a call touches,
+    including keys in other contracts that the token delegates to.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Address passed to ``balanceOf()``.
+    :return: ``(lowercase contract address, 0x-prefixed 32-byte key)`` pairs
+        in access order, possibly with duplicates, or ``None`` when the
+        response has no access list.
+    :raise ERC20BalanceSlotNotFound: If ``balanceOf()`` reverts.
+    :raise RPCRequestError: If the fork fails the request for another reason.
+    """
+    call = {"from": Web3.to_checksum_address(holder), "to": token.address, "data": token.encode_abi("balanceOf", args=[Web3.to_checksum_address(holder)])}
+    try:
+        access = make_anvil_custom_rpc_request(web3, "eth_createAccessList", [call, "latest"])
+    except RPCRequestError as error:
+        # Anvil reports a reverted call as a request error. That is a property
+        # of the token, not a broken fork, so it must not trigger fork recovery.
+        if "revert" in str(error).lower():
+            raise ERC20BalanceSlotNotFound(f"balanceOf() reverts for token {token.address}: {error}") from error
+        raise
+    if not isinstance(access, dict) or not isinstance(access.get("accessList"), list):
+        return None
+    if access.get("error"):
+        raise ERC20BalanceSlotNotFound(f"balanceOf() reverts for token {token.address}: {access['error']}")
+    return [(entry["address"].lower(), "0x" + int(key, 16).to_bytes(32, "big").hex()) for entry in access["accessList"] for key in entry.get("storageKeys", [])]
+
+
+def _probe_balance_word(web3: Web3, token: Contract, holder: HexAddress, address: str, key: str) -> int | None:
+    """Check whether a storage word holds the holder's balance.
+
+    Writes the probe and twice the probe and reads the balance after each
+    write. The original word is restored afterwards, also on failure.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Checksummed address whose balance is read.
+    :param address: Contract whose storage holds the candidate word.
+    :param key: Candidate storage key as a 0x-prefixed 32-byte hex string.
+    :return: The balance read for the probe, or ``None`` if the word does not hold the balance.
+    """
+    original = int.from_bytes(web3.eth.get_storage_at(Web3.to_checksum_address(address), int(key, 16)), "big")
+    balances = []
+    try:
+        for value in (_BALANCE_PROBE, 2 * _BALANCE_PROBE):
+            _write_storage_word(web3, address, key, value)
+            balances.append(token.functions.balanceOf(holder).call())
+    except ContractLogicError:
+        # A word such as a packed struct can make balanceOf() revert when overwritten.
+        return None
+    finally:
+        _write_storage_word(web3, address, key, original)
+    single, double = balances
+    # A plain balance word reads back exactly. A packed or share-based word
+    # must stay proportional, allowing one raw unit of rounding. The balance
+    # must also grow, so an unrelated word cannot pass on a one-unit balance.
+    if 0 < single < double and abs(double - 2 * single) <= 1:
+        return single
+    return None
+
+
+def find_erc20_balance_storage(web3: Web3, token_address: HexAddress | str, holder: HexAddress | str) -> ERC20BalanceStorage:
+    """Find the storage word that holds an ERC-20 balance, whatever the token's storage layout.
+
+    :func:`find_erc20_balance_slot` assumes a Solidity mapping at slots 0–19.
+    Many tokens keep balances elsewhere: at slot 51 behind an OpenZeppelin
+    upgradeable proxy, in an ERC-7201 namespace, in a Vyper mapping with the
+    key order reversed, in a separate storage contract, or as a packed or
+    share-based word. This asks Anvil which words ``balanceOf(holder)``
+    reads (``eth_createAccessList``) instead of guessing:
+
+    1. Words that ``balanceOf()`` also reads for an unrelated holder are
+       shared state and are skipped.
+    2. Each remaining word is accepted if writing it changes the holder's
+       balance proportionally, see :func:`_probe_balance_word`.
+
+    Backends without access lists fall back to :func:`find_erc20_balance_slot`.
+    Used by :meth:`eth_defi.vault.cost_simulation.VaultCostSimulator._deposit`
+    through :func:`set_erc20_balance_on_anvil` to fund the test investor.
+
+    :param web3: Web3 connected to an Anvil fork.
+    :param token_address: ERC-20 token contract.
+    :param holder: Address whose balance word to find.
+    :return: The balance word, unchanged on the fork.
+    :raise ERC20BalanceSlotNotFound: If ``balanceOf()`` reverts or no word holds the balance.
+    :raise RPCRequestError: If the fork fails a request.
+    """
+    holder = Web3.to_checksum_address(holder)
+    token = web3.eth.contract(address=Web3.to_checksum_address(token_address), abi=_ERC20_BALANCE_OF_ABI)
+    reads = _fetch_balance_storage_reads(web3, token, holder)
+    if reads is None:
+        slot = find_erc20_balance_slot(web3, token.address, holder)
+        key = "0x" + Web3.solidity_keccak(["uint256", "uint256"], [int(holder, 16), slot]).hex()
+        return ERC20BalanceStorage(token.address, key, _BALANCE_PROBE)
+    shared = set(_fetch_balance_storage_reads(web3, token, _UNRELATED_HOLDER) or [])
+    # Try the token's own storage first; a separate storage contract comes after.
+    candidates = sorted((read for read in dict.fromkeys(reads) if read not in shared), key=lambda read: read[0] != token.address.lower())
+    for address, key in candidates:
+        if (probe_balance := _probe_balance_word(web3, token, holder, address, key)) is not None:
+            return ERC20BalanceStorage(Web3.to_checksum_address(address), key, probe_balance)
+    raise ERC20BalanceSlotNotFound(f"Could not find the balance storage for token {token.address}")
+
+
+def _write_balance(web3: Web3, token: Contract, holder: HexAddress, storage: ERC20BalanceStorage, amount: int) -> bool:
+    """Write the balance word and check the result, restoring the original word on failure.
+
+    Share arithmetic can round the first write a few raw units short, so a
+    short balance gets one correction step.
+
+    :param token: Token contract bound to :data:`_ERC20_BALANCE_OF_ABI`.
+    :param holder: Checksummed address to fund.
+    :param storage: Balance word to write, found for this token and holder.
+    :param amount: Minimum balance in raw token units.
+    :return: ``True`` if ``balanceOf(holder)`` is at least ``amount``; ``False``
+        if the word does not give the balance, in which case it is restored.
+    :raise RPCRequestError: If the fork fails a request; the original word is written back first if the fork still accepts it.
+    """
+    original = int.from_bytes(web3.eth.get_storage_at(storage.address, int(storage.key, 16)), "big")
+    word = storage.word_for(amount)
+    funded = False
+    try:
+        for _ in range(2):
+            if word >= 2**256:
+                break
+            _write_storage_word(web3, storage.address, storage.key, word)
+            try:
+                balance = token.functions.balanceOf(holder).call()
+            except ContractLogicError:
+                break
+            if balance >= amount:
+                funded = True
+                break
+            if balance <= 0:
+                break
+            word += -(-(amount - balance) * _BALANCE_PROBE // storage.probe_balance) + 1
+    finally:
+        # Also restore when a request fails, so callers without a snapshot
+        # are not left with a half-written word.
+        if not funded:
+            _write_storage_word(web3, storage.address, storage.key, original)
+    return funded
+
+
+def set_erc20_balance_on_anvil(
+    web3: Web3,
+    token_address: HexAddress | str,
+    holder: HexAddress | str,
+    amount: int,
+    *,
+    storage: ERC20BalanceStorage | None = None,
+) -> ERC20BalanceStorage:
+    """Give an address an ERC-20 balance on an Anvil fork, whatever the token's storage layout.
+
+    :func:`fund_erc20_on_anvil` tries the Solidity mapping slots 0–19 first
+    and only falls back to this function. This always finds the balance word
+    with :func:`find_erc20_balance_storage`, which supports packed and
+    share-based words, and can reuse a word found earlier. The written word replaces the holder's whole word, so packed flags
+    for that holder are reset. The resulting balance is at least ``amount``;
+    a share-based token can round it a few raw units higher.
+
+    :param web3: Web3 connected to an Anvil fork.
+    :param token_address: ERC-20 token contract.
+    :param holder: Address to fund.
+    :param amount: Balance in raw token units.
+    :param storage: Balance word from an earlier call on the same fork for this
+        token and holder. A word that no longer gives the balance is restored
+        and probed again. The check only reads the holder's balance, so a word
+        found for another holder is still written and accepted when this
+        holder already has ``amount``.
+    :return: The balance word written, for reuse as ``storage``.
+    :raise ERC20BalanceSlotNotFound: If no storage word gives the balance.
+    :raise RPCRequestError: If the fork fails a request.
+    """
+    holder = Web3.to_checksum_address(holder)
+    token = web3.eth.contract(address=Web3.to_checksum_address(token_address), abi=_ERC20_BALANCE_OF_ABI)
+    if storage is not None:
+        if _write_balance(web3, token, holder, storage, amount):
+            return storage
+        logger.info("Cached balance storage for token %s no longer gives the balance; probing again", token.address)
+    storage = find_erc20_balance_storage(web3, token.address, holder)
+    if not _write_balance(web3, token, holder, storage, amount):
+        raise ERC20BalanceSlotNotFound(f"Writing the balance storage did not give {amount} of token {token.address}")
+    return storage
 
 
 # Backwards compatibility

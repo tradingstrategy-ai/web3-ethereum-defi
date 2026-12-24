@@ -12,13 +12,14 @@ from web3 import Web3
 from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.enzyme import onyx_permission, onyx_vault
 from eth_defi.enzyme.blue_vault import EnzymeBlueVault
+from eth_defi.enzyme.offchain_metadata import ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE
 from eth_defi.enzyme.onyx_discovery import ENZYME_BASE_SHARES_FACTORY, EnzymeVaultFactoryCandidate, decode_enzyme_deposit_handler_event, decode_enzyme_shares_deployed_event, fetch_enzyme_deposit_handler_event_topics, fetch_enzyme_shares_factories_for_chain, reconstruct_active_enzyme_deposit_handlers
 from eth_defi.enzyme.onyx_historical import EnzymeVaultHistoricalReader
 from eth_defi.enzyme.onyx_permission import aggregate_onyx_vault_permission, classify_onyx_deposit_handler
 from eth_defi.enzyme.onyx_vault import ONYX_VALUE_ASSET_COMPARABILITY_TOKENS, EnzymeVault
 from eth_defi.erc_4626 import discovery_base
 from eth_defi.erc_4626.classification import create_probe_calls, create_vault_instance
-from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name, is_activity_filter_exempt
+from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name, passes_price_scan_activity_filter
 from eth_defi.erc_4626.discovery_base import LeadScanReport, VaultDiscoveryBase, _prepare_probe_leads, create_enzyme_factory_detection, create_enzyme_potential_vault_match  # noqa: PLC2701
 from eth_defi.erc_4626.hypersync_discovery import HypersyncVaultDiscover
 from eth_defi.erc_4626.scan import fetch_deposit_permission
@@ -34,6 +35,17 @@ EXPECTED_MANAGEMENT_FEE = 0.01
 EXPECTED_PERFORMANCE_FEE = 0.2
 EXPECTED_ENTRANCE_FEE = 0.0025
 EXPECTED_EXIT_FEE = 0.005
+
+
+def test_onyx_adapter_exposes_only_the_public_metadata_marker() -> None:
+    """Avoid cache lookups or unverified manager copy for Onyx descriptions."""
+
+    vault = EnzymeVault(SimpleNamespace(), VaultSpec(BASE_CHAIN_ID, TEST_SHARES_ADDRESS))
+
+    assert not hasattr(vault, "api_metadata")
+    assert vault.description == ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE
+    assert vault.short_description is None
+    assert vault.manager_name is None
 
 
 def test_enzyme_base_shares_factory_is_configured() -> None:
@@ -100,7 +112,7 @@ def test_onyx_hypersync_discovery_updates_persisted_handler_membership() -> None
         assert lead.enzyme_active_deposit_handlers == expected
 
 
-def test_onyx_normal_scanner_injects_batched_permission(monkeypatch) -> None:
+def test_onyx_normal_scanner_injects_batched_permission(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent later all-chain scans from reverting migrated Onyx status."""
 
     candidate = EnzymeVaultFactoryCandidate(
@@ -118,9 +130,11 @@ def test_onyx_normal_scanner_injects_batched_permission(monkeypatch) -> None:
     discover = SimpleNamespace(
         web3=SimpleNamespace(eth=SimpleNamespace(chain_id=BASE_CHAIN_ID)),
         web3factory=SimpleNamespace(),
-        max_workers=4,
         fetch_leads=lambda *_args: LeadScanReport(leads={TEST_SHARES_ADDRESS.lower(): lead}),
     )
+    # Use the real base initialiser so the permission-focused stub participates
+    # in the same cursor callback and classification-cache lifecycle as a scanner.
+    VaultDiscoveryBase.__init__(discover, max_workers=4)
     captured_handlers = []
 
     def fake_fetch_permissions(**kwargs):
@@ -226,11 +240,16 @@ def test_enzyme_adapter_routes_through_vault_base() -> None:
     vault = create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_onyx_like})
 
     assert isinstance(vault, EnzymeVault)
+    indexed = create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_onyx_like}, current_deposit_permission="whitelisted")
+    assert indexed.current_deposit_permission is VaultDepositPermission.whitelisted
+    assert vault.fetch_minimum_deposit() is None
     assert vault.vault_address == vault.address
     assert get_vault_protocol_name({ERC4626Feature.enzyme_onyx_like}) == "Enzyme"
     assert get_vault_protocol_name({ERC4626Feature.enzyme_blue_like}) == "Enzyme"
     assert ERC4626Feature("enzyme_like") is ERC4626Feature.enzyme_onyx_like
-    assert isinstance(create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_blue_like}), EnzymeBlueVault)
+    blue = create_vault_instance(web3, TEST_SHARES_ADDRESS, features={ERC4626Feature.enzyme_blue_like})
+    assert isinstance(blue, EnzymeBlueVault)
+    assert blue.fetch_minimum_deposit() is None
 
 
 def test_enzyme_risk_is_low() -> None:
@@ -239,11 +258,21 @@ def test_enzyme_risk_is_low() -> None:
     assert get_vault_risk("Enzyme") is VaultTechnicalRisk.low
 
 
-def test_enzyme_factory_leads_bypass_erc4626_activity_threshold() -> None:
-    """Keep valid factory-discovered Shares vaults eligible for price scanning."""
+@pytest.mark.parametrize("feature", [ERC4626Feature.enzyme_blue_like, ERC4626Feature.enzyme_onyx_like])
+def test_enzyme_vaults_bypass_price_scan_activity_threshold(feature: ERC4626Feature) -> None:
+    """Keep Blue and Onyx vaults eligible with zero ERC-4626 deposits.
 
-    detection = SimpleNamespace(features={ERC4626Feature.enzyme_onyx_like})
-    assert is_activity_filter_exempt(detection) is True
+    Both architectures use protocol-specific investor actions and must survive
+    the shared price scanner's generic ERC-4626 activity threshold.
+
+    :param feature:
+        Enzyme architecture feature under test.
+    :return:
+        None.
+    """
+
+    detection = SimpleNamespace(features={feature}, deposit_count=0)
+    assert passes_price_scan_activity_filter(detection, min_deposit_threshold=5) is True
 
 
 def test_enzyme_factory_lead_skips_generic_erc4626_probes() -> None:
@@ -403,6 +432,29 @@ def test_enzyme_current_reader_reads_fee_trackers(monkeypatch) -> None:
     assert fee_data.deposit == EXPECTED_ENTRANCE_FEE
     assert fee_data.withdraw == EXPECTED_EXIT_FEE
     assert fee_handler_call_count == before_fee_data_call_count + 1
+
+
+def test_enzyme_current_reader_marks_absent_fee_handler_components_as_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Export complete zero-fee metadata when Onyx omits its FeeHandler.
+
+    ``Shares.getFeeHandler()`` is the authoritative component reference. Its
+    zero address proves that no management, performance, entrance or exit fee
+    component is configured, so the generic return pipeline must not suppress
+    net performance for missing metadata.
+    """
+
+    vault = EnzymeVault.__new__(EnzymeVault)
+    vault.default_block_identifier = None
+    monkeypatch.setattr(vault, "fetch_fee_handler", lambda _block: None)
+    monkeypatch.setattr(vault, "get_fee_mode", lambda: VaultFeeMode.internalised_minting)
+
+    fee_data = vault.get_fee_data()
+
+    assert fee_data.management == 0
+    assert fee_data.performance == 0
+    assert fee_data.deposit == 0
+    assert fee_data.withdraw == 0
+    assert fee_data.protocol is None
 
 
 def test_enzyme_historical_reader_derives_value_asset_total_value() -> None:

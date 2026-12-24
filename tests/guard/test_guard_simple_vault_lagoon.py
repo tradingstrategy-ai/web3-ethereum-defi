@@ -12,7 +12,7 @@ from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.vault_protocol.lagoon.deposit_redeem import LagoonDepositManager
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault, LagoonVersion
@@ -70,7 +70,7 @@ def guarded_simple_vault(web3: Web3, lagoon_vault: LagoonVault) -> tuple[Contrac
     """Deploy a guarded vault with separate governance and asset-manager accounts."""
     deployer = HexAddress(web3.eth.accounts[0])
     asset_manager = HexAddress(web3.eth.accounts[1])
-    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=GUARD_LIBRARIES)
+    simple_vault = deploy_contract(web3, "guard/SimpleVaultV0.json", deployer, asset_manager, libraries=deploy_vault_guard_libraries(web3, deployer))
     initialise_hash = simple_vault.functions.initialiseOwnership(deployer).transact({"from": deployer})
     assert_transaction_success_with_explanation(web3, initialise_hash)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", simple_vault.functions.guard().call())

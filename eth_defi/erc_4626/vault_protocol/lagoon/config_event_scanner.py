@@ -1,4 +1,4 @@
-"""Decode cross-chain Lagoon + Safe + TradingStrategyModuleV0 guard configuration from on-chain events.
+"""Decode cross-chain Lagoon + Safe + TradingStrategyModuleV0 guard configuration from onchain events.
 
 Scans all GuardV0Base and library configuration events emitted by the
 TradingStrategyModuleV0 contract, optionally following CCTP destination
@@ -92,6 +92,34 @@ GUARD_EVENT_ABI_FILES: tuple[str, ...] = (
     "guard/LagoonLib.json",
 )
 
+#: The 24 vault functions granted by grouped registration. Membership events identify this list with policyId 1.
+GENERIC_VAULT_SELECTORS = (
+    "0x6e553f65",  # SEL_DEPOSIT
+    "0xb460af94",  # SEL_WITHDRAW
+    "0xba087652",  # SEL_REDEEM
+    "0x983c676d",  # SEL_REDEEM_SHARES
+    "0x7bde82f2",  # SEL_PLUTUS_REDEEM
+    "0xc3f0d30e",  # SEL_PLUTUS_CANCEL_REDEEM
+    "0x8dbdbe6d",  # SEL_DEPOSIT_UMAMI
+    "0x0169a996",  # SEL_REDEEM_UMAMI
+    "0x2e2d2984",  # SEL_DEPOSIT_7540
+    "0x7d41c86e",  # SEL_REQUEST_REDEEM
+    "0x32f25a3a",  # SEL_REQUEST_WITHDRAW
+    "0x85b77f45",  # SEL_REQUEST_DEPOSIT
+    "0xd01d073a",  # SEL_LAGOON_SYNC_DEPOSIT
+    "0xa8abe905",  # SEL_MAKE_WITHDRAW_REQUEST
+    "0x0d1e6667",  # SEL_OSTIUM_REQUEST_DEPOSIT
+    "0xdaf6b5c0",  # SEL_OSTIUM_CLAIM_DEPOSIT
+    "0x6f0dfc86",  # SEL_OSTIUM_CANCEL_DEPOSIT
+    "0xd46a0a4f",  # SEL_OSTIUM_RECLAIM_DEPOSIT
+    "0x745400c9",  # SEL_OSTIUM_REQUEST_WITHDRAW
+    "0xdd9cc053",  # SEL_OSTIUM_CLAIM_WITHDRAW
+    "0x0665ddc2",  # SEL_OSTIUM_CANCEL_WITHDRAW
+    "0x984cf962",  # SEL_OSTIUM_RECLAIM_WITHDRAW
+    "0x9343d9e1",  # SEL_COOLDOWN_SHARES
+    "0xf2888dbb",  # SEL_UNSTAKE
+)
+
 #: Configuration events we care about.  Events not in this set
 #: (e.g. VeloraSwapExecuted, OrderSigned, OwnershipTransferred) are
 #: operational, not configuration, and are skipped during scanning.
@@ -118,6 +146,7 @@ GUARD_CONFIG_EVENT_NAMES: frozenset[str] = frozenset(
         "LagoonSettlementLimitSet",
         "LagoonSettlementCooldownSet",
         "ERC4626Approved",
+        "GenericVaultMembershipSet",
         "CCTPMessengerApproved",
         "CCTPDestinationApproved",
         "CCTPDestinationRemoved",
@@ -245,11 +274,11 @@ class LagoonSettlementLimitConfig:
     #: Whether the limit is currently enforced
     enabled: bool
 
-    #: Minimum seconds between non-zero asset-manager settlements.
+    #: Configured duration in seconds for settlement safety.
     #:
-    #: The default preserves the fail-safe interpretation of amount-only
-    #: configuration events emitted before the explicit cooldown event existed.
-    settlement_cooldown: int = 24 * 60 * 60
+    #: The event ABI is compatible with pre-v4 cooldown modules, so event-only
+    #: scans intentionally retain neutral duration wording.
+    settlement_window: int = 24 * 60 * 60
 
 
 @dataclass(slots=True, frozen=True)
@@ -295,7 +324,8 @@ class ChainGuardConfig:
     # Protocol integrations
     #: Lagoon vault addresses allowed for settlement
     lagoon_vaults: tuple[HexAddress, ...]
-    #: ERC-4626 vault addresses allowed for deposit/redeem
+    #: Historical admissions from ERC4626Approved. After group removal the vault
+    #: stays in this inventory. Use call_sites for the effective selector grants.
     erc4626_vaults: tuple[HexAddress, ...]
     #: CCTP TokenMessenger addresses
     cctp_messengers: tuple[HexAddress, ...]
@@ -375,7 +405,7 @@ class MultichainGuardConfig:
                 lines.append("  Lagoon settlement safety:")
                 for vault in cfg.lagoon_vaults:
                     limit = limits_by_vault.get(vault)
-                    status = f"{limit.max_settlement_amount} raw units; {limit.settlement_cooldown}s cooldown" if limit and limit.enabled else "unlimited"
+                    status = f"{limit.max_settlement_amount} raw units; {limit.settlement_window}s configured duration" if limit and limit.enabled else "unlimited"
                     lines.append(f"    {vault}: {status}")
             _section(lines, "ERC-4626 vaults", cfg.erc4626_vaults)
 
@@ -438,7 +468,7 @@ def resolve_token_label(
     Falls back to the raw address if resolution fails.
 
     :param web3:
-        Web3 connection for on-chain lookups.
+        Web3 connection for onchain lookups.
 
     :param address:
         ERC-20 token contract address.
@@ -473,7 +503,7 @@ def resolve_address_label(
     5. ``<unknown>`` — last resort
 
     :param web3:
-        Web3 connection for on-chain lookups.  If ``None``, only
+        Web3 connection for onchain lookups.  If ``None``, only
         label dicts are checked.
 
     :param address:
@@ -576,7 +606,7 @@ def resolve_hypercore_vault_labels(
 ) -> dict[str, str]:
     """Resolve Hypercore vault addresses to human-readable names via the Hyperliquid API.
 
-    Hypercore vaults do not implement ``name()`` on-chain; their names
+    Hypercore vaults do not implement ``name()`` onchain; their names
     are stored off-chain in the Hyperliquid API (``vaultDetails`` endpoint).
 
     :param vault_addresses:
@@ -683,7 +713,7 @@ def format_chain_config_detailed(
     labels: dict[str, str] = {}
     safe_checksum = Web3.to_checksum_address(cfg.safe_address)
     labels[safe_checksum] = "<our multisig>"
-    # Resolve Hypercore vault names via Hyperliquid API (they lack on-chain name())
+    # Resolve Hypercore vault names via Hyperliquid API (they lack an onchain name())
     if cfg.hypercore_vaults:
         try:
             labels.update(resolve_hypercore_vault_labels(cfg.hypercore_vaults))
@@ -739,7 +769,7 @@ def format_chain_config_detailed(
         settlement_limits = []
         for vault in cfg.lagoon_vaults:
             limit = limits_by_vault.get(vault)
-            status = f"{limit.max_settlement_amount} raw units; {limit.settlement_cooldown}s cooldown" if limit and limit.enabled else "unlimited"
+            status = f"{limit.max_settlement_amount} raw units; {limit.settlement_window}s configured duration" if limit and limit.enabled else "unlimited"
             settlement_limits.append(f"{_label(vault)}: {status}")
         sections.append(("Lagoon settlement safety", settlement_limits))
 
@@ -1142,7 +1172,7 @@ def _format_chain_config_markdown(
         settlement_limits = []
         for vault in cfg.lagoon_vaults:
             limit = limits_by_vault.get(vault)
-            status = f"{limit.max_settlement_amount} raw units; {limit.settlement_cooldown}s cooldown" if limit and limit.enabled else "unlimited"
+            status = f"{limit.max_settlement_amount} raw units; {limit.settlement_window}s configured duration" if limit and limit.enabled else "unlimited"
             settlement_limits.append(f"{_addr_labelled(vault)}: {status}")
         sections.append(("Lagoon settlement safety", settlement_limits))
 
@@ -2195,6 +2225,7 @@ def _build_chain_config(
     hypercore_vaults: set[HexAddress] = set()
     lighter_contracts: set[HexAddress] = set()
     call_sites: set[tuple[HexAddress, str]] = set()
+    generic_members: set[HexAddress] = set()
 
     for event in events:
         name = event.event_name
@@ -2257,8 +2288,15 @@ def _build_chain_config(
             if current_limit is not None:
                 lagoon_settlement_limits[vault] = replace(
                     current_limit,
-                    settlement_cooldown=args["settlementCooldown"],
+                    settlement_window=args["settlementWindow"],
                 )
+        elif name == "GenericVaultMembershipSet":
+            if args["policyId"] != 1:
+                raise ValueError(f"Unknown generic vault policy {args['policyId']} on {module_address}")
+            if args["enabled"]:
+                generic_members.add(args["vault"])
+            else:
+                generic_members.discard(args["vault"])
         elif name == "ERC4626Approved":
             erc4626_vaults.add(args["vault"])
         elif name == "CCTPMessengerApproved":
@@ -2294,6 +2332,7 @@ def _build_chain_config(
         elif name == "CallSiteRemoved":
             call_sites.discard((args["target"], args["selector"]))
 
+    call_sites.update((vault, selector) for vault in generic_members for selector in GENERIC_VAULT_SELECTORS)
     return ChainGuardConfig(
         chain_id=chain_id,
         chain_name=get_chain_name(chain_id),

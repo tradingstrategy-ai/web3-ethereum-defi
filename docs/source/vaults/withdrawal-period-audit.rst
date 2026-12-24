@@ -15,9 +15,11 @@ The following adapters now return ``WithdrawalPeriod`` and populate
 ``min_withdrawal_period``, ``max_withdrawal_period``,
 ``withdrawal_delay_type`` and ``estimated_settlement`` in lifetime JSON:
 
-* **Atoma** — zero to one ``epochDuration()`` interval; the verified vault
-  uses ``requestWithdrawal``/``claimWithdrawal``. See the
-  `Atoma vault implementation <https://arbitrum.blockscout.com/address/0xd4242FD8DE6E3128f0435b52DCe29155098CbBFF>`__.
+* **Atoma** — a request in epoch N targets N+1, which the operator can settle
+  only after its end. There is no guaranteed settlement maximum; claims also
+  require idle assets. Execution reads the actual ticket's epoch end from the
+  `current Atoma implementation <https://arbiscan.io/address/0x9161be115867c347adfb4c88a80e759920de86dc#code>`__.
+
 * **Avant, Ethena, Mainstreet, USDX Money** — the live
   ``cooldownDuration()`` value, as a fixed ``delay``. The accessor is read
   from each deployment instead of using the documented seven-day default.
@@ -29,6 +31,8 @@ The following adapters now return ``WithdrawalPeriod`` and populate
   Liquidity can still prevent a transaction after the delay.
 * **KiloEx** — one to three documented three-day epochs, marked ``epoch``.
 * **NaraUSD+** — the live ``cooldownDuration()`` value, marked ``delay``.
+* **Axis Plasma V1** — direct redemption is marked ``instant`` while its live
+  ``cooldownDuration()`` is zero; a non-zero value becomes a fixed ``delay``.
 * **Teller** — the pool-specific ``withdrawDelayTime()`` value, marked
   ``delay``.
 * **3Jane** — the tranche-specific lock (one month for sUSD3 and zero for
@@ -60,6 +64,10 @@ minimum or maximum withdrawal periods. In particular, Bulla's published
 40-day maximum is descriptive pool material, not a smart-contract timing
 bound, and is therefore not exported as ``max_withdrawal_period``.
 
+**Axis Ethereum V2** is marked as a ``delay`` lifecycle with null timing
+bounds. Its default cooldown is configurable, account-specific policies may
+differ, and a matured request has no contract-enforced servicing deadline.
+
 Instant adapters
 ----------------
 
@@ -86,7 +94,7 @@ following adapters:
   position, an underlying strategy or an unbounded operator action. The
   current ``WithdrawalPeriod`` cannot express that conditional or unbounded
   wait.
-* **Variable or policy estimates:** Altura, Axis, Centrifuge, CrystalClear,
+* **Variable or policy estimates:** Altura, Centrifuge, CrystalClear,
   ForgeYields, Frankencoin, Liquid Royalty, Maple AQRU, Plutus,
   Umami and YieldNest.
   Their existing ``get_estimated_lock_up()`` values describe an epoch estimate,

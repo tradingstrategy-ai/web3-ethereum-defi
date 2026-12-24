@@ -1,10 +1,12 @@
 """Test Ember vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
 import pytest
+from eth_typing import HexAddress
 from web3 import Web3
 
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
@@ -13,7 +15,7 @@ from eth_defi.erc_4626.vault_protocol.ember.offchain_metadata import fetch_ember
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
-from eth_defi.vault.base import VaultTechnicalRisk
+from eth_defi.vault.base import VaultSpec, VaultTechnicalRisk
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 MIN_DESCRIPTION_LENGTH = 10
@@ -92,6 +94,31 @@ def test_ember(
 
     # Check link
     assert vault.get_link() == "https://ember.so/earn"
+
+
+def test_ember_minimum_deposit(web3: Web3) -> None:
+    """Read the exact floor enforced by the nonzero-share check."""
+    vault = EmberVault(web3, VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4"))
+
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal("0.000002")
+    assert vault.vault_contract.functions.previewDeposit(1).call() == 0
+    assert vault.vault_contract.functions.previewDeposit(2).call() == 1
+
+
+@pytest.mark.parametrize(
+    ("address", "minimum"),
+    [
+        (HexAddress("0x821fc97196d47566b618d27515df2c5201cc4125"), Decimal("0.000001")),
+        (HexAddress("0x7e1916fa3bb694d4e7a038771e8fe97222e775ca"), Decimal("0.000000000000000001")),
+    ],
+    ids=["yn-usdc-v2.2.0", "ember-weth-v1.1.1"],
+)
+def test_ember_minimum_deposit_earlier_releases(web3: Web3, address: HexAddress, minimum: Decimal) -> None:
+    """Report one raw asset for the reviewed USDC and WETH releases."""
+    vault = EmberVault(web3, VaultSpec(1, address))
+
+    assert vault.get_deposit_manager().get_min_deposit() == minimum
+    assert vault.vault_contract.functions.previewDeposit(1).call() == 1
 
 
 def test_ember_offchain_fetch(tmp_path: Path):

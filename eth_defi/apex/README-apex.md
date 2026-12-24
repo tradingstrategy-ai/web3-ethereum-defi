@@ -5,8 +5,8 @@
 This package reads every native [ApeX Omni](https://www.apex.exchange/) vault
 from the exchange's public web API and stores metadata, current observations
 and recoverable history in DuckDB. The all-chain scanner can also publish the
-same identities and exact-timestamp observations through the shared vault
-metadata and Parquet pipeline.
+same vault identities through the shared metadata and Parquet pipeline.
+The raw Parquet stores observation timestamps at millisecond precision.
 
 The integration is reader-only:
 
@@ -39,8 +39,12 @@ public application API and [official API documentation](https://api-docs.pro.ape
 - [Official Python SDK](https://github.com/ApeX-Protocol/apexpro-openapi)
 
 The shared vault metadata `Link` field targets each platform vault directly:
-`https://omni.apex.exchange/vaultInfo/{vaultId}/1`. The exporter derives this
-from the scanned `vaultId`, rather than using the generic ApeX Omni homepage.
+`https://omni.apex.exchange/vaultInfo/{vaultId}` for user-created vaults and
+`https://omni.apex.exchange/vaultInfo/{vaultId}/1` for the curated official
+vaults (`10000` and `10001`). The trailing `/1` selects the official-vault API
+and view; adding it to a user-created vault shows an empty Insurance Vault.
+The exporter and metadata migration use the same link generator, deriving the
+URL from `vaultId` rather than using the generic ApeX Omni homepage.
 
 The two vault web-application endpoints used here are public but are not
 currently described in the official OpenAPI documentation or SDK. Their
@@ -266,9 +270,11 @@ All history writes are append-and-correct. Returned timestamps replace earlier
 values at the same logical key, but a later shortened or empty response never
 deletes timestamps that the source omitted.
 
-The all-chain Parquet export applies the same policy by synthetic vault address
-and exact timestamp. It preserves unmatched rows already present in Parquet
-even if the current DuckDB is partial or rebuilt.
+The all-chain raw Parquet matches a price by lower-case synthetic vault address
+and stored millisecond. A ranking observation can carry microseconds in DuckDB.
+Replaying it updates the same stored row. Two distinct source observations for
+the same vault in one millisecond stop the ApeX merge. Unmatched stored history
+survives a partial or rebuilt DuckDB archive.
 
 Durations accept positive decimal seconds, minutes, hours and days, for example
 `30s`, `30m`, `1.5h` and `2d`.
@@ -284,7 +290,7 @@ The default database path is:
 | Table | Logical key | Purpose |
 |-------|-------------|---------|
 | `vault_metadata` | `vault_id` | Current source metadata and lifecycle |
-| `vault_prices` | `(vault_id, timestamp)` | Historical and ranking values |
+| `vault_prices` | `(vault_id, timestamp)` at DuckDB microsecond precision | Historical and ranking values. The shared raw Parquet matches by lower-case synthetic address and truncated millisecond. |
 | `history_sync` | `vault_id` | Attempt, retained-range and finalisation state |
 
 The tables deliberately have no `PRIMARY KEY` or `UNIQUE` constraints. DuckDB
@@ -329,8 +335,11 @@ accumulate connection pools from completed joblib workers. A session pool
 allows only one active scan, and exceptional joblib completion waits for
 sibling history workers to leave their scopes before their sessions are closed.
 
-Ranking failures abort before any database mutation. Per-vault history failures
-are recorded independently and remain retryable without erasing other vaults.
+Ranking failures abort before any database mutation. History fetch failures
+and the DuckDB empty-row-group assertion reported in
+[#1880](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1880)
+are recorded for the affected vault so the scanner can retry its history
+and continue processing other vaults.
 A stabilised empty ranking is also rejected when the database already contains
 vaults, preventing one anomalous response from marking the full universe
 missing.

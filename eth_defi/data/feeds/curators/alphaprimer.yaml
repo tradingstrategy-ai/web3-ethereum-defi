@@ -1,0 +1,10 @@
+# AlphaPrimer operates DeFi Autopilot and publishes its news through protocols/alphaprimer.yaml.
+feeder-id: alphaprimer
+name: AlphaPrimer
+role: curator
+canonical-feeder-id: alphaprimer
+short_description: AlphaPrimer develops and runs the software that chooses where its Arbitrum vault lends USDC.
+long_description: |
+  [AlphaPrimer](https://alphaprimer.com/) is a New York research team that manages the lending strategy for its own [USDC vault on Arbitrum](https://tradingstrategy.ai/vaults/alphaprimer-usdc-vault). Its [DeFi Autopilot software](https://github.com/alphaprimer-research/defi-autopilot#roles) can move deposits between lending markets but cannot withdraw them for the team.
+
+  Every 30 minutes, the software compares the rates lenders earn on [Aave V3](https://aave.com/), [Compound V3](https://compound.finance/) and [Fluid](https://fluid.io/). It [switches markets](https://github.com/alphaprimer-research/defi-autopilot/blob/main/bot/run.py) during hours when transaction costs are usually low, provided another market offers at least two percentage points more.

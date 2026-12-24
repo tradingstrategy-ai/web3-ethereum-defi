@@ -49,11 +49,13 @@ for the flush before falling back to ``SIGKILL``; without that the cache is neve
 written and every run cold-fetches. When many
 characterisation tests fork **the same fixed block**, they read overlapping
 state, so that on-disk cache becomes dense and later runs replay from disk
-instead of re-hammering the upstream archive node. CI restores and re-saves this
-directory across runs (see the "Foundry fork RPC cache" steps in
-``.github/workflows/test-vault-protocol.yml`` and
+instead of re-hammering the upstream archive node. CI restores this directory
+from the repository-supplied seed before the tests start (see
+``eth_defi/testing/rpc_cache.py`` and
 ``docs/README-test-suite-performance.md``), so a warm cache turns cold-archive
 stalls (the ~476 s startup seen on cold Ethereum archive forks) into ~seconds.
+The seed must be captured with the same pinned Foundry release as CI; a graceful
+close is required to flush it.
 
 Forking ``latest`` or a per-test arbitrary block breaks all three benefits: the
 cache key never repeats, nothing is shared, and every run pays full
@@ -139,6 +141,21 @@ HTTP error). With a **single** provider there is no proxy and no failover: a
 :class:`SingleRpcProviderWarning` is emitted and the only signal is the local
 ``eth_chainId`` read timeout — configure a second provider to get both failover
 and the diagnosis.
+
+Failure-mode reference
+----------------------
+
+The practical operator matrix is maintained in the
+``eth_defi/testing/README.md`` section
+`Anvil failure modes
+<https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/testing/README.md#anvil-failure-modes>`__.
+It distinguishes an upstream cache miss or provider outage from a genuinely
+wedged local Anvil process and from an incompatible ``anvil_loadState`` saved
+state. A fixed block still permits live archive reads for replies missing from
+the seed; a timeout that cannot be reproduced with the same warm seed and
+toolchain is normally a provider/CI symptom. The version investigation and
+full tracebacks are recorded in `PR #1589
+<https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1589>`__.
 
 Wedged-fork recycling — one bad fork must not fail its whole group
 ------------------------------------------------------------------
@@ -265,23 +282,28 @@ Design notes:
   all tests marked with the same ``xdist_group`` to one worker, and pytest
   session scope is per worker — so tests sharing a fork must carry an identical
   ``@pytest.mark.xdist_group("fork:<chain>:<block>")`` marker.
-- **The registry key is the full launch config**, not just ``(chain, block)``:
+- **Independent mutable groups need separate partitions.** Pass
+  ``isolation_group`` matching the collection-time ``xdist_group`` marker when
+  two groups use the same launch configuration but must run independently.
+  This creates separate processes without changing gas, timeout or account
+  settings just to force a different cache key. Each group still snapshots
+  mutations and rebuilds its deployed baseline after recycling.
+- **The registry key includes the isolation group and full launch config**, not just ``(chain, block)``:
   :func:`eth_defi.provider.anvil.fork_network_anvil` is a thin alias of the fully
   configurable ``launch_anvil``, so differing hardfork / gas / unlocked-account /
   tracing options must not collide on one cached process.
 
 .. warning::
 
-    **Proof-of-concept, gated on CI.** The repository documents that repeated
+    **Use mutation isolation sparingly.** The repository documents that repeated
     snapshot/revert cycles on a long-lived, module/session-scoped fork can
     degrade Anvil responsiveness and hang CI under ``pytest-xdist`` (see the
-    ``AnvilSnapshotState`` docstring in :mod:`eth_defi.provider.anvil`). The
-    initial proof-of-concept only shares forks between **read-only** tests, which
-    do not mutate fork state and therefore need no snapshot/revert between tests.
-    Mutating tests that share a fork must additionally reset it with
-    :func:`eth_defi.testing.evm_snapshot_fixture.evm_snapshot_revert` or
-    :func:`eth_defi.provider.anvil.reset_anvil_snapshot`; that path is not yet
-    wired here, pending a bounded CI run that proves no xdist hang.
+    ``AnvilSnapshotState`` docstring in :mod:`eth_defi.provider.anvil`). Most
+    pooled users must therefore remain **read-only**. A small mutating test may
+    share a fork only when its function-scoped fixture obtains the current
+    launch and pairs it with
+    :func:`eth_defi.testing.evm_snapshot_fixture.evm_snapshot_revert`; do not
+    snapshot a separately cached launch, because pool recycling can replace it.
 """
 
 import dataclasses
@@ -470,13 +492,15 @@ class AnvilForkPool:
     warning for the mutating-test caveat.
     """
 
-    #: Cached launches keyed by (rpc_url, fork_block_number, sorted launch kwargs).
+    #: Cached launches keyed by URL, block, isolation group and launch configuration.
     launches: dict[tuple, AnvilLaunch] = dataclasses.field(default_factory=dict)
 
     def get_launch(
         self,
         rpc_url: str,
         fork_block_number: int,
+        *,
+        isolation_group: str = "",
         **launch_kwargs: Any,
     ) -> AnvilLaunch:
         """Return a shared Anvil launch for this exact launch configuration.
@@ -491,6 +515,12 @@ class AnvilForkPool:
             Fixed block to fork at. Required — a mutable chain tip cannot be
             shared safely.
 
+        :param isolation_group:
+            Optional partition for independently scheduled mutable baselines.
+            Use the same name as the collection-time ``xdist_group`` marker.
+            Matching configurations in different partitions get separate processes;
+            this value is not forwarded to Anvil. Empty preserves default sharing.
+
         :param launch_kwargs:
             Any other state-affecting ``fork_network_anvil`` arguments; they are
             part of the cache key so incompatible configs never share a process.
@@ -504,7 +534,7 @@ class AnvilForkPool:
         :return:
             The shared :class:`~eth_defi.provider.anvil.AnvilLaunch`.
         """
-        key = (rpc_url, fork_block_number, _freeze(launch_kwargs))
+        key = (rpc_url, fork_block_number, isolation_group, _freeze(launch_kwargs))
         launch = self.launches.get(key)
 
         if launch is not None:
@@ -588,7 +618,7 @@ class AnvilForkPool:
             # path, the entry is evicted, and the OS reaps the process on exit.
             # Re-raising would turn a recoverable wedge back into a group
             # failure. Not a silent swallow — it is logged at WARNING.
-            logger.warning("Could not cleanly close wedged Anvil fork %s: %s", launch.json_rpc_url, e)
+            logger.warning("Could not cleanly close wedged Anvil fork %s: %s", get_url_domain(launch.json_rpc_url), e)
 
     def get_web3(
         self,
@@ -625,18 +655,47 @@ class AnvilForkPool:
         :return:
             A :class:`web3.Web3` connected to the shared Anvil RPC endpoint.
         """
+        web3, _launch = self.get_web3_with_launch(
+            rpc_url,
+            fork_block_number,
+            web3_retries=web3_retries,
+            web3_http_timeout=web3_http_timeout,
+            **launch_kwargs,
+        )
+        return web3
+
+    def get_web3_with_launch(
+        self,
+        rpc_url: str,
+        fork_block_number: int,
+        *,
+        web3_retries: int = POOL_WEB3_RETRIES,
+        web3_http_timeout: tuple[float, float] = POOL_WEB3_HTTP_TIMEOUT,
+        **launch_kwargs: Any,
+    ) -> tuple[Web3, AnvilLaunch]:
+        """Return a pooled Web3 connection together with its exact live launch.
+
+        Mutating tests need the returned launch for ``evm_snapshot`` / revert
+        isolation.  Returning both from the same liveness-checked lookup avoids
+        a stale fixture retaining a process that :meth:`get_launch` recycled
+        before the test obtained its Web3 connection.
+
+        :return:
+            Fresh Web3 client and the exact pooled Anvil process it targets.
+        """
         launch = self.get_launch(rpc_url, fork_block_number, **launch_kwargs)
         # Pass the redacted upstream vendor domain(s) as the error hint. The
         # returned Web3 points at local Anvil, so a fork-setup failure (e.g. the
         # 60s eth_chainId read timeout) otherwise names only "localhost:<port>";
         # the hint surfaces which upstream provider to investigate / top up in
         # the raised RuntimeError ("... Hint is forking upstream provider(s): X").
-        return create_multi_provider_web3(
+        web3 = create_multi_provider_web3(
             launch.json_rpc_url,
             default_http_timeout=web3_http_timeout,
             retries=web3_retries,
             hint=f"forking upstream provider(s): {_redacted_upstream(rpc_url)}",
         )
+        return web3, launch
 
     def close_all(self) -> None:
         """Tear down every launched Anvil process.

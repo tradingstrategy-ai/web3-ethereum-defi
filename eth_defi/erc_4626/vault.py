@@ -1,22 +1,38 @@
-"""Generic ECR-4626 vault reader implementation."""
+"""Read ERC-4626 vaults and expose their investor capabilities to the scanner.
+
+:class:`ERC4626Vault` resolves the denomination and share tokens and reads
+assets, supply and share price. :class:`ERC4626HistoricalReader` builds
+multicalls so the scanner can sample many vaults at the same block.
+:class:`VaultReaderState` tracks which reads to schedule on later samples.
+
+Implementing the read interface establishes that a vault can be priced.
+Execution has an additional contract. Consumers inspect
+:meth:`ERC4626Vault.get_deposit_manager_capability` and obtain the manager
+from :meth:`ERC4626Vault.get_deposit_manager`. Protocol adapters override
+these when admission, a non-standard share token or a settlement queue
+changes the calls the investor needs.
+"""
 
 import datetime
 import logging
+import threading
+from collections.abc import Iterable
 from decimal import Decimal
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Iterable, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import eth_abi
 from eth_typing import HexAddress
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, ReadTimeout
 from web3 import Web3
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, BlockNumberOutOfRange, ContractLogicError, Web3Exception
 from web3.types import BlockIdentifier
 
-from eth_defi.abi import ZERO_ADDRESS_STR
+from eth_defi.abi import ZERO_ADDRESS_STR, fetch_eip1967_implementation, get_deployed_contract
 from eth_defi.balances import fetch_erc20_balances_fallback, fetch_erc20_balances_multicall
 from eth_defi.erc_4626.core import ERC4626Feature, get_deployed_erc_4626_contract
+from eth_defi.erc_4626.tags import lookup_erc4626_strategy_tags
 from eth_defi.erc_4626.vault_token import (
     get_cached_vault_denomination_token_address,
     get_cached_vault_share_token_address,
@@ -29,12 +45,21 @@ from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.broken_provider import get_safe_cached_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.token import TokenDetails, TokenDiskCache, fetch_erc20_details, is_stablecoin_like
-from eth_defi.vault.base import DEPOSIT_CLOSED_CAP_REACHED, REDEMPTION_CLOSED_INSUFFICIENT_LIQUIDITY, TradingUniverse, VaultBase, VaultFlowManager, VaultHistoricalRead, VaultHistoricalReader, VaultInfo, VaultPortfolio, VaultSpec
+from eth_defi.types import Percent
+from eth_defi.vault.base import DEPOSIT_CLOSED_CAP_REACHED, MIN_MEANINGFUL_TVL_EXIT_USD, MIN_MEANINGFUL_TVL_USD, REDEMPTION_CLOSED_INSUFFICIENT_LIQUIDITY, TradingUniverse, VaultBase, VaultFlowManager, VaultHistoricalRead, VaultHistoricalReader, VaultInfo, VaultPortfolio, VaultSpec, is_meaningful_usd_tvl
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.price_source import PriceSource
+from eth_defi.vault.strategy_tag import StrategyTag
 
 logger = logging.getLogger(__name__)
+
+#: ``(chain_id, vault address)`` pairs already warned about a missing
+#: denomination token in this process. A vault whose ``asset()`` reverts
+#: stays that way, so the long-running scanner warns once and logs repeats
+#: at ``DEBUG``.
+_denomination_unavailable_warned: set[tuple[int, str]] = set()
+_denomination_unavailable_lock = threading.Lock()
 
 if TYPE_CHECKING:
     from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
@@ -43,6 +68,52 @@ if TYPE_CHECKING:
 #: The exchange rate we use for all unknown denomination tokens
 UNKNOWN_EXCHANGE_RATE = Decimal(0.99)
 
+#: Missing token metadata, distinct from a resolved but unsupported symbol.
+DENOMINATION_UNAVAILABLE_EXCHANGE_RATE = Decimal(0)
+
+#: Official Satoshi vault address shared by its reviewed chains.
+SATOSHI_VAULT_ADDRESS = HexAddress("0x9d36f8f62347538440a212e9162f534f797542df")
+
+#: Chains where the direct Satoshi deployment has an exact verified source match.
+SATOSHI_VAULT_CHAIN_IDS = frozenset({1, 10, 137, 8453, 42161, 11155111})
+
+#: Ethereum Vote-Locked Reserve Rights ERC-4626 proxy.
+RESERVE_VLRSR_VAULT_ADDRESS = HexAddress("0xabbdd9ac016e43c7ca85e2258e669948f029bc0c")
+
+#: Reviewed StakingVault versions observed behind the Ethereum vlRSR proxy.
+_RESERVE_VLRSR_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0x0de3528e03041f0de929b4c2487e92b45faf09fb"),
+        HexAddress("0xe5c008a545206df87f5323f12dbb96282f3aecc1"),
+    }
+)
+
+#: Verified public Arbitrum MaatVaultV1 using the shared ERC-4626 reader.
+ARBITRUM_MAAT_PUBLIC_VAULT = VaultSpec(42161, "0x6bccf39ddc5f71b559b5fada94330eec6945ee2b")
+
+#: Verified direct Ethereum Peapods FraxlendPair for USDC.
+ETHEREUM_PEAPODS_FRAXLEND_PAIR = VaultSpec(1, "0x06dfe4ee5f971521216ef3e075d4595cf8a8b57c")
+
+#: Keccak-256 of the deployed Peapods implementation, including its immutables.
+_PEAPODS_FRAXLEND_PAIR_CODE_HASH = bytes.fromhex("55d16abb8f41012dc01bcb8c628a7609f2a4bdfc574089d18982426bdbd08663")
+
+#: Verified direct Arbitrum StaticATokenV3LM vault using the shared ERC-4626 reader.
+ARBITRUM_STATIC_ATOKEN_VAULT = VaultSpec(42161, "0x030cdecbdca6a34e8de3f49d1798d5f70e3a3414")
+
+#: The vault's immutable Aave Pool and its reviewed USDC reserve.
+_ARBITRUM_AAVE_POOL = HexAddress("0x794a61358d6845594f94dc1db02a252b5b4814ad")
+_ARBITRUM_AAVE_USDC = HexAddress("0xaf88d065e77c8cc2239327c5edb3a432268e5831")
+_ARBITRUM_AAVE_USDC_ATOKEN = HexAddress("0x724dc807b04555b71ed48a6896b6f41593b8c637")
+
+#: Pool and reserve-token implementations that use the reviewed liquidity-index rounding.
+_ARBITRUM_AAVE_POOL_IMPLEMENTATIONS = frozenset(
+    {
+        HexAddress("0xf05fd3cc911b4c5e36e53c00354f645e22922c9a"),
+        HexAddress("0xa6e7d235a5b2fc7811d10669bbe20fa14b658a1e"),
+    }
+)
+_ARBITRUM_AAVE_USDC_ATOKEN_IMPLEMENTATION = HexAddress("0xadcb7e98a462aa2375d03145083ee68a2148f077")
+
 #: Protocol reader classes whose guarded fork probes completed a deposit using
 #: their implemented deposit manager.
 #:
@@ -50,6 +121,7 @@ UNKNOWN_EXCHANGE_RATE = Decimal(0.99)
 #: separately certified instead of inheriting public transaction support.
 CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
     {
+        "eth_defi.erc_4626.vault_protocol.alphaprimer.vault.AlphaPrimerVault",
         "eth_defi.erc_4626.vault_protocol.autopool.vault.AutoPoolVault",
         "eth_defi.erc_4626.vault_protocol.dolomite.vault.DolomiteVault",
         "eth_defi.erc_4626.vault_protocol.euler.vault.EulerVault",
@@ -59,10 +131,8 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.goat.vault.GoatVault",
         "eth_defi.erc_4626.vault_protocol.ipor.vault.IPORVault",
         "eth_defi.erc_4626.vault_protocol.kiln.vault.KilnVault",
-        # Morpho V1/V2 retain the callable generic manager, but are not
-        # lifecycle-certified: V1 maxRedeem() can leave material share dust and
-        # V2 has no fork-proven immediate redemption. See the vault-protocol
-        # support README before restoring public capability metadata.
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v1.MorphoV1Vault",
+        "eth_defi.erc_4626.vault_protocol.morpho.vault_v2.MorphoV2Vault",
         # PlutusVault declares its capability explicitly (async redemption for
         # the ERC-7540-upgraded Hedge deployment, synchronous otherwise), so it
         # is intentionally not certified here.
@@ -71,6 +141,7 @@ CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES = frozenset(
         "eth_defi.erc_4626.vault_protocol.summer.vault.SummerVault",
         "eth_defi.erc_4626.vault_protocol.superform.vault.SuperformVault",
         "eth_defi.erc_4626.vault_protocol.usdx_money.vault.USDXMoneyVault",
+        "eth_defi.erc_4626.vault_protocol.yearn.compounder.YearnCompounderVault",
         "eth_defi.erc_4626.vault_protocol.yearn.vault.YearnV3Vault",
         "eth_defi.erc_4626.vault_protocol.yo.vault.YoVault",
     }
@@ -110,25 +181,19 @@ class ERC4626VaultInfo(VaultInfo):
     asset: HexAddress | None
 
 
-#: What is the reason how often we poll this
-VaultPollFrequency: TypeAlias = Literal["peaked", "faded", "large_tvl", "small_tvl", "tiny_tvl", "first_read", "not_started", "early"]
+#: Persisted diagnostic label for the adaptive historical-reader cadence.
+#: ``unverified_tvl`` records an hourly retry when no USD TVL is known yet.
+VaultPollFrequency: TypeAlias = Literal["peaked", "faded", "large_tvl", "small_tvl", "tiny_tvl", "first_read", "not_started", "early", "unverified_tvl"]
 
 
 class VaultReaderState(BatchCallState):
-    """Adaptive reading frequency for vaults.
+    """Persist adaptive historical reading state for one vault.
 
-    - This class maintains the per-vault state of reading between different eth_call reads over time
-
-    - Most vaults are uninteresting, but we do not know ahead of time which ones
-
-    - We need 1h data for interesting vaults to make good trade decisions
-
-    - We switch to 1h scanning if the TVL is above a threshold, otherwise we read it once per day
-
-    .. note ::
-
-        Due to filtering, only handles stablecoin vaults correctly at the moment.
-        Lacks exchange rate support.
+    The reader estimates TVL in USD using :attr:`exchange_rate`. Active vaults
+    at or above $10,000 poll hourly; smaller vaults poll daily or weekly as
+    described by :meth:`get_frequency`. Live row-freshness monitoring starts
+    at $1,500 and ends below $1,000. Unknown denomination rates cannot
+    certify USD eligibility.
     """
 
     #: All attributes we store when we serialise the read state between runs
@@ -169,9 +234,9 @@ class VaultReaderState(BatchCallState):
         self,
         vault: "ERC4626Vault",
         tvl_threshold_1d_read=Decimal(10_000),
-        tiny_tvl_threshold_rare_read=Decimal(1000),
+        tiny_tvl_threshold_rare_read=MIN_MEANINGFUL_TVL_EXIT_USD,
         peaked_tvl_threshold=Decimal(200_000),
-        min_tvl_threshold=Decimal(1_500),
+        min_tvl_threshold=MIN_MEANINGFUL_TVL_USD,
         down_hard=0.98,
         traction_period: datetime.timedelta = datetime.timedelta(days=2 * 30),
     ):
@@ -203,7 +268,7 @@ class VaultReaderState(BatchCallState):
         self.first_seen_at_block = vault.first_seen_at_block
 
         #: TVL from the last read
-        self.last_tvl: Decimal = None
+        self.last_tvl: Decimal | None = None
         self.last_price: Decimal = None
 
         #: Timestamp of the block of the first successful read of this vault.
@@ -218,6 +283,9 @@ class VaultReaderState(BatchCallState):
 
         #: When this vault received its last eth_call update
         self.last_call_at: datetime.datetime | None = None
+
+        #: Run-local feedback request marker, deliberately excluded from saved progress.
+        self._last_feedback_observation: tuple[datetime.datetime | None, Decimal | None] | None = None
 
         #: When this vault received its last eth_call update
         self.last_block: int | None = None
@@ -352,10 +420,38 @@ class VaultReaderState(BatchCallState):
 
     @cached_property
     def exchange_rate(self) -> Decimal:
-        """Get the exchange rate for TVL estimation"""
-        # TODO: Approx hardcoded rules for now for TVL conversion.
-        # Latest add exchange rate orcale.
-        token = self.vault.denomination_token.symbol or ""
+        """Estimate denomination units in USD using the scanner's token rules.
+
+        Reader qualification and admission probes use this coarse estimate,
+        not a live price oracle. Cache it for this reader instance so repeated
+        historical rows do not repeat token preparation. Missing denomination
+        metadata and an unrecognised symbol have separate sentinels: a
+        temporary metadata outage must not erase prior verified qualification.
+
+        :return: Estimated USD per token, or an explicit unavailable/unknown
+            sentinel. BTC/ETH estimates are fixed heuristics, not market quotes.
+        """
+        # Contextual USD adapters have already applied their protocol oracle.
+        # Requiring an ERC-20 here incorrectly labels valid observations as
+        # metadata failures in admission, sparse retention and freshness audit.
+        if getattr(self.vault, "synthetic_usd_denomination", False) is True:
+            self.token_symbol = "USD"
+            return Decimal(1)
+        denomination = self.vault.denomination_token
+        if denomination is None:
+            key = (self.chain_id, self.vault_address.lower())
+            with _denomination_unavailable_lock:
+                first = key not in _denomination_unavailable_warned
+                _denomination_unavailable_warned.add(key)
+            logger.log(logging.WARNING if first else logging.DEBUG, "Denomination unavailable for vault %s on chain %d; USD TVL is unverified", self.vault_address, self.chain_id)
+            return DENOMINATION_UNAVAILABLE_EXCHANGE_RATE
+        # An ERC-20 may permanently omit symbol(), and the token cache records
+        # that as an empty symbol. Preserve the existing unknown-token cadence
+        # for these contracts rather than treating them as a temporary metadata
+        # outage and sampling hourly forever. The unknown-rate sentinel cannot
+        # qualify USD freshness, even when the scheduling estimate is large.
+        token = denomination.symbol or ""
+        self.token_symbol = token
 
         # Try to cover common case ~approx
         if "BTC" in token:
@@ -384,6 +480,43 @@ class VaultReaderState(BatchCallState):
         else:
             # Marker value
             return UNKNOWN_EXCHANGE_RATE
+
+    @property
+    def freshness_qualified(self) -> bool:
+        """Determine live-row eligibility from persisted estimated USD TVL.
+
+        The existing ``last_tvl`` and ``max_tvl`` values provide the $1,500
+        entry and $1,000 exit limits without another stored reader-state flag.
+        An unknown denomination conversion cannot certify USD TVL.
+
+        :return:
+            Whether this vault meets the live price-row TVL limits.
+        """
+        if self.exchange_rate == DENOMINATION_UNAVAILABLE_EXCHANGE_RATE:
+            # Legacy reader fields provide prior conversion evidence without
+            # adding keys that would break a rollback's serialisation loader.
+            return bool(self.token_symbol and not self.unsupported_token) and is_meaningful_usd_tvl(self.last_tvl, self.max_tvl)
+        return self.exchange_rate != UNKNOWN_EXCHANGE_RATE and is_meaningful_usd_tvl(self.last_tvl, self.max_tvl)
+
+    def requires_result_feedback(self) -> bool:
+        """Drain pending observations before choosing another low-frequency read.
+
+        Request feedback once for each new first/low-frequency observation.
+        Remember the request locally so an unchanged failed reader cannot force
+        every block into a separate flush. Unknown TVL keeps its existing hourly
+        buffering after the first attempt. This marker never advances saved state.
+
+        :return: Whether the next sampled block needs this result first.
+        """
+        if self.last_call_at is not None:
+            _, interval = self.get_frequency()
+            if interval is None or interval <= datetime.timedelta(hours=1):
+                return False
+        observation = (self.last_call_at, self.last_tvl)
+        if observation == self._last_feedback_observation:
+            return False
+        self._last_feedback_observation = observation
+        return True
 
     def should_invoke(
         self,
@@ -420,14 +553,33 @@ class VaultReaderState(BatchCallState):
         return False
 
     def get_frequency(self) -> tuple[VaultPollFrequency, datetime.timedelta | None]:
-        """How fast we are reading this vault or should the further reading be skipped."""
+        """Return the adaptive poll cadence for the last estimated USD TVL.
+
+        Peaked and faded vaults poll weekly regardless of TVL. Other vaults
+        at or above $10,000 poll hourly; those from $1,000 to $10,000 poll
+        daily. Tiny vaults poll daily for their first 14 days and weekly
+        thereafter. Live row retention uses a separate seven-day interval.
+        Readers with no verified TVL yet use the hourly cadence until a
+        denomination read permits ordinary TVL-based scheduling.
+
+        :return:
+            Poll-frequency label and minimum interval between calls.
+        """
 
         if self.peaked_at:
-            # For peaked vaults, only poll each 14 days
+            # Poll peaked vaults every seven days.
             return "peaked", datetime.timedelta(days=7)
         elif self.faded_at:
-            # For faded vaults, only poll each 14 days
+            # Poll faded vaults every seven days.
             return "faded", datetime.timedelta(days=7)
+
+        # A new reader can record genuine source progress while denomination
+        # metadata is unavailable, leaving last_tvl unknown. The stateful
+        # Multicall scheduler calls this again after that observation and after
+        # reload. Keep sampling potentially large vaults without inventing zero
+        # TVL or certifying USD qualification from missing metadata.
+        if self.last_tvl is None:
+            return "unverified_tvl", datetime.timedelta(hours=1)
 
         if self.last_tvl < self.tiny_tvl_threshold_rare_read:
             if self.last_call_at - self.first_read_at < datetime.timedelta(days=14):
@@ -450,9 +602,22 @@ class VaultReaderState(BatchCallState):
         total_assets: Decimal | None = None,
         share_price: Decimal | None = None,
     ):
-        """
+        """Update adaptive polling and USD TVL qualification from a real read.
+
+        The denomination-token total assets are converted using the existing
+        :attr:`exchange_rate` estimate. An unknown-rate sentinel does not
+        certify a vault as having meaningful USD TVL. Entry is $1,500 and
+        exit is below $1,000; eligibility is derived from persisted latest
+        and peak TVL across scan cycles.
+
         :param result:
             Result of convertToAssets() call
+        :param total_assets:
+            Vault assets in denomination-token units.
+        :param share_price:
+            Share price in denomination-token units.
+        :return:
+            ``None``.
         """
         assert result.timestamp, f"EncodedCallResult {result} has no timestamp, cannot update state"
 
@@ -467,8 +632,16 @@ class VaultReaderState(BatchCallState):
             total_assets = Decimal(0)
 
         exchange_rate = self.exchange_rate
-        if self.exchange_rate == UNKNOWN_EXCHANGE_RATE:
+        if exchange_rate == DENOMINATION_UNAVAILABLE_EXCHANGE_RATE:
+            # Real source progress can advance, but a metadata outage must
+            # neither fabricate USD TVL nor erase previous valid qualification.
+            self.last_call_at = result.timestamp
+            self.last_block = result.block_identifier
+            return
+        if exchange_rate == UNKNOWN_EXCHANGE_RATE:
             self.unsupported_token = True
+        else:
+            self.unsupported_token = False
 
         total_assets = total_assets * exchange_rate
 
@@ -873,6 +1046,17 @@ class ERC4626Vault(VaultBase):
     - `EIP-7575 <https://eips.ethereum.org/EIPS/eip-7575>`__
     """
 
+    def get_strategy_tags(self) -> set[StrategyTag] | None:
+        """Return the maintained classifications for this reviewed deployment.
+
+        Only source-backed address entries are classified; an unreviewed
+        deployment retains the explicit missing-information result.
+
+        :return:
+            A fresh set of strategy tags, or ``None`` when information is missing.
+        """
+        return lookup_erc4626_strategy_tags(self.chain_id, self.vault_address)
+
     def __init__(
         self,
         web3: Web3,
@@ -895,7 +1079,8 @@ class ERC4626Vault(VaultBase):
             Reduces the number of RPC calls when scanning multiple vaults.
 
         :param features:
-            Pass vault feature flags along, externally detected.
+            Detected feature flags. An empty set represents generic ERC-4626.
+            Use None when features have yet to be determined.
 
         :param default_block_identifier:
             Override block identifier for on-chain metadata reads.
@@ -907,9 +1092,6 @@ class ERC4626Vault(VaultBase):
             If ``True``, accessing :py:attr:`denomination_token` will raise
             :py:exc:`RuntimeError` when the on-chain lookup returns ``None``.
         """
-
-        if isinstance(features, set):
-            assert len(features) >= 1, "If given, the vault features set should contain at least one feature"
 
         super().__init__(token_cache=token_cache, require_denomination_token=require_denomination_token)
         self.web3 = web3
@@ -1014,7 +1196,7 @@ class ERC4626Vault(VaultBase):
             )
             erc_7540_call.call(self.web3, block_identifier=block_identifier)
             return True
-        except (ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
+        except (ContractLogicError, ValueError, BadFunctionCallOutput, ProbablyNodeHasNoBlock):
             return False
 
     def fetch_denomination_token_address(self) -> HexAddress | None:
@@ -1023,9 +1205,9 @@ class ERC4626Vault(VaultBase):
         Results are disk-cached per ``(chain_id, vault_address)`` via
         :py:mod:`eth_defi.erc_4626.vault_token` when the vault was constructed
         with a :py:class:`eth_defi.token.TokenDiskCache` and no pinned
-        ``default_block_identifier``. The denomination token is immutable
-        post-deployment, so the cached value is correct regardless of which
-        block the caller would have asked for.
+        ``default_block_identifier``. Current mappings expire after seven days
+        because proxy upgrades may change relationships. These entries are not
+        evidence of a token relationship at an arbitrary historical block.
 
         Only a **definitive non-null answer** is persisted. The ``None`` path
         taken on revert / broken contract is never cached, matching the
@@ -1041,6 +1223,10 @@ class ERC4626Vault(VaultBase):
             Denomination token address, or ``None`` if the vault contract is
             broken and did not return a valid address.
         """
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        if snapshot.get("block") == self.default_block_identifier and "asset" in snapshot:
+            address = convert_uint256_bytes_to_address(snapshot["asset"])
+            return address if address != ZERO_ADDRESS_STR else None
         cacheable = isinstance(self.token_cache, TokenDiskCache) and self.default_block_identifier is None
 
         if cacheable:
@@ -1067,6 +1253,8 @@ class ERC4626Vault(VaultBase):
                 silent_error=True,
                 ignore_error=True,
                 attempts=2,
+                retry_sleep=1.0,
+                retry_exceptions={ReadTimeout},
             )
             denomination_token_address = convert_uint256_bytes_to_address(result)
         except (ValueError, BadFunctionCallOutput, BadAddressError, ProbablyNodeHasNoBlock):
@@ -1093,6 +1281,7 @@ class ERC4626Vault(VaultBase):
                 chain_id=self.spec.chain_id,
                 raise_on_error=False,
                 cause_diagnostics_message=f"Vault {self.__class__.__name__} {self.address} denominating token lookup",
+                native_vault_asset=True,
                 cache=self.token_cache,
             )
             if result is None:
@@ -1104,7 +1293,7 @@ class ERC4626Vault(VaultBase):
                 )
             return result
         else:
-            logger.info(
+            logger.debug(
                 "Vault %s asset() returned no address (block_identifier=%s)",
                 self.address,
                 block_identifier,
@@ -1120,10 +1309,9 @@ class ERC4626Vault(VaultBase):
         Results are disk-cached per ``(chain_id, vault_address)`` via
         :py:mod:`eth_defi.erc_4626.vault_token` when the vault was constructed
         with a :py:class:`eth_defi.token.TokenDiskCache`. Under normal
-        circumstances the ``block_identifier`` argument is effectively ignored
-        on cache hits — ERC-4626 share tokens are immutable post-deployment,
-        so the cached value is correct regardless of which block the caller
-        asked for.
+        circumstances live reads reuse the current relationship until its
+        seven-day deadline. Explicit historical reads bypass this disk cache
+        because ERC-7575 relationships may change through proxy upgrades.
 
         Only a **definitive answer from the chain** is ever persisted:
         a successful call, or a revert matching
@@ -1144,6 +1332,17 @@ class ERC4626Vault(VaultBase):
             pinned ``default_block_identifier``.
         """
         initial_block_identifier = block_identifier
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        # The adapter can also serve an explicit block different from its
+        # metadata default. Reuse batched inputs only for the caller's actual
+        # source block; an earlier share() revert is not proof of the mapping
+        # after a proxy upgrade, nor is a later mapping valid for old history.
+        snapshot_block = self.default_block_identifier if block_identifier == "latest" else block_identifier
+        if snapshot.get("block") == snapshot_block:
+            if "share" in snapshot:
+                return convert_uint256_bytes_to_address(snapshot["share"])
+            if snapshot.get("share_reverted"):
+                return self.vault_address
 
         # Cache is only meaningful for live-latest reads on a non-historical-pinned
         # vault instance. _get_block_identifier() resolves "latest" to
@@ -1176,9 +1375,8 @@ class ERC4626Vault(VaultBase):
                 extra_data=None,
             )
 
-            # Would hope to use ignore_errors here
-            # but we cannot make distinction between broken smart contract and broken RPC gateway
-            # because of how shitty EVM is
+            # Solidity reverts classify a non-ERC-7575 vault, while the
+            # explicit timeout allow-list remains eligible for RPC failover.
             # Function selector: 0xa8d5fd65
             result = erc_7575_call.call(
                 self.web3,
@@ -1186,6 +1384,8 @@ class ERC4626Vault(VaultBase):
                 ignore_error=True,
                 silent_error=True,
                 attempts=2,  # Do not do extensive attempts here
+                retry_sleep=1.0,
+                retry_exceptions={ReadTimeout},
             )
             if len(result) == 32:
                 share_token_address = convert_uint256_bytes_to_address(result)
@@ -1193,6 +1393,11 @@ class ERC4626Vault(VaultBase):
                 # Could not read ERC4626Vault 0x0271353E642708517A07985eA6276944A708dDd1 (set()):
                 share_token_address = self.vault_address
             is_conclusive_classification = True
+
+        except ContractLogicError:
+            # A vault can revert on the optional share() selector. Use the
+            # ERC-4626 vault address for this read and allow a later probe to retry.
+            share_token_address = self.vault_address
 
         except ProbablyNodeHasNoBlock as e:
             # Transient node issue — fall back but do NOT cache.
@@ -1282,7 +1487,12 @@ class ERC4626Vault(VaultBase):
         :return:
             The vault value in underlyinh token
         """
-        raw_amount = self.vault_contract.functions.totalAssets().call(block_identifier=block_identifier)
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        raw_amount = int.from_bytes(snapshot["totalAssets"], "big") if snapshot.get("block") == block_identifier and "totalAssets" in snapshot else self.vault_contract.functions.totalAssets().call(block_identifier=block_identifier)
+        # (source_block_identifier, raw_total_assets): preserve the exact integer
+        # and its observation block for fetch_idle_lending_snapshot(), avoiding
+        # decimal round-tripping or reusing assets from a different source block.
+        self._last_total_assets_raw = (block_identifier, raw_amount)
         if self.underlying_token is not None:
             return self.underlying_token.convert_to_decimals(raw_amount)
         return None
@@ -1309,7 +1519,8 @@ class ERC4626Vault(VaultBase):
         """
         assert isinstance(block_identifier, (int, str)), f"Block identifier should be int or str, got {type(block_identifier)}"
         try:
-            raw_amount = self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
+            snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+            raw_amount = int.from_bytes(snapshot["totalSupply"], "big") if snapshot.get("block") == block_identifier and "totalSupply" in snapshot and self.share_token.address.lower() == self.address.lower() else self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
         except BlockNumberOutOfRange as e:
             raise RuntimeError(f"Cannot fetch total supply for block number: {block_identifier} for vault {self}") from e
         return self.share_token.convert_to_decimals(raw_amount)
@@ -1380,6 +1591,71 @@ class ERC4626Vault(VaultBase):
         vault_info = self.fetch_vault_info()
         return vault_info
 
+    def _get_metadata_snapshot(self, block_identifier: BlockIdentifier) -> dict:
+        """Return optional inputs only when all observation identities match.
+
+        Enriched inputs must not replace an explicit latest read or inputs for
+        a different adapter, chain, vault or block.
+
+        :param block_identifier: Exact requested source block.
+        :return: Validated input mapping, or an empty mapping for direct fallback.
+        """
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        if snapshot.get("block") == block_identifier and snapshot.get("chain") == self.chain_id and snapshot.get("vault") == self.address.lower() and snapshot.get("adapter") == type(self).__name__:
+            return snapshot
+        return {}
+
+    def _get_metadata_input(self, function: str, block_identifier: BlockIdentifier) -> bytes | None:
+        """Read one validated ABI word from optional prepared metadata.
+
+        Absent or malformed fields fall back to the adapter's direct getter.
+        Served reverts are handled separately for optional probes.
+
+        :param function: Prepared raw field name.
+        :param block_identifier: Exact requested source block.
+        :return: One complete ABI word, or None for direct fallback.
+        """
+        value = self._get_metadata_snapshot(block_identifier).get(function)
+        return value if isinstance(value, bytes) and len(value) == 32 else None
+
+    def fetch_idle_lending_snapshot(self, total_assets: Decimal, block_identifier: BlockIdentifier) -> tuple[Decimal | None, Percent | None]:
+        """Read the idle balance once for adapters with idle-based utilisation.
+
+        This helper is opt-in: idle assets are not redeemable liquidity for
+        every lending protocol. See the protocol's liquidity documentation.
+
+        Morpho v1/v2 and IPOR metadata call this after reading total assets, avoiding
+        duplicate idle-balance reads for liquidity and utilisation. Reuse the
+        exact raw assets only when their source block and decimal value match;
+        converting an externally supplied Decimal back to raw units is a fallback
+        for callers that did not first fetch assets through this adapter.
+
+        :param total_assets: Previously fetched TVL in denomination-token units.
+        :param block_identifier: Numeric block used for both economic inputs.
+        :return:
+            ``(idle_liquidity, utilisation)``: a Decimal balance in denomination
+            token units and the unclamped fraction of total assets allocated.
+            Both members are None when the denomination token is unavailable;
+            zero total assets produces zero utilisation.
+        """
+        token = self.denomination_token
+        if token is None:
+            return None, None
+        observed = getattr(self, "_last_total_assets_raw", None)
+        if observed is not None and observed[0] == block_identifier and token.convert_to_decimals(observed[1]) == total_assets:
+            total_raw = observed[1]
+        else:
+            # Public callers may supply a TVL without a prior adapter read.
+            # Scanner metadata always uses the observed raw integer above.
+            total_raw = token.convert_to_raw(total_assets)
+        snapshot = self._get_metadata_snapshot(block_identifier)
+        idle = self._get_metadata_input("idle_balance", block_identifier)
+        if idle is not None and snapshot.get("idle_token") == token.address.lower():
+            idle_raw = int.from_bytes(idle, "big")
+        else:
+            idle_raw = token.contract.functions.balanceOf(self.address).call(block_identifier=block_identifier)
+        return token.convert_to_decimals(idle_raw), (total_raw - idle_raw) / total_raw if total_raw else 0.0
+
     def fetch_nav(self, block_identifier=None) -> Decimal:
         """Fetch the most recent onchain NAV value.
 
@@ -1398,6 +1674,124 @@ class ERC4626Vault(VaultBase):
     def get_flow_manager(self) -> VaultFlowManager:
         return NotImplementedError()
 
+    def _fetch_minimum_deposit_for_share_supply(self, minimum_supply: int, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Invert a reviewed post-deposit share supply floor.
+
+        For adapters whose deposit hook rejects zero assets and shares and
+        checks total supply after minting, read the missing share amount and
+        its ceiling-rounded mint cost at the same block.
+
+        :param minimum_supply: Required total supply after depositing, in raw shares.
+        :param block_identifier: Block for both the supply and mint-rate reads.
+        :return: Minimum in denomination-token units, or None without token metadata.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        functions = self.vault_contract.functions
+        supply = functions.totalSupply().call(block_identifier=block)
+        shares_needed = max(1, minimum_supply - supply)
+        raw_minimum = functions.previewMint(shares_needed).call(block_identifier=block)
+        denomination = self.denomination_token
+        return denomination.convert_to_decimals(max(1, raw_minimum)) if denomination else None
+
+    def _fetch_static_atoken_minimum_deposit(self, block_identifier: BlockIdentifier) -> Decimal | None:
+        """Read the USDC floor for the reviewed Arbitrum static aToken.
+
+        The `direct StaticATokenV3LM deployment
+        <https://sourcify.dev/server/v2/contract/42161/0x030cdecbdca6a34e8de3f49d1798d5f70e3a3414?fields=sources>`__
+        rejects deposits that round to zero shares, then supplies USDC to its
+        immutable Aave Pool. The `earlier Pool implementation
+        <https://sourcify.dev/server/v2/contract/42161/0xf05fd3cc911b4c5e36e53c00354f645e22922c9a?fields=sources>`__
+        and `later implementation
+        <https://sourcify.dev/server/v2/contract/42161/0xa6e7d235a5b2fc7811d10669bbe20fa14b658a1e?fields=sources>`__
+        scale the `reserve aToken mint
+        <https://sourcify.dev/server/v2/contract/42161/0xadcb7e98a462aa2375d03145083ee68a2148f077?fields=sources>`__
+        down with the same liquidity index as the wrapper's share conversion.
+        ``previewMint(1)`` rounds up to the raw asset cost of one share.
+
+        :param block_identifier: Block for reserve association and price reads.
+        :return: Decimal USDC, or ``None`` for an unresolved reserve or rate.
+        """
+        block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+        if not self.web3.eth.get_code(self.address, block_identifier=block):
+            return None
+        if fetch_eip1967_implementation(self.web3, _ARBITRUM_AAVE_POOL, block) not in _ARBITRUM_AAVE_POOL_IMPLEMENTATIONS:
+            return None
+
+        denomination = self.denomination_token
+        if denomination is None or denomination.address_lower != _ARBITRUM_AAVE_USDC:
+            return None
+        pool = get_deployed_contract(self.web3, "aave_v3/AaveV3PoolInstance.json", _ARBITRUM_AAVE_POOL)
+        reserve_token = pool.functions.getReserveAToken(denomination.address).call(block_identifier=block)
+        if reserve_token.lower() != _ARBITRUM_AAVE_USDC_ATOKEN:
+            return None
+        if fetch_eip1967_implementation(self.web3, reserve_token, block) != _ARBITRUM_AAVE_USDC_ATOKEN_IMPLEMENTATION:
+            return None
+
+        raw_minimum = self.vault_contract.functions.previewMint(1).call(block_identifier=block)
+        return denomination.convert_to_decimals(raw_minimum) if raw_minimum else None
+
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Read amount floors for reviewed deployments using the shared reader.
+
+        The directly deployed `Satoshi vault
+        <https://sourcify.dev/server/v2/contract/1/0x9d36f8f62347538440a212e9162f534f797542df?fields=sources>`__
+        maintains ``totalSupply == netFlow * 10**8`` across deposits, mints,
+        withdrawals and redemptions. It measures assets through ``netFlow``.
+        Each positive raw tBTC unit deposits for positive shares, meeting the
+        inherited `Solmate deposit check
+        <https://github.com/transmissions11/solmate/blob/3998897acb502fa7b480f505138a6ae1842e8d10/src/mixins/ERC4626.sol>`__.
+        The verified implementations on the `official deployment chains
+        <https://github.com/satsDAO/Satoshi/blob/main/README.md>`__ use this rule.
+
+        Ethereum vlRSR's `earlier StakingVault implementation
+        <https://etherscan.io/address/0x0de3528e03041f0de929b4c2487e92b45faf09fb#code>`__
+        and `later implementation
+        <https://etherscan.io/address/0xe5c008a545206df87f5323f12dbb96282f3aecc1#code>`__
+        accrue rewards and update tracked balances before the inherited
+        ERC-4626 asset transfer and mint. Both permit zero-share deposits.
+
+        The Arbitrum static aToken amount depends on the share conversion
+        and the reviewed Aave reserve at the observation block. The reviewed
+        public MAAT vault reads its configurable asset floor through
+        :func:`~eth_defi.erc_4626.vault_protocol.maat.vault.fetch_maat_public_vault_v1_minimum_deposit`.
+
+        The `direct Ethereum Peapods FraxlendPair
+        <https://etherscan.io/address/0x06dfe4ee5f971521216ef3e075d4595cf8a8b57c#code>`__
+        accrues interest and checks a deposit cap. Its deposit path permits
+        amounts that round to zero shares. The verified pair has no floor
+        when the configurable external asset vault is unset. The separate
+        `Peapods LendingAssetVault family
+        <https://sourcify.dev/server/v2/contract/1/0x3717e340140d30f3a077dd21fac39a86ace873aa?fields=sources>`__
+        updates its lending positions before deposit and rejects zero shares.
+        Its stateful amount boundary remains unknown.
+
+        :param block_identifier: Block for checking deployment existence or
+            proxy implementation.
+        :return: Decimal denomination-token amount or ``None`` for an
+            unresolved route. Zero indicates no amount floor.
+        """
+        if self.vault_address_checksumless == SATOSHI_VAULT_ADDRESS and self.chain_id in SATOSHI_VAULT_CHAIN_IDS:
+            code = self.web3.eth.get_code(self.address, block_identifier=block_identifier)
+            return Decimal(0) if code else None
+        if self.vault_address_checksumless == RESERVE_VLRSR_VAULT_ADDRESS and self.chain_id == 1:
+            implementation = fetch_eip1967_implementation(self.web3, self.address, block_identifier)
+            return Decimal(0) if implementation in _RESERVE_VLRSR_IMPLEMENTATIONS else None
+        if self.spec == ARBITRUM_STATIC_ATOKEN_VAULT:
+            return self._fetch_static_atoken_minimum_deposit(block_identifier)
+        if self.spec == ARBITRUM_MAAT_PUBLIC_VAULT:
+            from eth_defi.erc_4626.vault_protocol.maat.vault import fetch_maat_public_vault_v1_minimum_deposit
+
+            return fetch_maat_public_vault_v1_minimum_deposit(self, block_identifier)
+        if self.spec == ETHEREUM_PEAPODS_FRAXLEND_PAIR:
+            block = self.web3.eth.block_number if block_identifier == "latest" else block_identifier
+            code = self.web3.eth.get_code(self.address, block_identifier=block)
+            if Web3.keccak(code) != _PEAPODS_FRAXLEND_PAIR_CODE_HASH:
+                return None
+            pair = get_deployed_contract(self.web3, "peapods/FraxlendPair.json", self.address)
+            external_vault = pair.functions.externalAssetVault().call(block_identifier=block)
+            return Decimal(0) if external_vault == ZERO_ADDRESS_STR else None
+        return super().fetch_minimum_deposit(block_identifier)
+
     def get_deposit_manager(self) -> "ERC4626DepositManager":
         from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager
 
@@ -1415,10 +1809,22 @@ class ERC4626Vault(VaultBase):
             Synchronous two-way capability for the exact base class, otherwise
             ``None``.
         """
-        class_name = f"{type(self).__module__}.{type(self).__qualname__}"
-        if type(self) is not ERC4626Vault and class_name not in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES:
+        if not type(self).has_certified_synchronous_deposit_manager():
             return None
         return self.get_synchronous_deposit_manager_capability()
+
+    @classmethod
+    def has_certified_synchronous_deposit_manager(cls) -> bool:
+        """Check the certification used by the inherited ERC-4626 manager.
+
+        :func:`~eth_defi.vault.cost_simulation.get_cost_simulation_adapters`
+        can rule out uncertified subclasses before opening a fork. Protocol
+        overrides can advertise a different lifecycle on the instance.
+
+        :return: Whether this exact class can use the certified synchronous manager.
+        """
+        class_name = f"{cls.__module__}.{cls.__qualname__}"
+        return cls is ERC4626Vault or class_name in CERTIFIED_SYNCHRONOUS_DEPOSIT_MANAGER_CLASSES
 
     def get_synchronous_deposit_manager_capability(self) -> VaultDepositManagerCapability:
         """Build static metadata for a verified synchronous manager.
@@ -1576,13 +1982,19 @@ class ERC4626Vault(VaultBase):
             extra_data=None,
         )
         try:
-            result = paused_call.call(
-                self.web3,
-                block_identifier=block_identifier,
-                silent_error=True,
-                ignore_error=True,
-                attempts=2,
-            )
+            result = self._get_metadata_input("paused", block_identifier)
+            if result is None and self._get_metadata_snapshot(block_identifier).get("paused_reverted"):
+                result = bytes(32)
+            if result is None:
+                result = paused_call.call(
+                    self.web3,
+                    block_identifier=block_identifier,
+                    silent_error=True,
+                    ignore_error=True,
+                    attempts=2,
+                    retry_sleep=1.0,
+                    retry_exceptions={ReadTimeout},
+                )
             paused = convert_int256_bytes_to_int(result) != 0
         except (ValueError, BadFunctionCallOutput, BadAddressError, ProbablyNodeHasNoBlock):
             paused = False

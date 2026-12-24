@@ -1,0 +1,16 @@
+feeder-id: epoch-digital-credit
+name: Epoch Digital Credit
+role: curator
+website: https://epoch.credit/
+twitter: EPOCHCredit
+linkedin: epoch-digital-credit
+short_description: Epoch Digital Credit invests in short-term payments owed to businesses, including insured trade invoices.
+long_description: |
+  Epoch Digital Credit manages [TreasuryPlus](https://epoch.credit/news/epoch-new-%5B), a fund that invests in short-term claims on bank payments, payments handled by processors and insured trade invoices. Ken Steven and Bjoern Schwarz lead the fund’s investment team.
+
+  Investors in [Zodiac Treasury Plus](https://tradingstrategy.ai/vaults/ember-zodiac-treasury-plus-2) participate in that fund through Zodiac. The fund earns income as the underlying payments come due.
+other-links:
+  - title: Epoch Digital Credit announces TreasuryPlus and identifies the fund's investment team
+    url: https://epoch.credit/news/epoch-new-%5B
+  - title: Ember catalogue identifies Epoch Digital and lists the Ethereum and Monad eTPLUS deployments
+    url: https://vaults.api.prod.ember.so/api/v2/vaults

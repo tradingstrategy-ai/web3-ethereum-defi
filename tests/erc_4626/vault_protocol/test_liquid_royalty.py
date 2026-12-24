@@ -2,6 +2,7 @@
 
 import datetime
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_liquid_royalty_vault(
     assert isinstance(vault, LiquidRoyaltyVault)
     assert vault.get_protocol_name() == "Liquid Royalty"
     assert vault.features == {ERC4626Feature.liquid_royalty_like}
+    assert vault.fetch_minimum_deposit(BERACHAIN_MIDNIGHT_BLOCK) == Decimal(0)
 
     assert vault.has_custom_fees() is True
     assert vault.get_management_fee("latest") is None
@@ -79,6 +81,7 @@ def test_liquid_royalty_senior_vault(
     assert isinstance(vault, LiquidRoyaltyVault)
     assert vault.get_protocol_name() == "Liquid Royalty"
     assert vault.features == {ERC4626Feature.liquid_royalty_like}
+    assert vault.fetch_minimum_deposit(BERACHAIN_MIDNIGHT_BLOCK) == Decimal(0)
     assert vault.name == "Senior Vault Master"
 
     assert vault.has_custom_fees() is True
@@ -107,6 +110,7 @@ def test_liquid_royalty_junior_vault(
     assert isinstance(vault, LiquidRoyaltyVault)
     assert vault.get_protocol_name() == "Liquid Royalty"
     assert vault.features == {ERC4626Feature.liquid_royalty_like}
+    assert vault.fetch_minimum_deposit(BERACHAIN_MIDNIGHT_BLOCK) == Decimal(0)
 
     assert vault.has_custom_fees() is True
     assert vault.get_management_fee("latest") is None

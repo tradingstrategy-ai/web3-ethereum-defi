@@ -558,6 +558,27 @@ class MellowVault(VaultBase):
             redeem_queues=redeem_queues,
         )
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no common floor for the reviewed Lido Earn USD queues.
+
+        At the reviewed Ethereum fork, Lido Earn USD had two active queues for
+        USDC. The `asynchronous queue
+        <https://sourcify.dev/server/v2/contract/1/0x00000006da9f179bfe250dd1c51cd2d3581930c8?fields=sources>`__
+        requires a positive request amount and allows settlement to clear a
+        zero-share claim. The `synchronous queue
+        <https://sourcify.dev/server/v2/contract/1/0x000000000b98f77a017b5d3468400c5c597a3bde?fields=sources>`__
+        requires positive net shares after applying the oracle report, penalty
+        and deposit fee. Both use the reviewed `deposit hook
+        <https://sourcify.dev/server/v2/contract/1/0x00000004d3b17e5391eb571ddb8fdf95646ca827?fields=sources>`__,
+        which forwards assets within the current capacity. The adapter exposes
+        no queue selection to report a route-specific amount.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the deposit route determines the amount rule.
+        """
+        del block_identifier
+        return None
+
     def fetch_total_supply(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
         """Fetch tokenised ShareManager total supply.
 
@@ -685,7 +706,7 @@ class MellowVault(VaultBase):
             min_price_d18=int(min_price_d18),
         )
 
-    def get_fee_data(self) -> FeeData:
+    def get_fee_data(self, block_identifier: BlockIdentifier | None = None) -> FeeData:
         """Return Mellow fee data.
 
         Mellow fees are configured through ``FeeManager`` as D6 rates and paid
@@ -694,11 +715,14 @@ class MellowVault(VaultBase):
         the performance-fee field, while deposit and redeem D6 rates map to the
         shared deposit and withdraw fee fields.
 
+        :param block_identifier:
+            Explicit source block or tag. Omit to retain the adapter's configured
+            metadata block, falling back to ``latest`` when none is configured.
         :return:
             Fee data, or ``BROKEN_FEE_DATA`` if the FeeManager cannot be read.
         """
 
-        fee_configuration = self.fetch_fee_configuration(self._get_block_identifier())
+        fee_configuration = self.fetch_fee_configuration(self._get_block_identifier() if block_identifier is None else block_identifier)
         if fee_configuration is None:
             return BROKEN_FEE_DATA
 

@@ -1,6 +1,7 @@
 """Test HypurrFi vault metadata"""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import flaky
@@ -53,6 +54,7 @@ def test_hypurrfi(
     assert isinstance(vault, HypurrFiVault)
     assert vault.get_protocol_name() == "HypurrFi"
     assert vault.features == {ERC4626Feature.hypurrfi_like}
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
     assert vault.name == "hyUSDXL (Purr) - 2"
     assert vault.symbol == "hyUSDXL(PURR)-2"
 
@@ -69,3 +71,15 @@ def test_hypurrfi(
 
     # HypurrFi doesn't support address(0) checks for maxDeposit/maxRedeem
     assert vault.can_check_redeem() is False
+
+
+def test_hypurrfi_wrapped_hlp_minimum_deposit(web3: Web3) -> None:
+    """Expose the zero deposit floor for another verified denomination."""
+    vault = create_vault_instance_autodetect(
+        web3,
+        vault_address="0x6f344db6b76be7e110d8ad37d14d5a9f03e2db03",
+    )
+
+    assert isinstance(vault, HypurrFiVault)
+    assert vault.get_deposit_manager().get_min_deposit() == Decimal(0)
+    assert vault.fetch_minimum_deposit("earliest") is None

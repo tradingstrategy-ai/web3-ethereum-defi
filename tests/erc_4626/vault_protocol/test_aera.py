@@ -1,6 +1,7 @@
 """Test Aera vault metadata."""
 
 import os
+from decimal import Decimal
 
 import flaky
 import pytest
@@ -23,6 +24,9 @@ pytestmark = [
 
 #: USDC AeraVault Strategy on Ethereum.
 AERA_USDC_STRATEGY: HexAddress = "0x6593bb7272237f36444dee44df46ab3b0233a9a0"
+
+#: WBTC strategy with a verified Yearn and Aera hook route.
+AERA_WBTC_STRATEGY = HexAddress("0x8041ba598f0e656ebe80c67289efb42c09e86ae3")
 
 #: Underlying Aera V2 vault used by the USDC strategy.
 AERA_USDC_UNDERLYING_VAULT: HexAddress = "0xFA60E843a52eff94901f43ac08232b59351192cc"
@@ -120,6 +124,11 @@ def test_aera(web3: Web3) -> None:
     assert vault.get_performance_fee("latest") == pytest.approx(EXPECTED_AERA_PERFORMANCE_FEE)
     assert vault.get_risk() == VaultTechnicalRisk.severe
     assert vault.get_link() == "https://app.aera.finance/"
+    assert vault.fetch_minimum_deposit(web3.eth.block_number) is None
+
+    wbtc_vault = create_vault_instance_autodetect(web3, vault_address=AERA_WBTC_STRATEGY)
+    assert isinstance(wbtc_vault, AeraVault)
+    assert wbtc_vault.fetch_minimum_deposit(web3.eth.block_number) == Decimal("0.00000001")
 
 
 @flaky.flaky

@@ -23,10 +23,11 @@ from web3.contract import Contract
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.enzyme.fee import combine_user_facing_management_fee
-from eth_defi.enzyme.offchain_metadata import create_enzyme_vault_link, fetch_enzyme_vault_metadata, resolve_enzyme_vault_metadata
+from eth_defi.enzyme.offchain_metadata import ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE, create_enzyme_vault_link
 from eth_defi.enzyme.onyx_discovery import ENZYME_BASE_CHAIN_ID
 from eth_defi.enzyme.onyx_flow import EnzymeVaultFlowManager
 from eth_defi.enzyme.onyx_historical import EnzymeVaultHistoricalReader
+from eth_defi.enzyme.tags import get_strategy_tags as lookup_strategy_tags
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.token import USDC_NATIVE_TOKEN, TokenDetails, fetch_erc20_details
 from eth_defi.types import Percent
@@ -34,6 +35,7 @@ from eth_defi.vault.base import TradingUniverse, VaultBase, VaultFlowManager, Va
 from eth_defi.vault.deposit_redeem import VaultDepositManager, VaultDepositPermission
 from eth_defi.vault.fee import FeeData
 from eth_defi.vault.lower_case_dict import LowercaseDict
+from eth_defi.vault.strategy_tag import StrategyTag
 
 VALUE_ASSET_DECIMALS = 18
 FEE_BPS_DENOMINATOR = 10_000
@@ -109,7 +111,6 @@ class EnzymeVault(VaultBase):
         del features
         self.default_block_identifier = default_block_identifier
         self.current_deposit_permission = VaultDepositPermission(current_deposit_permission) if current_deposit_permission is not None else VaultDepositPermission.unknown
-        self.api_metadata = fetch_enzyme_vault_metadata(spec.chain_id, spec.vault_address)
 
     def _get_block_identifier(self) -> BlockIdentifier:
         """Return the configured metadata block or ``latest``."""
@@ -154,21 +155,34 @@ class EnzymeVault(VaultBase):
 
     @property
     def description(self) -> str | None:
-        """Return complete offchain listing copy for this Onyx vault."""
+        """Return the explicit unavailable note for this Onyx vault."""
 
-        return resolve_enzyme_vault_metadata("onyx", self.name, self.api_metadata).description
+        return ONYX_PUBLIC_DESCRIPTION_UNAVAILABLE
 
     @property
     def short_description(self) -> str | None:
-        """Return complete offchain table copy for this Onyx vault."""
+        """Return no table copy because Onyx has no public description API."""
 
-        return resolve_enzyme_vault_metadata("onyx", self.name, self.api_metadata).short_description
+        return None
+
+    def get_strategy_tags(self) -> set[StrategyTag]:
+        """Return default and documented strategy tags for this Onyx Shares vault.
+
+        The shared Enzyme mapping uses the canonical Shares address. Every
+        Enzyme vault receives the default discretionary-trading tag, while
+        researched addresses receive additional strategy tags.
+
+        :return:
+            A mutable set of default and address-specific strategy tags.
+        """
+
+        return lookup_strategy_tags(self.address)
 
     @property
     def manager_name(self) -> str | None:
-        """Return a curated manager name when available."""
+        """Return no manager name because Onyx has no public metadata API."""
 
-        return resolve_enzyme_vault_metadata("onyx", self.name, self.api_metadata).manager_name
+        return None
 
     def fetch_share_token(self) -> TokenDetails:
         """Fetch the Shares ERC-20 token metadata."""
@@ -352,6 +366,25 @@ class EnzymeVault(VaultBase):
         message = "Enzyme Onyx deposit and redemption handlers are not implemented"
         raise EnzymeVaultUnsupportedError(message)
 
+    def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
+        """Return no denomination-token minimum for the reviewed Onyx routes.
+
+        Enzyme's `Base deployment record
+        <https://github.com/enzymefinance/onyx-sdk/blob/646bbcfb4a3904469f03da31f304222335be7fcd/packages/environment/src/deployments/base.ts>`__
+        lists the Shares and deposit handler implementations. The reviewed
+        `synchronous handler <https://github.com/enzymefinance/protocol-onyx/blob/d8a522d6ca58af9dbb831dad2b8045a88952e468/src/components/issuance/deposit-handlers/SyncDepositHandler.sol>`__
+        rejects zero net shares immediately. The
+        `queued handler <https://github.com/enzymefinance/protocol-onyx/blob/81c92099748f6ed7d721481090adaaaae086e773/src/components/issuance/deposit-handlers/ERC7540LikeDepositQueue.sol>`__
+        accepts positive asset requests and checks net shares at settlement.
+        Both use their configured asset and the current valuation and fee
+        handlers. Their asset can differ from the adapter's reporting token.
+
+        :param block_identifier: Accepted for the shared accessor interface.
+        :return: ``None`` because the selected handler determines the deposit rule.
+        """
+        del block_identifier
+        return None
+
     def get_historical_reader(self, stateful: bool) -> VaultHistoricalReader:
         """Return the share-price and TVL historical reader.
 
@@ -409,7 +442,18 @@ class EnzymeVault(VaultBase):
             the adapter has no conclusive handler snapshot.
         """
 
-        permission = getattr(self, "current_deposit_permission", VaultDepositPermission.unknown)
+        return self.get_permission_notes(getattr(self, "current_deposit_permission", VaultDepositPermission.unknown))
+
+    @staticmethod
+    def get_permission_notes(permission: VaultDepositPermission) -> str | None:
+        """Explain a handler snapshot without constructing another adapter.
+
+        Discovery already read the current handlers. Reusing the same wording
+        for retained metadata keeps the policy and its qualification together.
+
+        :param permission: Aggregate permission from the active Onyx handlers.
+        :return: Policy qualification, or None for an inconclusive observation.
+        """
         if permission is VaultDepositPermission.whitelisted:
             return "Current Enzyme Onyx deposit handlers require prior recipient or controller approval. This is an onchain access rule and does not by itself prove an offchain KYC process."
         if permission is VaultDepositPermission.permissionless:
@@ -421,7 +465,7 @@ class EnzymeVault(VaultBase):
         tracker_getter: Literal["getManagementFeeTracker", "getPerformanceFeeTracker"],
         block_identifier: BlockIdentifier,
         fee_handler: Contract | None = None,
-    ) -> Percent | None:
+    ) -> Percent:
         """Read a current annual fee rate from an optional Onyx fee component.
 
         Onyx attaches fee components per Shares contract. A configured
@@ -439,17 +483,17 @@ class EnzymeVault(VaultBase):
             Already loaded handler, allowing a single metadata refresh to
             reuse the Shares ``getFeeHandler()`` result.
         :return:
-            Annual fee fraction, such as ``0.01`` for 1%, or ``None`` when
-            the Shares vehicle does not configure this tracker.
+            Annual fee fraction, such as ``0.01`` for 1%. Returns zero when
+            the authoritative FeeHandler configuration omits this tracker.
         """
 
         fee_handler = fee_handler or self.fetch_fee_handler(block_identifier)
         if fee_handler is None:
-            return None
+            return Percent(0)
 
         fee_tracker_address = getattr(fee_handler.functions, tracker_getter)().call(block_identifier=block_identifier)
         if fee_tracker_address.lower() == ZERO_ADDRESS:
-            return None
+            return Percent(0)
 
         fee_tracker = get_deployed_contract(self.web3, "enzyme_onyx/ContinuousFlatRateFeeTracker.json", fee_tracker_address)
         fee_bps = fee_tracker.functions.getRate().call(block_identifier=block_identifier)
@@ -478,7 +522,7 @@ class EnzymeVault(VaultBase):
         fee_getter: Literal["getEntranceFeeBps", "getExitFeeBps"],
         block_identifier: BlockIdentifier,
         fee_handler: Contract | None = None,
-    ) -> Percent | None:
+    ) -> Percent:
         """Read the current entrance or exit fee from the FeeHandler.
 
         Enzyme calculates these fees in shares at the configured basis-point
@@ -493,22 +537,24 @@ class EnzymeVault(VaultBase):
         :param fee_handler:
             Already loaded handler for a batched metadata read.
         :return:
-            Fee fraction, or ``None`` when no FeeHandler is configured.
+            Fee fraction. Returns zero when the authoritative FeeHandler
+            configuration is absent.
         """
 
         fee_handler = fee_handler or self.fetch_fee_handler(block_identifier)
         if fee_handler is None:
-            return None
+            return Percent(0)
         fee_bps = getattr(fee_handler.functions, fee_getter)().call(block_identifier=block_identifier)
         return Percent(float(Decimal(fee_bps) / Decimal(FEE_BPS_DENOMINATOR)))
 
-    def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent | None:
+    def get_management_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Read the current annual management fee from the configured tracker.
 
         :param block_identifier:
             Block number or tag for the metadata scan.
         :return:
-            Annual management-fee fraction, or ``None`` when absent.
+            Annual management-fee fraction, or zero when no tracker is
+            configured.
         """
 
         return self.fetch_fee_tracker_rate("getManagementFeeTracker", block_identifier)
@@ -532,35 +578,35 @@ class EnzymeVault(VaultBase):
         del block_identifier
         return None
 
-    def get_performance_fee(self, block_identifier: BlockIdentifier) -> Percent | None:
+    def get_performance_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Read the current performance fee from the configured tracker.
 
         :param block_identifier:
             Block number or tag for the metadata scan.
         :return:
-            Performance-fee fraction, or ``None`` when absent.
+            Performance-fee fraction, or zero when no tracker is configured.
         """
 
         return self.fetch_fee_tracker_rate("getPerformanceFeeTracker", block_identifier)
 
-    def get_deposit_fee(self, block_identifier: BlockIdentifier) -> Percent | None:
+    def get_deposit_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Read the current entrance fee as a fraction of gross issued shares.
 
         :param block_identifier:
             Block number or tag for the metadata scan.
         :return:
-            Entrance-fee fraction, or ``None`` when no FeeHandler is present.
+            Entrance-fee fraction, or zero when no FeeHandler is present.
         """
 
         return self.fetch_fee_handler_bps("getEntranceFeeBps", block_identifier)
 
-    def get_withdraw_fee(self, block_identifier: BlockIdentifier) -> Percent | None:
+    def get_withdraw_fee(self, block_identifier: BlockIdentifier) -> Percent:
         """Read the current exit fee as a fraction of gross redeemed shares.
 
         :param block_identifier:
             Block number or tag for the metadata scan.
         :return:
-            Exit-fee fraction, or ``None`` when no FeeHandler is present.
+            Exit-fee fraction, or zero when no FeeHandler is present.
         """
 
         return self.fetch_fee_handler_bps("getExitFeeBps", block_identifier)

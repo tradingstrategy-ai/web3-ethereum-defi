@@ -5,6 +5,7 @@ AsyncWeb3 for blockchain operations, and async GraphQL for Subsquid queries.
 """
 
 import asyncio
+import functools
 import logging
 import os
 import time
@@ -17,6 +18,7 @@ import aiohttp
 from ccxt.async_support import Exchange
 from ccxt.base.errors import (
     ExchangeError,
+    ExchangeNotAvailable,
     InvalidOrder,
     NotSupported,
     OrderNotFound,
@@ -26,52 +28,61 @@ from web3 import AsyncWeb3
 
 from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
+from eth_defi.event_reader.multicall_batcher import get_multicall_contract
+from eth_defi.gmx.api import GMXAPI
 from eth_defi.gmx.cache import GMXMarketCache
+from eth_defi.gmx.ccxt._position_metrics import safe_liquidation_price
 from eth_defi.gmx.ccxt.async_support.async_graphql import AsyncGMXSubsquidClient
 from eth_defi.gmx.ccxt.async_support.async_http import async_make_gmx_api_request
 from eth_defi.gmx.ccxt.cancel_helpers import (
     build_cancel_order_response,
     resolve_order_id,
 )
-from eth_defi.gmx.ccxt._position_metrics import safe_liquidation_price
+from eth_defi.gmx.ccxt.token_symbols import (
+    resolve_market_token_symbol,
+    token_symbols_by_address,
+)
 from eth_defi.gmx.ccxt.exchange import (
     _derive_side_from_trade_action,
-    _resolve_close_order_filled_amount,
-    _resolve_reduce_only_size_delta_usd,
+    _resolve_close_order_filled_amount,  # noqa: F401  # sync/async lockstep; async close paths reuse the same helper
+    _resolve_reduce_only_size_delta_usd,  # noqa: F401  # sync/async lockstep; async close paths reuse the same helper
 )
 from eth_defi.gmx.ccxt.properties import describe_gmx
 from eth_defi.gmx.ccxt.validation import _validate_ohlcv_data_sufficiency
-from eth_defi.gmx.api import GMXAPI
 from eth_defi.gmx.config import GMXConfig
-from eth_defi.gmx.symbols import DEPRECATED_MARKET_TOKENS, SYMBOL_NORMALISE
+from eth_defi.gmx.core.abi_named import reader_named_output
 from eth_defi.gmx.constants import (
+    _MIN_LOG_CHUNK_BLOCKS,
+    DECREASE_POSITION_SWAP_TYPES,
     GMX_MIN_COST_USD,
     GMX_SUPPORTED_CHAINS,
     PRECISION,
-    _MIN_LOG_CHUNK_BLOCKS,
 )
-from eth_defi.event_reader.multicall_batcher import get_multicall_contract
 from eth_defi.gmx.contracts import get_contract_addresses, get_datastore_contract, get_reader_contract
-from eth_defi.gmx.keys import is_market_disabled_key
 from eth_defi.gmx.core import Markets
 from eth_defi.gmx.core.open_positions import GetOpenPositions
 from eth_defi.gmx.core.oracle import OraclePrices
 from eth_defi.gmx.errors import decode_gmx_revert_selector  # noqa: F401  -- sync/async lockstep with eth_defi.gmx.ccxt.exchange
 from eth_defi.gmx.events import (
-    GMX_USD_PRECISION,
     decode_gmx_event,
-    extract_order_execution_result,
     extract_order_key_from_receipt,
 )
+from eth_defi.gmx.keys import is_market_disabled_key
 from eth_defi.gmx.order.cancel_order import CancelOrder
 from eth_defi.gmx.order.sltp_order import SLTPEntry, SLTPOrder, SLTPParams
 from eth_defi.gmx.order_tracking import check_order_status, is_order_pending
+from eth_defi.gmx.retry import GMXAPIUnavailable
+from eth_defi.gmx.symbols import DEPRECATED_MARKET_TOKENS, SYMBOL_NORMALISE
+from eth_defi.gmx.collateral_routing import assign_usdc_routed_symbols, get_usdc_route_for_market_tokens, is_zero_open_interest_cap
+from eth_defi.gmx.market_guards import filter_zero_open_interest_cap_markets
+from eth_defi.gmx.ticker_validation import get_min_expected_tickers, validate_tickers_payload
 from eth_defi.gmx.utils import convert_raw_price_to_usd
 from eth_defi.gmx.verification import verify_gmx_order_execution
 from eth_defi.hotwallet import HotWallet
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.log_block_range import get_logs_max_block_range
 from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.rpc_url import register_rpc_url
 from eth_defi.token import fetch_erc20_details
 from eth_defi.vault.base import VaultSpec
 
@@ -265,7 +276,7 @@ async def _block_timestamp_ms(web3: "AsyncWeb3", block_number: int | None) -> in
     try:
         block = await web3.eth.get_block(block_number)
         return int(block["timestamp"]) * 1000
-    except Exception as e:  # noqa: BLE001 — fetch_order must never raise here
+    except Exception as e:  # RPC get_block can raise many provider-specific error types; degrade to None here
         logger.debug("_block_timestamp_ms: get_block(%s) failed: %s", block_number, e)
         return None
 
@@ -712,6 +723,7 @@ class GMX(Exchange):
         # Note: AsyncWeb3 requires async provider
         # Store sync_web3 for use with sync helper functions (extract_order_key_from_receipt, decode_gmx_event)
         self.sync_web3 = create_multi_provider_web3(self._rpc_url)
+        register_rpc_url(self._rpc_url)
         self.web3 = AsyncWeb3(AsyncWeb3.AsyncHTTPProvider(self._rpc_url))
 
         # Detect chain
@@ -879,6 +891,15 @@ class GMX(Exchange):
                         )
                         continue
 
+                    # Skip retired pools: GMX sets both open-interest caps to 0, every
+                    # open is then keeper-cancelled with MaxOpenInterestExceeded(0).
+                    if is_zero_open_interest_cap(market_info.get("maxOpenInterestLong"), market_info.get("maxOpenInterestShort")):
+                        logger.warning(
+                            "GraphQL: skipping market %s with maxOpenInterest 0 on both sides (retired pool)",
+                            market_token_addr,
+                        )
+                        continue
+
                     # Special case for the wstETH market — its index token is WETH,
                     # but it must be labelled wstETH so it does not collide with the
                     # real ETH market. Mirrors the sync loader (exchange.py).
@@ -923,8 +944,10 @@ class GMX(Exchange):
                     symbol_name = SYMBOL_NORMALISE.get(raw_symbol, raw_symbol)
                     was_remapped = raw_symbol != symbol_name
 
-                    # Skip excluded symbols
-                    if symbol_name in self.EXCLUDED_SYMBOLS:
+                    # Skip excluded symbols. USDC-routed single-token markets (USDG) are
+                    # named by assign_usdc_routed_symbols() after the loop instead.
+                    usdc_route = get_usdc_route_for_market_tokens(self.chain, long_token_addr, short_token_addr)
+                    if symbol_name in self.EXCLUDED_SYMBOLS and usdc_route is None:
                         continue
 
                     # Use Freqtrade futures format (consistent with regular load_markets)
@@ -1009,6 +1032,7 @@ class GMX(Exchange):
 
             self.markets = markets_dict
             self.markets = self._filter_datastore_disabled_markets(self.markets)
+            self.markets = assign_usdc_routed_symbols(self.markets, self.chain, self.EXCLUDED_SYMBOLS)
             self.symbols = list(self.markets.keys())
 
             logger.info("Loaded %s markets from GraphQL", len(self.markets))
@@ -1051,7 +1075,7 @@ class GMX(Exchange):
         :rtype: dict
         """
         # Try disk cache first
-        if self._market_cache:
+        if self._market_cache is not None:
             try:
                 cached_markets = self._market_cache.get_markets(
                     loading_mode="rest_api",
@@ -1087,6 +1111,7 @@ class GMX(Exchange):
                             _tok = remapped[_sym].get("info", {}).get("market_token", "?")
                             logger.info("Disk cache market_token for %s = %s", _sym, _tok)
                     self.markets = self._filter_datastore_disabled_markets(remapped)
+                    self.markets = assign_usdc_routed_symbols(self.markets, self.chain, self.EXCLUDED_SYMBOLS)
                     self.symbols = list(self.markets.keys())
                     return self.markets
             except Exception as e:
@@ -1232,8 +1257,10 @@ class GMX(Exchange):
                     # Normalise versioned symbols to canonical names (e.g. "XAUT.v2" -> "XAUT").
                     symbol_name = SYMBOL_NORMALISE.get(symbol_name, symbol_name)
 
-                    # Skip excluded symbols (drops synthetic BTC2/ETH2/… pools).
-                    if symbol_name in self.EXCLUDED_SYMBOLS:
+                    # Skip excluded symbols (drops synthetic BTC2/ETH2/… pools). USDC-routed
+                    # single-token markets (USDG) are named by assign_usdc_routed_symbols().
+                    usdc_route = get_usdc_route_for_market_tokens(self.chain, long_token, short_token)
+                    if symbol_name in self.EXCLUDED_SYMBOLS and usdc_route is None:
                         logger.debug("Skipping excluded symbol: %s", symbol_name)
                         continue
 
@@ -1305,10 +1332,11 @@ class GMX(Exchange):
 
             self.markets = markets_dict
             self.markets = self._filter_datastore_disabled_markets(self.markets)
+            self.markets = assign_usdc_routed_symbols(self.markets, self.chain, self.EXCLUDED_SYMBOLS)
             self.symbols = list(self.markets.keys())
 
             # Save to disk cache
-            if self._market_cache and self.markets:
+            if self._market_cache is not None and self.markets:
                 try:
                     self._market_cache.set_markets(
                         data=self.markets,
@@ -1416,7 +1444,12 @@ class GMX(Exchange):
             # Normalise versioned symbols to canonical names (e.g. "XAUT.v2" -> "XAUT").
             symbol_name = SYMBOL_NORMALISE.get(symbol_name, symbol_name)
 
-            if symbol_name in self.EXCLUDED_SYMBOLS:
+            _usdc_route = get_usdc_route_for_market_tokens(
+                self.chain,
+                market_data.get("long_token_address"),
+                market_data.get("short_token_address"),
+            )
+            if symbol_name in self.EXCLUDED_SYMBOLS and _usdc_route is None:
                 logger.debug(
                     "Skipping excluded GMX market %s (address %s)",
                     symbol_name,
@@ -1483,6 +1516,7 @@ class GMX(Exchange):
 
         # Update symbols list (CCXT compatibility)
         self.markets = self._filter_datastore_disabled_markets(self.markets)
+        self.markets = assign_usdc_routed_symbols(self.markets, self.chain, self.EXCLUDED_SYMBOLS)
         self.symbols = list(self.markets.keys())
 
         return self.markets
@@ -1568,7 +1602,9 @@ class GMX(Exchange):
                 len(batch),
                 removed,
             )
-            return filtered
+            # Retired pools stay listed and enabled but have both open-interest
+            # caps at 0; drop them on every loading path, not just GraphQL.
+            return filter_zero_open_interest_cap_markets(w3, chain, filtered)
         except Exception as e:
             logger.warning(
                 "_filter_datastore_disabled_markets failed, returning unfiltered markets: %s",
@@ -1614,14 +1650,21 @@ class GMX(Exchange):
         await self.load_markets()
 
         market = self.market(symbol)
-        token_symbol = market["id"]
+        token_symbol = await self._resolve_market_token_symbol(market)
 
         # Fetch from GMX API
-        data = await async_make_gmx_api_request(
-            chain=self.chain,
-            endpoint="/prices/tickers",
-            session=self.session,
-        )
+        try:
+            data = await async_make_gmx_api_request(
+                chain=self.chain,
+                endpoint="/prices/tickers",
+                session=self.session,
+                validate=functools.partial(
+                    validate_tickers_payload,
+                    min_expected_tickers=get_min_expected_tickers(self.chain),
+                ),
+            )
+        except GMXAPIUnavailable as exc:
+            raise ExchangeNotAvailable(str(exc)) from exc
 
         # Find ticker for this token
         ticker_data = None
@@ -1632,7 +1675,7 @@ class GMX(Exchange):
                     break
 
         if not ticker_data:
-            raise ExchangeError(f"Ticker data not found for {symbol}")
+            raise ExchangeNotAvailable(f"Ticker data not found for {symbol}")
 
         # Parse to CCXT format
         min_price = float(ticker_data.get("minPrice", 0)) / 10**PRECISION
@@ -1670,11 +1713,18 @@ class GMX(Exchange):
         tasks = [self.fetch_ticker(symbol, params) for symbol in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Build result dict, filtering out errors
+        # Build result dict; keep partial results but surface a total outage as
+        # a retryable CCXT error instead of silently returning {}.
         tickers = {}
+        first_error: Exception | None = None
         for symbol, result in zip(symbols, results):
-            if not isinstance(result, Exception):
+            if isinstance(result, Exception):
+                first_error = first_error or result
+            else:
                 tickers[symbol] = result
+
+        if not tickers and first_error is not None:
+            raise first_error
 
         return tickers
 
@@ -1724,7 +1774,7 @@ class GMX(Exchange):
 
         # Try disk cache first
         cached_apy = None
-        if self._market_cache:
+        if self._market_cache is not None:
             try:
                 cached_apy = self._market_cache.get_apy(period=period, check_expiry=True)
                 if cached_apy:
@@ -1745,7 +1795,7 @@ class GMX(Exchange):
                 cached_apy = apy_response.get("markets", {}) if isinstance(apy_response, dict) else {}
 
                 # Save to disk cache
-                if self._market_cache and cached_apy:
+                if self._market_cache is not None and cached_apy:
                     try:
                         self._market_cache.set_apy(
                             data=cached_apy,
@@ -1795,6 +1845,35 @@ class GMX(Exchange):
 
         return result
 
+    async def _resolve_market_token_symbol(self, market_info: dict) -> str:
+        """Return the token symbol the GMX price endpoints accept.
+
+        Synthetic markets are named with a ``2`` suffix (``HYPE2``) and some
+        markets carry a ``k`` prefix; neither is a symbol in ``/tokens``, so
+        use the market's index token address instead. The address-to-symbol
+        map is fetched once per exchange instance.
+
+        :param market_info:
+            CCXT market dict.
+
+        :return:
+            GMX token symbol for the price request.
+        """
+        symbols_by_address = getattr(self, "_market_token_symbols", None)
+        if symbols_by_address is None:
+            try:
+                payload = await async_make_gmx_api_request(
+                    chain=self.chain,
+                    endpoint="/tokens",
+                    session=self.session,
+                )
+            except GMXAPIUnavailable as exc:
+                logger.warning("Could not load GMX token symbols for price lookup: %s", exc)
+                return market_info["id"]
+            symbols_by_address = token_symbols_by_address(payload)
+            self._market_token_symbols = symbols_by_address
+        return resolve_market_token_symbol(market_info, symbols_by_address)
+
     async def fetch_ohlcv(
         self,
         symbol: str,
@@ -1818,7 +1897,7 @@ class GMX(Exchange):
         await self.load_markets()
 
         market = self.market(symbol)
-        token_symbol = market["id"]
+        token_symbol = await self._resolve_market_token_symbol(market)
 
         if timeframe not in self.timeframes:
             raise ValueError(f"Invalid timeframe: {timeframe}")
@@ -1830,12 +1909,15 @@ class GMX(Exchange):
             limit = 10000
 
         # Fetch from GMX API
-        data = await async_make_gmx_api_request(
-            chain=self.chain,
-            endpoint="/prices/candles",
-            params={"tokenSymbol": token_symbol, "period": gmx_period, "limit": limit},
-            session=self.session,
-        )
+        try:
+            data = await async_make_gmx_api_request(
+                chain=self.chain,
+                endpoint="/prices/candles",
+                params={"tokenSymbol": token_symbol, "period": gmx_period, "limit": limit},
+                session=self.session,
+            )
+        except GMXAPIUnavailable as exc:
+            raise ExchangeNotAvailable(str(exc)) from exc
 
         candles_data = data.get("candles", [])
 
@@ -2250,8 +2332,9 @@ class GMX(Exchange):
                     None,
                     lambda: reader.functions.getAccountOrders(datastore_addr, self.wallet_address, 0, 100).call(),
                 )
-                for raw_order in raw_orders:
-                    key_bytes = raw_order[0] if isinstance(raw_order, (list, tuple)) else None
+                named_orders = reader_named_output(raw_orders, "getAccountOrders")
+                for raw_order, named_order in zip(raw_orders, named_orders):
+                    key_bytes = named_order["orderKey"]
                     if key_bytes and ("0x" + key_bytes.hex()) == order_key_hex.lower():
                         logger.debug(
                             "_resolve_order_from_sources(%s): resolved via Reader orders (Tier C)",
@@ -2597,12 +2680,14 @@ class GMX(Exchange):
 
         :param raw_positions: List of raw position tuples from the Reader contract.
         :param symbol: CCXT pair symbol to match against.
-        :returns: Matching raw position or ``None``.
+        :returns: Matching position dictionary named from the Reader ABI, or ``None``.
         """
         if not symbol:
             return None
-        for pos in raw_positions:
-            pos_symbol = self._map_market_to_symbol(pos[0][1] if isinstance(pos, (list, tuple)) and len(pos) > 0 and len(pos[0]) > 1 else "")
+        named_positions = reader_named_output(raw_positions, "getAccountPositions")
+        for pos in named_positions:
+            market_address = pos["addresses"]["market"]
+            pos_symbol = self._map_market_to_symbol(market_address)
             if pos_symbol == symbol:
                 return pos
         return None
@@ -3984,13 +4069,18 @@ class GMX(Exchange):
             token_details,
         )
 
-        # Create SLTPOrder instance (sync operation)
+        # Create SLTPOrder instance (sync operation). gmx_params always carries
+        # decrease_position_swap_type/should_unwrap_native_token -- see
+        # _convert_ccxt_to_gmx_params_async()'s return dict -- so no fallback
+        # default is needed here; the converter is the single source of truth.
         sltp_order = SLTPOrder(
             config=self.config,
             market_key=to_checksum_address(market_address),
             collateral_address=to_checksum_address(collateral_address),
             index_token_address=to_checksum_address(index_token_address),
             is_long=True,
+            decrease_position_swap_type=gmx_params["decrease_position_swap_type"],
+            should_unwrap_native_token=gmx_params["should_unwrap_native_token"],
         )
 
         # Build SLTPParams
@@ -4095,7 +4185,10 @@ class GMX(Exchange):
         leverage = params.get("leverage", 1.0)
         collateral_symbol = params.get("collateral_symbol", "USDC")
         slippage_percent = params.get("slippage_percent", 0.003)
-        execution_buffer = params.get("execution_buffer", 2.2)
+        # Sync/async lockstep — the sync adapter falls back to the configured
+        # ``executionBuffer`` rather than the hardcoded default, so an adapter
+        # constructed with one does not silently price orders at 2.2x.
+        execution_buffer = params.get("execution_buffer", self.execution_buffer)
         reduceOnly = params.get("reduceOnly", False)
 
         # GMX Extension: Support direct USD sizing via size_usd parameter
@@ -4126,6 +4219,18 @@ class GMX(Exchange):
             "size_delta_usd": size_delta_usd,
             "slippage_percent": slippage_percent,
             "execution_buffer": execution_buffer,
+            # Sync/async lockstep with _convert_ccxt_to_gmx_params() in
+            # eth_defi/gmx/ccxt/exchange.py. Consumed by _create_order_with_sltp()
+            # when constructing the bundled SL/TP's SLTPOrder instance. Async
+            # standard order creation (including plain closes) is separately
+            # not yet implemented (see create_order()'s NotSupported fallback),
+            # so these keys currently matter only for the bundled-SL/TP path,
+            # not a standalone async close.
+            "decrease_position_swap_type": params.get(
+                "decrease_position_swap_type",
+                DECREASE_POSITION_SWAP_TYPES["swap_pnl_token_to_collateral_token"],
+            ),
+            "should_unwrap_native_token": params.get("should_unwrap_native_token", False),
         }
 
     async def _ensure_token_approval_async(

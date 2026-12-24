@@ -102,8 +102,10 @@ short patterns are registered in :py:data:`CURATOR_NAME_PATTERNS`.
 
 Protocol-curated vaults are identified before name matching:
 
-- **Ostium** and **Gains Network** — all vaults on these protocols are
-  protocol-curated (no external curator)
+- **Veranta (formerly Avantis)** — the unified avUSDC pool is operated by the protocol
+- **Ostium** — vaults are protocol-curated (no external curator)
+- **Gains Network** — exact verified deployments are protocol-curated;
+  compatible forks can have independent operators, including Nova Markets
 - **Frax** — only vaults whose identified protocol is Frax are attributed to
   the Frax Finance curator; holding FRAX or frxUSD is not curator evidence
 - **Hyperliquid** — system vaults (HLP parent, HLP children, Liquidator)
@@ -147,6 +149,10 @@ from typing import TypedDict
 
 from eth_typing import HexAddress
 
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID
+from eth_defi.erc_4626.vault_protocol.gains.metadata import lookup_gains_vault_metadata
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import KAMUI_LAGOON_VAULTS
+from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID, PEAR_CURATORS
 from eth_defi.feed.sources import CuratorIncidentKind, CuratorIncidentSeverity, CuratorRiskStatus, load_feeder_metadata, resolve_canonical_feeder_yaml
 from eth_defi.grvt.constants import GRVT_SYSTEM_VAULT_ADDRESSES
 from eth_defi.hyperliquid.constants import HYPERLIQUID_SYSTEM_VAULT_ADDRESSES
@@ -162,6 +168,7 @@ from eth_defi.tokenised_fund.spiko.constants import EUTBL_TOKEN_ADDRESS, USTBL_T
 from eth_defi.tokenised_fund.sygnum.constants import FILQ_CURATOR_SLUG, SYGNUM_PRODUCTS_BY_CHAIN
 from eth_defi.tokenised_fund.wisdomtree.constants import WTGXX_ETHEREUM
 from eth_defi.types import ISODateString
+from eth_defi.vault.handwritten_metadata import CENTAUR_VAULT_METADATA
 
 logger = logging.getLogger(__name__)
 
@@ -187,12 +194,22 @@ CURATORS_DATA_DIR: Path = Path(__file__).parent.parent / "data" / "feeds" / "cur
 #: itself operates every vault. Values use the canonical curator slug after
 #: applying :py:data:`PROTOCOL_CURATOR_SLUG_ALIASES`.
 PROTOCOL_CURATED_SLUGS: set[str] = {
+    # Veranta, formerly Avantis, operates its unified avUSDC liquidity pool.
+    # https://docs.veranta.xyz/liquidity-providers/veranta-lp-vault-avusdc
+    "veranta",
+    # Native strUSD is operated by Tori, distinct from Upshift's etrUSD vault.
+    # https://docs.tori.finance/products/strusd
+    "tori",
+    "alphaprimer",
+    # Antarctic's reviewed AMLP/AHLP products form the exchange's own liquidity
+    # system: https://docs.antarctic.exchange/technical-framework/hybird-lp-model
+    "antarctic",
     "arcus",
     "atoma",
     "d2-finance",
     "frax-finance",
     "frankencoin",
-    "gains-network",
+    "flying-tulip",
     "ostium",
     "ondo",
     "pallas",
@@ -217,6 +234,15 @@ PROTOCOL_CURATOR_SLUG_ALIASES: dict[str, str] = {
 #: GRVT GLP).
 #: Use :py:func:`is_protocol_curator` to check membership.
 ALL_PROTOCOL_CURATOR_SLUGS: set[str] = PROTOCOL_CURATED_SLUGS | {
+    "pear",
+    "gains-network",
+    "nova-markets",
+    "auto-finance",
+    "40acres",
+    "ember",
+    "fluid",
+    "gmx",
+    "plutus",
     "hyperliquid",
     "lighter",
     "grvt",
@@ -229,11 +255,23 @@ ALL_PROTOCOL_CURATOR_SLUGS: set[str] = PROTOCOL_CURATED_SLUGS | {
 #: These names are used by :py:func:`get_curator_name` when the curator
 #: slug matches a protocol rather than a third-party curator YAML file.
 PROTOCOL_CURATOR_NAMES: dict[str, str] = {
+    "pear": "Pear",
+    "veranta": "Veranta",
+    "tori": "Tori Finance",
+    "auto-finance": "AUTO Finance",
+    "40acres": "40acres",
+    "ember": "Ember",
+    "fluid": "Fluid",
+    "gmx": "GMX",
+    "plutus": "Plutus",
+    "alphaprimer": "AlphaPrimer",
+    "antarctic": "Antarctic",
     "arcus": "Arcus",
     "atoma": "Atoma",
     "d2-finance": "D2 Finance",
     "frax-finance": "Frax Finance",
     "frankencoin": "Frankencoin",
+    "flying-tulip": "Flying Tulip",
     "gains-network": "Gains Network",
     "ostium": "Ostium",
     "ondo": "Ondo Finance",
@@ -260,9 +298,17 @@ PROTOCOL_CURATOR_NAMES: dict[str, str] = {
 #: ``"Gamma Strategies"`` not ``"Gamma"`` (which would match
 #: ``"GammaSwap V1"``).
 CURATOR_NAME_PATTERNS: dict[str, list[str]] = {
+    # Verified Tauri product name omits the organisation's Credit suffix.
+    "travessia-credit": ["Travessia Tauri"],
+    # Retain the historical label without claiming every Waterline-branded
+    # deployment (for example the unreviewed Avalanche Waterline USDe vault).
+    "waterline-rusd": ["Waterline RUSD"],
+    # Vault names can still use the Greek spelling after the display name changes.
+    "sigma-labs": ["\N{GREEK SMALL LETTER SIGMA}-Labs"],
     "re7-labs": ["RE7"],
     "steakhouse-financial": ["Steakhouse", "Smokehouse"],
     "growi-finance": ["Growi"],
+    "vectis-finance": ["Vectis UltraX"],
     "avantgarde-finance": ["Avantgarde"],
     "fisher8-capital": ["Fisher8"],
     "ignight-capital": ["Ignight"],
@@ -287,6 +333,8 @@ CURATOR_NAME_PATTERNS: dict[str, list[str]] = {
     "usdai": ["USD.AI", "USDai"],
     "agora-finance": ["Agora"],
     "tangent-finance": ["Tangent"],
+    # "Autopilot" identifies Harvest's IPOR Fusion vaults. Neutral Trade
+    # Autopilot is attributed by address override in CURATOR_ADDRESS_OVERRIDES.
     "ipor": ["IPOR", "Autopilot"],
     "reservoir": ["Reservoir"],
     "tau": ["TAU"],
@@ -322,6 +370,25 @@ CURATOR_NAME_PATTERNS: dict[str, list[str]] = {
     # deployed on several chains, so use its distinctive, exact token name
     # instead of a chain-specific address override.
     "edge-capital": ["mEDGE"],
+    # Enzyme Blue listings expose the manager in the manager-authored copy,
+    # while the canonical vault title uses the abbreviated ACC product name.
+    "asymmetry-crypto-capital": ["ACC Metaverse"],
+    # The Unicode Φ and the asset symbol are both regex word characters, so
+    # matching the curator name alone has no trailing word boundary.
+    "casphi": ["CASΦBTC", "CASΦNexus"],
+    "diva": ["Diva Early Stakers"],
+    # Match the public Enzyme vault-family names instead of generic words such
+    # as "Stratum" or "Walled", which would cause unrelated false positives.
+    "stratum-finance": ["Stratum DeFi"],
+    "walled-capital": ["Walled Fund"],
+    # The Defiable fund pages use the short brand in both vault names.
+    "defiable-asset-management": ["Defiable"],
+    # The vault title uses Mojomix without the DAO suffix.
+    "mojomix-dao": ["Mojomix"],
+    # The public title omits the full fund name.
+    "first-lomonosov-crypto-fund": ["First Lomonosov"],
+    # The MAST product title is the public Morpheus fund brand.
+    "morpheus-trading-group": ["Morpheus Alpha Swing Trading"],
 }
 
 #: Distributor / sponsor curators whose brand is a white-label wrapper.
@@ -344,7 +411,65 @@ SPONSOR_CURATOR_SLUGS: set[str] = {
 #: name containing FRAX or frxUSD establishes its denomination or strategy,
 #: not that Frax operates the vault.
 PROTOCOL_BOUND_CURATOR_SLUGS: set[str] = {
+    # Only the reviewed Arbitrum deployment is classified as AlphaPrimer.
+    "alphaprimer",
+    # A wrapper holding avUSDC does not establish Veranta as its curator.
+    "veranta",
     "frax-finance",
+    "gains-network",
+}
+
+#: Curators attributed only by reviewed addresses or exact protocol metadata.
+#:
+#: Product names can contain another organisation's brand: TelosC Almanak,
+#: Venzo Third Eye, and Trust Wallet Fluid USDC are concrete examples. Adding
+#: a feeder must not claim those products merely because its brand occurs in
+#: the name. These records still participate in exact manager-name matching;
+#: separately reviewed supplementary aliases remain supported.
+METADATA_ONLY_CURATOR_SLUGS: set[str] = {
+    # Require a verified strategy manager (atomist) or contract address.
+    # Other IPOR vaults use similar names, including a separate AlphaYields KAT vault.
+    "ensuro",
+    "alphayields",
+    "rhas",
+    # Marco is a common first name. Only match the reviewed Base deployment.
+    "marco",
+    # Pear publishes operator assignments for specific deployments.
+    "pear",
+    "emporium-ventures",
+    "valkyrie-finance",
+    "moritz-pike",
+    #: Product names alone do not establish VOLTA90 management. Use reviewed
+    #: operator-linked contracts or exact protocol manager metadata.
+    "volta90",
+    # PassivBot is freely reusable software. Only its documented reference
+    # vault is attributed to the project, not independently operated copies.
+    "passivbot",
+    "apex-quants",
+    "waterline-rusd",
+    "presto",
+    "architect",
+    "birch-hill",
+    "almanak",
+    "strada-digital",
+    "third-eye",
+    "my-seed-advisor",
+    "nara-capital",
+    "fluid",
+    "plutus",
+    "auto-finance",
+    "40acres",
+    "gmx",
+    "ember",
+    "d2-finance",
+    # Neutral Trade also distributes partner vaults, such as Kappa Lab's
+    # Meridian Liquidity Provider, and its brand appears in unreviewed vault
+    # names. Attribute only the reviewed Autopilot deployments.
+    "neutral-trade",
+    # These brands are verified for specific Derive subaccounts.
+    "orderx",
+    "stratos",
+    "flippening-bet",
 }
 
 #: Protocol-specific curator metadata fields in curator YAML files.
@@ -360,16 +485,487 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
     "symbiotic": "symbiotic-curator",
 }
 
-#: Exact vault address to curator overrides from Dune dashboards.
+#: Exact vault address to curator overrides from reviewed primary sources.
 #:
 #: Used when the public vault display name does not carry the curator brand, or
 #: carries a co-branded protocol/issuer name that would otherwise win fuzzy
 #: matching.  Keys are ``(chain_id, lowercase_vault_address)``.
 CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
+    **{(PEAR_CHAIN_ID, address): curator for address, curator in PEAR_CURATORS.items()},
+    #: IPOR Fusion identifies TAU Labs as the atomist for Tokenized Stocks Yield.
+    #: Use the exact Base deployment for exports of rows without a cached atomist.
+    #: https://app.ipor.io/fusion/base/0xb05aab0b437a2776f84fae6ead990420be6fe98d
+    #: https://x.com/628Labs/status/2132464844926230656
+    (8453, "0xb05aab0b437a2776f84fae6ead990420be6fe98d"): "tau",
+    #: TAU also manages the restricted vault that lends USDC borrowed against the shares.
+    #: https://app.ipor.io/fusion/base/0x45a21fe911b2aea2696c74fdb437205dfa7c0dcb
+    (8453, "0x45a21fe911b2aea2696c74fdb437205dfa7c0dcb"): "tau",
+    #: IPOR's app specifies the atomist before the address for these two
+    #: deployments. Older scans missed both managers and matched the word
+    #: "IPOR" in the Ensuro vault name to the protocol itself.
+    #: https://app.ipor.io/fusion/ethereum/0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408
+    (1, "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408"): "ensuro",
+    #: https://app.ipor.io/fusion/ethereum/0x5f304564bd957a28c4a4472ded30c91ffeb05fb4
+    (1, "0x5f304564bd957a28c4a4472ded30c91ffeb05fb4"): "btcd-labs",
+    #: The scanner reads AlphaYields avKAT through the generic ERC-4626
+    #: adapter on Katana, so it does not fetch the IPOR manager name.
+    #: https://app.ipor.io/fusion/katana/0x94ff40197900a6ea5d9d63c691d89e70ac1343d6
+    (747474, "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6"): "alphayields",
+    #: RHAS identifies itself in the IPOR atomist profile for RWA hub Vault 1.
+    #: https://rhasocv01.vercel.app/
+    (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf"): "rhas",
+    #: Marco published the wallet that holds the atomist role for Marco's Private Vault.
+    #: https://x.com/Marco_112358/status/1869846707963605362
+    #: https://basescan.org/tx/0x28049ebe7e20e9741c672775b465c56e319f4501244a98f0d491c97261e26cef
+    (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242"): "marco",
+    #: moUSD and moETH deposit into fixed Harvest Autopilot vaults on Base.
+    #: Each wrapper's immutable PLASMA_VAULT identifies the strategy, while
+    #: the wrapper owner sets the additional fees.
+    #: https://base.blockscout.com/address/0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9?tab=contract
+    #: https://harvest.finance/usdc-autopilot-base
+    (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9"): "harvest",
+    #: https://base.blockscout.com/address/0xcba0fe5a871b197191a0201358d39a2a842ec74e?tab=contract
+    #: https://harvest.finance/weth-autopilot-base
+    (8453, "0xcba0fe5a871b197191a0201358d39a2a842ec74e"): "harvest",
+    #: Both HYPE Basis USDC deployments grant the owner and atomist roles
+    #: to Sentinel's Safe 0x114B8Ad1A518B0F7CA982f4Fd4eA219E7DB140eD.
+    #: https://x.com/Sentinel_codes/status/2130335267399872745
+    #: https://etherscan.io/tx/0x646ebc15cf7508d159505d1f3bc49deb18058e15f7fe04583391c06e0da2363b
+    #: https://etherscan.io/tx/0xb72f9c2062cfccb7b7721d6f2b1392c61ef84def592bbafc4b7f0c5983612adb
+    (1, "0xb7e559c5215cd093e284e6788bd7d145e11264ff"): "sentinel",
+    #: Tesseract's IPOR Fusion dedicated client vaults, reviewed 2026-12-14.
+    #: The TESS series uses 0x20fE2cCFb4995b8af95515fEa4083e6192818BA9 and
+    #: 0x580CB2bd64bbceCb40eAFf341F45A7f641Ff3119 as its atomist wallets.
+    #: Three unfunded deployments grant the second wallet the vault owner role.
+    #: Exact addresses also cover unbranded debt vaults and names that mention
+    #: the underlying venue or asset issuer, such as Ethena.
+    #: https://tesseract.fi/vaults/
+    #: https://www.ipor.io/institutional-vaults/
+    **dict.fromkeys(
+        (
+            (1, "0x29a897202d8391754821a7f04c480898ccb2df87"),  # TESS USDC PRIME Loop Vault
+            (1, "0x2cd8ddfc61f4e1d97e60e8be55dcb6071913b984"),  # TESS USDC Lending Optimiser
+            (1, "0x32f07401eb177f2c0fc4f95f3928050d88dae7ed"),  # TESS sUSDe PYUSD (USDC) Loop Vault
+            (1, "0x378d18ecd80430895df2c034327edac16b3f1372"),  # TESS wstETH Debt Vault LO
+            (1, "0x460efc3b2f08f7aac064a0bd5f59610f4765fcd3"),  # TESS wBTC Debt Vault USDe sUSDe Loop
+            (1, "0x4c5a611694c426cae9335d53e95b885090cf8c31"),  # TESS USDC wsrUSD Loop
+            (1, "0x5baae685ce47976005da02caa39b32adaeb415d1"),  # Tess USDe USDT Loop Strat
+            (1, "0x5c51fa43608a140e4510f676d36188ba1cd1fcae"),  # TESS WBTC Lending Vault
+            (1, "0x603cce86027aea55e53b3faf1b3efe61a6871d4f"),  # TESS WBTC Debt PT Vault
+            (1, "0x61b1eb620613890daa2763a4f59df38e46832ef4"),  # wBTC Debt Vault Loop sUSDe PYUSD
+            (1, "0x77f9ac74112d44ba69b20e3bb9dfd1a4972df8e1"),  # TESS PYUSD PRIME Loop Vault
+            (1, "0x78a8a5bb845f74003ffabbf5c8475d862fc8d925"),  # TESS WBTC PRIME Loop
+            (1, "0x7b28187556ca7220345b1b772d9c140239c62f06"),  # TESS wstETH Debt Vault Ethena USDT Loop
+            (1, "0x888e1d3c509c80e24cab8a4872e164b7e5a6eb10"),  # TESS USDC Ethena Loop Vault
+            (1, "0x9fec8a63a6c6ef9eadddfbd79daba5918965794e"),  # TESS USDT sUSDs Loop Vault
+            (1, "0xa5a5a6c279cc3206762b016b5515b5b02f3ef9da"),  # TESS USDC NAVI (SUI) Lending Vault
+            (1, "0xa9555b1036a090b69bad3006ac44c45147c8ec56"),  # TESS WBTC WSR Loop
+            (1, "0xafb798990ec0137ca4b79c0d1f3c4f7e09658a43"),  # TESS syrupUSDG USDG (USDC) Loop
+            (1, "0xbbee68d775ba77822f0d7a7e51b0ae829e4266ad"),  # TESS USDC Pendle PT Vault
+            (1, "0xc19892e2f9403c2b89c9084ecba0a63eea1b6771"),  # TESS WETH Lending Vault
+            (1, "0xc825779c89120eeef746c51130b362478e181d39"),  # TESS USDC Lending Optimiser
+            (1, "0xe309690039d139ff75ae1154eaa858537137931d"),  # wBTC Debt Vault AaveEthena USDT Loop
+            (1, "0xea1776733cc969df4ff004a9e1a2d87f5b60add4"),  # TESS USDe sUSDe Loop Vault
+            (1, "0xeef16982403a89bcbf16dff050a5ba5b86a02c8a"),  # TESS USDC SyrupUSDT USDT Loop
+            (8453, "0x3e212f136244465d8e524fb658e6daa1fb0593bf"),  # TESS cbETH (Base) Loop Vault
+            (8453, "0x459f4a28852c63e521ec7b911f1917e0b62a414c"),  # TESS cbETH (Base) Loop Vault
+            (8453, "0xe3432699550f08aef04beab363b740e6f8d946b2"),  # TESS cbBTC Debt Vault cbETH Loop
+        ),
+        "tesseract",
+    ),
+    #: Yuzu Money identifies this subaccount in its XRP vault launch.
+    #: https://x.com/YuzuMoneyX/status/2127747619296366745
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-117554"): "yuzu-money",
+    #: Derive and OrderX identify OrderX as the altcoin options vault operator.
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    #: https://x.com/orderx/status/2127434768908275752
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-122172"): "orderx",
+    #: Re7 Labs names the BTC Options Overlay and Derive names its manager.
+    #: https://x.com/Re7Labs/status/2127788491031380289
+    #: https://insights.derive.xyz/options-vaults-are-back/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123282"): "re7-labs",
+    #: Stratos announced its Derive options vault, listed as Stratos Tilt.
+    #: https://x.com/stratos_cash/status/2127433155464556973
+    #: https://app.derive.xyz/vaults/123984
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-123984"): "stratos",
+    #: Derive identifies the retired test vault as a test for Flippening.money.
+    #: https://app.derive.xyz/vaults/124028
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-124028"): "flippening-bet",
+    #: Derive names OrderX and reports the same curator wallet as for 122172.
+    #: https://app.derive.xyz/vaults/125620
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-125620"): "orderx",
+    #: The Flippening.money website links this live vault and names its curator.
+    #: https://www.flippening.money/
+    (DERIVE_V3_CHAIN_ID, "derive-v3-vault-125699"): "flippening-bet",
+    #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
+    #: product book links this exact chain/address, including earlier DeTrade branding.
+    #: https://murmurr.xyz/
+    #: https://app.murmurr.xyz/vault/1/0x845339546d90e6e21fdb9638cc7d8d15ebb5e4ac
+    (1, "0x845339546d90e6e21fdb9638cc7d8d15ebb5e4ac"): "murmurr",
+    #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
+    #: product book links this exact chain/address, including earlier DeTrade branding.
+    #: https://murmurr.xyz/
+    #: https://app.murmurr.xyz/vault/1/0x29ca54dd3ae9e43abb10880f5e08da439bf25f99
+    (1, "0x29ca54dd3ae9e43abb10880f5e08da439bf25f99"): "murmurr",
+    #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
+    #: product book links this exact chain/address, including earlier DeTrade branding.
+    #: https://murmurr.xyz/
+    #: https://app.murmurr.xyz/vault/8453/0xcda5dbf58a016158ecd4a226109752cc3a627ec8
+    (8453, "0xcda5dbf58a016158ecd4a226109752cc3a627ec8"): "murmurr",
+    #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
+    #: product book links this exact chain/address, including earlier DeTrade branding.
+    #: https://murmurr.xyz/
+    #: https://app.murmurr.xyz/vault/143/0x9f209b43559b13b783eaa0a6686921c7b174f269
+    (143, "0x9f209b43559b13b783eaa0a6686921c7b174f269"): "murmurr",
+    #: Murmurr Morpho lending sleeve, reviewed 2026-11-10. The official
+    #: product book links this exact chain/address, including earlier DeTrade branding.
+    #: https://murmurr.xyz/
+    #: https://app.murmurr.xyz/vault/999/0x3f78bdd48b363ec927dc227d6c80a6e4821c7e10
+    (999, "0x3f78bdd48b363ec927dc227d6c80a6e4821c7e10"): "murmurr",
+    #: Murmurr USDC One, Ethereum; reviewed 2026-11-10. Formerly labelled DeTrade
+    #: Morpho X-Chain USDC in published metadata. Current exact API and the operator
+    #: identify Murmurr; this takes precedence over stale names or declarations.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x7d2c2f54792ad72cb834d298f542145b06b703cb
+    #: https://murmurr.xyz/
+    (1, "0x7d2c2f54792ad72cb834d298f542145b06b703cb"): "murmurr",
+    #: Sigma Labs publishes these three Lagoon alpha vaults by exact deployment.
+    #: Lagoon's records identify the contracts but leave the curator field empty.
+    #: https://www.sigmalabs.fi/products
+    #: The Base product uses a different address in its URL. Its product
+    #: registry gives the Lagoon vault address used here.
+    #: https://www.sigmalabs.fi/vault/0xd1373084d7c99d8c20c11371e2ea968a7b90e5d6
+    (8453, "0x79238962903c62865f319f660177e75652ee4780"): "sigma-labs",
+    #: https://www.sigmalabs.fi/vault/0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f
+    (42161, "0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f"): "sigma-labs",
+    #: https://www.sigmalabs.fi/vault/0x7d2bd5eb7066957c135585f0f055443451baadad
+    (1, "0x7d2bd5eb7066957c135585f0f055443451baadad"): "sigma-labs",
+    #: The stETH Redemption Carry governance paper identifies this Morpho V2
+    #: deployment as Sigma Labs' lending vault for capital awaiting carry trades.
+    #: https://www.sigmalabs.fi/papers/lagoon-governance.pdf
+    (1, "0x6b833881a9f083ad2ccacf8c10abc0dc151cbf32"): "sigma-labs",
+    #: NAVI's otherwise unbranded USDC High Yield vault; reviewed 2026-11-10.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x47491305479635357df29fe0cb6f1af10e51d4da
+    (1, "0x47491305479635357df29fe0cb6f1af10e51d4da"): "navi",
+    #: VOLTA90 current Ethereum and closed Arbitrum share contracts; reviewed
+    #: 2026-11-10. The official migration announcement names both deployments.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x401550bc1ce4fb0ffdd86015f49142bbaad29ad8
+    #: https://volta90.trade/blog/volta90-ethereum-migration
+    (1, "0x401550bc1ce4fb0ffdd86015f49142bbaad29ad8"): "volta90",
+    #: Additional closed VOLTA90 deployment, reviewed 2026-11-10: exact API role
+    #: data shares owner, Safe and valuation manager 0xe1f52c958bf1048b48c8707fb6c1c4da64bfbfbc
+    #: and fee receiver 0xcdbe2de60419398718981276863cb360f1f781ae with the current
+    #: Ethereum product. Strategy/closure details remain undisclosed; zero API
+    #: valuation alone does not establish a realised loss or justify new tags.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x10dbaf26e61db145c9af764fcd3bdd3993e3ce8a
+    (1, "0x10dbaf26e61db145c9af764fcd3bdd3993e3ce8a"): "volta90",
+    #: Closed Arbitrum VOLTA90 shares; reviewed 2026-11-10.
+    #: https://volta90.trade/blog/volta90-ethereum-migration
+    (42161, "0x9e6de1f581d63129af453fe1ea7253b280b4dca8"): "volta90",
+    #: FuturAI Labs on Hypercore, reviewed 2026-11-09. The official website
+    #: publishes both branded vaults; vaultDetails and the full vault inventory
+    #: confirm their shared leader 0x92f33bee92dd86db292e3bc8500ffc5619d50430
+    #: also operates the closed Breaking vault. Exact identities survive renames.
+    #: https://www.futurailabs.xyz/app.js?v=10
+    #: https://api.hyperliquid.xyz/info (vaultDetails)
+    #: https://stats-data.hyperliquid.xyz/Mainnet/vaults
+    (9999, "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003"): "futurai-labs",
+    (9999, "0x53375ca9a649f337d83d0834fec0db97640a2a06"): "futurai-labs",
+    (9999, "0xbefed76a71682b1dc48cca5a10f397cbc492a216"): "futurai-labs",
+    #: HyperNeutral #1 on Hypercore (9999), reviewed 2026-11-14.
+    #: The live vaultDetails description explicitly links @HyprNeutral;
+    #: the maintainer supplied the same account as the curator identity.
+    #: https://app.hyperliquid.xyz/vaults/0x8bb033130be354eed1110ce7228d7095f001d9fe
+    #: https://x.com/HyprNeutral
+    (9999, "0x8bb033130be354eed1110ce7228d7095f001d9fe"): "hyperneutral",
+    #: Passivbot Canon on Hypercore (9999), reviewed 2026-11-01.
+    #: The project's README identifies this exact address as its reference
+    #: long-only configuration. The public vaultDetails response confirms
+    #: the reference-vault name and unaltered template configuration claim.
+    #: https://github.com/enarjord/passivbot
+    #: https://tradingstrategy.ai/vaults/passivbot-canon
+    #: https://app.hyperliquid.xyz/vaults/0x490af7d4a048a81db0f677517ed6373565b42349
+    (9999, "0x490af7d4a048a81db0f677517ed6373565b42349"): "passivbot",
+    #: Agent RockSteady on Hypercore (9999), reviewed 2026-10-30.
+    #: NuWealth.ai publishes this vault and its leader wallet. Hyperliquid's
+    #: vaultDetails confirms both addresses and links the nuwealth_ai account.
+    #: The Morpho curator at nuwealth.io is a separate organisation.
+    #: https://nuwealth.ai/check
+    #: https://app.hyperliquid.xyz/vaults/0xd321ad79041bdad719ba5ff42fe950e1977df439
+    (9999, "0xd321ad79041bdad719ba5ff42fe950e1977df439"): "nuwealth-ai",
+    #: Neutral Trade Autopilot feeder vaults on Ethereum and Monad, built with
+    #: Accountable, reviewed 2026-10-29. Both pass deposits into Neutral
+    #: Trade's Solana Autopilot vault. The bare "Autopilot" pattern belongs to
+    #: Harvest's IPOR Fusion vaults and must not claim these deployments.
+    #: https://www.neutral.trade/blog/september-october-2026-update
+    #: https://www.neutral.trade/strategies/neutral-autopilot?tab=deposit
+    (1, "0x909dadbca7955614a455d9e7447ad4adb4902c8e"): "neutral-trade",
+    (143, "0xaabab7598be3c4fe58c593e73c2f5934b73b573e"): "neutral-trade",
+    #: Meridian Liquidity Provider on Robinhood Chain (4663), reviewed
+    #: 2026-10-29. Accountable lists "Meridian x Kappa x Neutral Trade" as the
+    #: manager; Neutral Trade distributes the vault and names Kappa Lab as its
+    #: curator.
+    #: https://www.neutral.trade/blog/september-october-2026-update
+    (4663, "0x24b84023c8e4da635be228c380c09bfe5271bf9d"): "kappa-lab",
+    #: Nova's independently administered Arbitrum Conviction Pool.
+    #: https://docs.nova.markets/#/contracts (reviewed 2026-10-28).
+    (42161, "0x9ca80193712f372e2ff33a00127292884f6f8598"): "nova-markets",
+    #: Nova NLP uses Lagoon infrastructure on HyperEVM, managed by Nova Markets.
+    #: https://docs.nova.markets/#/nlp-vault (reviewed 2026-10-28).
+    (999, "0xeeed7bb939d65938fe8f40dd898cd5942e32f09e"): "nova-markets",
+    #: APEX MultiStrategy, Infinit on Arbitrum (42161), reviewed 2026-10-26.
+    #: The vault's manager links identify the Apex Quant Capital website.
+    #: Address attribution also covers cached rows without the manager label;
+    #: investing in the legacy native vault does not establish its curator.
+    #: https://app.infinit.tech/vaults/apex-multistrategy
+    #: https://www.apexquants.xyz/
+    (42161, "0xe64655e24b66073c73300aa924cd6df5c716638f"): "apex-quants",
+    #: Six Centaur-operated Ethereum Lighter pools, reviewed 2026-10-26.
+    #: Keep attribution if the API display names change; numeric account IDs
+    #: alone do not identify a pool across Lighter deployments.
+    #: https://docs.centaur.io/strategies/lighter-pools/overview
+    **dict.fromkeys(CENTAUR_VAULT_METADATA, "centaur"),
+    #: Presto USDC Prime (1), reviewed 2026-10-21.
+    #: https://app.morpho.org/ethereum/vault/0x133614490896bc02c774bc3399e4db1b6d05a2ca
+    (1, "0x133614490896bc02c774bc3399e4db1b6d05a2ca"): "presto",
+    #: Presto USDC Forte (1), reviewed 2026-10-21.
+    #: https://app.morpho.org/ethereum/vault/0x68a65f315bcd3c3456d1368ff88bc661856548e1
+    (1, "0x68a65f315bcd3c3456d1368ff88bc661856548e1"): "presto",
+    #: ARCHITECT Global Value (8453), reviewed 2026-10-21.
+    #: https://app.morpho.org/base/vault/0x8effa741061aaa2d8a5012a9b09a2d31d8b628d7
+    (8453, "0x8effa741061aaa2d8a5012a9b09a2d31d8b628d7"): "architect",
+    #: Birch Hill Groma Ecosystem USDC (8453), formerly RWA USDC.
+    #: https://app.morpho.org/base/vault/0xb038cf3e233b78225f6d350ac8319bec8457db4a
+    (8453, "0xb038cf3e233b78225f6d350ac8319bec8457db4a"): "birch-hill",
+    #: Birch Hill RWA USDC Flagship (8453), reviewed 2026-11-06.
+    #: https://docs.birchhill.io/vault-books/birch-hill-rwa-usdc/6.-technical-appendix
+    (8453, "0xa5afd3a598ef000a5edd96ed65929ac7a6feea39"): "birch-hill",
+    #: Saturn USDC (143), reviewed 2026-10-21.
+    #: https://app.morpho.org/monad/vault/0x75753e494e5e374c52e1d84fc04eb14b10f2c079
+    (143, "0x75753e494e5e374c52e1d84fc04eb14b10f2c079"): "hyperithm",
+    #: SharpByte USDC High Yield (143), reviewed 2026-10-21.
+    #: https://app.morpho.org/monad/vault/0xf57e9898575fab80b0f2acde5443276bec8c542d
+    (143, "0xf57e9898575fab80b0f2acde5443276bec8c542d"): "sharpbyte",
+    #: M1 USDC (1), reviewed 2026-10-21.
+    #: https://app.morpho.org/ethereum/vault/0xab5955eb671d150527f8e61a42b703832f86616c
+    (1, "0xab5955eb671d150527f8e61a42b703832f86616c"): "waterline-rusd",
+    #: Tenbin USDC (1), reviewed 2026-10-21.
+    #: https://app.morpho.org/ethereum/vault/0x7d4741ba166b21cf3168a9a0ea71388531c52ff7
+    (1, "0x7d4741ba166b21cf3168a9a0ea71388531c52ff7"): "waterline-rusd",
+    #: Autonomous Liquidity USD (1), reviewed 2026-10-21.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0xdcd0f5ab30856f28385f641580bbd85f88349124
+    (1, "0xdcd0f5ab30856f28385f641580bbd85f88349124"): "almanak",
+    #: Strada USDC (1), reviewed 2026-10-21.
+    #: The manager-authored description identifies Strada; the curator field is empty.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0xcb58582b0d52ce5feecb06ba9ce66598b0d57886
+    (1, "0xcb58582b0d52ce5feecb06ba9ce66598b0d57886"): "strada-digital",
+    #: GUSDC (8453), reviewed 2026-10-21.
+    #: https://app.lagoon.finance/api/vault?chainId=8453&address=0xd5c22fa3f7ee979ed7c28e36669b29797ab277e4
+    (8453, "0xd5c22fa3f7ee979ed7c28e36669b29797ab277e4"): "nara-capital",
+    #: MSA - Portefeuille Dynamique  (8453), reviewed 2026-10-21.
+    #: https://app.lagoon.finance/api/vault?chainId=8453&address=0xf56bfe07b8d6e6d74258cdb6969a633629b06b08
+    (8453, "0xf56bfe07b8d6e6d74258cdb6969a633629b06b08"): "gami",
+    #: Trinity Trust (1), reviewed 2026-10-21.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x71652d4898de9a7dd35e472a5fe4577ec69d82f2
+    (1, "0x71652d4898de9a7dd35e472a5fe4577ec69d82f2"): "722-capital",
+    #: Unity Trust (1), reviewed 2026-10-21.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x66dcb62da5430d800a1c807822c25be17138fda8
+    (1, "0x66dcb62da5430d800a1c807822c25be17138fda8"): "722-capital",
+    #: Ember Third Eye (1), reviewed 2026-10-21.
+    #: https://vaults.api.sui-prod.bluefin.io/api/v2/vaults?chain=ethereum
+    (1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4"): "third-eye",
+    #: Ember Earn (1), reviewed 2026-10-21.
+    #: https://vaults.api.sui-prod.bluefin.io/api/v2/vaults?chain=ethereum
+    (1, "0x9be9294722f8aad37b11a9792be2c782182cafa2"): "ember",
+    #: Ember hLEND. Hilbert Finance originates, underwrites and manages the loans.
+    #: https://ir.hilbert.group/pressreleases/hilbert-finance-partners-with-ember-protocol-to-bring-new-capital-to-its-lending-desk
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x9f00c771253fb8d231c08b8d57390a989d48c938"): "hilbert-finance",
+    (8453, "0xf93a8e3a5dc9ffef0d091c3539b0cfc753947637"): "hilbert-finance",
+    #: Zodiac Treasury Plus. Ember lists Epoch Digital, whose investment team runs TreasuryPlus.
+    #: https://epoch.credit/news/epoch-new-%5B
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0x518d3fb6804b2be9641f5712cff8c0f2b5f86afc"): "epoch-digital-credit",
+    (143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a"): "epoch-digital-credit",
+    #: Ember Tulipa Multi-Asset RWA. The catalogue names Tulipa Capital as manager.
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xaa1d6fa2bc21d5518dcbb0fa37e07b44c9899d26"): "tulipa-capital",
+    (1672, "0xbae9272f71db2dc9d053e3c6c4840df65ae6aec5"): "tulipa-capital",
+    #: Ember Pharos Alpha. Axil identifies pAlpha as a vault using its risk framework.
+    #: https://www.axil.pro/
+    #: https://vaults.api.prod.ember.so/api/v2/vaults
+    (1, "0xc3aacb558afb635307b66fdb405188138576fc4c"): "axil",
+    (1672, "0xe47e9ba4ea2320a6ed87246d02fd5c38485ed7d1"): "axil",
+    #: Fluid USD Coin (1), reviewed 2026-10-21.
+    #: https://api.fluid.instadapp.io/v2/lending/1/tokens
+    (1, "0x9fb7b4477576fe5b32be4c1843afb1e55f251b33"): "fluid",
+    #: Fluid USD Coin (42161), reviewed 2026-10-21.
+    #: https://api.fluid.instadapp.io/v2/lending/42161/tokens
+    (42161, "0x1a996cb54bb95462040408c06122d45d6cdb6096"): "fluid",
+    #: Fluid USD Coin (8453), reviewed 2026-10-21.
+    #: https://api.fluid.instadapp.io/v2/lending/8453/tokens
+    (8453, "0xf42f5795d9ac7e9d757db633d693cd548cfd9169"): "fluid",
+    #: Fluid Lite USD Vault (1), reviewed 2026-10-21.
+    #: https://docs.fluid.instadapp.io/lite-usd/index.html
+    (1, "0x273da948aca9261043fbdb2a857bc255ecc29012"): "fluid",
+    #: Plutus Hedge Token (42161), reviewed 2026-10-21.
+    #: https://docs.plutus.fi/products/plvassets
+    (42161, "0x58bfc95a864e18e8f3041d2fcd3418f48393fe6a"): "plutus",
+    #: Plutus Dolomite vault (42161), reviewed 2026-10-21.
+    #: https://docs.plutus.fi/products/plvassets
+    (42161, "0xf84eaa0685626f84fe17bc6c3c9eb2ac8a90d3c1"): "plutus",
+    #: Anchorage/AUTOfinance anchrgUSD (1), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (1, "0x1abd0403591be494771115d74ed9e120530f356e"): "auto-finance",
+    #: AUTOfinance gpuUSD (1), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (1, "0x2916dfb3324377645cac4c5e78dffce910a61393"): "auto-finance",
+    #: Tokemak siloUSD (1), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (1, "0x408b6a3e2daf288864968454aae786a2a042df36"): "auto-finance",
+    #: Tokemak autoUSD (1), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (1, "0xa7569a44f348d3d70d8ad5889e50f78e33d80d35"): "auto-finance",
+    #: AUTOfinance infinifiUSD (1), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (1, "0xc7d7f434c015f2a7e77df9763ade300f2171a05a"): "auto-finance",
+    #: AUTOfinance monUSD (143), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (143, "0x288604ba0e9f08c22815eb36c2f4a49a44ee16bb"): "auto-finance",
+    #: Tokemak arbUSD (42161), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (42161, "0xf63b7f49b4f5dc5d0e7e583cfd79dc64e646320c"): "auto-finance",
+    #: Tokemak baseUSD (8453), reviewed 2026-10-21.
+    #: https://docs.auto.finance/auto-pools-protocol/protocol-mechanics
+    (8453, "0x9c6864105aec23388c89600046213a44c384c831"): "auto-finance",
+    #: Aerodrome USDC (8453), reviewed 2026-10-21.
+    #: https://docs.40acres.finance/contracts
+    #: Exact vault addresses and chain IDs are also published by the app vault API.
+    (8453, "0xb99b6df96d4d5448cc0a5b3e0ef7896df9507cf5"): "40acres",
+    #: Blackhole USDC (43114), reviewed 2026-10-21.
+    #: https://docs.40acres.finance/contracts
+    #: Exact vault addresses and chain IDs are also published by the app vault API.
+    (43114, "0xc0485c4bafb594ae1457820fb6e5b67e8a04bcfd"): "40acres",
+    #: Pharaoh USDC (43114), reviewed 2026-10-21.
+    #: https://docs.40acres.finance/contracts
+    #: Exact vault addresses and chain IDs are also published by the app vault API.
+    (43114, "0x124d00b1ce4453ffc5a5f65ce83af13a7709bac7"): "40acres",
+    #: GM SKY [WETH-USDC] (42161), reviewed 2026-10-21.
+    #: https://docs.gmx.io/docs/providing-liquidity/
+    (42161, "0x00310c6d8a9f821e3fe991f4835f2ca4d87034cf"): "gmx",
+    #: syrupUSDC/USDC Morpho Looper (1), reviewed 2026-10-21.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0xf28dc8b6ded7e45f8cf84b9972487c8e1857a442"): "yearn",
+    #: syrupUSDC/USDC Morpho Looper (1), reviewed 2026-10-21.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0x59b6c75eeb7dfe417505919c3e5a919b7c1b0773"): "yearn",
+    #: stcUSD/USDC Pawn Broker Looper (1), reviewed 2026-10-21.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0xd362efc75ef1879f37a900823495f402cfdb0986"): "yearn",
+    #: Arbitrum syrupUSDC/USDC Morpho Looper (1), reviewed 2026-10-21.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0x2f56d106c6df739bdbb777c2fee79ffaed88d179"): "yearn",
+    #: Morpho V2 Sentora PYUSD Convertor (1), reviewed 2026-10-21.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0x3d2467cbf82332dbfb38997cbc4d2192694d9490"): "yearn",
+    #: USDC To SKY USDS Depositor (1), reviewed 2026-10-21.
+    #: The report lists this as the revoked USDC to sUSDS Lender; attribution
+    #: records its historical operator, not current deployment status or strategy.
+    #: https://curation.yearn.fi/report/yearn-yvusd/
+    (1, "0x7130570bcefcedbe9d15b5b11a33006156460f8f"): "yearn",
+    #: USDC Mix Yield Token (1), reviewed 2026-10-21.
+    #: https://docs.alchemix.fi/dev/indexer-api
+    (1, "0x9b44efca3e2a707b63dc00ce79d646e5e5d24ba5"): "alchemix",
+    #: Arbitrum USDC Mix Yield Token (42161), reviewed 2026-10-21.
+    #: https://docs.alchemix.fi/dev/indexer-api
+    (42161, "0xeba62b842081cef5a8184318dc5c4e4aaca9f651"): "alchemix",
+    #: USDC Mix Yield Token (8453), reviewed 2026-10-21.
+    #: https://docs.alchemix.fi/dev/indexer-api
+    (8453, "0xb8befe5a6941ca4022a52042075ff269c3c67467"): "alchemix",
+    # These Lighter pools share an L1 operator address. The automated breakout
+    # pool directly identifies the operator's @dima_quant account, while the
+    # adjacent pool names identify Dima and Systematic Strategies respectively.
+    # The same address is distinct from Systemic Strategies' Lighter and
+    # Hyperliquid leader address.
+    # https://app.lighter.xyz/public-pools/281474976496745
+    (9998, "lighter-pool-281474976496745"): "dima-quant",
+    (9998, "lighter-pool-281474976501540"): "dima-quant",
+    (9998, "lighter-pool-281474976549878"): "dima-quant",
+    # Enzyme's manager-authored B100 listing explicitly groups B100, BBTC, and
+    # BGC as Bgroup vaults, but none of the three titles contains Bgroup.
+    # https://app.enzyme.finance/vault/0xb8f69b26316818db0ea3b6d1639fedf744a2df41?network=ethereum
+    (1, "0xb8f69b26316818db0ea3b6d1639fedf744a2df41"): "bgroup",
+    (1, "0x10c4f975d37903cb278e6b531c0979fc1a0e1875"): "bgroup",
+    (1, "0x46593ac12cacd3f89395483288dffd2b550ff85d"): "bgroup",
+    # Defiable's archived fund pages link these two Blue products under the
+    # same Defiable Asset Management brand.
+    # https://web.archive.org/web/20240109072457id_/https://defiable.ca/defiable-large-cap-fund/
+    # https://web.archive.org/web/20240109072525id_/https://defiable.ca/defiable-mid-cap-fund/
+    (1, "0x3d81ed103cd7bbd434954b197b9aeed565be3ec2"): "defiable-asset-management",
+    (1, "0xe0f1a74b6f340d1dfefe4b0268f04b23cc665f27"): "defiable-asset-management",
+    # Mavrix Ventures' official site links the Rix Crypto Fund II product.
+    # https://mavrixventures.co/
+    (1, "0xa5c5554fff234e26d20daa8e1ba1fffbc8a1da38"): "mavrix-ventures",
+    # The same public Float Locker profile supplies both Enzyme products; the
+    # Causality Group title is retained as a product label only.
+    # https://floatlocker.gumroad.com/
+    (137, "0x508ee35f32d8fcbdfe8caa79e938814ac1bac04f"): "defi-coinoisseurs",
+    (137, "0x4134d87c87df974577c580561b4776c2ab70cb43"): "defi-coinoisseurs",
+    # Hill View Assets' homepage links both the Ethereum and Polygon products.
+    # https://hillviewassets.com/
+    (1, "0xc6ab5794cd8d9169abacfe7412da4e3e5c12a29d"): "hill-view-assets",
+    (137, "0x3abee8231fc8d67406fa4c2b247d22b0e338e73e"): "hill-view-assets",
+    # The MAST announcement identifies Morpheus Trading Group's fund.
+    # https://morpheustrading.com/blog/best-crypto-swing-trades-aug-2021/
+    (1, "0x9bd983c846042fe5ccde737eb8caa2a07d074e07"): "morpheus-trading-group",
+    # The ARC Enzyme Blue listings identify the Gemini, Leo, and Scorpio
+    # products as one strategy family, but individual vault titles omit ARC.
+    # https://app.enzyme.finance/vault/0x11d41452fcd89c3622f20e680ebbec8587483a63?network=arbitrum
+    (42161, "0x11d41452fcd89c3622f20e680ebbec8587483a63"): "arc",
+    (42161, "0xd065f37a0ea7f277bf36d93043d20bfb58b93761"): "arc",
+    (42161, "0xfde46c2e43d54bbb94eb21452aac711f9b9d8e0e"): "arc",
+    (42161, "0xc64197bf72d0ead4bd3563c4dab23b849848268c"): "arc",
+    (42161, "0xba6f18dd30f5048177bbb32122d49f91f0909844"): "arc",
+    (42161, "0xb99463e453e2a7ce9fcea6df0bf6991cffef13d1"): "arc",
+    (42161, "0xc0ba7e66631106f5b8e5716b50bd167431b7f6ca"): "arc",
+    (42161, "0xf11ec3070a2288f6a768364ebf8382ba36b9425b"): "arc",
+    (42161, "0xb0960326a94c33e5fdc302832550f8f82c3d31d4"): "arc",
+    (42161, "0xe8ce6ce5b39875321422a67ac5324e5990966c96"): "arc",
+    (42161, "0xd2c89dc816d0d2e9a52ab5124c66a2a731a74a7d"): "arc",
+    # SmarDex's seed-USDN listing explicitly identifies the sUSDN issuer, but
+    # the vault title is a product name and does not contain the curator brand.
+    # https://app.enzyme.finance/vault/0xf67e2dc041b8a3c39d066037d29f500757b1e886?network=ethereum
+    (1, "0xf67e2dc041b8a3c39d066037d29f500757b1e886"): "smardex",
+    # 3F presents this co-branded Morpho vault as part of its RWA lending
+    # product, but Morpho's offchain metadata identifies Steakhouse Financial
+    # as the risk curator. Scope the 3F attribution to this product only.
+    # https://3f.xyz/
+    # https://app.morpho.org/ethereum/vault/0xBEEf3f3A04e28895f3D5163d910474901981183D/3f-x-steakhouse-usdc
+    (1, "0xbeef3f3a04e28895f3d5163d910474901981183d"): "3f",
+    # Darkmatter Labs' supplied public X profile identifies the curator of
+    # drkmttr. The Hyperliquid-native vault name does not contain a reusable
+    # organisation name, so preserve the attribution as an exact override.
+    # https://tradingstrategy.ai/vaults/drkmttr
+    # https://x.com/_darkmatterlabs
+    (9999, "0xc179e03922afe8fa9533d3f896338b9fb87ce0c8"): "darkmatter-labs",
     # Growi's official lending page identifies this HyperEVM Morpho Vault V2
     # as Growi Lending / Growi USDC Core.
     # https://growi.fi/lending/
     (999, "0x54e24c904cfc563af7a1ee9dfaf1354d034e44e4"): "growi-finance",
+    # Kamui's official launch names Stable, Balanced and Boosted as its first
+    # permissioned RWA vaults on Ethereum. These exact addresses were reviewed
+    # by matching their onchain names to Lagoon's public API records.
+    # https://www.kamui.finance/
+    # https://www.linkedin.com/posts/kamui-finance_kamui-finance-brings-three-institutional-activity-7508163602609209344-rxYM
+    # https://app.lagoon.finance/api/vault?chainId=1&address=0xcDA323c2DF692d989B24BA51D0aCCa924cf9a344
+    # https://app.lagoon.finance/api/vault?chainId=1&address=0xA5AE405242f42C47996a0C6857ff10a77F9bdeE6
+    # https://app.lagoon.finance/api/vault?chainId=1&address=0x9E0DB8F43bb91e2148B0Db920E21370525CF3Aab
+    **dict.fromkeys(KAMUI_LAGOON_VAULTS, "kamui"),
+    # Regime Vault's website links this Base deployment and its terms identify
+    # ark2042 as the operator. Scope attribution to the verified contract.
+    # https://regimevault.com/
+    # https://regimevault.com/legal/terms
+    (8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d"): "ark2042",
     # RockawayX Dune dashboard, query 6932634, checked 2026-07-01.
     # https://dune.com/rockawayxvault/rockawayx-dashboard
     (1, "0xcd69123b3fbbfc666e1f6a501da27b564c00de54"): "rockawayx",
@@ -737,8 +1333,9 @@ def _build_matching_patterns() -> list[tuple[re.Pattern, str]]:
     raw_pairs: list[tuple[str, str]] = []
 
     for slug, info in curator_map.items():
-        # Always include the YAML name
-        raw_pairs.append((info["name"], slug))
+        # Some organisation names also identify unrelated products or assets.
+        if slug not in METADATA_ONLY_CURATOR_SLUGS:
+            raw_pairs.append((info["name"], slug))
         # Include any supplementary patterns
         for extra in CURATOR_NAME_PATTERNS.get(slug, []):
             raw_pairs.append((extra, slug))
@@ -920,10 +1517,29 @@ def identify_curator(  # noqa: PLR0917
     if address_slug := _identify_curator_by_address(chain_id, vault_address):
         return address_slug
 
+    # Gains-compatible bytecode also identifies independent forks and staging
+    # deployments. Check exact reviewed identities before stale declarations
+    # or name matching can incorrectly assign them to Gains Network.
+    if protocol_slug == "gains-network":
+        metadata = lookup_gains_vault_metadata(chain_id, vault_address)
+        return metadata.curator if metadata is not None else None
+
     # 2. A reviewed adapter may declare its manager directly. Address-specific
     #    corrections above remain authoritative over stale cached metadata.
     if declared_curator_slug:
         return declared_curator_slug
+
+    # Nest's published yield-source partners include asset issuers and
+    # tokenisation platforms. The adapter declares Nest DAO separately;
+    # fuzzy partner-name matches would mislabel those sources as vault curators.
+    if protocol_slug == "nest":
+        return None
+
+    # Native directories expose manager wallets, while strategy names can
+    # mention unrelated venues or products (Hyperliquid, Autopilot). Require
+    # reviewed address overrides or declarations for curator attribution.
+    if protocol_slug in {"derive", "neutral-trade"}:
+        return None
 
     # 3. Blanket protocol-curated protocols (all vaults are protocol-operated)
     if protocol_slug in PROTOCOL_CURATED_SLUGS:

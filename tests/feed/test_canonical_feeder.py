@@ -319,7 +319,7 @@ def test_curator_incident_rejects_invalid_context(tmp_path: Path, vault_address:
         load_feeder_metadata(yaml_path)
 
 
-def test_metadata_inheritance_in_curator_export(tmp_path: Path):
+def test_metadata_inheritance_in_curator_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Curator metadata export inherits source fields from canonical stablecoin feeder.
 
     1. Create stablecoins/usde.yaml with website, twitter, linkedin.
@@ -340,7 +340,12 @@ def test_metadata_inheritance_in_curator_export(tmp_path: Path):
         "feeder-id: ethena\nname: Ethena\nrole: curator\ncanonical-feeder-id: usde\nshort_description: Ethena is a synthetic dollar protocol team.\nlong_description: |\n  Ethena operates the protocol behind USDe and related products.\n",
     )
 
-    metadata = curator_module.build_curator_metadata_json(tmp_path / "curators" / "ethena.yaml")
+    logo_dir = tmp_path / "logos" / "usde"
+    logo_dir.mkdir(parents=True)
+    (logo_dir / "generic.png").write_bytes(b"generic")
+    monkeypatch.setattr(curator_module, "FORMATTED_LOGOS_DIR", tmp_path / "logos")
+
+    metadata = curator_module.build_curator_metadata_json(tmp_path / "curators" / "ethena.yaml", public_url="https://pub.example")
     assert metadata["slug"] == "ethena"
     assert metadata["name"] == "Ethena"
     assert metadata["website"] == "https://ethena.fi/"
@@ -350,7 +355,7 @@ def test_metadata_inheritance_in_curator_export(tmp_path: Path):
     assert metadata["incidents"] == []
     assert metadata["twitter"] == "https://x.com/ethena"
     assert metadata["linkedin"] == "https://www.linkedin.com/company/ethena-labs"
-    assert metadata["logos"] == {"generic": None, "dark": None, "light": None}
+    assert metadata["logos"]["generic"] == "https://pub.example/curator-metadata/usde/generic.png"
     assert metadata["canonical_feeder_id"] == "usde"
 
     # 5. Partial metadata canonical — no linkedin field

@@ -32,6 +32,9 @@ from eth_defi.chain import get_chain_name
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.vault import ERC4626Vault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import AtomaVault
+from eth_defi.erc_4626.vault_protocol.lagoon.deployment import T3TRIS_GUARD_INTERNAL_VERSION
+from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 from eth_defi.erc_4626.vault_protocol.gains.vault import GainsVault
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.provider.multi_provider import create_multi_provider_web3
@@ -59,13 +62,21 @@ def whitelist_vaults(
 
     target = trading_strategy_module.address
 
+    if any(isinstance(vault, T3trisVault) for vault in vaults):
+        internal_version = trading_strategy_module.functions.getInternalVersion().call()
+        assert internal_version >= T3TRIS_GUARD_INTERNAL_VERSION, f"T3tris vaults need guard internal version {T3TRIS_GUARD_INTERNAL_VERSION} or newer, got {internal_version}; deploy a new guard"
+
     multi_send_txs = []
     for vault in vaults:
         notes = f"Whitelisting vault {vault.name}"
 
-        # In theory we could have different functions for vault whitelists,
-        # but for now we just assume all use the same function
+        # Atoma and T3tris need their request/claim policies; the generic
+        # whitelist does not authorise their asynchronous selectors.
         match vault:
+            case AtomaVault():
+                whitelist_call = trading_strategy_module.functions.whitelistAtoma(vault.address, notes)
+            case T3trisVault():
+                whitelist_call = trading_strategy_module.functions.whitelistT3tris(vault.address, notes)
             case LagoonVault():  # ERC-7540
                 whitelist_call = trading_strategy_module.functions.whitelistERC4626(vault.address, notes)
             case GainsVault():
@@ -77,10 +88,9 @@ def whitelist_vaults(
 
         logger.info("Whitelisting vault %s at guard %s", vault.address, target)
 
-        # Check our individual whitelist calsl work, because Gnosis Safe MultiSendCallOnly contract
-        # has the worsst developer experience and you cannot get any kind of useful diagnostics information for
-        # failed transactions with it.
-        # If the transaction does not revert, we should get a gas estimation for it.
+        # Estimate the actual call from the Safe address before proposing this batch.
+        # On a v7 module with no ERC4626Lib link, the guard reverts here before
+        # submission. The same preflight also works with older module ABIs.
         tx = {
             "from": safe.address,
         }

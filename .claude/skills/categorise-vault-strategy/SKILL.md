@@ -27,11 +27,35 @@ address-to-tag mapping next to its vault protocol adapter.
 
 2. Select tags from `eth_defi.vault.strategy_tag.StrategyTag`.
 
+   Podcast coverage is an editorial tag maintained by chain and vault address in
+   `eth_defi/vault/podcast_tags.py`. Record the episode that covers the vault
+   and verify the deployment against the linked vault page or official docs.
+
    - Assign every supported tag that the documented strategy warrants; tags
      are additive and are not mutually exclusive.
+   - Add `discretionary_trading` when product-specific evidence shows that a
+     person or investment team chooses, approves or rebalances investments.
+     This includes curator-selected lending markets, yield farms, underlying
+     vaults and credit deals, even when the return comes from interest or fees
+     rather than trading prices. Retain the supported income-mechanism tags.
+   - Identify who makes investment decisions separately from who executes them.
+     Human selection with automated execution or allocation can warrant both
+     `discretionary_trading` and `algorithmic_trading`, when each is supported.
+     A curator name, admin role, multisig, permissioned deposits or the word
+     “managed” alone does not establish discretion. Fully rules-driven
+     allocation without evidence of human investment choices does not receive
+     the discretionary tag. Routine settlement or reward claiming alone does
+     not establish algorithmic trading either.
+   - Record the evidence of human decisions for the exact product in its tag
+     comment. Do not propagate one discretionary product's tags to every vault
+     of the same curator, including fixed-universe and automated products.
    - Prefer the most specific tag and include a relevant parent tag where it
      conveys useful search or reporting context. For example, an RWA lending
      vault normally receives both `rwa` and `rwa_lending`.
+   - Reserve `index` for passive tracking of a defined basket with equal
+     weights, market-capitalisation weights or a comparable weighting rule.
+     Rebalancing to match the index is part of tracking. Classify actively
+     traded strategies by how they trade, even when marketed as an index.
    - Do not infer a tag merely from a token symbol, protocol name, or generic
      yield marketing. When the strategy is not documented well enough, leave
      the address out of the mapping: `get_strategy_tags()` then returns
@@ -61,6 +85,11 @@ address-to-tag mapping next to its vault protocol adapter.
        "0x...": {StrategyTag.rwa, StrategyTag.rwa_lending},
    }
    ```
+
+   Where the protocol has `CHAIN_STRATEGY_TAGS` (including Lagoon and Morpho),
+   use its `(chain_id, lowercase_address)` keys for deployment-specific evidence.
+   Pass the chain ID through both the adapter and persisted-tag resolver; do not
+   let an unrelated same-address deployment inherit the classification.
 
    Keep every EVM address key lowercase and scope every entry to an individual
    vault. `lookup_strategy_tags()` normalises the adapter's `HexAddress`
@@ -117,6 +146,27 @@ address-to-tag mapping next to its vault protocol adapter.
    `perpetual_futures` tag and an address-specific tag added by its mapping.
    Format modified Python files and run the focused test.
 
+6. Add a numbered migration for the persisted strategy tags.
+
+   - Read the [migration documentation](../../docs/migration-scripts.md).
+     Standalone repair scripts are **legacy format and must not be used** for
+     this task. The retired `migrate-vault-strategy-tags.py` command is not a
+     production entry point.
+   - Allocate a new `migration/scripts/NNN-name.py` for this tag change, even
+     if initial migration 008 has already run. Successful numbered scripts are
+     immutable and skipped; never reuse 008 as an ongoing refresh command.
+   - Reuse `collect_strategy_tag_updates()` from
+     `eth_defi/vault_protocols/repairs/strategy_tags.py` against
+     `context.metadata()`, stage only `_strategy_tags`, report counts and call
+     `context.commit_metadata()`. Do not acquire locks in the helper.
+   - Keep metadata writes out of authoring; use isolated snapshots for preview
+     and tests when authorised. Do not apply to production while categorising.
+   - When a PR is requested, add a **Run after merge** comment following the
+     migration guide. Stop the daemon and competing writers before both preview
+     and apply, use the direct Compose command for the full pending batch
+     (the host launcher is optional),
+     then restart the same inspected image for cleaning, exports and uploads.
+
 ## Chat output
 
 When reporting a completed categorisation, output one entry per vault with:
@@ -124,3 +174,4 @@ When reporting a completed categorisation, output one entry per vault with:
 - Vault name
 - Vault address
 - Tags added
+- Link to the production migration comment when a pull request was opened.
