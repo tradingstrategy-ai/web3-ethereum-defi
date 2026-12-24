@@ -4,7 +4,7 @@ import datetime
 import os
 import pickle
 import runpy
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,10 +45,12 @@ from eth_defi.neutral_trade import metrics as neutral_trade_metrics
 from eth_defi.neutral_trade.api import parse_vault
 from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
+from eth_defi.token import NATIVE_ASSET_ADDRESS
 from eth_defi.vault import post_processing
 from eth_defi.vault.base import RedemptionRequestObservation, VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.flag import BAD_FLAGS, MISSING_IN_PROTOCOL_FRONTEND, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, ALPHAPING_IPOR_VAULT_METADATA, ALPHAPING_VAULT_METADATA, NEUTRAL_AUTOPILOT_NOTE, NEUTRAL_AUTOPILOT_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA
+from eth_defi.vault.monad_native import MONAD_NATIVE_REPAIR_VAULTS, MONAD_UNVERIFIED_NATIVE_VAULT, monad_native_price_holds
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -350,7 +352,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """All numbered repairs compose without touching historical or unrelated state."""
+    """All numbered repairs compose while preserving unrelated history and cursors."""
 
     def rebuild(web3: object, discovery: ERC4262VaultDetection, block: int, cache: object) -> dict:
         return {"Protocol": "Flying Tulip", "Name": "ssftUSD", "Denomination": "ftUSD", "NAV": 1, "_detection_data": discovery, "_description": "Compounded yield.\nSecond sentence."}
@@ -364,7 +366,29 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(arcadia, "fetch_arcadia_vaults", lambda *args, **kwargs: None)
     # Price backfills need archive RPC access; their helper has dedicated tests.
     backfilled = []
-    monkeypatch.setattr(price_backfill, "run_price_backfill", lambda _context, targets, **_kwargs: backfilled.extend(targets))
+
+    def record_backfill(_context: runner.MigrationContext, targets: Sequence[price_backfill.PriceBackfillTarget], **_kwargs: object) -> list[price_backfill.PriceBackfillOutcome]:
+        """Record requested ranges and represent successful Monad provider reads."""
+        backfilled.extend(targets)
+        return [
+            price_backfill.PriceBackfillOutcome(
+                vault=target.as_spec().as_string_id(),
+                status="written",
+                planned_start_block=target.start_block,
+                planned_end_block=target.end_block,
+                scanned_start_block=target.start_block,
+                rows_deleted=0,
+                rows_written=1,
+                price_rows_written=1,
+                preserved_later_rows=0,
+                first_written_at=None,
+                last_written_at=None,
+            )
+            for target in targets
+            if target.as_spec() in MONAD_NATIVE_REPAIR_VAULTS
+        ]
+
+    monkeypatch.setattr(price_backfill, "run_price_backfill", record_backfill)
 
     # Native source reads and Parquet preservation have dedicated integration
     # tests. Keep this batch composition test independent of partner secrets.
@@ -472,23 +496,26 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(GainsVault, "fetch_redemption_request_observation", lambda *_args: gains_observation)
     monkeypatch.setattr(PlutusVault, "fetch_redemption_request_observation", lambda *_args: plutus_observation)
     path = batch_database / "vault-metadata-db.pickle"
+    prices_path = batch_database / price_backfill.PRICE_FILE_NAME
+    reader_path = batch_database / price_backfill.READER_STATE_FILE_NAME
+    # Migration 148 needs the reviewed raw observations. Migration 149
+    # borrows the most recent committed block from a healthy Monad reader.
+    database = VaultDatabase.read(path)
+    for spec in MONAD_NATIVE_REPAIR_VAULTS:
+        database.rows[spec] = {"Protocol": "ERC-4626", "NAV": Decimal(100 * 10**18), "Denomination": None, "_denomination_token": {"address": NATIVE_ASSET_ADDRESS, "decimals": 0}}
+    database.write(path)
     # Migration 018 validates the price file even when no reviewed vault has rows.
-    # Keep real unrelated Parquet data so the complete batch exercises that path.
-    pq.write_table(
-        pa.table(
-            {
-                "chain": [1],
-                "address": ["0x0000000000000000000000000000000000000001"],
-                "block_number": [12345],
-                "timestamp": pa.array([datetime.datetime(2026, 11, 20)], type=pa.timestamp("ms")),
-                "share_price": [1.25],
-                "total_assets": [125.0],
-                "available_liquidity": [123.0],
-            }
-        ),
-        batch_database / "vault-prices-1h.parquet",
-    )
-    (batch_database / "vault-reader-state-1h.pickle").write_bytes(pickle.dumps({VaultSpec(999, BUOY_REVIEWED_LEADS[0][0]): {"last_block": BUOY_REVIEW_BLOCK - 1}}))
+    unrelated_price = dict(chain=1, address="0x0000000000000000000000000000000000000001", block_number=12345, timestamp=datetime.datetime(2026, 11, 20), share_price=1.25, total_assets=125.0, available_liquidity=123.0, max_deposit=0.0)
+    legacy_mon_prices = [{**unrelated_price, "chain": spec.chain_id, "address": spec.vault_address, "block_number": 132_700_000, "share_price": 1.1e18, "total_assets": 100e18, "available_liquidity": None} for spec in MONAD_NATIVE_REPAIR_VAULTS]
+    prices = pa.Table.from_pylist([unrelated_price, *legacy_mon_prices])
+    timestamp_column = prices.schema.get_field_index("timestamp")
+    pq.write_table(prices.set_column(timestamp_column, "timestamp", prices["timestamp"].cast(pa.timestamp("ms"))), prices_path)
+    reader_states = {
+        VaultSpec(999, BUOY_REVIEWED_LEADS[0][0]): {"last_block": BUOY_REVIEW_BLOCK - 1},
+        EDGE_ULTRAYIELD: {"last_block": 133_250_000},
+        **{spec: {"last_block": 133_070_208, "denomination_token_address": NATIVE_ASSET_ADDRESS} for spec in MONAD_NATIVE_REPAIR_VAULTS},
+    }
+    reader_path.write_bytes(pickle.dumps(reader_states))
     (batch_database / "timestamps.duckdb").write_bytes(b"unrecoverable history")
     original = {p.name: p.read_bytes() for p in batch_database.iterdir()}
     version = {"in_docker": False, "git_commit_hash": "a" * 40}
@@ -550,11 +577,18 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
         if (spec.chain_id, spec.vault_address) in ALPHAPING_VAULT_METADATA:
             assert row["_notes"] == "Keep warning"
     assert database.rows[VaultSpec(1, "0x0000000000000000000000000000000000000001")]["_description"] == "First.\n\nSecond."
-    assert all((batch_database / name).read_bytes() == payload for name, payload in original.items() if name != path.name)
+    assert all((batch_database / name).read_bytes() == payload for name, payload in original.items() if name not in {path.name, prices_path.name, reader_path.name})
+    repaired_prices = pq.read_table(prices_path).to_pylist()
+    assert repaired_prices[0] == unrelated_price
+    assert [row["share_price"] for row in repaired_prices[1:]] == pytest.approx([1.1, 1.1])
+    assert all(database.rows[spec]["Denomination"] == "MON" for spec in MONAD_NATIVE_REPAIR_VAULTS)
+    repaired_states = pickle.loads(reader_path.read_bytes())
+    assert {spec: state["last_block"] for spec, state in repaired_states.items()} == {spec: state["last_block"] for spec, state in reader_states.items()}
+    assert monad_native_price_holds(batch_database) == {MONAD_UNVERIFIED_NATIVE_VAULT}
     applied = path.read_bytes()
     # No reviewed Wildcat market is registered by the batch's lead cursor at block 12,345
     buoy_specs = {VaultSpec(999, address) for address, _, _ in BUOY_REVIEWED_LEADS}
-    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS)
+    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS) | set(MONAD_NATIVE_REPAIR_VAULTS)
     assert all(database.rows[spec]["Protocol"] == "Ember" and database.rows[spec]["_detection_data"].features == {ERC4626Feature.ember_like} for spec in EMBER_RECLASSIFICATION_SPECS)
     zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
     assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() == zodiac} == {(109_915_307, 112_802_140)}

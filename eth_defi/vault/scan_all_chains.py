@@ -160,6 +160,7 @@ from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
+from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.post_processing import run_post_processing, validate_top_vaults_config
 from eth_defi.vault.publication_state import read_publication_state, write_publication_state
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
@@ -1098,6 +1099,21 @@ def scan_prices_for_chain(
         # even when routine admission would defer it. This protects the manual
         # writer's bounded replacement window; batching remains enabled there.
         use_admission_probe_cache = live_freshness and vault_addresses is None
+
+        # Recover the healthy Monad batch before touching the three histories
+        # from #1915. Exclude them before adapter construction and admission
+        # so they cannot issue RPCs, affect this batch's cursor, or enter the
+        # writer's address-scoped replacement set.
+        if chain_id == 143:
+            native_holds = monad_native_price_holds(vault_db_path.parent)
+            # A bounded repair expects every requested reader to participate.
+            # Surface the hold to the operator rather than report an empty
+            # pass. Migration 146 owns the staged read of the held vaults.
+            if vault_addresses is not None and (requested_holds := vault_addresses & {spec.vault_address for spec in native_holds}):
+                raise ValueError(f"Selected vaults are on hold for the Monad native price repair: {sorted(requested_holds)}")
+            excluded_specs = excluded_specs | native_holds
+            metrics["native_price_holds"] = sorted(spec.vault_address for spec in native_holds)
+            logger.info("Monad native price holds %s", ", ".join(metrics["native_price_holds"]))
 
         for row in tqdm(chain_vaults, desc=f"Selecting vaults on chain {chain_id}"):
             detection = row["_detection_data"]

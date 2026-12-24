@@ -52,7 +52,7 @@ from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.rpc_url import redact_rpc_urls
-from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract
+from eth_defi.token import TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract, is_native_vault_denomination
 from eth_defi.utils import chunked
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
 from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
@@ -572,14 +572,17 @@ class VaultHistoricalReadMulticaller:
             cached_share_tokens,
         )
 
-        # Warm up token disk cache for denomination tokens.
-        # We need to load this up before because we need to calculate share price for amount 1 in denomination token (USDC)
+        # Resolve the addresses first so the reader can encode one whole
+        # share and decode the returned amount in the denomination's units.
         logger.info("Preparing denomination/share tokens for %d vaults", len(vaults))
         token_load_max_workers = self.max_workers
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_denomination_token)(r) for r in readers.values())
-        # ERC-7528 native HYPE has protocol-defined units. Calling ERC-20
-        # decimals() on its empty marker address would seed a bad cache entry.
-        denomination_token_addresses = [a for a in token_addresses if a is not None and not (chain_id == HYPEREVM_CHAIN_ID and a.lower() == NATIVE_ASSET_ADDRESS)]
+        # Issue #1915 traced the Monad outage to a decimals() call against
+        # the native marker during this warmup. Its units come from the chain
+        # and are independent of any previous zero-decimal cache entry.
+        denomination_token_addresses = [a for a in token_addresses if a is not None and not is_native_vault_denomination(chain_id, a)]
+        # Share tokens still need their own scale. The denomination exception
+        # applies only to addresses returned in the asset role.
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_share_token)(r) for r in readers.values())
         share_token_addresses = [a for a in token_addresses if a is not None]
 
@@ -623,7 +626,10 @@ class VaultHistoricalReadMulticaller:
                     # contract. Leave their cached properties to the adapter.
                     continue
                 key = token_address.lower()
-                if role == "denomination_token" and chain_id == HYPEREVM_CHAIN_ID and key == NATIVE_ASSET_ADDRESS:
+                if role == "denomination_token" and is_native_vault_denomination(chain_id, token_address):
+                    # A restored state stores the marker address alone. Use
+                    # the same descriptor as a cold adapter read so strict
+                    # scale validation accepts MON without probing the marker.
                     token = fetch_erc20_details(vault.web3, token_address, chain_id=chain_id, cache=self.token_cache, native_vault_asset=True)
                 else:
                     if key not in tokens:

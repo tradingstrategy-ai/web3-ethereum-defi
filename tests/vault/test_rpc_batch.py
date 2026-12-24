@@ -30,6 +30,8 @@ from eth_defi.token import BRIDGED_USDC_TOKEN, NATIVE_ASSET_ADDRESS, TokenDetail
 from eth_defi.vault import historical, rpc_batch, scan_all_chains
 from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
 from eth_defi.vault.historical import VaultHistoricalReadMulticaller, scan_historical_prices_to_parquet
+from eth_defi.vault.monad_native import MONAD_NATIVE_RELEASE_FILE, MONAD_NATIVE_REPAIR_VAULTS, MONAD_UNVERIFIED_NATIVE_VAULT
+from eth_defi.vault.publication_state import write_publication_state
 from eth_defi.vault.rpc_scan_state import fetch_reader_publication_progress
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault.rpc_batch import fetch_batched_tvl_probes, fetch_metadata_snapshots, prepare_metadata_batch
@@ -40,6 +42,7 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     """Use real Web3/Multicall encoding with an observable fake transport."""
     methods = []
     payload_sizes = []
+    call_targets = []
     asset = "0x" + "a" * 40
     chain_id = getattr(request, "param", 1)
     malformed_proxy = 2
@@ -94,10 +97,12 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
             if transaction["to"].lower() == MULTICALL_DEPLOY_ADDRESS.lower():
                 _, calls = eth_abi.decode(["bool", "(address,bytes)[]"], data[4:])
                 payload_sizes.append(len(calls))
+                call_targets.extend(address.lower() for address, _ in calls)
                 outputs = [multicall_outputs.get((address.lower(), payload[:4])) or contract_result(address, payload) for address, payload in calls]
                 result = "0x" + eth_abi.encode(["uint256", "bytes32", "(bool,bytes)[]"], [20_000_000, bytes(32), outputs]).hex()
             else:
                 address = transaction["to"]
+                call_targets.append(address.lower())
                 if error := direct_errors.get((address.lower(), data[:4])):
                     return {"jsonrpc": "2.0", "id": 1, "error": error}
                 success, payload = direct_outputs.get((address.lower(), data[:4])) or contract_result(address, data)
@@ -114,6 +119,7 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     stats = RPCRequestStats(operation="tvl_admission")
     factory = MultiProviderWeb3Factory("https://rpc.example", retries=0, skip_verification=True, expected_chain_id=chain_id, rpc_request_stats=stats)
     factory.recorded_payload_sizes = payload_sizes
+    factory.call_targets = call_targets
     factory.multicall_outputs = multicall_outputs
     factory.direct_outputs = direct_outputs
     factory.direct_errors = direct_errors
@@ -749,3 +755,171 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
         # A manual repair must report incomplete coverage to the operator.
         success, metrics = scan_all_chains.scan_prices_for_chain(**options, vault_addresses={d.address for d in detections})
         assert not success and "Unusable denomination_token scale" in metrics["error"]
+
+
+@pytest.mark.parametrize("recording_factory", [143], indirect=True)
+def test_native_mon_valuation_through_metadata_and_price_writer(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan native MON from discovery through a restored reader checkpoint.
+
+    Running both cycles on the same Parquet checks the independent share and
+    denomination units and proves a poisoned cache and old USD peak cannot
+    stop the next hourly observation.
+    """
+    factory, _, _ = recording_factory
+    web3 = factory()
+    spec = MONAD_NATIVE_REPAIR_VAULTS[0]
+    asset_call = spec.vault_address, Web3.keccak(text="asset()")[:4]
+    asset_output = (True, eth_abi.encode(["address"], [NATIVE_ASSET_ADDRESS]))
+    factory.direct_outputs[asset_call] = factory.multicall_outputs[asset_call] = asset_output
+    stamp = datetime.datetime(2026, 12, 24)
+    first = 20_000_000
+    detection = ERC4262VaultDetection(chain=143, address=spec.vault_address, features=set(), first_seen_at_block=19_999_900, first_seen_at=stamp, updated_at=stamp, deposit_count=100, redeem_count=0)
+
+    def numbered(calls: dict, start_block: int, **kwargs: object) -> tuple[multicall_batcher.CombinedEncodedCallResult]:
+        """Provide a numbered-block payload with independent asset and share units."""
+        assert next(iter(calls.values())).get_frequency() == ("unverified_tvl", datetime.timedelta(hours=1))
+        observed_at = stamp + datetime.timedelta(hours=start_block - first)
+        price = 125 if start_block == first else 150
+        values = {"total_assets": 9 * 10**18, "total_supply": 4 * 10**6, "convertToAssets": price * 10**16, "maxDeposit": 20 * 10**18}
+        results = []
+        for call, state in calls.items():
+            name = call.extra_data["function"]
+            if name == "convertToAssets":
+                assert int.from_bytes(call.data[4:]) == 10**6
+            results.append(multicall_batcher.EncodedCallResult(call, True, values[name].to_bytes(32), start_block, observed_at, state=state))
+        return (multicall_batcher.CombinedEncodedCallResult(start_block, observed_at, results),)
+
+    monkeypatch.setattr(historical, "read_multicall_historical_stateful", numbered)
+    monkeypatch.setattr(historical, "fetch_monad_historical_state_start_block", lambda web3, start_block, end_block: start_block)
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        vault = ERC4626Vault(web3, spec, token_cache=cache)
+        vault.first_seen_at_block = detection.first_seen_at_block
+        output = tmp_path / "prices.parquet"
+        options = dict(web3=web3, web3factory=factory, output_fname=output, token_cache=cache, max_workers=1, step=1)
+        initial = scan_historical_prices_to_parquet(**options, vaults=[vault], reader_states={}, start_block=first, end_block=first + 1)
+
+        key = TokenDetails.generate_cache_key(143, NATIVE_ASSET_ADDRESS)
+        cache[key] = {"decimals": 0, "name": None, "symbol": None, "supply": None}
+        snapshots = prepare_metadata_batch([detection], factory, first, 1, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+        meta = ERC4626Vault(web3, spec, default_block_identifier=first, token_cache=cache)
+        meta._rpc_metadata_snapshot = snapshots[spec.vault_address]
+        assert meta.denomination_token.export()["symbol"] == "MON"
+        assert meta.denomination_token.decimals == 18
+        native_balance_calls = []
+
+        def native_balance(address: str, *, block_identifier: int) -> int:
+            """Record the native balance at the metadata valuation block."""
+            native_balance_calls.append((address.lower(), block_identifier))
+            return 2 * 10**18
+
+        monkeypatch.setattr(web3.eth, "get_balance", native_balance)
+        assert meta.fetch_idle_lending_snapshot(Decimal(8), first) == (Decimal(2), 0.75)
+        assert native_balance_calls == [(spec.vault_address, first)]
+
+        # Reopen the adapter with the real checkpoint and the stale USD
+        # fields a previous scanner could have written for a native asset.
+        states = initial["reader_states"]
+        states[spec].update(last_tvl=Decimal(10**26), max_tvl=Decimal(10**27), peaked_at=stamp - datetime.timedelta(days=1))
+        restored = ERC4626Vault(web3, spec, token_cache=cache)
+        restored.first_seen_at_block = detection.first_seen_at_block
+        resumed = scan_historical_prices_to_parquet(**options, vaults=[restored], reader_states=states, start_block=first + 1, end_block=first + 2)
+
+        rows = pq.read_table(output).to_pylist()
+        assert [row["block_number"] for row in rows] == [first, first + 1]
+        assert [row["share_price"] for row in rows] == pytest.approx([1.25, 1.5])
+        assert [row["total_assets"] for row in rows] == pytest.approx([9.0, 9.0])
+        assert [row["total_supply"] for row in rows] == pytest.approx([4.0, 4.0])
+        assert [row["max_deposit"] for row in rows] == pytest.approx([20.0, 20.0])
+        state = resumed["reader_states"][spec]
+        assert state["last_block"] == first + 1 and state["last_share_price"] == Decimal("1.5")
+        assert state["last_tvl"] is None and state["max_tvl"] == 0 and state["peaked_at"] is None
+        assert state["unsupported_token"]
+        assert NATIVE_ASSET_ADDRESS not in factory.call_targets
+
+        # A share-token read has no native opt-in. The same bytes must still
+        # traverse ERC-20 code for that role.
+        explicit_share = fetch_erc20_details(web3, NATIVE_ASSET_ADDRESS, chain_id=143, cache=None)
+        assert explicit_share.decimals == 6 and NATIVE_ASSET_ADDRESS in factory.call_targets
+
+
+@pytest.mark.parametrize("recording_factory", [143], indirect=True)
+def test_monad_scheduler_preserves_held_and_backfilled_rows(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan healthy Monad prices through the hold and release transitions."""
+    factory, _, _ = recording_factory
+    web3 = factory()
+    stamp = datetime.datetime(2026, 12, 24)
+    first = 20_000_000
+    healthy = VaultSpec(143, "0x" + "2" * 40)
+    held = (*MONAD_NATIVE_REPAIR_VAULTS, MONAD_UNVERIFIED_NATIVE_VAULT)
+    raw_path = tmp_path / "prices.parquet"
+    reader_path = tmp_path / "readers.pickle"
+    metadata = tmp_path / "metadata.pickle"
+    initial_rows = [dict(chain=143, address=spec.vault_address, block_number=first, timestamp=stamp, share_price=1.3, total_assets=100.0, total_supply=10.0) for spec in held]
+    pq.write_table(pa.Table.from_pylist(initial_rows, schema=VaultHistoricalRead.to_pyarrow_schema()), raw_path)
+    before = pq.read_table(raw_path).to_pylist()
+    states = {}
+    catalogue = {}
+    for spec in (*held, healthy):
+        detection = ERC4262VaultDetection(chain=143, address=spec.vault_address, features=set(), first_seen_at_block=first - 200, first_seen_at=stamp, updated_at=stamp, deposit_count=100, redeem_count=0)
+        catalogue[spec] = {"_detection_data": detection}
+        states[spec] = dict(last_block=first - (1 if spec == healthy else 20), last_call_at=stamp - datetime.timedelta(days=1), share_token_address=spec.vault_address, denomination_token_address="0x" + "a" * 40 if spec == healthy else NATIVE_ASSET_ADDRESS)
+    reader_path.write_bytes(pickle.dumps(states))
+    VaultDatabase(rows=catalogue).write(metadata)
+    scanned = []
+    head = first + 1
+
+    def numbered(calls: dict, start_block: int, **kwargs: object) -> tuple[multicall_batcher.CombinedEncodedCallResult]:
+        """Return one sample, tracking which reader and block the writer chose."""
+        selected = {state.vault.get_spec() for state in calls.values()}
+        scanned.append((start_block, selected))
+        observed_at = stamp + datetime.timedelta(hours=3 * (start_block - first))
+        results = []
+        for call, state in calls.items():
+            spec = state.vault.get_spec()
+            unit = 10**6 if spec == healthy else 10**18
+            name = call.extra_data["function"]
+            values = {"total_assets": 20_000 * unit, "total_supply": 10_000 * 10**6, "convertToAssets": 2 * unit, "maxDeposit": 20_000 * unit}
+            results.append(multicall_batcher.EncodedCallResult(call, True, values[name].to_bytes(32), start_block, observed_at, state=state))
+        return (multicall_batcher.CombinedEncodedCallResult(start_block, observed_at, results),)
+
+    monkeypatch.setattr(scan_all_chains, "create_multi_provider_web3", lambda *args, **kwargs: web3)
+    monkeypatch.setattr(scan_all_chains, "MultiProviderWeb3Factory", lambda *args, **kwargs: factory)
+    monkeypatch.setattr(scan_all_chains, "get_almost_latest_block_number", lambda connection: head)
+    monkeypatch.setattr(web3.eth, "get_block", lambda block: {"timestamp": int(stamp.replace(tzinfo=datetime.UTC).timestamp())})
+    monkeypatch.setattr(scan_all_chains, "configure_hypersync_from_env", lambda *args, **kwargs: SimpleNamespace(hypersync_client=None))
+    monkeypatch.setattr(scan_all_chains, "fetch_monad_historical_state_start_block", lambda web3, start_block, end_block, **kwargs: start_block)
+    monkeypatch.setattr(historical, "fetch_monad_historical_state_start_block", lambda web3, start_block, end_block: start_block)
+    monkeypatch.setattr(historical, "read_multicall_historical_stateful", numbered)
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: cache)
+        options = dict(rpc_url="https://rpc.example", max_workers=1, frequency="1h", vault_db_path=metadata, reader_state_path=reader_path, uncleaned_price_path=raw_path)
+        success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+        assert success and metrics["rows_written"] == 1
+        stage_a = pickle.loads(reader_path.read_bytes())
+        assert stage_a[healthy]["last_block"] == first
+        assert all(stage_a[spec] == states[spec] for spec in held)
+        assert pq.read_table(raw_path, filters=[("address", "in", [spec.vault_address for spec in held])]).to_pylist() == before
+        success, rejected = scan_all_chains.scan_prices_for_chain(**options, vault_addresses={held[0].vault_address})
+        assert not success and "on hold for the Monad native price repair" in rejected["error"]
+        assert scanned == [(first, {healthy})]
+
+        # Backfilled observations are already present at the previous bulk
+        # block. Release the two repaired readers with their old cursors.
+        released = [spec.as_string_id() for spec in MONAD_NATIVE_REPAIR_VAULTS]
+        write_publication_state(tmp_path / MONAD_NATIVE_RELEASE_FILE, {"version": 1, "released": released})
+        head += 1
+        success, _ = scan_all_chains.scan_prices_for_chain(**options)
+        assert success
+        assert scanned == [(first, {healthy}), (first + 1, {healthy, *MONAD_NATIVE_REPAIR_VAULTS})]
+        stage_b = pickle.loads(reader_path.read_bytes())
+        assert all(stage_b[spec]["last_block"] == first + 1 for spec in MONAD_NATIVE_REPAIR_VAULTS)
+        assert stage_b[MONAD_UNVERIFIED_NATIVE_VAULT] == states[MONAD_UNVERIFIED_NATIVE_VAULT]
+        assert pq.read_table(raw_path, filters=[("address", "in", [spec.vault_address for spec in held]), ("block_number", "=", first)]).to_pylist() == before

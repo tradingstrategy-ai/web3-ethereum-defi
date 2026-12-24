@@ -82,6 +82,7 @@ from eth_defi.vault.cost_worker import make_candidates, read_observations
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
 from eth_defi.vault.export_post_processing import run_vault_export_post_processors
+from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase, get_pipeline_data_dir
@@ -1433,6 +1434,14 @@ def main(
     for native_id in list(sticky_state.get("vaults", {})):
         if native_id.startswith(native_prefix) and native_id not in approved_native_ids:
             del sticky_state["vaults"][native_id]
+
+    # Issue #1915 also applies to the sticky export cache, which can retain
+    # previous headline metrics when current history is missing. Remove held
+    # IDs from both inputs so stale figures cannot republish the vaults.
+    held_monad_ids = {spec.as_string_id() for spec in monad_native_price_holds(vault_db_path.parent)}
+    gate_df = gate_df.loc[~gate_df["id"].isin(held_monad_ids)]
+    for vault_id in held_monad_ids:
+        sticky_state["vaults"].pop(vault_id, None)
 
     errors = cross_check_data(
         vault_db,

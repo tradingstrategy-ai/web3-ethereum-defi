@@ -27,7 +27,7 @@ import os
 import pickle  # noqa: S403 - reads the trusted local reader-state pickle
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -50,6 +50,7 @@ from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_mu
 from eth_defi.token import TokenDiskCache
 from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
 from eth_defi.vault.historical import MONAD_CHAIN_ID, fetch_monad_state_available, scan_historical_prices_to_parquet
+from eth_defi.vault.rpc_scan_state import fetch_reader_publication_progress
 from eth_defi.vault_protocols.migration import MigrationContext
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,23 @@ def read_price_cursor(data_dir: Path, chain_id: int) -> int:
         message = f"Chain {chain_id} has no stored price scan to continue from"
         raise ValueError(message)
     return cursor
+
+
+def check_pending_reader_publication(data_dir: Path) -> None:
+    """Protect committed progress that still belongs to the live writer.
+
+    The live recovery receipt matches the current Parquet inode. Replacing
+    the file would make the receipt unusable before its cursors were saved.
+
+    :param data_dir: Directory with the raw hourly prices and reader state.
+    :raises ValueError: If a normal scan must recover published progress first.
+    """
+    # The Monad repair in #1915 shares the scheduled writer's raw Parquet.
+    # A matching journal means prices are committed but the saved reader
+    # pickle may still be behind, so let its normal recovery run first.
+    journal = (data_dir / READER_STATE_FILE_NAME).with_suffix(".publication.pickle")
+    if fetch_reader_publication_progress(journal, data_dir / PRICE_FILE_NAME):
+        raise ValueError("Recover pending committed reader progress with a normal scan before replacing raw prices")
 
 
 class PriceBackfillOutcome(TypedDict):
@@ -567,6 +585,7 @@ def run_price_backfill(
     *,
     frequency: str = "1h",
     step: int | None = None,
+    validate_staged: Callable[[Path, list[PriceBackfillOutcome]], None] | None = None,
 ) -> list[PriceBackfillOutcome]:
     """Backfill reviewed vaults' historical prices and publish them atomically.
 
@@ -587,6 +606,8 @@ def run_price_backfill(
     :param frequency: Sampling frequency; only the hourly raw file is supported.
     :param step: Blocks between samples. ``None`` samples every ``frequency``
         interval; a protocol whose prices move slowly can sample less often.
+    :param validate_staged: Optional protocol-specific validation of the staged
+        output after normal row accounting and before publishing.
     :return: Per-vault outcomes, also recorded with :py:meth:`MigrationContext.report`.
     :raises ValueError: If targets, metadata or configuration are invalid.
     :raises RuntimeError: If required data is missing or validation fails.
@@ -625,6 +646,8 @@ def run_price_backfill(
         finally:
             token_cache.close()
 
+        if validate_staged is not None:
+            validate_staged(staged_path, outcomes)
         if _hash_file(reader_state_path) != state_digest:
             message = "Scheduled reader state changed during the price backfill"
             raise RuntimeError(message)

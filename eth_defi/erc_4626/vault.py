@@ -44,7 +44,7 @@ from eth_defi.event_reader.multicall_batcher import BatchCallState, EncodedCall,
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.broken_provider import get_safe_cached_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
-from eth_defi.token import TokenDetails, TokenDiskCache, fetch_erc20_details, is_stablecoin_like
+from eth_defi.token import TokenDetails, TokenDiskCache, fetch_erc20_details, is_native_vault_denomination, is_stablecoin_like
 from eth_defi.types import Percent
 from eth_defi.vault.base import DEPOSIT_CLOSED_CAP_REACHED, MIN_MEANINGFUL_TVL_EXIT_USD, MIN_MEANINGFUL_TVL_USD, REDEMPTION_CLOSED_INSUFFICIENT_LIQUIDITY, TradingUniverse, VaultBase, VaultFlowManager, VaultHistoricalRead, VaultHistoricalReader, VaultInfo, VaultPortfolio, VaultSpec, is_meaningful_usd_tvl
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
@@ -552,6 +552,19 @@ class VaultReaderState(BatchCallState):
         self.invoke_count_throttled += 1
         return False
 
+    @property
+    def _has_unpriced_native_mon(self) -> bool:
+        """Identify native MON readers that need hourly sampling without USD TVL."""
+        if self.chain_id != 143:
+            return False
+        # Restored states already identify the asset. A stand-alone reader
+        # can use the adapter's resolved denomination instead.
+        address = self.denomination_token_address
+        if address is None:
+            token = self.vault.denomination_token
+            address = token.address if isinstance(token, TokenDetails) else None
+        return address is not None and is_native_vault_denomination(self.chain_id, address)
+
     def get_frequency(self) -> tuple[VaultPollFrequency, datetime.timedelta | None]:
         """Return the adaptive poll cadence for the last estimated USD TVL.
 
@@ -560,12 +573,19 @@ class VaultReaderState(BatchCallState):
         daily. Tiny vaults poll daily for their first 14 days and weekly
         thereafter. Live row retention uses a separate seven-day interval.
         Readers with no verified TVL yet use the hourly cadence until a
-        denomination read permits ordinary TVL-based scheduling.
+        denomination read permits ordinary TVL-based scheduling. Native MON
+        stays hourly because the scanner has no MON/USD conversion.
 
         :return:
             Poll-frequency label and minimum interval between calls.
         """
 
+        if self._has_unpriced_native_mon:
+            # Check this before the peaked and faded flags. A legacy state
+            # from #1915 can contain a false USD peak and a weekly cadence.
+            # Hourly MON samples keep the history moving while there is no
+            # verified MON/USD conversion for the adaptive scheduler.
+            return "unverified_tvl", datetime.timedelta(hours=1)
         if self.peaked_at:
             # Poll peaked vaults every seven days.
             return "peaked", datetime.timedelta(days=7)
@@ -601,7 +621,7 @@ class VaultReaderState(BatchCallState):
         result: "EncodedCallResult",
         total_assets: Decimal | None = None,
         share_price: Decimal | None = None,
-    ):
+    ) -> None:
         """Update adaptive polling and USD TVL qualification from a real read.
 
         The denomination-token total assets are converted using the existing
@@ -643,23 +663,34 @@ class VaultReaderState(BatchCallState):
         else:
             self.unsupported_token = False
 
-        total_assets = total_assets * exchange_rate
-
+        # Both paths record the same observation and first-seen progress.
+        # Only USD-based scheduling uses the denomination conversion below.
         timestamp = result.timestamp
         self.last_call_at = timestamp
-
+        self.last_block = result.block_identifier
         if self.first_read_at is None:
             self.first_read_at = timestamp
-
         if self.first_block is None:
             self.first_block = result.block_identifier
+        self.last_share_price = share_price
+
+        if self._has_unpriced_native_mon:
+            # The common code above records the MON price and source
+            # checkpoint. The remaining fields describe USD scheduling.
+            # Clear legacy USD state here so the next cycle cannot use
+            # base-unit TVL for admission or restore a false peak.
+            self.last_tvl = None
+            self.max_tvl = Decimal(0)
+            self.peaked_at = self.peaked_tvl = self.faded_at = None
+            self.vault_poll_frequency = "unverified_tvl"
+            self.entry_count += 1
+            return
+
+        total_assets = total_assets * exchange_rate
 
         self.last_tvl = total_assets
-        self.last_call_at = timestamp
-        self.last_block = result.block_identifier
         existing_max_tvl = self.max_tvl or 0
         self.max_tvl = max(existing_max_tvl, total_assets) if total_assets != -1 else total_assets
-        self.last_share_price = share_price
 
         # The vault TVL has fell too much, disable
         if self.max_tvl > self.peaked_tvl_threshold:
@@ -1650,7 +1681,11 @@ class ERC4626Vault(VaultBase):
             total_raw = token.convert_to_raw(total_assets)
         snapshot = self._get_metadata_snapshot(block_identifier)
         idle = self._get_metadata_input("idle_balance", block_identifier)
-        if idle is not None and snapshot.get("idle_token") == token.address.lower():
+        if isinstance(token, TokenDetails) and is_native_vault_denomination(self.chain_id, token.address):
+            # The marker has no balanceOf() method. A native asset held by
+            # the vault is the account balance at the same valuation block.
+            idle_raw = self.web3.eth.get_balance(self.address, block_identifier=block_identifier)
+        elif idle is not None and snapshot.get("idle_token") == token.address.lower():
             idle_raw = int.from_bytes(idle, "big")
         else:
             idle_raw = token.contract.functions.balanceOf(self.address).call(block_identifier=block_identifier)

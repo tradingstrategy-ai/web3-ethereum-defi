@@ -73,6 +73,26 @@ TokenAddress: TypeAlias = str
 NATIVE_ASSET_ADDRESS = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 
+#: Reviewed native denominations, as name, symbol and decimals.
+# The marker is shared across chains. The chain and the vault asset role
+# together determine its denomination, independently of any ERC-20 cache.
+# Monad incident: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1915
+_NATIVE_VAULT_DENOMINATIONS = {143: ("Monad", "MON", 18), 999: ("Hyperliquid", "HYPE", 18)}
+
+
+def is_native_vault_denomination(chain_id: int, address: HexAddress | str) -> bool:
+    """Identify a supported ERC-7528 marker in the denomination role.
+
+    Use this for the asset address returned by the vault. The marker has
+    no ERC-20 methods. A wrapped native token has its own contract address.
+
+    :param chain_id: EVM chain of the vault.
+    :param address: Vault asset address.
+    :return: Whether the descriptor can be resolved without token RPCs.
+    """
+    return chain_id in _NATIVE_VAULT_DENOMINATIONS and address.lower() == NATIVE_ASSET_ADDRESS
+
+
 #: Addresses of wrapped native token (WETH9) of different chains
 WRAPPED_NATIVE_TOKEN: dict[int, HexAddress | str] = {
     # Mainnet
@@ -662,7 +682,7 @@ def fetch_erc20_details(
         Log in Python logging subsystem why this fetch was done to debug RPC overuse.
 
     :param native_vault_asset:
-        Permit the HyperEVM native HYPE marker as a valuation denomination.
+        Permit the native MON or HYPE marker as a valuation denomination.
         Its descriptor supplies units and identity only. Native transfers use
         the EVM balance, and ERC-20 methods do not exist at the marker address.
         See the `ERC-7528 native asset convention <https://eips.ethereum.org/EIPS/eip-7528>`__.
@@ -678,10 +698,18 @@ def fetch_erc20_details(
         chain_id_given = True
 
     erc_20 = get_erc20_contract(web3, token_address, contract_name)
-    if native_vault_asset and chain_id == 999 and token_address.lower() == NATIVE_ASSET_ADDRESS:
-        # Older caches can contain zero decimals from calling decimals() on
-        # this empty address. HyperEVM vaults return native HYPE in wei.
-        return TokenDetails(erc_20, name="Hyperliquid", symbol="HYPE", decimals=18)
+    if native_vault_asset and is_native_vault_denomination(chain_id, token_address):
+        # Older scanners could cache zero decimals after an empty marker
+        # response. Bypass that entry so metadata and price reads agree on
+        # the 18-decimal native unit, including on the first scan after upgrade.
+        # The contract object supplies the address for TokenDetails. This
+        # branch uses no contract methods and leaves the ERC-20 cache alone.
+        name, symbol, decimals = _NATIVE_VAULT_DENOMINATIONS[chain_id]
+        token = TokenDetails(erc_20, name=name, symbol=symbol, decimals=decimals)
+        # Reuse the already resolved chain when TokenDetails.export serialises
+        # the descriptor. Exporting native metadata needs no extra chain RPC.
+        token.chain_id = chain_id
+        return token
 
     key = TokenDetails.generate_cache_key(chain_id, token_address)
     # The Arbitrum bridge token reports USDC onchain. Keep its established
