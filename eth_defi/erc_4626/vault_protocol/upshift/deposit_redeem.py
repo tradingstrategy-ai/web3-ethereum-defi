@@ -17,6 +17,7 @@ from hexbytes import HexBytes
 from web3 import Web3
 from web3._utils.events import EventLogErrorFlags  # noqa: PLC2701
 from web3.contract.contract import ContractFunction
+from web3.types import TxReceipt
 
 from eth_defi.abi import ZERO_ADDRESS_STR, get_deployed_contract, get_topic_signature_from_event
 from eth_defi.erc_4626.deposit_redeem import ERC4626DepositManager, ERC4626DepositRequest, ERC4626RedemptionRequest
@@ -838,12 +839,43 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         assert target.lower() == self.vault.address.lower(), "Payout targets another vault"
         return self.vault.upshift_contract.decode_function_input(data)
 
+    def _parse_vault_asset_payments(self, receipt: TxReceipt) -> list[tuple[HexAddress, int]]:
+        """Read every reference-token transfer the vault made in a transaction.
+
+        :param receipt: Mined transaction receipt.
+        :return: Receiver and raw amount per transfer, without merging repeats.
+        """
+        token = self.vault.denomination_token
+        transfers = token.contract.events.Transfer().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
+        return [(log["args"]["to"], int(log["args"]["value"])) for log in transfers if log["address"].lower() == token.address_lower and log["args"]["from"].lower() == self.vault.address.lower()]
+
+    def _parse_escrow_burn(self, receipt: TxReceipt) -> int:
+        """Sum the queued shares a transaction burnt from the vault's escrow.
+
+        ``requestRedeem()`` moves shares into the vault, and only a dated
+        payout burns them from there. ``instantRedeem()`` burns the caller's
+        own shares instead, so this tells the two apart without any event.
+
+        :param receipt: Mined transaction receipt.
+        :return: Raw shares burnt from the vault's own balance.
+        """
+        token = self.vault.share_token
+        transfers = token.contract.events.Transfer().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
+        return sum(int(log["args"]["value"]) for log in transfers if log["address"].lower() == token.address_lower and log["args"]["from"].lower() == self.vault.address.lower() and log["args"]["to"].lower() == ZERO_ADDRESS_STR)
+
     def analyse_redemption(self, claim_tx_hash: HexBytes | str, redemption_ticket: RedemptionTicket | None) -> DepositRedeemEventAnalysis | DepositRedeemEventFailure:
         """Validate native payout evidence for a synchronous or dated withdrawal.
 
         Dated payouts must match calldata, exact outstanding shares immediately
         before the payout block, and the actual reference-token transfer. A
         blacklist redirection or receiver/date aggregate is never credited.
+
+        ``WithdrawalProcessed`` is not guaranteed. Wildcat's implementation
+        ``0xaacc687cea8cd706bd7a56be0f7ad85d420767dc`` emits it from ``claim()``
+        but not from ``processAllClaimsByDate()``, which anyone can call after
+        maturity. For such a batch the reference-token transfers identify the
+        paid receivers and amounts, and the share burn must match their
+        obligations.
 
         :param claim_tx_hash: Mined claim, public batch, or zero-lag request.
         :param redemption_ticket: Request whose proceeds are being recognised.
@@ -867,6 +899,9 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
                 raise AssertionError("Dated Upshift payouts require their persisted request ticket")
             ticket = RedemptionTicket(vault_address=self.vault.address, owner=owner, to=args["receiverAddr"], raw_shares=int(args["shares"]), tx_hash=tx_hash)
         block = int(receipt["blockNumber"])
+        # Zero-value transfers stay in: their receivers' shares are burnt too.
+        asset_payments = self._parse_vault_asset_payments(receipt)
+        receiver_payments = [value for receiver, value in asset_payments if receiver.lower() == ticket.to.lower()]
         if isinstance(ticket, UpshiftQueuedRedemptionTicket):
             assert function.fn_name in {"claim", "processAllClaimsByDate"}, "Unexpected dated payout call"
             assert tuple(int(args[k]) for k in ("year", "month", "day")) == (ticket.year, ticket.month, ticket.day), "Payout belongs to another request date"
@@ -875,19 +910,27 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             outstanding = self.vault.upshift_contract.functions.getBurnableAmountByReceiver(ticket.year, ticket.month, ticket.day, ticket.to).call(block_identifier=block - 1)
             assert outstanding == ticket.raw_shares, "Upshift consumed an aggregate or unrecognised obligation"
             logs = self.vault.upshift_contract.events.WithdrawalProcessed().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
-            payouts = [log["args"] for log in logs if log["address"].lower() == self.vault.address.lower() and log["args"]["receiverAddr"].lower() == ticket.to.lower()]
-            assert len(payouts) == 1 and not payouts[0].get("wasBlacklisted", False), "Missing, ambiguous or redirected payout"
-            raw_assets = int(payouts[0]["assetsAmount"])
+            events = [log["args"] for log in logs if log["address"].lower() == self.vault.address.lower()]
+            if events or not self.vault.multi_asset_like:
+                # Legacy vaults always need the event: only it reports ``wasBlacklisted``.
+                payouts = [event for event in events if event["receiverAddr"].lower() == ticket.to.lower()]
+                assert len(payouts) == 1 and not payouts[0].get("wasBlacklisted", False), "Missing, ambiguous or redirected payout"
+                raw_assets = int(payouts[0]["assetsAmount"])
+                receivers = {event["receiverAddr"] for event in events}
+            else:
+                # A wrapper's calldata does not prove which call ran, and here
+                # no event confirms it. Accept only a direct batch call.
+                assert function.fn_name == "processAllClaimsByDate" and receipt["to"].lower() == self.vault.address.lower(), "Upshift payout without WithdrawalProcessed is not a direct batch"
+                assert len(receiver_payments) == 1, "Missing, ambiguous or redirected payout"
+                raw_assets = receiver_payments[0]
+                receivers = {receiver for receiver, _ in asset_payments}
             if ticket.raw_assets is not None:
                 assert raw_assets == ticket.raw_assets, "Legacy payout differs from fixed net entitlement"
-            # Prove the actual burn matches the pre-block obligations, including
-            # every independent receiver in a public batch. This also detects
-            # same-block outside additions not visible in the pre-block state.
-            receivers = {log["args"]["receiverAddr"] for log in logs if log["address"].lower() == self.vault.address.lower()}
+            # The burn must equal the pre-block obligations of every paid
+            # receiver. This detects a net same-block change in the requests,
+            # but not changes that cancel each other out across receivers.
             expected_burn = sum(int(self.vault.upshift_contract.functions.getBurnableAmountByReceiver(ticket.year, ticket.month, ticket.day, receiver).call(block_identifier=block - 1)) for receiver in receivers)
-            transfers = self.vault.share_token.contract.events.Transfer().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
-            actual_burn = sum(int(log["args"]["value"]) for log in transfers if log["address"].lower() == self.vault.share_token.address_lower and log["args"]["from"].lower() == self.vault.address.lower() and log["args"]["to"].lower() == ZERO_ADDRESS_STR)
-            assert actual_burn == expected_burn, "Upshift payout combined same-block or unattributed requests"
+            assert self._parse_escrow_burn(receipt) == expected_burn, "Upshift payout combined same-block or unattributed requests"
         elif self.vault.multi_asset_like:
             assert function.fn_name == "instantRedeem" and int(args["shares"]) == ticket.raw_shares and args["receiverAddr"].lower() == ticket.to.lower()
             logs = self.vault.upshift_contract.events.Withdraw().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
@@ -905,19 +948,32 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             assert len(requests) == 1 and int(requests[0]["shares"]) == ticket.raw_shares
             assert requests[0]["ownerAddr"].lower() == ticket.owner.lower() and requests[0]["receiverAddr"].lower() == ticket.to.lower()
             assert int(requests[0]["assets"]) - int(requests[0]["fee"]) == raw_assets, "Zero-lag payout includes another request"
-        transfers = self.vault.denomination_token.contract.events.Transfer().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
-        received = sum(int(log["args"]["value"]) for log in transfers if log["address"].lower() == self.vault.denomination_token.address_lower and log["args"]["from"].lower() == self.vault.address.lower() and log["args"]["to"].lower() == ticket.to.lower())
+        received = sum(receiver_payments)
         assert received == raw_assets and raw_assets > 0, "Payout token transfer does not match protocol evidence"
         return DepositRedeemEventAnalysis(from_=ticket.owner, to=ticket.to, denomination_amount=self.vault.denomination_token.convert_to_decimals(raw_assets), share_count=self.vault.share_token.convert_to_decimals(ticket.raw_shares), tx_hash=tx_hash, block_number=block, block_timestamp=get_block_timestamp(self.web3, block))
 
     def fetch_completed_redemption_tx_hash(self, ticket: UpshiftQueuedRedemptionTicket) -> HexBytes | None:
         """Find and validate an already-paid dated claim through Hypersync.
 
-        A missing or lagging indexer leaves the ticket unresolved. Candidate
-        events must pass the same calldata and transfer analysis as our claims.
+        A multi-asset payout transfers the reference token from the vault to
+        the receiver, so the search follows those transfers and keeps the ones
+        that also burn escrowed shares. It must not rely on
+        ``WithdrawalProcessed``, which some implementations omit in a batch, see
+        :meth:`analyse_redemption`. One search over all payouts also lets two
+        payouts for the same receiver and date halt recovery instead of
+        crediting whichever happened to emit the event.
+
+        Legacy vaults are searched by the event. They always emit it, and it
+        alone shows a payout redirected away from a blacklisted receiver, which
+        makes no transfer to the ticket's receiver.
 
         :param ticket: Persisted request identity.
-        :return: Attributable payout hash, or ``None`` if none is indexed.
+        :return: Attributable payout hash, or ``None`` if the request is unpaid.
+        :raise VaultFlowUnavailable: Hypersync is not available for the chain,
+            or the request is consumed and its payout is not indexed yet, or is
+            indexed and could not be recognised. The last case is not an
+            invariant violation: a consumed ticket uses ordinary recovery, and
+            callers stop when they value it.
         """
         # Keep the Hypersync extra optional for normal RPC execution.
         from eth_defi.hypersync.utils import configure_hypersync_from_env  # noqa: PLC0415
@@ -930,16 +986,19 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         end = min(head, int(run_vault_flow_log_fetch(client.get_height())) - 1)
         if end < start:
             raise self._redemption_unavailable("Upshift payout indexer is behind chain", ticket.owner, "recovery")
-        logs = fetch_vault_flow_logs_hypersync(hypersync_client=client, vault_address=self.vault.address, topic0_list=[get_topic_signature_from_event(self.vault.upshift_contract.events.WithdrawalProcessed)], start_block=start, end_block=end)
-        matches = []
         if self.vault.multi_asset_like:
-            logs = [log for log in logs if log.topics[1] and log.topics[1][-40:].lower() == ticket.to[2:].lower()]
+            token = self.vault.denomination_token
+            payment_topics = [["0x" + address[2:].lower().zfill(64)] for address in (self.vault.address, ticket.to)]
+            logs = fetch_vault_flow_logs_hypersync(hypersync_client=client, vault_address=token.address, topic0_list=[get_topic_signature_from_event(token.contract.events.Transfer)], indexed_topics=payment_topics, start_block=start, end_block=end, require_complete=True)
         else:
+            logs = fetch_vault_flow_logs_hypersync(hypersync_client=client, vault_address=self.vault.address, topic0_list=[get_topic_signature_from_event(self.vault.upshift_contract.events.WithdrawalProcessed)], start_block=start, end_block=end, require_complete=True)
             logs = [log for log in logs if decode(["uint256", "uint256", "address", "uint256", "bool"], HexBytes(log.data))[2].lower() == ticket.to.lower()]
+        matches = []
         for tx_hash in dict.fromkeys(HexBytes(log.transaction_hash) for log in logs):
-            receipt = self.web3.eth.get_transaction_receipt(tx_hash)
-            events = self.vault.upshift_contract.events.WithdrawalProcessed().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
-            if not any(log["address"].lower() == self.vault.address.lower() and log["args"]["receiverAddr"].lower() == ticket.to.lower() for log in events):
+            # Skip other payments to the receiver, such as a multi-asset
+            # instant redemption, before decoding: an unknown wrapper halts
+            # recovery.
+            if not self._parse_escrow_burn(self.web3.eth.get_transaction_receipt(tx_hash)):
                 continue
             function, args = self._fetch_redemption_call(tx_hash)
             if function.fn_name not in {"claim", "processAllClaimsByDate"} or tuple(int(args[k]) for k in ("year", "month", "day")) != (ticket.year, ticket.month, ticket.day):
@@ -947,9 +1006,16 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             self.analyse_redemption(tx_hash, ticket)
             matches.append(tx_hash)
         assert len(matches) <= 1, "Multiple payouts for one Upshift ticket; halt recovery"
-        if not matches and end < head:
+        if matches:
+            return matches[0]
+        # The index normally trails the head by a block, so its height alone
+        # does not explain a missing payout. Check when the claim was consumed.
+        obligation = self.vault.upshift_contract.functions.getBurnableAmountByReceiver(ticket.year, ticket.month, ticket.day, ticket.to)
+        if obligation.call(block_identifier=head) > 0:
+            return None
+        if obligation.call(block_identifier=end) > 0:
             raise self._redemption_unavailable("Upshift payout indexer is behind chain", ticket.owner, "recovery")
-        return matches[0] if matches else None
+        raise self._redemption_unavailable(f"Upshift claim was consumed by block {end}, but no indexed transaction proves its payout", ticket.owner, "recovery")
 
 
 class UpshiftDepositManager(UpshiftMultiAssetDepositManager):  # noqa: PLR0904

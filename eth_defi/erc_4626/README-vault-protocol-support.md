@@ -580,9 +580,10 @@ decode their protocol-shaped settlement event before checking the terminal
 payout. Upshift adds two guarded redemption surfaces:
 ``instantRedeem(uint256,address)`` and the queued
 ``requestRedeem(uint256,address)`` / ``claim(uint256,uint256,uint256,address)``
-pair. Its date-batch ``processAllClaimsByDate`` function is an operator action,
-not a GuardV0 asset-manager permission; test it only through an explicitly
-supplied mock settlement driver.
+pair. Its date-batch ``processAllClaimsByDate`` function is public after
+maturity and is not a GuardV0 asset-manager permission. Fork tests call it from
+an outside account, and some implementations emit no ``WithdrawalProcessed``
+event from it.
 
 ### PR 1582 protocol audit
 
