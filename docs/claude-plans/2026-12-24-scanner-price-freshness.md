@@ -4,7 +4,7 @@
 
 ## Evidence and scope
 
-The historical writer initialises retained source times from vaults selected for reading, then audits the larger expected set. A vault whose adapter could not be instantiated can therefore appear overdue even with a retained finite observation. Check the actual writer replacement mask before changing the audit. Prior rows are currently checked for a finite price but can lack finite assets. Source freshness uses the earlier of the sample and underlying NAV times.
+The historical writer initialises retained source times from vaults selected for reading, then audits the larger expected set. A vault whose adapter could not be instantiated can therefore appear overdue even with a retained finite observation. Check the actual writer replacement mask before changing the audit. The existing reader baseline can use a prior row with a finite price and missing assets. The audit for absent readers requires both values to be finite. Source freshness uses the earlier of the sample and underlying NAV times.
 
 ## Implementation
 

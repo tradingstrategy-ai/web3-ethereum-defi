@@ -1098,6 +1098,15 @@ def _proper_fsync(fd: int) -> None:
         os.fsync(fd)
 
 
+def _source_observation_times(rows: pa.Table) -> pa.ChunkedArray:
+    """Resolve the source time without treating a later sample as a new NAV.
+
+    :param rows: Raw price rows with UTC sample and optional NAV timestamps.
+    :return: Earlier source timestamp per row, falling back to the sample time.
+    """
+    return pc.min_element_wise(rows["timestamp"], rows["nav_timestamp"])
+
+
 def preserve_unreplaced_greylist_rows(
     history: pa.Table,
     replacements: set[tuple[str, int]],
@@ -1495,7 +1504,7 @@ def scan_historical_prices_to_parquet(
         previous_mask = pc.and_(previous_mask, pc.is_in(source_table["address"], value_set=selected_addresses))
         previous_mask = pc.and_(previous_mask, pc.is_finite(source_table["share_price"]))
         prior = source_table.select(["address", "timestamp", "nav_timestamp"]).filter(previous_mask)
-        effective_time = pc.min_element_wise(prior["timestamp"], pc.coalesce(prior["nav_timestamp"], prior["timestamp"]))
+        effective_time = _source_observation_times(prior)
         prior = prior.set_column(prior.schema.get_field_index("timestamp"), "timestamp", effective_time).select(["address", "timestamp"])
         if len(prior):
             grouped = prior.group_by("address").aggregate([("timestamp", "max")])
@@ -1675,7 +1684,7 @@ def scan_historical_prices_to_parquet(
                     # their actual timestamp for the audit, never written_at or
                     # the current scan horizon, so stale history stays stale.
                     finite_history = preserved.filter(pc.and_(pc.is_finite(preserved["share_price"]), pc.is_finite(preserved["total_assets"])))
-                    effective_time = pc.min_element_wise(finite_history["timestamp"], pc.coalesce(finite_history["nav_timestamp"], finite_history["timestamp"]))
+                    effective_time = _source_observation_times(finite_history)
                     for address, timestamp in zip(finite_history["address"].to_pylist(), effective_time.to_pylist()):
                         reader.last_retained_at[address.lower()] = max(reader.last_retained_at.get(address.lower(), timestamp), timestamp)
                 logger.info("Preserved %d unavailable or unsampled vault source rows", preserved.num_rows)
@@ -1756,7 +1765,7 @@ def scan_historical_prices_to_parquet(
                     prior = source_table.select(["address", "timestamp", "nav_timestamp", "share_price", "total_assets"]).filter(pc.and_(missing_mask, retained_mask))
                     complete = pc.and_(pc.is_finite(prior["share_price"]), pc.is_finite(prior["total_assets"]))
                     prior = prior.filter(pc.and_(complete, pc.less_equal(prior["timestamp"], horizon)))
-                    effective_time = pc.min_element_wise(prior["timestamp"], pc.coalesce(prior["nav_timestamp"], prior["timestamp"]))
+                    effective_time = _source_observation_times(prior)
                     grouped = prior.select(["address"]).append_column("source_time", effective_time).group_by("address").aggregate([("source_time", "max")])
                     retained_missing = dict(zip(grouped["address"].to_pylist(), grouped["source_time_max"].to_pylist()))
                 for address in missing_readers:
