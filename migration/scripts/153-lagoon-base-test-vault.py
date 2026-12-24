@@ -5,7 +5,7 @@ Purpose: Exclude the reviewed test vault from public vault exports.
 Scope: Only _flags and _notes on the Lagoon Finance deployment below.
 Branch: notes/blacklist-lagoon-base-test
 PR title: notes: blacklist the Lagoon test vault on Base
-PR: Not opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1935
 Preserves: Independent flags, other metadata, prices and reader state.
 Expected: Up to two fields updated on one row. Safe to retry.
 
