@@ -6,6 +6,8 @@
 
 - feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 143 to publish the text and strategy tags (2026-12-21, [#1908](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908)).
 
+- feat: Chart curators with at least $10,000 in stablecoin vault TVL, top-quartile vault returns by protocol and vault deployments alongside US mutual fund and ETF launches. Flag ABRC on Sonic and ASY on Avalanche as illiquid in migration 150 (2026-12-24, [#1902](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1902)).
+
 - fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
 
 - feat: Add AlphaPrimer DeFi Autopilot vault protocol support on Arbitrum with fee reading, deposits and redemptions, descriptions and strategy tags (2026-12-15, [#1900](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1900)).
