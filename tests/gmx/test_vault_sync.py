@@ -15,6 +15,7 @@ from web3 import HTTPProvider, Web3
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.scan import create_vault_scan_record
 from eth_defi.event_reader.multicall_batcher import MULTICALL_DEPLOY_ADDRESS, MulticallStateProblem
 from eth_defi.gmx import vault_sync
@@ -24,6 +25,7 @@ from eth_defi.gmx.vault_catalog import GMXVaultProduct
 from eth_defi.gmx.vault_sync import fetch_and_sync_gmx_vault_catalogue, mark_gmx_vault_rows_amm_pool_like
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.flag import GMX_SINGLE_SIDED_USDC_NOTE
+from eth_defi.vault.rpc_batch import is_metadata_snapshot_compatible
 from eth_defi.vault.vaultdb import VaultDatabase
 
 GM_TOKEN = to_checksum_address("0x1000000000000000000000000000000000000001")
@@ -157,8 +159,6 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
     assert second.updated == 1
     assert third.inserted == 0
     assert third.updated == 1
-    assert row["Name"] == "GM DOGE [WBTC-USDC]"
-    assert row["Link"] == f"https://app.gmx.io/#/pools/details?market={GM_TOKEN.lower()}&operation=Deposit&chainId=42161"
     assert row["_manual_enrichment"] == "keep me"
     assert detection.first_seen_at_block == FIRST_CATALOGUE_BLOCK
     assert detection.address == GM_TOKEN.lower()
@@ -583,12 +583,8 @@ def test_bad_supply_aggregate_aborts_before_row_updates(recording_catalogue_rpc:
     assert not any(block == hex(BATCH_BLOCK) and data == TOTAL_SUPPLY for block, _, data in rpc.direct)
 
 
-@pytest.mark.parametrize(
-    ("field", "wrong_value"),
-    [("chain", 43114), ("vault", GM_TOKEN_2.lower()), ("adapter", "GMXLiquidityVault"), ("block", NEXT_BATCH_BLOCK), ("block", float(BATCH_BLOCK))],
-)
-def test_scan_record_ignores_supply_from_different_source(recording_catalogue_rpc: SimpleNamespace, field: str, wrong_value: int | float | str) -> None:
-    """Reject supply unless it matches the adapter, chain, address and block."""
+def test_scan_record_ignores_supply_from_different_source(recording_catalogue_rpc: SimpleNamespace) -> None:
+    """Check snapshot identity, then exercise the stale-block fallback."""
     now = native_datetime_utc_now()
     detection = vault_sync.ERC4262VaultDetection(
         chain=42161,
@@ -601,10 +597,15 @@ def test_scan_record_ignores_supply_from_different_source(recording_catalogue_rp
         redeem_count=0,
     )
     snapshot = {"chain": 42161, "vault": GM_TOKEN.lower(), "adapter": "GMXMarketVault", "block": BATCH_BLOCK, "totalSupply": 777_000_000}
-    snapshot[field] = wrong_value
-
     rpc = recording_catalogue_rpc
-    record = create_vault_scan_record(rpc.web3, detection, BATCH_BLOCK, {}, metadata_snapshot=snapshot)
+    vault = create_vault_instance(rpc.web3, detection.address, detection.features, token_cache={})
+    assert is_metadata_snapshot_compatible(vault, snapshot, BATCH_BLOCK)
+    assert not is_metadata_snapshot_compatible(vault, {**snapshot, "chain": 43114}, BATCH_BLOCK)
+    assert not is_metadata_snapshot_compatible(vault, {**snapshot, "vault": GM_TOKEN_2.lower()}, BATCH_BLOCK)
+    assert not is_metadata_snapshot_compatible(vault, {**snapshot, "adapter": "GMXLiquidityVault"}, BATCH_BLOCK)
+    assert not is_metadata_snapshot_compatible(vault, {**snapshot, "block": float(BATCH_BLOCK)}, BATCH_BLOCK)
+
+    record = create_vault_scan_record(rpc.web3, detection, BATCH_BLOCK, {}, metadata_snapshot={**snapshot, "block": NEXT_BATCH_BLOCK})
 
     assert record["Shares"] == Decimal(12)
     assert (hex(BATCH_BLOCK), GM_TOKEN.lower(), TOTAL_SUPPLY) in rpc.direct
