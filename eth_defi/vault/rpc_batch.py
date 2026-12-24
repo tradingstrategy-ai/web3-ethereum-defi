@@ -143,24 +143,36 @@ def fetch_metadata_snapshots(detections: list[ERC4262VaultDetection], web3factor
             # absent so the adapter performs its normal validation/fallback.
             snapshot["share_reverted"] = True
     comptroller_calls = []
+    blue_snapshots = []
     for detection, adapter in eligible:
         if adapter is not EnzymeBlueVault:
             continue
         address = detection.address.lower()
-        accessor = snapshots.get(address, {}).get("getAccessor")
+        snapshot = snapshots.get(address, {})
+        blue_snapshots.append(snapshot)
+        accessor = snapshot.get("getAccessor")
         if not accessor:
             continue
         comptroller = get_deployed_contract(offline_web3, "enzyme/ComptrollerLib.json", convert_uint256_bytes_to_address(accessor))
         # A comptroller can have its own implementation and block history.
         # Tie each result to the original VaultProxy rather than its call target.
         comptroller_calls.append(EncodedCall.from_contract_call(comptroller.functions.getDenominationAsset(), extra_data={"vault": address}))
-    if not comptroller_calls:
-        return snapshots
-    if profile:
-        logger.info("Vault metadata Multicall inputs chain=%d getDenominationAsset=%d", chain_id, len(comptroller_calls))
-    for result in read_multicall_chunked(chain_id, web3factory, comptroller_calls, block_identifier=block_identifier, max_workers=max_workers, chunk_size=batch_size, batch_size=batch_size, timestamped_results=False, backend="threading", progress_bar_desc="Batched Blue denomination inputs", rpc_request_stats=web3factory.rpc_request_stats):
-        if result.success and len(result.result) == ABI_WORD_SIZE and not any(result.result[:12]) and any(result.result[12:]):
-            snapshots[result.call.extra_data["vault"]]["asset"] = result.result
+    if comptroller_calls:
+        if profile:
+            logger.info("Vault metadata Multicall inputs chain=%d getDenominationAsset=%d", chain_id, len(comptroller_calls))
+        for result in read_multicall_chunked(chain_id, web3factory, comptroller_calls, block_identifier=block_identifier, max_workers=max_workers, chunk_size=batch_size, batch_size=batch_size, timestamped_results=False, backend="threading", progress_bar_desc="Batched Blue denomination inputs", rpc_request_stats=web3factory.rpc_request_stats):
+            if result.success and len(result.result) == ABI_WORD_SIZE and not any(result.result[:12]) and any(result.result[12:]):
+                snapshots[result.call.extra_data["vault"]]["asset"] = result.result
+    if blue_snapshots:
+        logger.info(
+            "Enzyme Blue metadata batch chain=%d block=%d candidates=%d accessor_inputs=%d supply_inputs=%d denomination_inputs=%d",
+            chain_id,
+            block_identifier,
+            len(blue_snapshots),
+            len(comptroller_calls),
+            sum("totalSupply" in snapshot for snapshot in blue_snapshots),
+            sum("asset" in snapshot for snapshot in blue_snapshots),
+        )
     return snapshots
 
 

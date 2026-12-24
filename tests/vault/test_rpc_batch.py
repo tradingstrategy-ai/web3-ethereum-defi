@@ -1,6 +1,7 @@
 """Transport-level parity and physical request budgets for current batches."""
 
 import datetime
+import logging
 import pickle
 import threading
 from contextlib import closing
@@ -236,7 +237,7 @@ def test_polygon_euler_and_blue_inputs_share_a_fixed_block(recording_factory: tu
 
 
 @pytest.mark.parametrize("recording_factory", [1, 42161, 8453], indirect=True)
-def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]], tmp_path: Path) -> None:
+def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]], tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Keep Blue's two-stage input and direct fallback tied to each proxy.
 
     :param recording_factory: Transport recording the target, selector and block.
@@ -266,7 +267,10 @@ def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[Mu
     factory.direct_outputs[comptroller3, asset_selector] = (True, eth_abi.encode(["address"], [asset3]))
 
     with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
-        snapshots = prepare_metadata_batch(detections, factory, block, 1, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+        with caplog.at_level(logging.INFO, logger=rpc_batch.__name__):
+            snapshots = prepare_metadata_batch(detections, factory, block, 1, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+        expected = f"Enzyme Blue metadata batch chain={chain_id} block={block} candidates=3 accessor_inputs=2 supply_inputs=3 denomination_inputs=1"
+        assert expected in caplog.messages
         assert set(snapshots) == {healthy, bad_accessor, bad_denomination, generic}
         assert ambiguous not in factory.call_targets
         assert {address for address, selector, _ in factory.aggregate_calls if selector == accessor_selector} == {healthy, bad_accessor, bad_denomination}
