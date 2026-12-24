@@ -1,6 +1,7 @@
 """Transport-level parity and physical request budgets for current batches."""
 
 import datetime
+import logging
 import pickle
 import threading
 from contextlib import closing
@@ -756,6 +757,7 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     role: str,
     missing: str,
     reason: str,
@@ -791,7 +793,9 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
         monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: cache)
         options = dict(rpc_url="https://rpc.example", max_workers=1, frequency="1h", vault_db_path=metadata, reader_state_path=state_path, uncleaned_price_path=tmp_path / "prices.parquet")
-        success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+        with caplog.at_level(logging.INFO, logger=historical.__name__):
+            success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+        assert ("Skipped zero-address token probes chain=1" in caplog.messages) == (missing == ZERO_ADDRESS_STR)
         assert success and metrics["rows_written"] == 0
         assert metrics["reader_unavailable"] == [bad.address]
         assert metrics["unavailable_price_tokens"] == {bad.address: {"role": role, "token": missing}}

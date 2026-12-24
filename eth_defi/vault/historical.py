@@ -607,10 +607,10 @@ class VaultHistoricalReadMulticaller:
         # Many vaults share a denomination. Deduplicate before encoding
         # any cold reads, including checksum variants of the same address.
         addresses = {address.lower(): address for address in denomination_token_addresses + share_token_addresses}
-        if stateful:
-            # The zero address has no ERC-20 scale. Keep it in reader state
-            # for diagnosis while leaving it out of the metadata requests.
-            addresses.pop(ZERO_ADDRESS_STR, None)
+        # Keep the zero address in reader state for diagnosis while leaving
+        # it out of both the metadata warmup and the direct retry.
+        if stateful and addresses.pop(ZERO_ADDRESS_STR, None) is not None:
+            logger.info("Skipped zero-address token probes chain=%d", chain_id)
 
         logger.info(
             "Warming up token cache for %d tokens, cache is %s",
