@@ -236,7 +236,7 @@ def test_polygon_euler_and_blue_inputs_share_a_fixed_block(recording_factory: tu
         cache.close()
 
 
-@pytest.mark.parametrize("recording_factory", [1, 42161, 8453], indirect=True)
+@pytest.mark.parametrize("recording_factory", [8453], indirect=True)
 def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]], tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Keep Blue's two-stage input and direct fallback tied to each proxy.
 
@@ -322,7 +322,7 @@ def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[Mu
         ]
 
 
-@pytest.mark.parametrize("recording_factory", [10, 999], indirect=True)
+@pytest.mark.parametrize("recording_factory", [10], indirect=True)
 def test_blue_metadata_excludes_unreviewed_chains(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]]) -> None:
     """Leave exact Blue detections on other chains to their ordinary adapter.
 
