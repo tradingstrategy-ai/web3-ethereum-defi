@@ -781,6 +781,9 @@ ETHEREALM_USDC_ILLIQUID = "Etherealm USDC is illiquid"
 
 APOSTRO_USDC_FRONTIER_ILLIQUID = "Apostro USDC Frontier is illiquid"
 
+#: Immediate withdrawal liquidity verified on 24 December 2026.
+APOSTRO_RESOLV_ILLIQUID = "Apostro Resolv had no USDC available for immediate withdrawals on 24 December 2026."
+
 #: User-reported illiquidity of Apostro's Ethereum USDC Core vault.
 APOSTRO_USDC_CORE_ILLIQUID = "Apostro USDC Core is illiquid."
 
@@ -1495,6 +1498,10 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     "0xcca902f2d3d265151f123d8ce8fdac38ba9745ed": (VaultFlag.unofficial, MISSING_IN_PROTOCOL_FRONTEND),
     # Apostro USDC Frontier (Euler on Ethereum)
     "0xed9278c5188f37670b33ef3b00729e38260cd5d5": (VaultFlag.illiquid, APOSTRO_USDC_FRONTIER_ILLIQUID),
+    # Apostro Resolv (Euler on Base). At block 74,579,822 on 24 December
+    # 2026, the vault reported 23,306.197374 USDC in assets and no idle cash.
+    # https://basescan.org/address/0xc063c3b3625df5f362f60f35b0bcd98e0fa650fb#readContract
+    "0xc063c3b3625df5f362f60f35b0bcd98e0fa650fb": (VaultFlag.illiquid, APOSTRO_RESOLV_ILLIQUID),
     # Apostro USDC Core (Euler on Ethereum), curated by Apostro.
     # Added 2026-11-02 following a user report explicitly requesting an illiquid
     # classification. No withdrawal-liquidity figures or incident cause were

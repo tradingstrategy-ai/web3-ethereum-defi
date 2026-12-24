@@ -64,6 +64,8 @@ ARCADIA = VaultSpec(4663, "0xa5e1e1f92a244f192943899eb5810e2bab372ea4")
 EDGE_ULTRAYIELD = VaultSpec(143, "0x6b343f7b797f1488aa48c49d540690f2b2c89751")
 #: 3Jane tranche deployments reviewed by migrations 029 and 146.
 THREEJANE_TRANCHES = (VaultSpec(1, "0x056b269eb1f75477a8666ae8c7fe01b64dd55ecc"), VaultSpec(1, "0xf689555121e529ff0463e191f9bd9d1e496164a7"))
+#: Euler Base deployment reviewed in migration 151.
+APOSTRO_RESOLV = VaultSpec(8453, "0xc063c3b3625df5f362f60f35b0bcd98e0fa650fb")
 #: Centrifuge route with the stale JAAA price reviewed by migration 147.
 STALE_JAAA_ROUTE = VaultSpec(1, "0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01")
 #: Plutus vault reviewed by migration 108.
@@ -315,6 +317,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     rows[third_eye] = {"Protocol": "Ember", "_detection_data": detection(third_eye, ERC4626Feature.ember_like)}
     for tranche in THREEJANE_TRANCHES:
         rows[tranche] = {"Protocol": "3Jane", "_detection_data": detection(tranche, ERC4626Feature.threejane_like), "_strategy_tags": None}
+    rows[APOSTRO_RESOLV] = {"Protocol": "Euler", "_flags": {VaultFlag.deposit}}
     rows[STALE_JAAA_ROUTE] = {"Protocol": "Centrifuge", "_flags": {VaultFlag.deposit}}
     rows[MARTINGALE_HYPERCORE] = {"Protocol": "Hyperliquid", "_detection_data": detection(MARTINGALE_HYPERCORE, ERC4626Feature.hypercore_native), "_strategy_tags": {StrategyTag.perpetual_futures}}
     rows[MARTINGALE_LIGHTER] = {"Protocol": "Lighter", "_detection_data": detection(MARTINGALE_LIGHTER, ERC4626Feature.lighter_native), "_strategy_tags": {StrategyTag.perpetual_futures}}
@@ -562,6 +565,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     tranche_tags = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing, StrategyTag.multistrategy}
     assert database.rows[senior]["_strategy_tags"] == tranche_tags
     assert database.rows[junior]["_strategy_tags"] == tranche_tags | {StrategyTag.podcast_available}
+    assert database.rows[APOSTRO_RESOLV]["_flags"] == {VaultFlag.deposit, VaultFlag.illiquid}
+    assert "no USDC available for immediate withdrawals" in database.rows[APOSTRO_RESOLV]["_notes"]
     assert database.rows[STALE_JAAA_ROUTE]["_flags"] == {VaultFlag.deposit, VaultFlag.stale_share_price}
     assert database.rows[BASE_GTRADE_USDC]["_redemption_request_observation"] == gains_observation.export()
     assert database.rows[PLUTUS_HEDGE]["_redemption_request_observation"] == plutus_observation.export()
