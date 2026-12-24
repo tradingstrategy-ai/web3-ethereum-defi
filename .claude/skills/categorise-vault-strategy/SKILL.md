@@ -33,6 +33,12 @@ address-to-tag mapping next to its vault protocol adapter.
 
    - Assign every supported tag that the documented strategy warrants; tags
      are additive and are not mutually exclusive.
+   - Add `multistrategy` to every mixed strategy vault. Keep the specific
+     tags for each documented strategy, including `rwa` when applicable.
+     For example, both 3Jane tranches fund crypto credit lines and purchases
+     of real-world receivables through the same pool. Multiple tags describing
+     one activity, such as `rwa` and `rwa_lending` for a single loan strategy,
+     are insufficient evidence of a mix.
    - Add `discretionary_trading` when product-specific evidence shows that a
      person or investment team chooses, approves or rebalances investments.
      This includes curator-selected lending markets, yield farms, underlying

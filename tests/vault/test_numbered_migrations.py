@@ -4,7 +4,7 @@ import datetime
 import os
 import pickle
 import runpy
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,10 +27,11 @@ from eth_defi.erc_4626.vault_protocol.buoy.vault import BuoyVault
 from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SSFTUSD_DESCRIPTION, FLYING_TULIP_SSFTUSD_NOTES, FLYING_TULIP_SSFTUSD_SHORT_DESCRIPTION
 from eth_defi.erc_4626.vault_protocol.gains.metadata import REVIEWED_GAINS_VAULTS
-from eth_defi.erc_4626.vault_protocol.gains.vault import GainsHistoricalReader
+from eth_defi.erc_4626.vault_protocol.gains.vault import BASE_GTRADE_USDC, GainsHistoricalReader, GainsVault
 from eth_defi.erc_4626.vault_protocol.ipor.vault import IPORVault
 from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_POOL_ADDRESS
 from eth_defi.erc_4626.vault_protocol.nova_markets.vault import NovaMarketsVault
+from eth_defi.erc_4626.vault_protocol.plutus.vault import PlutusVault
 from eth_defi.erc_4626.vault_protocol.shift_defi.constants import SHIFT_DEFI_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.shift_defi.historical import ShiftDeFiHistoricalReader
 from eth_defi.erc_4626.vault_protocol.upshift.vault import UpshiftVault
@@ -46,7 +47,7 @@ from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
 from eth_defi.token import NATIVE_ASSET_ADDRESS
 from eth_defi.vault import post_processing
-from eth_defi.vault.base import VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.base import RedemptionRequestObservation, VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.flag import BAD_FLAGS, MISSING_IN_PROTOCOL_FRONTEND, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_METADATA, ALPHAPING_IPOR_VAULT_METADATA, ALPHAPING_VAULT_METADATA, NEUTRAL_AUTOPILOT_NOTE, NEUTRAL_AUTOPILOT_VAULT_METADATA, TRAVESSIA_TAURI_VAULT_METADATA
 from eth_defi.vault.monad_native import MONAD_NATIVE_REPAIR_VAULTS, MONAD_UNVERIFIED_NATIVE_VAULT, monad_native_price_holds
@@ -61,8 +62,12 @@ WRAPPED = VaultSpec(999, "0x06fd9d03b3d0f18e4919919b72d30c582f0a97e5")
 ARCADIA = VaultSpec(4663, "0xa5e1e1f92a244f192943899eb5810e2bab372ea4")
 #: Gearbox deployment required by migration 025.
 EDGE_ULTRAYIELD = VaultSpec(143, "0x6b343f7b797f1488aa48c49d540690f2b2c89751")
-#: 3Jane tranche deployments reviewed by migration 029.
+#: 3Jane tranche deployments reviewed by migrations 029 and 146.
 THREEJANE_TRANCHES = (VaultSpec(1, "0x056b269eb1f75477a8666ae8c7fe01b64dd55ecc"), VaultSpec(1, "0xf689555121e529ff0463e191f9bd9d1e496164a7"))
+#: Centrifuge route with the stale JAAA price reviewed by migration 147.
+STALE_JAAA_ROUTE = VaultSpec(1, "0xe9d1f733f406d4bbbdfac6d4cfcd2e13a6ee1d01")
+#: Plutus vault reviewed by migration 108.
+PLUTUS_HEDGE = VaultSpec(42161, "0x58bfc95a864e18e8f3041d2fcd3418f48393fe6a")
 #: Native perp DEX vaults reviewed by migration 071.
 MARTINGALE_HYPERCORE = VaultSpec(9999, "0x490af7d4a048a81db0f677517ed6373565b42349")
 MARTINGALE_LIGHTER = VaultSpec(9998, "lighter-pool-281474976552443")
@@ -97,15 +102,13 @@ SIGMA_BACKFILL_SPECS = {target.as_spec() for target in runpy.run_path(str(Path(_
 EMBER_RECLASSIFICATION_SPECS = runpy.run_path(str(Path(__file__).parents[2] / "migration/scripts/114-ember-vault-classification.py"))["TARGETS"]
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_reviewed_valuation_refresh(tmp_path: Path, dry_run: bool) -> None:
+def test_reviewed_valuation_refresh(tmp_path: Path) -> None:
     """Persist exclusions and non-blacklisting reviews without touching other data.
 
     Exercise preview isolation, preservation of existing warnings and cached
     fields, case-insensitive underlying matching and apply idempotence.
 
     :param tmp_path: Isolated pipeline directory.
-    :param dry_run: Whether the repair must remain an in-memory preview.
     :return: ``None`` after verifying staged and persisted classifications.
     """
     rows = {spec: {"Protocol": "ERC-4626", "_denomination_token": {"address": asset.upper()}, "_flags": {VaultFlag.deposit}, "_notes": "Old note", "custom": 123} for spec, asset in VALUATION_TARGETS}
@@ -115,11 +118,10 @@ def test_reviewed_valuation_refresh(tmp_path: Path, dry_run: bool) -> None:
     VaultDatabase(rows=rows).write(path)
     original = path.read_bytes()
     migration = next(spec for spec in runner.discover_migrations() if spec.number == 49)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
+    context = runner.MigrationContext(tmp_path, True, script_name=migration.name)
     runner._execute(migration, context)
     updated = context.metadata().rows
     reviews = {"0x182b06a514c29d07384838883efc02c8f0431b42", "0x7437ac81457fa98ffb2d0c8f9943ecfe4813e2f1"}
-    assert len(VALUATION_TARGETS) == 11
     for spec, _ in VALUATION_TARGETS:
         expected = VaultFlag.review_needed if spec.vault_address in reviews else VaultFlag.misleading_valuation
         assert updated[spec]["_flags"] == {VaultFlag.deposit, expected}
@@ -127,16 +129,16 @@ def test_reviewed_valuation_refresh(tmp_path: Path, dry_run: bool) -> None:
         assert updated[spec]["_notes"] == get_notes(spec.vault_address, chain_id=spec.chain_id)
         assert {key: value for key, value in updated[spec].items() if key not in {"_flags", "_notes"}} == {key: value for key, value in rows[spec].items() if key not in {"_flags", "_notes"}}
     assert updated[other] == rows[other]
-    assert context.other_data["changed_rows"] == 11
-    assert context.other_data["updated_fields"] == 22
-    if dry_run:
-        assert path.read_bytes() == original
-    else:
-        assert VaultDatabase.read(path).rows == updated
-        repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
-        runner._execute(migration, repeated)
-        assert repeated.other_data["changed_rows"] == 0
-        assert repeated.other_data["updated_fields"] == 0
+    assert context.other_data["changed_rows"] == len(VALUATION_TARGETS)
+    assert context.other_data["updated_fields"] == 2 * len(VALUATION_TARGETS)
+    assert path.read_bytes() == original
+    applied = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, applied)
+    assert VaultDatabase.read(path).rows == context.metadata().rows
+    repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, repeated)
+    assert repeated.other_data["changed_rows"] == 0
+    assert repeated.other_data["updated_fields"] == 0
 
 
 @pytest.mark.parametrize("problem", ["missing", "wrong_address", "missing_token", "null_address"])
@@ -181,15 +183,13 @@ def detection(spec: VaultSpec, feature: ERC4626Feature) -> ERC4262VaultDetection
     return ERC4262VaultDetection(spec.chain_id, spec.vault_address, 42, datetime.datetime(2026, 9, 1), {feature}, datetime.datetime(2026, 10, 1), 27, 1)
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_systemic_strategy_tag_refresh(tmp_path: Path, dry_run: bool) -> None:
+def test_systemic_strategy_tag_refresh(tmp_path: Path) -> None:
     """Refresh only the reviewed native row and preserve preview isolation.
 
     Exercise persistence and idempotence without RPC access, including a
     same-address EVM row outside the synthetic Hypercore chain.
 
     :param tmp_path: Isolated pipeline directory.
-    :param dry_run: Whether the repair must remain in memory.
     :return: ``None`` after checking the staged and persisted rows.
     """
     target = VaultSpec(9999, "0x07fd993f0fa3a185f7207adccd29f7a87404689d")
@@ -200,20 +200,20 @@ def test_systemic_strategy_tag_refresh(tmp_path: Path, dry_run: bool) -> None:
     VaultDatabase(rows={target: original_row, other_chain: {"_strategy_tags": old_tags}}).write(path)
     original_bytes = path.read_bytes()
     migration = next(spec for spec in runner.discover_migrations() if spec.number == 41)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
+    context = runner.MigrationContext(tmp_path, True, script_name=migration.name)
     runner._execute(migration, context)
     # An installation replaying migration 041 uses the current tag registry.
     expected_row = original_row | {"_strategy_tags": old_tags | {StrategyTag.algorithmic_trading, StrategyTag.high_frequency_high_win_rate, StrategyTag.long_short_portfolio, StrategyTag.leveraged_portfolio, StrategyTag.portfolio_3x}}
     assert context.metadata().rows[target] == expected_row
     assert context.metadata().rows[other_chain] == {"_strategy_tags": old_tags}
     assert context.other_data["changed_rows"] == 1
-    if dry_run:
-        assert path.read_bytes() == original_bytes
-    else:
-        assert VaultDatabase.read(path).rows[target] == expected_row
-        repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
-        runner._execute(migration, repeated)
-        assert repeated.other_data["changed_rows"] == 0
+    assert path.read_bytes() == original_bytes
+    applied = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, applied)
+    assert VaultDatabase.read(path).rows == context.metadata().rows
+    repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, repeated)
+    assert repeated.other_data["changed_rows"] == 0
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -243,15 +243,13 @@ def test_systemic_strategy_tag_refresh_guards(tmp_path: Path, missing: bool) -> 
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_steady_wealth_builder_grid_tag_removal(tmp_path: Path, dry_run: bool) -> None:
+def test_steady_wealth_builder_grid_tag_removal(tmp_path: Path) -> None:
     """Remove Grid trading from the Lighter pool and preserve its other tags.
 
     Exercise the numbered migration against a stored row that still has the
     obsolete tag.
 
     :param tmp_path: Isolated pipeline directory.
-    :param dry_run: Whether the change should stay in memory.
     :return: None after checking the staged and persisted metadata.
     """
     expected_tags = lighter_tags.get_strategy_tags(MARTINGALE_LIGHTER.vault_address)
@@ -267,19 +265,19 @@ def test_steady_wealth_builder_grid_tag_removal(tmp_path: Path, dry_run: bool) -
     VaultDatabase(rows={MARTINGALE_LIGHTER: target_row, PMALT_LIGHTER: other_row}).write(path)
     original = path.read_bytes()
     migration = next(spec for spec in runner.discover_migrations() if spec.number == 95)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
+    context = runner.MigrationContext(tmp_path, True, script_name=migration.name)
     runner._execute(migration, context)
 
     expected_rows = {MARTINGALE_LIGHTER: target_row | {"_strategy_tags": expected_tags}, PMALT_LIGHTER: other_row}
     assert context.metadata().rows == expected_rows
     assert context.other_data["changed_rows"] == 1
-    if dry_run:
-        assert path.read_bytes() == original
-    else:
-        assert VaultDatabase.read(path).rows == expected_rows
-        repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
-        runner._execute(migration, repeated)
-        assert repeated.other_data["changed_rows"] == 0
+    assert path.read_bytes() == original
+    applied = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, applied)
+    assert VaultDatabase.read(path).rows == context.metadata().rows
+    repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, repeated)
+    assert repeated.other_data["changed_rows"] == 0
 
 
 @pytest.fixture
@@ -301,7 +299,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
-    # Migrations 136–138 validate each reviewed deployment before writing.
+    # Migrations 136 to 138 and 145 validate each reviewed deployment before writing.
     for chain_id, address, protocol in (
         (56, "0x02a5ca3a749855d1002a78813e679584a96646d0", "Euler"),
         (56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d", "Euler"),
@@ -309,16 +307,21 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (10, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
         (143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2", "Curvance"),
         (8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e", "Euler"),
+        (5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a", "Securitize"),
     ):
         rows[VaultSpec(chain_id, address)] = {"Protocol": protocol, "_flags": {VaultFlag.deposit}, "_notes": "old"}
+    # Migration 116 also needs Third Eye's original Ember classification.
+    third_eye = VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4")
+    rows[third_eye] = {"Protocol": "Ember", "_detection_data": detection(third_eye, ERC4626Feature.ember_like)}
     for tranche in THREEJANE_TRANCHES:
         rows[tranche] = {"Protocol": "3Jane", "_detection_data": detection(tranche, ERC4626Feature.threejane_like), "_strategy_tags": None}
+    rows[STALE_JAAA_ROUTE] = {"Protocol": "Centrifuge", "_flags": {VaultFlag.deposit}}
     rows[MARTINGALE_HYPERCORE] = {"Protocol": "Hyperliquid", "_detection_data": detection(MARTINGALE_HYPERCORE, ERC4626Feature.hypercore_native), "_strategy_tags": {StrategyTag.perpetual_futures}}
     rows[MARTINGALE_LIGHTER] = {"Protocol": "Lighter", "_detection_data": detection(MARTINGALE_LIGHTER, ERC4626Feature.lighter_native), "_strategy_tags": {StrategyTag.perpetual_futures}}
     rows[PMALT_LIGHTER] = {"Protocol": "Lighter", "_detection_data": detection(PMALT_LIGHTER, ERC4626Feature.lighter_native), "_strategy_tags": {StrategyTag.algorithmic_trading, StrategyTag.high_frequency_high_win_rate, StrategyTag.pair_trading, StrategyTag.perpetual_futures}}
     rows[VaultSpec(1, "0xa6f6887ed116f3c41497a837a0319264a2eef3fa")] = {"Protocol": "Silo Finance"}
     rows[VaultSpec(1, "0xff5b00730ba463994fe0dbf574c538da258bc2ca")] = {"Protocol": "Euler"}
-    rows[VaultSpec(149, "0x17271da949bbd4713c7c599759e2bf30604fc8da")] = {"Protocol": "Euler"}
+    rows[VaultSpec(146, "0x17271da949bbd4713c7c599759e2bf30604fc8da")] = {"Protocol": "Euler"}
     for chain_id, address in (
         (8453, "0xb99b6df96d4d5448cc0a5b3e0ef7896df9507cf5"),
         (10, "0x08dcdbf7bade91ccd42cb2a4ea8e5d199d285957"),
@@ -327,7 +330,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         rows[VaultSpec(chain_id, address)] = {"Protocol": "40acres"}
     # Migration 024 requires these reviewed deployments; 022 handles 40acres.
-    rows[VaultSpec(42161, "0x58bfc95a864e18e8f3041d2fcd3418f48393fe6a")] = {"Protocol": "Plutus"}
+    rows[PLUTUS_HEDGE] = {"Protocol": "Plutus"}
     rows[VaultSpec(1868, "0x2ba3fc5bdbbe7be2630fb71e759739625246bcd9")] = {"Protocol": "Asseto"}
     rows[VaultSpec(1, "0xb250c9e0f7be4cff13f94374c993ac445a1385fe")] = {"Protocol": "ETH Strategy"}
     rows[VaultSpec(42161, "0x75288264fdfea8ce68e6d852696ab1ce2f3e5004")] = {"Protocol": "D2 Finance"}
@@ -458,12 +461,25 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     monkeypatch.setattr(veranta, "read_json_rpc_url", lambda _: "unused")
     monkeypatch.setattr(veranta, "create_multi_provider_web3", lambda _: provider)
     monkeypatch.setattr(VerantaVault, "vault_contract", property(lambda _: contract))
-    # Buoy has dedicated RPC and preview coverage. Stub only its reads here
-    # while exercising actual staged metadata, lead and backfill composition.
+    # Supply protocol observations at the RPC boundary so the batch exercises
+    # migration composition without depending on live redemption or NAV state.
     buoy_provider = SimpleNamespace(eth=SimpleNamespace(block_number=BUOY_REVIEW_BLOCK))
+    gains_provider = SimpleNamespace(eth=SimpleNamespace(chain_id=BASE_GTRADE_USDC.chain_id))
+    plutus_provider = SimpleNamespace(eth=SimpleNamespace(chain_id=PLUTUS_HEDGE.chain_id))
+    gains_observation = RedemptionRequestObservation(block_number=26_500_000, observed_at=datetime.datetime(2026, 11, 20), request_open=True)
+    plutus_observation = RedemptionRequestObservation(block_number=518876926, observed_at=datetime.datetime(2026, 11, 20), request_open=False, closed_reason="Requests paused")
     read_rpc_url = provider_env.read_json_rpc_url
     connect = multi_provider.create_multi_provider_web3
     scan_record = vault_scan.create_vault_scan_record
+
+    fixture_urls = {999: "buoy-fixture", BASE_GTRADE_USDC.chain_id: "gains-fixture", PLUTUS_HEDGE.chain_id: "plutus-fixture"}
+    fixture_providers = {"buoy-fixture": buoy_provider, "gains-fixture": gains_provider, "plutus-fixture": plutus_provider}
+
+    def batch_rpc_url(chain: int) -> str:
+        return fixture_urls[chain] if chain in fixture_urls else read_rpc_url(chain)
+
+    def connect_batch_provider(url: str, *args: object, **kwargs: object) -> Web3 | SimpleNamespace:
+        return fixture_providers[url] if url in fixture_providers else connect(url, *args, **kwargs)
 
     def rebuild_batch_row(web3: object, detection: ERC4262VaultDetection, block: int | str, token_cache: object, **kwargs: object) -> dict:
         """Supply Buoy and Ember observations while routing other adapters normally."""
@@ -473,10 +489,12 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
             return {"Protocol": "Ember", "Name": "Ember fixture", "_detection_data": detection}
         return scan_record(web3, detection, block, token_cache, **kwargs)
 
-    monkeypatch.setattr(provider_env, "read_json_rpc_url", lambda chain: "buoy-fixture" if chain == 999 else read_rpc_url(chain))
-    monkeypatch.setattr(multi_provider, "create_multi_provider_web3", lambda url, *args, **kwargs: buoy_provider if url == "buoy-fixture" else connect(url, *args, **kwargs))
+    monkeypatch.setattr(provider_env, "read_json_rpc_url", batch_rpc_url)
+    monkeypatch.setattr(multi_provider, "create_multi_provider_web3", connect_batch_provider)
     monkeypatch.setattr(vault_scan, "create_vault_scan_record", rebuild_batch_row)
     monkeypatch.setattr(BuoyVault, "fetch_accounting", lambda *_args: SimpleNamespace(nav_timestamp=1, supply=100))
+    monkeypatch.setattr(GainsVault, "fetch_redemption_request_observation", lambda *_args: gains_observation)
+    monkeypatch.setattr(PlutusVault, "fetch_redemption_request_observation", lambda *_args: plutus_observation)
     path = batch_database / "vault-metadata-db.pickle"
     prices_path = batch_database / price_backfill.PRICE_FILE_NAME
     reader_path = batch_database / price_backfill.READER_STATE_FILE_NAME
@@ -501,11 +519,11 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     (batch_database / "timestamps.duckdb").write_bytes(b"unrecoverable history")
     original = {p.name: p.read_bytes() for p in batch_database.iterdir()}
     version = {"in_docker": False, "git_commit_hash": "a" * 40}
-    expected_migrations = len(tuple(runner.discover_migrations()))
-    assert any(spec.name == "010-flying-tulip-strategy-descriptions.py" for spec in runner.discover_migrations())
-    assert len(runner.run_pending_migrations(data_dir=batch_database, dry_run=True, provenance=version)) == expected_migrations
+    expected_migrations = [spec.name for spec in runner.discover_migrations()]
+    assert "010-flying-tulip-strategy-descriptions.py" in expected_migrations
+    assert runner.run_pending_migrations(data_dir=batch_database, dry_run=True, provenance=version) == expected_migrations
     assert {p.name: p.read_bytes() for p in batch_database.iterdir()} == original
-    assert len(runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version)) == expected_migrations
+    assert runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version) == expected_migrations
     database = VaultDatabase.read(path)
     assert database.last_scanned_block == {1: 12345, 42161: 67890}
     assert database.rows[NOVA]["Protocol"] == "Nova Markets"
@@ -541,9 +559,13 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert database.rows[PEAPODS_USDC_73] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault has been flagged as illiquid."}
     assert database.rows[PEAPODS_USDC_200] == {"Protocol": "Peapods", "_flags": {VaultFlag.paused, VaultFlag.illiquid}, "_notes": "This vault has been flagged as illiquid."}
     senior, junior = THREEJANE_TRANCHES
-    tranche_tags = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing}
+    tranche_tags = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing, StrategyTag.multistrategy}
     assert database.rows[senior]["_strategy_tags"] == tranche_tags
     assert database.rows[junior]["_strategy_tags"] == tranche_tags | {StrategyTag.podcast_available}
+    assert database.rows[STALE_JAAA_ROUTE]["_flags"] == {VaultFlag.deposit, VaultFlag.stale_share_price}
+    assert database.rows[BASE_GTRADE_USDC]["_redemption_request_observation"] == gains_observation.export()
+    assert database.rows[PLUTUS_HEDGE]["_redemption_request_observation"] == plutus_observation.export()
+    assert database.rows[PLUTUS_HEDGE]["_redemption_closed_reason"] == "Requests paused"
     assert database.rows[MARTINGALE_HYPERCORE]["_strategy_tags"] == hyperliquid_tags.get_strategy_tags(MARTINGALE_HYPERCORE.vault_address)
     assert database.rows[MARTINGALE_LIGHTER]["_strategy_tags"] == lighter_tags.get_strategy_tags(MARTINGALE_LIGHTER.vault_address)
     assert StrategyTag.martingale_like in database.rows[MARTINGALE_LIGHTER]["_strategy_tags"]
@@ -578,6 +600,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version) == []
     assert path.read_bytes() == applied
     state = runner.load_state(batch_database / "migration.json")
+    assert set(state) == set(expected_migrations)
     assert all(entry["success"] for entry in state.values())
 
 
@@ -667,15 +690,13 @@ def test_empty_arcadia_inventory_is_noop(tmp_path: Path) -> None:
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_hibachi_grvt_strategy_tag_refresh(tmp_path: Path, dry_run: bool) -> None:
+def test_hibachi_grvt_strategy_tag_refresh(tmp_path: Path) -> None:
     """Refresh only the reviewed native row and preserve preview isolation.
 
     Exercise persistence and idempotence without RPC access, including a
     same-address EVM row outside the synthetic Hibachi chain.
 
     :param tmp_path: Isolated pipeline directory.
-    :param dry_run: Whether the repair must remain in memory.
     :return: ``None`` after checking the staged and persisted rows.
     """
     target = VaultSpec(9997, "hibachi-vault-4")
@@ -690,21 +711,22 @@ def test_hibachi_grvt_strategy_tag_refresh(tmp_path: Path, dry_run: bool) -> Non
     db.write(path)
     original_bytes = path.read_bytes()
     migration = next(spec for spec in runner.discover_migrations() if spec.number == 48)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
+    context = runner.MigrationContext(tmp_path, True, script_name=migration.name)
     runner._execute(migration, context)
     expected_row = original_row | {"_strategy_tags": old_tags | {StrategyTag.market_making, StrategyTag.market_making_clob, StrategyTag.liquidity_provider}}
     assert context.metadata().rows[target] == expected_row
     assert context.metadata().rows[other_chain] == {"_strategy_tags": old_tags}
     assert context.other_data["changed_rows"] == 2
-    assert len(context.other_data["missing_specs"]) == 31
+    assert "325-vlt:2zqosukicgltfcjdet4kpmecvfg" in context.other_data["missing_specs"]
+    assert credit.as_string_id() not in context.other_data["missing_specs"]
     assert context.metadata().rows[credit]["_strategy_tags"] == {StrategyTag.discretionary_trading, StrategyTag.rwa, StrategyTag.rwa_credit}
-    if dry_run:
-        assert path.read_bytes() == original_bytes
-    else:
-        assert VaultDatabase.read(path).rows[target] == expected_row
-        repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
-        runner._execute(migration, repeated)
-        assert repeated.other_data["changed_rows"] == 0
+    assert path.read_bytes() == original_bytes
+    applied = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, applied)
+    assert VaultDatabase.read(path).rows == context.metadata().rows
+    repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
+    runner._execute(migration, repeated)
+    assert repeated.other_data["changed_rows"] == 0
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -785,13 +807,67 @@ def test_podcast_available_migration_preserves_saved_tags(tmp_path: Path) -> Non
     assert repeated.other_data["updated_fields"] == 0
 
 
-def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
+type MetadataMigration = Callable[[dict[VaultSpec, dict], list[str]], dict[VaultSpec, dict]]
+
+
+@pytest.fixture
+def migrate_metadata(tmp_path: Path) -> MetadataMigration:
+    """Run selected packaged migrations through discovery, preview, apply and retry.
+
+    :param tmp_path: Isolated script inventory and scanner data directory.
+    :return: A runner accepting initial rows and ordered script names, returning the persisted rows.
+    """
+
+    def apply(rows: dict[VaultSpec, dict], names: list[str]) -> dict[VaultSpec, dict]:
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        path = data_dir / "vault-metadata-db.pickle"
+        VaultDatabase(rows=rows).write(path)
+        original = path.read_bytes()
+        inventory = {spec.name: spec for spec in runner.discover_migrations()}
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        for name in names:
+            (scripts / name).write_bytes(inventory[name].source)
+
+        assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts) == names
+        assert path.read_bytes() == original
+        assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts) == names
+        saved = path.read_bytes()
+        assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts) == []
+        assert path.read_bytes() == saved
+        return VaultDatabase.read(path).rows
+
+    return apply
+
+
+def test_threejane_multistrategy_refresh(migrate_metadata: MetadataMigration) -> None:
+    """Upgrade the original lending tags on both tranches without losing other tags.
+
+    :param migrate_metadata: Preview and apply the selected scripts to an isolated database.
+    :return: None after checking preview, persistence and repeat execution.
+    """
+    senior, junior = THREEJANE_TRANCHES
+    other = VaultSpec(8453, senior.vault_address)
+    previous = {StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing}
+    rows = {spec: {"Protocol": "3Jane", "_detection_data": detection(spec, ERC4626Feature.threejane_like), "_strategy_tags": previous.copy()} for spec in (senior, junior, other)}
+    rows[senior]["_strategy_tags"].add(StrategyTag.podcast_available)
+
+    updated = migrate_metadata(rows, ["146-threejane-multistrategy.py"])
+    # The senior tranche has an independent editorial tag. The junior
+    # tranche receives the same tag from the current podcast registry.
+    for spec in THREEJANE_TRANCHES:
+        assert updated[spec] == rows[spec] | {"_strategy_tags": previous | {StrategyTag.multistrategy, StrategyTag.podcast_available}}
+    assert updated[other] == rows[other]
+
+
+def test_reviewed_looping_tag_refresh(migrate_metadata: MetadataMigration) -> None:
     """Preview and apply the looping tag through the numbered migration runner.
 
     Verify that the same six deployments receive the tag through the public
     adapters. The persisted refresh preserves existing tags and unrelated rows.
 
-    :param tmp_path: Isolated pipeline and migration inventory directory.
+    :param migrate_metadata: Preview and apply the selected scripts to an isolated database.
     :return: None after verifying preview, persistence and repeat execution.
     """
     targets = (
@@ -816,21 +892,7 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
     other_chain = VaultSpec(8453, first.vault_address)
     rows[other_chain] = {"Protocol": "IPOR Fusion", "_detection_data": detection(other_chain, ERC4626Feature.ipor_like), "_strategy_tags": None}
 
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    path = data_dir / "vault-metadata-db.pickle"
-    VaultDatabase(rows=rows).write(path)
-    original = path.read_bytes()
-
-    migration = next(spec for spec in runner.discover_migrations() if spec.name == "109-reviewed-looping-vault-tags.py")
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    (scripts_dir / migration.name).write_bytes(migration.source)
-
-    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    assert path.read_bytes() == original
-    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    updated = VaultDatabase.read(path).rows
+    updated = migrate_metadata(rows, ["109-reviewed-looping-vault-tags.py"])
     for spec, _, _, _ in targets:
         assert updated[spec] == rows[spec] | {"_strategy_tags": (rows[spec]["_strategy_tags"] or set()) | looping_tags}
     assert updated[other_chain] == rows[other_chain]
@@ -863,38 +925,58 @@ def test_reviewed_looping_tag_refresh(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_illiquid_vault_metadata_refresh(tmp_path: Path, name: str, targets: tuple[tuple[VaultSpec, str, str], ...], previous_flags: set[VaultFlag]) -> None:
+def test_illiquid_vault_metadata_refresh(migrate_metadata: MetadataMigration, name: str, targets: tuple[tuple[VaultSpec, str, str], ...], previous_flags: set[VaultFlag]) -> None:
     """Preview and persist reviewed illiquid flags for just their chain-scoped rows."""
     other_chain = VaultSpec(1, targets[0][0].vault_address)
     original_row = {"_flags": previous_flags, "_notes": "Old note", "_description": "Lending vault"}
     rows = {spec: original_row | {"Protocol": protocol} for spec, protocol, _ in targets}
     rows[other_chain] = original_row | {"Protocol": targets[0][1]}
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    path = data_dir / "vault-metadata-db.pickle"
-    VaultDatabase(rows=rows).write(path)
-    original = path.read_bytes()
-
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    migration = next(spec for spec in runner.discover_migrations() if spec.name == name)
-    (scripts_dir / migration.name).write_bytes(migration.source)
-
-    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    assert path.read_bytes() == original
-    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    updated = VaultDatabase.read(path).rows
-    for spec, _, evidence in targets:
-        assert evidence in updated[spec]["_notes"]
-        assert updated[spec] == rows[spec] | {"_flags": {VaultFlag.deposit, VaultFlag.illiquid}, "_notes": updated[spec]["_notes"]}
+    updated = migrate_metadata(rows, [name])
+    for spec, protocol, evidence in targets:
+        note = get_notes(spec.vault_address, chain_id=spec.chain_id, protocol_name=protocol, include_defaults=False)
+        assert evidence in note
+        assert updated[spec] == rows[spec] | {"_flags": {VaultFlag.deposit, VaultFlag.illiquid}, "_notes": note}
     assert updated[other_chain] == rows[other_chain]
-    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == []
 
 
-def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
+def test_stale_price_metadata_refresh(migrate_metadata: MetadataMigration) -> None:
+    """Persist both warnings without overwriting existing flags or other deployments.
+
+    :param migrate_metadata: Preview and apply the selected scripts to an isolated database.
+    :return: None after preview, apply and retry.
+    """
+    ember = VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4")
+    mi4 = VaultSpec(5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a")
+    other = VaultSpec(8453, ember.vault_address)
+    rows = {
+        ember: {"Protocol": "Ember", "_flags": {VaultFlag.deposit}, "_notes": None},
+        mi4: {"Protocol": "Securitize", "_flags": {VaultFlag.tokenised_fund}, "_notes": "Old note"},
+        other: {"Protocol": "Ember", "_flags": set(), "_notes": None},
+    }
+    updated = migrate_metadata(rows, ["145-stale-share-prices.py"])
+    for spec in (ember, mi4):
+        note = get_notes(spec.vault_address, chain_id=spec.chain_id, protocol_name=rows[spec]["Protocol"], include_defaults=False)
+        assert note and note != rows[spec]["_notes"]
+        assert updated[spec] == rows[spec] | {"_flags": rows[spec]["_flags"] | {VaultFlag.stale_share_price}, "_notes": note}
+    assert updated[other] == rows[other]
+
+
+def test_jaaa_stale_price_metadata_refresh(migrate_metadata: MetadataMigration) -> None:
+    """Preview and persist the warning for the single reviewed Ethereum route."""
+    spec = STALE_JAAA_ROUTE
+    other = VaultSpec(1, "0x4880799ee5200fc58da299e965df644fbf46780b")
+    rows = {key: {"Protocol": "Centrifuge", "_flags": {VaultFlag.deposit}} for key in (spec, other)}
+    updated = migrate_metadata(rows, ["147-centrifuge-jaaa-stale-share-price.py"])
+    note = get_notes(spec.vault_address, chain_id=spec.chain_id, protocol_name="Centrifuge", include_defaults=False)
+    assert note
+    assert updated[spec] == rows[spec] | {"_flags": {VaultFlag.deposit, VaultFlag.stale_share_price}, "_notes": note}
+    assert updated[other] == rows[other]
+
+
+def test_derive_vault_metadata_refresh(migrate_metadata: MetadataMigration) -> None:
     """Preview and apply the scoped Derive metadata refresh through discovery.
 
-    :param tmp_path: Isolated migration inventory and metadata database.
+    :param migrate_metadata: Preview and apply the selected scripts to an isolated database.
     :return: None after verifying the stored descriptions and strategy tags.
     """
     reviewed = VaultSpec(DERIVE_V3_CHAIN_ID, make_derive_v3_vault_address(123282))
@@ -909,21 +991,7 @@ def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
         }
         for spec in (reviewed, unreviewed)
     }
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    path = data_dir / "vault-metadata-db.pickle"
-    VaultDatabase(rows=rows).write(path)
-    original = path.read_bytes()
-
-    migration = next(spec for spec in runner.discover_migrations() if spec.name == "113-derive-vault-metadata.py")
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    (scripts_dir / migration.name).write_bytes(migration.source)
-
-    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    assert path.read_bytes() == original
-    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == [migration.name]
-    updated = VaultDatabase.read(path).rows
+    updated = migrate_metadata(rows, ["113-derive-vault-metadata.py"])
     row = updated[reviewed]
     assert row["_strategy_tags"] == {StrategyTag.options, StrategyTag.btc_only, StrategyTag.negative_convexity}
     assert row["_short_description"] == "The vault holds wrapped bitcoin and seeks additional income by selling short-dated bitcoin calls and puts."
@@ -933,7 +1001,7 @@ def test_derive_vault_metadata_refresh(tmp_path: Path) -> None:
     assert updated[unreviewed] == rows[unreviewed]
 
 
-def test_regime_vault_metadata_migrations(tmp_path: Path) -> None:
+def test_regime_vault_metadata_migrations(migrate_metadata: MetadataMigration) -> None:
     """Preview and apply the reviewed metadata for this exact deployment."""
     reviewed = VaultSpec(8453, "0x87b433543660001cf64ad50afc51cc2a27e73e1d")
     other_chain = VaultSpec(1, reviewed.vault_address)
@@ -949,23 +1017,7 @@ def test_regime_vault_metadata_migrations(tmp_path: Path) -> None:
         }
         for spec in (reviewed, other_chain)
     }
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    path = data_dir / "vault-metadata-db.pickle"
-    VaultDatabase(rows=rows).write(path)
-    original = path.read_bytes()
-
-    names = ["117-regime-vault-verification.py", "118-regime-vault-strategy-tags.py"]
-    migrations = {spec.name: spec for spec in runner.discover_migrations()}
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    for name in names:
-        (scripts_dir / name).write_bytes(migrations[name].source)
-
-    assert runner.run_pending_migrations(dry_run=True, data_dir=data_dir, scripts_dir=scripts_dir) == names
-    assert path.read_bytes() == original
-    assert runner.run_pending_migrations(dry_run=False, data_dir=data_dir, scripts_dir=scripts_dir) == names
-    updated = VaultDatabase.read(path).rows
+    updated = migrate_metadata(rows, ["117-regime-vault-verification.py", "118-regime-vault-strategy-tags.py"])
     row = updated[reviewed]
     assert row["Link"] == "https://regimevault.com"
     assert row["_flags"] == {VaultFlag.illiquid}

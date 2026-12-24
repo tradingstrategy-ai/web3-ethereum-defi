@@ -3,6 +3,9 @@
 from eth_defi.vault.strategy_tag import StrategyTag
 
 #: Both 3Jane tranches share one lending pool, so they share one classification.
+#: Reviewed on 2026-12-22. The pool combines direct crypto credit lines
+#: with financing for receivables originated by other lenders. Both tranches
+#: carry these exposures despite their different priority for absorbing losses.
 #:
 #: Decision material: 3Jane lends the pooled USDC as uncollateralised credit
 #: lines to crypto-native borrowers and through funding facilities for U.S.
@@ -13,7 +16,8 @@ from eth_defi.vault.strategy_tag import StrategyTag
 #: - https://docs.3jane.xyz/resources/faq
 #: - https://docs.3jane.xyz/usd3-susd3/suppliers
 #: - https://x.com/3janexyz/status/2117624841050411120
-THREEJANE_STRATEGY_TAGS = frozenset({StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing})
+#: - https://www.prnewswire.com/news-releases/settle-secures-up-to-100-million-in-forward-flow-financing-from-3jane-302924460.html
+THREEJANE_STRATEGY_TAGS = frozenset({StrategyTag.lending, StrategyTag.rwa, StrategyTag.rwa_lending, StrategyTag.inventory_financing, StrategyTag.multistrategy})
 
 STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: Vault: USD3 (senior tranche) on Ethereum.

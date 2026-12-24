@@ -183,7 +183,7 @@ class ReportCriteria:
     with :py:func:`dataclasses.replace` without touching the selectors. The
     investability check reuses the same selectors with deeper ``top_n`` and
     ``chain_top_n`` values to collect replacement candidates, see
-    :py:func:`eth_defi.vault_report.report.collect_top_lists`.
+    :py:func:`eth_defi.vault_report.rankings.collect_top_lists`.
 
     The defaults reproduce the rules in ``README-blog-post-outline.md``; the
     section notes in :py:func:`eth_defi.vault_report.report.make_criteria_notes`
@@ -417,6 +417,30 @@ class ReportSection:
     annual_sparkline_urls: dict[str, str] = field(default_factory=dict)
 
 
+def select_centrifuge_share_token_routes(vaults_df: pd.DataFrame) -> pd.DataFrame:
+    """Keep one Centrifuge vault per share token on each chain.
+
+    Multiple Centrifuge vault contracts can issue the same share token, and
+    each route can report the full share token's TVL. Prefer a route with
+    known TVL, then the latest observation and the earliest history. Use the
+    contract address to break ties. Call after applying blacklist filters.
+    Rows without a chain or share token, including older exports, stay separate.
+
+    :param vaults_df: Eligible rows with optional Centrifuge share token addresses.
+    :return: Deduplicated rows in their original order with the same columns.
+    """
+    if "share_token_address" not in vaults_df:
+        return vaults_df
+    share_token = vaults_df["share_token_address"].astype("string").str.strip().str.lower()
+    known = vaults_df["protocol_slug"].eq("centrifuge") & vaults_df["chain_id"].notna() & share_token.fillna("").ne("")
+    routes = vaults_df.loc[known].assign(_share_token=share_token.loc[known], _has_tvl=vaults_df.loc[known, "current_nav"].notna())
+    if routes.empty:
+        return vaults_df
+    ordered = routes.sort_values(["_has_tvl", "end_date", "start_date", "address"], ascending=[False, False, True, True], na_position="last")
+    redundant = ordered.duplicated(subset=["chain_id", "_share_token"])
+    return vaults_df.drop(index=ordered.index[redundant])
+
+
 def filter_eligible_vaults(
     vaults_df: pd.DataFrame,
     data_end_at: datetime.datetime,
@@ -431,6 +455,7 @@ def filter_eligible_vaults(
     - blacklisted vaults, see :py:func:`is_blacklisted`: rated
       ``Blacklisted`` in the export, or given a bad flag in
       :py:mod:`eth_defi.vault.flag` since the export was made
+    - duplicate Centrifuge routes for the same share token on the same chain
     - vaults without a known TVL (``current_nav``, also ``NaN`` for broken
       share tokens above :py:data:`~eth_defi.research.vault_metrics.MAX_VALID_NAV`)
       or a return for the edition's ranking period, which cannot be ranked
@@ -462,7 +487,7 @@ def filter_eligible_vaults(
     stale_before = pd.Timestamp(data_end_at - criteria.max_data_age)
     defaulted = vaults_df["flags"].apply(lambda flags: isinstance(flags, list) and DELINQUENT_MARKETS_FLAG in flags)
     mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df[criteria.ranking_return].notna() & (vaults_df["end_date"] >= stale_before)
-    eligible = vaults_df.loc[mask]
+    eligible = select_centrifuge_share_token_routes(vaults_df.loc[mask])
     logger.info("Eligible vaults for the report: %d out of %d", len(eligible), len(vaults_df))
     return eligible
 
@@ -1283,6 +1308,23 @@ def format_sharpe(value: float | None) -> str:
     return f"{value:.2f}"
 
 
+def format_usd(value: USDollarAmount) -> str:
+    """Format a rounded US dollar amount for prose.
+
+    :param value:
+        Amount.
+
+    :return:
+        E.g. ``$200k``, ``$2M`` or ``$31.9B``.
+    """
+    billion, million = 1_000_000_000, 1_000_000
+    if value >= billion:
+        return f"${value / billion:,.1f}B"
+    if value >= million:
+        return f"${value / million:,.0f}M"
+    return f"${value / 1_000:,.0f}k"
+
+
 def format_tvl(current: USDollarAmount | None) -> str:
     """Format the current TVL for a table cell.
 
@@ -1442,8 +1484,8 @@ def is_blacklisted(vaults_df: pd.DataFrame) -> pd.Series:
 def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     """Select vaults whose TVL history is counted in the market TVL chart.
 
-    Excludes blacklisted vaults, see :py:func:`is_blacklisted`, like the
-    website's historical TVL charts, so the totals match the website.
+    Excludes blacklisted vaults, see :py:func:`is_blacklisted`, and counts
+    each Centrifuge share token once per chain.
     Unlike the rankings, stale vaults, unidentified protocols, AMM pools and
     vaults with withdrawal warnings or investability exclusions are kept: the TVL charts report
     where money is, not where to invest, and a stale vault still has a
@@ -1455,7 +1497,7 @@ def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     :return:
         Vaults to include.
     """
-    return vaults_df.loc[~is_blacklisted(vaults_df)]
+    return select_centrifuge_share_token_routes(vaults_df.loc[~is_blacklisted(vaults_df)])
 
 
 def _group_tvl_history(tvl_history: pd.DataFrame, groups: pd.Series, top_n: int, excluded: str | None = None) -> pd.DataFrame:

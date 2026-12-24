@@ -57,7 +57,9 @@ flowchart TD
 
     subgraph Pipeline["eth_defi.vault_report"]
         DATA[data.py<br/>download and cache]
-        SEC[sections.py<br/>eligibility, grouping, rankings]
+        SEC[sections.py<br/>eligibility, grouping, metrics]
+        RANK[rankings.py<br/>table and chart selections]
+        PANEL[panels.py<br/>chart histories and figure groups]
         CHK[vault_checks.py + vault_probes.py<br/>investability check]
         AG[Claude CLI agent<br/>Sonnet 5.5, medium effort]
         CH[charts.py + branding.py<br/>Plotly, Kaleido, branded panels]
@@ -73,14 +75,17 @@ flowchart TD
 
     TV --> DATA
     PQ --> DATA
-    BM --> DATA
+    BM --> PANEL
     GC --> REP
     FL --> SEC
-    DATA --> SEC --> CHK
+    DATA --> SEC --> RANK
+    RANK -->|extra candidates| CHK
+    RANK -->|tables| REP
+    RANK -->|chart lists| PANEL
     CHK <--> AG
     AG -. likely scams .-> FL
     CHK --> REP
-    REP --> CH
+    REP --> PANEL --> CH
     REP --> POST
     CH --> BUN
     POST --> BUN

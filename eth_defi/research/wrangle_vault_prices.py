@@ -105,6 +105,14 @@ MIN_ROWS_FOR_INTERVAL_ESTIMATE = 2
 #: first-seen factorisation avoids repeatedly hashing millions of string IDs.
 INTERNAL_VAULT_GROUP_COLUMN = "_vault_group_code"
 
+#: Ethereum mWIN alone changed its price basis before public launch.
+MWIN_ETHEREUM_ID = "1-0x4e72025984424e52838cf8953e2863eff036b67a"
+
+#: First comparable net asset value at Ethereum block 25,637,034 (UTC).
+#: Oracle round 10 quoted $1.00175916 and round 11 quoted $130,000.
+#: https://etherscan.io/tx/0xc7edd28227c30ab6dafd30ce402128c4df59cf6373a5c4e0d7ef11859bc34726
+MWIN_NAV_START = pd.Timestamp("2026-07-29 07:36:35")
+
 
 class CleanedVaultPriceRow(TypedDict, total=False):
     """Schema for a single row in the cleaned vault price DataFrame.
@@ -1303,7 +1311,9 @@ def remove_inactive_lead_time(  # noqa: PLR0914 - positional mask stages are del
         changed[: first_valid - group_start] = False
         changed_positions = np.flatnonzero(changed)
         keep_start = int(changed_positions[0] + group_start) if changed_positions.size else first_valid
-        if protocols is not None and protocols[group_start] == "Arcus":
+        # mWIN already had outstanding shares when its oracle changed basis.
+        # Waiting for the next mint would discard valid post-reset returns.
+        if protocols is not None and (protocols[group_start] == "Arcus" or (protocols[group_start] == "Midas" and prices_df["id"].iat[group_start] == MWIN_ETHEREUM_ID)):
             keep_start = first_valid
 
         if keep_start > group_start:
@@ -2282,6 +2292,13 @@ def process_raw_vault_scan_data(  # noqa: PLR0914 - established cleaner orchestr
     # representation before indexing. This was surfaced by the initial shared
     # chain scan for Lighter Ethereum and Lighter Robinhood.
     prices_df["timestamp"] = pd.to_datetime(prices_df["timestamp"])
+    # Keep both oracle regimes in the raw scan. Only the later observations
+    # are comparable for performance. Filter before calculating any returns,
+    # including when a partial scan contains only pre-launch observations.
+    before_reset = prices_df["id"].eq(MWIN_ETHEREUM_ID) & prices_df["timestamp"].lt(MWIN_NAV_START)
+    if before_reset.any():
+        logger(f"Discarding {before_reset.sum():,} mWIN observations before the oracle reset")
+        prices_df = prices_df.loc[~before_reset]
     prices_df = prices_df.set_index("timestamp")
 
     sort_started_at = time.perf_counter()
