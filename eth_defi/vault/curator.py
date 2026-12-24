@@ -491,6 +491,11 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
 #: carries a co-branded protocol/issuer name that would otherwise win fuzzy
 #: matching.  Keys are ``(chain_id, lowercase_vault_address)``.
 CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
+    # Morpho’s listed Arc deployments, reviewed 2026-12-24.
+    # https://app.morpho.org/arc/vault/0x7610094B846657dCF166D59e42973db52c7015F9/bitwise-premium-rwa-usdc
+    (5042, "0x7610094b846657dcf166d59e42973db52c7015f9"): "bitwise",
+    # https://app.morpho.org/arc/vault/0x6bdfE1165D5165808d02dE05969c9a19e9b7cf30/dialectic-rwa-usdc
+    (5042, "0x6bdfe1165d5165808d02de05969c9a19e9b7cf30"): "dialectic",
     **{(PEAR_CHAIN_ID, address): curator for address, curator in PEAR_CURATORS.items()},
     #: IPOR Fusion identifies TAU Labs as the atomist for Tokenized Stocks Yield.
     #: Use the exact Base deployment for exports of rows without a cached atomist.
@@ -1565,13 +1570,17 @@ def identify_curator(  # noqa: PLR0917
     if manager_slug := _identify_curator_by_protocol_manager_name(protocol_slug, manager_name):
         return manager_slug
 
+    # ARC is an Arbitrum curator label. The Arc chain name does not
+    # identify a curator when it appears in a vault name.
+    name_exclusions = PROTOCOL_BOUND_CURATOR_SLUGS | ({"arc"} if chain_id == 5042 else set())
+
     # 8. Ordinary vault-name fuzzy matching. Protocol-bound curators must have
     #    already matched by protocol slug and cannot be inferred from an asset.
-    if vault_slug := _identify_curator_by_patterns(vault_name, patterns, exclude_slugs=PROTOCOL_BOUND_CURATOR_SLUGS):
+    if vault_slug := _identify_curator_by_patterns(vault_name, patterns, exclude_slugs=name_exclusions):
         return vault_slug
 
     # 9. Legacy fuzzy matching against manager name for native marketplaces like GRVT.
-    if manager_slug := _identify_curator_by_patterns(manager_name, patterns, exclude_slugs=PROTOCOL_BOUND_CURATOR_SLUGS):
+    if manager_slug := _identify_curator_by_patterns(manager_name, patterns, exclude_slugs=name_exclusions):
         return manager_slug
 
     return None
