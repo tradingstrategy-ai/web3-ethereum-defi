@@ -14,20 +14,30 @@ implementations.
 """
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import batched
 
+from eth_abi.exceptions import DecodingError
 from eth_typing import BlockIdentifier, HexAddress
 from eth_utils import to_checksum_address
 from web3 import Web3
 from web3.contract.contract import Contract, ContractFunction
 
+from eth_defi.abi import decode_function_output
+from eth_defi.event_reader.multicall_batcher import MULTICALL_DEPLOY_ADDRESS, EncodedCall, MulticallStateProblem, get_multicall_batch_size_from_env, get_multicall_block_number, get_multicall_contract
 from eth_defi.gmx.contracts import get_contract_addresses, get_datastore_contract, get_glv_reader_contract, get_reader_contract
 from eth_defi.gmx.core.abi_named import reader_named_output
 from eth_defi.gmx.keys import is_glv_market_disabled_key, is_market_disabled_key
 from eth_defi.token import fetch_erc20_details
 
 logger = logging.getLogger(__name__)
+
+#: Arbitrum One is the reviewed deployment for catalogue Multicall.
+GMX_CATALOGUE_MULTICALL_CHAIN_ID = 42161
+
+#: Byte length of a single ABI-encoded boolean or uint256.
+CATALOGUE_ABI_WORD_SIZE = 32
 
 
 #: Supported GMX V2 vault-catalogue deployments by EVM chain ID.
@@ -73,6 +83,72 @@ class GMXVaultProduct:
     #: Current GMX DataStore status. Disabled products remain present so later
     #: metadata synchronisation does not orphan historical rows.
     is_enabled: bool
+
+
+def can_batch_gmx_catalogue_reads(chain_id: int, block_identifier: BlockIdentifier) -> bool:
+    """Check that the GMX catalogue can use Multicall at the requested block.
+
+    :param chain_id: Chain ID of the catalogue connection.
+    :param block_identifier: Requested catalogue block number, hash or tag.
+    :return: Whether this is a fixed Arbitrum block with Multicall deployed.
+    """
+    if chain_id != GMX_CATALOGUE_MULTICALL_CHAIN_ID or type(block_identifier) is not int:
+        return False
+    deployed_at = get_multicall_block_number(chain_id)
+    return deployed_at is not None and block_identifier >= deployed_at
+
+
+def fetch_gmx_catalogue_multicall(web3: Web3, calls: Sequence[ContractFunction], block_number: int) -> list[bool | int | None]:
+    """Read fixed-width catalogue inputs through bounded Multicall requests.
+
+    Only used on Arbitrum at a numeric block where Multicall is deployed.
+    The RPC block selects the Arbitrum L2 state; the block number in the
+    aggregate response is the L1 block and cannot validate that selection.
+
+    :param web3: Same connection used for the pinned catalogue reads.
+    :param calls: ABI-backed functions returning a single boolean or uint256.
+    :param block_number: Numeric Arbitrum L2 source block.
+    :return: Ordered decoded values, with absent values for failed subcalls.
+    :raises MulticallStateProblem: If an aggregate has an unexpected length.
+    """
+    if not calls:
+        return []
+
+    batch_size = get_multicall_batch_size_from_env()
+    multicall = get_multicall_contract(web3, address=MULTICALL_DEPLOY_ADDRESS)
+    values = []
+    for batch in batched(calls, batch_size):
+        encoded = [EncodedCall.from_contract_call(call) for call in batch]
+        targets = [(call.address, call.data) for call in encoded]
+        _, _, outputs = multicall.functions.tryBlockAndAggregate(False, targets).call(block_identifier=block_number)
+        # A truncated aggregate cannot identify which input is missing. Abort
+        # rather than attribute a result to the wrong product or fan out reads.
+        if len(outputs) != len(batch):
+            raise MulticallStateProblem(f"GMX catalogue Multicall returned {len(outputs)} results for {len(batch)} calls at block {block_number}")
+
+        for call, (success, data) in zip(batch, outputs, strict=True):
+            value = None
+            if success and len(data) == CATALOGUE_ABI_WORD_SIZE:
+                try:
+                    (value,) = decode_function_output(call, data)
+                except DecodingError:
+                    # An invalid ABI word (for example bool(2)) only affects
+                    # this subcall. Its caller will use the direct read.
+                    pass
+            values.append(value)
+
+    missing = values.count(None)
+    logger.log(
+        logging.WARNING if missing else logging.INFO,
+        "GMX catalogue batch chain=%d block=%d method=%s subcalls=%d usable=%d direct_fallbacks=%d",
+        GMX_CATALOGUE_MULTICALL_CHAIN_ID,
+        block_number,
+        calls[0].fn_name,
+        len(values),
+        len(values) - missing,
+        missing,
+    )
+    return values
 
 
 def _fetch_paginated_reader_items(reader_call: Callable[[int, int], ContractFunction], *, page_size: int, block_identifier: BlockIdentifier) -> Iterator[tuple]:
@@ -194,13 +270,23 @@ def _fetch_gm_products(
         """Build one page request for the SyntheticsReader."""
         return reader.functions.getMarkets(datastore_address, start, end)
 
-    for raw_market in _fetch_paginated_reader_items(market_call, page_size=page_size, block_identifier=block_identifier):
-        named_market = reader_named_output([raw_market], "getMarkets")[0]
+    raw_markets = _fetch_paginated_reader_items(market_call, page_size=page_size, block_identifier=block_identifier)
+    markets: Iterable[dict] = (reader_named_output([raw_market], "getMarkets")[0] for raw_market in raw_markets)
+    disabled_flags = {}
+    if can_batch_gmx_catalogue_reads(chain_id, block_identifier):
+        markets = tuple(markets)
+        market_addresses = [to_checksum_address(market["marketToken"]) for market in markets]
+        calls = [datastore.functions.getBool(is_market_disabled_key(address)) for address in market_addresses]
+        disabled_flags = dict(zip(market_addresses, fetch_gmx_catalogue_multicall(web3, calls, block_identifier), strict=True))
+
+    for named_market in markets:
         market_address = to_checksum_address(named_market["marketToken"])
         index_token = to_checksum_address(named_market["indexToken"])
         long_token = to_checksum_address(named_market["longToken"])
         short_token = to_checksum_address(named_market["shortToken"])
         symbol, name, decimals = _fetch_token_metadata(web3, chain_id, market_address, token_cache)
+        disabled = disabled_flags.get(market_address)
+        enabled = _fetch_market_enabled(datastore, market_address, block_identifier) if disabled is None else not disabled
         yield GMXVaultProduct(
             chain_id=chain_id,
             token_address=market_address,
@@ -210,7 +296,7 @@ def _fetch_gm_products(
             decimals=decimals,
             component_addresses=(market_address, index_token, long_token, short_token),
             accepted_deposit_tokens=(long_token, short_token),
-            is_enabled=_fetch_market_enabled(datastore, market_address, block_identifier),
+            is_enabled=enabled,
         )
 
 
