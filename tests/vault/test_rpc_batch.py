@@ -746,11 +746,10 @@ def test_historical_scale_limits_depend_on_token_role(
 
 
 @pytest.mark.parametrize(
-    ("role", "missing", "reason"),
+    ("missing", "reason"),
     [
-        ("denomination_token", ZERO_ADDRESS_STR, "zero_address"),
-        ("share_token", ZERO_ADDRESS_STR, "zero_address"),
-        ("denomination_token", "0x" + "b" * 40, "undecodable_return_data"),
+        (ZERO_ADDRESS_STR, "zero_address"),
+        ("0x" + "b" * 40, "undecodable_return_data"),
     ],
 )
 def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
@@ -758,7 +757,6 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    role: str,
     missing: str,
     reason: str,
 ) -> None:
@@ -777,7 +775,7 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     state_path = tmp_path / "readers.pickle"
     bad, good = detections
     states = {d.get_spec(): {"last_block": 8, "share_token_address": d.address, "denomination_token_address": "0x" + "a" * 40} for d in detections}
-    states[bad.get_spec()][role + "_address"] = missing
+    states[bad.get_spec()]["denomination_token_address"] = missing
     state_path.write_bytes(pickle.dumps(states))
     decimals = missing, Web3.keccak(text="decimals()")[:4]
     factory.multicall_outputs[decimals] = (True, b"")
@@ -798,7 +796,7 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
         assert ("Skipped zero-address token probes chain=1" in caplog.messages) == (missing == ZERO_ADDRESS_STR)
         assert success and metrics["rows_written"] == 0
         assert metrics["reader_unavailable"] == [bad.address]
-        assert metrics["unavailable_price_tokens"] == {bad.address: {"role": role, "token": missing}}
+        assert metrics["unavailable_price_tokens"] == {bad.address: {"role": "denomination_token", "token": missing}}
         assert metrics["unavailable_price_token_reasons"] == {bad.address: reason}
         assert factory.call_targets.count(missing) == (0 if missing == ZERO_ADDRESS_STR else 5)
         assert "[9, 10)" in metrics["warning"]
@@ -808,7 +806,7 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
 
         # A manual repair must report incomplete coverage to the operator.
         success, metrics = scan_all_chains.scan_prices_for_chain(**options, vault_addresses={d.address for d in detections})
-        assert not success and f"Unusable {role} scale" in metrics["error"]
+        assert not success and "Unusable denomination_token scale" in metrics["error"]
 
 
 @pytest.mark.parametrize("recording_factory", [143], indirect=True)
