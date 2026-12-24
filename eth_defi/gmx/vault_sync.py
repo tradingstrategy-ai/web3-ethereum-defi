@@ -11,13 +11,14 @@ from joblib import Parallel, delayed
 from web3 import Web3
 
 from eth_defi.compat import native_datetime_utc_now
+from eth_defi.erc_4626.classification import get_vault_class
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import create_vault_scan_record
 from eth_defi.gmx.contracts import get_tokens_metadata_dict
 from eth_defi.gmx.links import get_gmx_pool_details_link
 from eth_defi.gmx.symbols import SYMBOL_NORMALISE
-from eth_defi.gmx.vault_catalog import GMX_CHAIN_NAMES_BY_ID, GMXVaultProduct, fetch_gmx_v2_vault_products
-from eth_defi.token import TokenDiskCache, fetch_erc20_details
+from eth_defi.gmx.vault_catalog import GMX_CHAIN_NAMES_BY_ID, GMXVaultProduct, can_batch_gmx_catalogue_reads, fetch_gmx_catalogue_multicall, fetch_gmx_v2_vault_products
+from eth_defi.token import TokenDiskCache, fetch_erc20_details, get_erc20_contract
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.flag import GMX_SINGLE_SIDED_USDC_NOTE
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
@@ -507,6 +508,36 @@ def _normalise_gmx_row(row: VaultRow, *, product: GMXVaultProduct, name: str, de
     return row
 
 
+def _fetch_supply_snapshots(web3: Web3, products: tuple[GMXVaultProduct, ...], block_number: int) -> dict[str, dict]:
+    """Build one-use share-supply inputs for the common metadata scanner.
+
+    The GM and GLV adapters expose their own ERC-20 supply. Successful
+    outputs carry the adapter, chain, address and block needed to validate
+    their identity. Missing subcalls leave the normal adapter read in place.
+
+    :param web3: Catalogue connection used to observe the products.
+    :param products: GM and GLV products observed at the source block.
+    :param block_number: Numeric block shared by the Reader and supply calls.
+    :return: Successful raw supplies keyed by lower-case share address.
+    """
+    if not products or not can_batch_gmx_catalogue_reads(products[0].chain_id, block_number):
+        return {}
+
+    calls = [get_erc20_contract(web3, product.token_address).functions.totalSupply() for product in products]
+    supplies = fetch_gmx_catalogue_multicall(web3, calls, block_number)
+    return {
+        product.token_address.lower(): {
+            "adapter": get_vault_class(_features_for_product(product)).__name__,
+            "chain": product.chain_id,
+            "vault": product.token_address.lower(),
+            "block": block_number,
+            "totalSupply": supply,
+        }
+        for product, supply in zip(products, supplies, strict=True)
+        if supply is not None
+    }
+
+
 def fetch_and_sync_gmx_vault_catalogue(
     *,
     web3: Web3,
@@ -540,6 +571,7 @@ def fetch_and_sync_gmx_vault_catalogue(
     observed_at = datetime.datetime.fromtimestamp(block["timestamp"], tz=datetime.UTC).replace(tzinfo=None)
     updated_at = native_datetime_utc_now()
     products = tuple(fetch_gmx_v2_vault_products(web3, block_identifier=block_number, token_cache=token_cache))
+    supply_snapshots = _fetch_supply_snapshots(web3, products, block_number)
     token_metadata = _fetch_gmx_token_metadata(GMX_CHAIN_NAMES_BY_ID[web3.eth.chain_id])
     market_labels = _build_market_labels(products, token_metadata or {})
     backing_token_symbols = _fetch_backing_token_symbols(web3, products, token_cache)
@@ -586,11 +618,13 @@ def fetch_and_sync_gmx_vault_catalogue(
             deposit_count=0,
             redeem_count=0,
         )
+        snapshot = supply_snapshots.get(product.token_address.lower())
         row = create_vault_scan_record(
             web3,
             detection,
             block_number,
             token_cache,
+            **({"metadata_snapshot": snapshot} if snapshot is not None else {}),
         )
         scan_failed = str(row.get("Name", "")).startswith("<broken:")
         row["_gmx_component_addresses"] = tuple(address.lower() for address in product.component_addresses)

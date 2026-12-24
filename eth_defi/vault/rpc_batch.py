@@ -11,6 +11,7 @@ from collections import Counter
 from decimal import Decimal
 from typing import Iterator
 
+from eth_typing import BlockIdentifier
 from joblib import Parallel, delayed
 from requests.exceptions import RequestException
 from tqdm_loggable.auto import tqdm
@@ -27,6 +28,7 @@ from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
 from eth_defi.event_reader.conversion import convert_uint256_bytes_to_address
 from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE, EncodedCall, read_multicall_chunked
+from eth_defi.gmx.vault import GMXLiquidityVault, GMXMarketVault
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory
@@ -176,7 +178,7 @@ def _metadata_adapter(detection: ERC4262VaultDetection) -> type[VaultBase] | Non
     return families.get(frozenset(detection.features))
 
 
-def is_metadata_snapshot_compatible(vault: VaultBase, snapshot: dict, block_identifier: int) -> bool:
+def is_metadata_snapshot_compatible(vault: VaultBase, snapshot: dict, block_identifier: BlockIdentifier) -> bool:
     """Validate ephemeral input identity before attaching it to an adapter.
 
     Exact adapter classes exclude specialised subclasses with different
@@ -188,13 +190,17 @@ def is_metadata_snapshot_compatible(vault: VaultBase, snapshot: dict, block_iden
     :param block_identifier: Requested numeric metadata source block.
     :return: Whether the snapshot can be consumed by this adapter.
     """
-    if type(vault) not in {ERC4626Vault, EulerVault, EnzymeBlueVault, MorphoV1Vault, IPORVault, MorphoV2Vault}:
+    adapter = type(vault)
+    gmx_adapters = {GMXMarketVault, GMXLiquidityVault}
+    if adapter not in {ERC4626Vault, EulerVault, EnzymeBlueVault, MorphoV1Vault, IPORVault, MorphoV2Vault, *gmx_adapters}:
+        return False
+    if adapter in gmx_adapters and (type(block_identifier) is not int or type(snapshot.get("block")) is not int):
         return False
     if snapshot.get("block") != block_identifier:
         return False
     if "adapter" not in snapshot:
-        return type(vault) not in {EnzymeBlueVault, EulerVault}
-    return snapshot.get("adapter") == type(vault).__name__ and snapshot.get("chain") == vault.chain_id and snapshot.get("vault") == vault.address.lower()
+        return adapter not in {EnzymeBlueVault, EulerVault, *gmx_adapters}
+    return snapshot.get("adapter") == adapter.__name__ and snapshot.get("chain") == vault.chain_id and snapshot.get("vault") == vault.address.lower()
 
 
 def prepare_metadata_batch(

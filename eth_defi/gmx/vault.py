@@ -267,9 +267,19 @@ class GMXVaultBase(VaultBase):
         )
 
     def fetch_total_supply(self, block_identifier: BlockIdentifier = "latest") -> Decimal:
-        """Read decimal-scaled GM or GLV outstanding shares."""
+        """Read decimal-scaled GM or GLV outstanding shares.
 
-        raw_supply = self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
+        The metadata scanner can attach supply observed for this exact
+        adapter and block. Other reads use the share token's ERC-20 contract.
+
+        :param block_identifier: Source block number or Web3 block tag.
+        :return: Share supply in human-readable units.
+        """
+
+        snapshot = getattr(self, "_rpc_metadata_snapshot", {})
+        raw_supply = snapshot.get("totalSupply") if type(block_identifier) is int and snapshot.get("block") == block_identifier else None
+        if type(raw_supply) is not int or not 0 <= raw_supply < 2**256:
+            raw_supply = self.share_token.contract.functions.totalSupply().call(block_identifier=block_identifier)
         return self.share_token.convert_to_decimals(raw_supply)
 
     def fetch_minimum_deposit(self, block_identifier: BlockIdentifier = "latest") -> Decimal | None:
