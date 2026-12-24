@@ -228,7 +228,7 @@ in the acceptance checks above.
    Stop the looped scanner, post-scanner and other writers. Check that the
    production dense Monad timestamp cache is mounted, then use the stamped
    image's `vault-migrate list` and preview the pending migrations.
-   [Migration 145](../../migration/scripts/145-monad-native-price-units.py)
+   [Migration 148](../../migration/scripts/148-monad-native-price-units.py)
    should report 4,057 aprMON rows and 1,644 official shMON rows rescaled
    across the reviewed half-open intervals `[36,466,519, 132,791,209)`
    and `[37,114,519, 133,025,209)`, respectively, in the incident
@@ -237,11 +237,11 @@ in the acceptance checks above.
    cursors and records backups and a per-row manifest. If the preview
    reports pending committed reader progress, let the live scanner recover
    it before retrying maintenance.
-   If migration 145 is interrupted during apply, keep writers stopped
+   If migration 148 is interrupted during apply, keep writers stopped
    and retry with the same files. Recovery verifies the original and staged
    file digests. A scanner restart can replace those files and block the retry.
 3. Apply the pending migrations while writers are still stopped.
-   [Migration 146](../../migration/scripts/146-monad-native-price-backfill.py)
+   [Migration 149](../../migration/scripts/149-monad-native-price-backfill.py)
    backfills from 133,070,209 through the last committed healthy Monad
    sample. Review each reported start block, written price count and
    evicted interval. The backfill clips to readable state and requires

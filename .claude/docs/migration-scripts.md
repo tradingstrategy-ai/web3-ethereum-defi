@@ -320,7 +320,7 @@ readable.
 For the [native MON unit repair and release](../../docs/claude-plans/2026-12-24-monad-native-vault-denomination.md#implementation-and-rollout),
 first let the stamped scanner image advance healthy Monad prices with the
 reviewed native vaults held. Then stop the writers and preview and apply
-migrations 145 and 146 under the [production runbook](#production-runbook).
+migrations 148 and 149 under the [production runbook](#production-runbook).
 If a previous scan published prices before saving its reader state, let the
 live scanner recover that progress before replacing the raw Parquet.
 

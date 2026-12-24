@@ -51,7 +51,7 @@ def _validate_backfill(path: Path, outcomes: list[PriceBackfillOutcome]) -> None
         if outcome["status"] != "written" or not outcome["price_rows_written"]:
             raise ValueError(f"No valid backfill outcome for {spec.as_string_id()}: {outcome['status']}")
         # Inspect the rows written in the executable range. Older samples
-        # can survive below the clipped start and were repaired by 145.
+        # can survive below the clipped start and were repaired by 148.
         rows = pq.read_table(
             path,
             columns=["share_price", "total_assets", "total_supply"],
@@ -92,7 +92,7 @@ def migrate(context: MigrationContext) -> None:
         return
 
     # Keep the scanner hold in place until the catalogue and the historic
-    # prices use the same denomination. Migration 145 owns that conversion.
+    # prices use the same denomination. Migration 148 owns that conversion.
     for spec in MONAD_NATIVE_REPAIR_VAULTS:
         token = context.metadata().rows[spec]["_denomination_token"]
         if not is_native_vault_denomination(spec.chain_id, token["address"]) or (token["symbol"], token["decimals"]) != ("MON", 18):

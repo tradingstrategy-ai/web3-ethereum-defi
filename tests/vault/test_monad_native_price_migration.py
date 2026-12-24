@@ -24,8 +24,8 @@ from eth_defi.vault_protocols.migration import MigrationContext, discover_migrat
 from eth_defi.vault_protocols.repairs import price_backfill
 from eth_defi.vault_protocols.repairs.price_backfill import PriceBackfillOutcome, PriceBackfillTarget
 
-REPAIR = "145-monad-native-price-units.py"
-BACKFILL = "146-monad-native-price-backfill.py"
+REPAIR = "148-monad-native-price-units.py"
+BACKFILL = "149-monad-native-price-backfill.py"
 RAW = "vault-prices-1h.parquet"
 META = "vault-metadata-db.pickle"
 STATES = "vault-reader-state-1h.pickle"

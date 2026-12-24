@@ -318,7 +318,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     rows[PMALT_LIGHTER] = {"Protocol": "Lighter", "_detection_data": detection(PMALT_LIGHTER, ERC4626Feature.lighter_native), "_strategy_tags": {StrategyTag.algorithmic_trading, StrategyTag.high_frequency_high_win_rate, StrategyTag.pair_trading, StrategyTag.perpetual_futures}}
     rows[VaultSpec(1, "0xa6f6887ed116f3c41497a837a0319264a2eef3fa")] = {"Protocol": "Silo Finance"}
     rows[VaultSpec(1, "0xff5b00730ba463994fe0dbf574c538da258bc2ca")] = {"Protocol": "Euler"}
-    rows[VaultSpec(146, "0x17271da949bbd4713c7c599759e2bf30604fc8da")] = {"Protocol": "Euler"}
+    rows[VaultSpec(149, "0x17271da949bbd4713c7c599759e2bf30604fc8da")] = {"Protocol": "Euler"}
     for chain_id, address in (
         (8453, "0xb99b6df96d4d5448cc0a5b3e0ef7896df9507cf5"),
         (10, "0x08dcdbf7bade91ccd42cb2a4ea8e5d199d285957"),
@@ -480,7 +480,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     path = batch_database / "vault-metadata-db.pickle"
     prices_path = batch_database / price_backfill.PRICE_FILE_NAME
     reader_path = batch_database / price_backfill.READER_STATE_FILE_NAME
-    # Migration 145 needs the reviewed raw observations. Migration 146
+    # Migration 148 needs the reviewed raw observations. Migration 149
     # borrows the most recent committed block from a healthy Monad reader.
     database = VaultDatabase.read(path)
     for spec in MONAD_NATIVE_REPAIR_VAULTS:
