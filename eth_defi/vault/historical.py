@@ -652,6 +652,9 @@ class VaultHistoricalReadMulticaller:
                 # scales are usable. The adapter can now avoid asset() RPCs.
                 vault.__dict__.update(hydrated)
                 prepared[address] = reader
+                denomination = hydrated.get("denomination_token")
+                if chain_id == 1 and denomination is not None and denomination.address.lower() == NATIVE_ASSET_ADDRESS:
+                    logger.info("Mellow native denomination ready chain=%d vault=%s symbol=%s decimals=%d", chain_id, address.lower(), denomination.symbol, denomination.decimals)
 
         # A shared asset or faulty endpoint can break many readers at once.
         # Fail before moving the chain cursor if most coverage would be lost.

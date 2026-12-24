@@ -1,6 +1,7 @@
 """Transport-level parity and physical request budgets for current batches."""
 
 import datetime
+import logging
 import pickle
 import threading
 from contextlib import closing
@@ -929,8 +930,10 @@ def test_mellow_native_eth_cold_and_restored_scan(
     recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Value a reviewed Mellow vault and defer a vault sharing its native marker."""
+    caplog.set_level(logging.INFO, logger=historical.__name__)
     factory, _, _ = recording_factory
     web3 = factory()
     reviewed = MELLOW_NATIVE_ETH_VAULTS[0]
@@ -1012,6 +1015,8 @@ def test_mellow_native_eth_cold_and_restored_scan(
         assert [row["performance_fee"] for row in rows] == pytest.approx([0.005, 0.005])
         state = resumed["reader_states"][VaultSpec(1, reviewed)]
         assert state["token_symbol"] == "ETH"
+        ready = f"Mellow native denomination ready chain=1 vault={reviewed} symbol=ETH decimals=18"
+        assert caplog.messages.count(ready) == 2
         assert VaultReaderState(make_vault(reviewed)).exchange_rate == Decimal(3_000)
         assert resumed["unavailable_price_tokens"] == {unreviewed: {"role": "denomination_token", "token": NATIVE_ASSET_ADDRESS}}
         assert manager in factory.call_targets and NATIVE_ASSET_ADDRESS not in factory.call_targets
