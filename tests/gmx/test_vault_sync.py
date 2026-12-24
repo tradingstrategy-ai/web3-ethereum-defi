@@ -5,6 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import logging
 import eth_abi
 import pytest
 from eth_typing import HexAddress
@@ -522,13 +523,16 @@ def recording_catalogue_rpc(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return state
 
 
-def test_catalogue_batches_pinned_flags_and_supply_across_refreshes(recording_catalogue_rpc: SimpleNamespace) -> None:
+def test_catalogue_batches_pinned_flags_and_supply_across_refreshes(recording_catalogue_rpc: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
     """Keep disabled, zero-supply and new products while refreshing at each block."""
     rpc = recording_catalogue_rpc
     db = VaultDatabase()
     cache = {}
 
-    first = fetch_and_sync_gmx_vault_catalogue(web3=rpc.web3, vault_db=db, token_cache=cache, block_number=BATCH_BLOCK, max_workers=1)
+    with caplog.at_level(logging.INFO, logger="eth_defi.gmx"):
+        first = fetch_and_sync_gmx_vault_catalogue(web3=rpc.web3, vault_db=db, token_cache=cache, block_number=BATCH_BLOCK, max_workers=1)
+    assert f"GMX catalogue batch chain=42161 block={BATCH_BLOCK} method=getBool subcalls=2 usable=1 direct_fallbacks=1" in caplog.messages
+    assert f"GMX V2 catalogue sync chain=42161 block={BATCH_BLOCK} products=4 inserted=4 updated=0 batched_supplies=2" in caplog.messages
 
     assert (first.products, first.inserted, first.updated) == (4, 4, 0)
     assert [len(calls) for _, calls in rpc.aggregates] == [2, 2, 2]

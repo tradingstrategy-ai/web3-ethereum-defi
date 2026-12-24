@@ -38,3 +38,5 @@ As a separate cold discovery case, remove one market from the in-memory catalogu
 Every key and field matched the corresponding direct control on each pass. Both warm passes issued two getMarkets calls, one getGlvInfoList, three direct GLV getBool calls and four Multicalls. Each pass also recorded three eth_chainId, one web3_clientVersion and one eth_getBlockByNumber attempt. The one new listing needed four additional ERC-20 metadata calls in both modes. Physical RPC attempts count one aggregate as one request. Provider billing may differ.
 
 The separate live historical integration case observed a GM value and supply event at block 305,647,934 and wrote one price row with the expected share price. Production follow-up should compare two new cache hits, noting the actual product count, component flags tested and any new tokens.
+
+`GMX catalogue batch` reports usable flag and supply subcalls plus planned direct fallbacks at the pinned block. `GMX V2 catalogue sync` confirms the catalogue update and reports the number of supplied snapshots. These are counts of subcalls and snapshots. Physical attempts are recorded in scanner RPC accounting.

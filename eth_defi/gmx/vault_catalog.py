@@ -138,8 +138,16 @@ def fetch_gmx_catalogue_multicall(web3: Web3, calls: Sequence[ContractFunction],
             values.append(value)
 
     missing = values.count(None)
-    if missing:
-        logger.warning("Falling back to direct reads for %d GMX catalogue %s subcalls at block %d", missing, calls[0].fn_name, block_number)
+    logger.log(
+        logging.WARNING if missing else logging.INFO,
+        "GMX catalogue batch chain=%d block=%d method=%s subcalls=%d usable=%d direct_fallbacks=%d",
+        GMX_CATALOGUE_MULTICALL_CHAIN_ID,
+        block_number,
+        calls[0].fn_name,
+        len(values),
+        len(values) - missing,
+        missing,
+    )
     return values
 
 

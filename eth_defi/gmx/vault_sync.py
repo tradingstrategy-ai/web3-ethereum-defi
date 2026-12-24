@@ -572,7 +572,8 @@ def fetch_and_sync_gmx_vault_catalogue(
     updated_at = native_datetime_utc_now()
     products = tuple(fetch_gmx_v2_vault_products(web3, block_identifier=block_number, token_cache=token_cache))
     supply_snapshots = _fetch_supply_snapshots(web3, products, block_number)
-    token_metadata = _fetch_gmx_token_metadata(GMX_CHAIN_NAMES_BY_ID[web3.eth.chain_id])
+    chain_id = web3.eth.chain_id
+    token_metadata = _fetch_gmx_token_metadata(GMX_CHAIN_NAMES_BY_ID[chain_id])
     market_labels = _build_market_labels(products, token_metadata or {})
     backing_token_symbols = _fetch_backing_token_symbols(web3, products, token_cache)
     product_names = _disambiguate_gmx_product_names(
@@ -689,5 +690,5 @@ def fetch_and_sync_gmx_vault_catalogue(
     updated = len(results) - inserted
 
     vault_db._merge_rows(rows)
-    logger.info("GMX V2 catalogue sync: %d products, %d inserted, %d updated", len(products), inserted, updated)
+    logger.info("GMX V2 catalogue sync chain=%d block=%d products=%d inserted=%d updated=%d batched_supplies=%d", chain_id, block_number, len(products), inserted, updated, len(supply_snapshots))
     return GMXVaultCatalogueSyncResult(len(products), inserted, updated)
