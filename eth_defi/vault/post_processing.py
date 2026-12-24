@@ -1777,6 +1777,10 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
         return False
 
 
+#: A comparable contract contains at least one policy field, the schema and the registry.
+_MIN_CLEANING_CONTRACT_FIELDS = 3
+
+
 def _log_cleaning_decision(
     action: str,
     reason: str,
@@ -1850,7 +1854,7 @@ def _clean_incrementally(
     prior_snapshot = previous.get("snapshot")
     old_contract = prior_snapshot.get("contract") if isinstance(prior_snapshot, dict) else None
     if reason is None:
-        if not isinstance(old_contract, list) or len(old_contract) < 3 or not isinstance(prior_snapshot.get("vaults"), dict) or not isinstance(previous.get("inputs"), list) or not isinstance(previous.get("outputs"), list):
+        if not isinstance(old_contract, list) or len(old_contract) < _MIN_CLEANING_CONTRACT_FIELDS or not isinstance(prior_snapshot.get("vaults"), dict) or not isinstance(previous.get("inputs"), list) or not isinstance(previous.get("outputs"), list):
             reason = "state_unusable"
         elif not all(outputs):
             reason = "outputs_missing"
