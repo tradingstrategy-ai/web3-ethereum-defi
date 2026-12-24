@@ -1098,6 +1098,15 @@ def _proper_fsync(fd: int) -> None:
         os.fsync(fd)
 
 
+def _source_observation_times(rows: pa.Table) -> pa.ChunkedArray:
+    """Resolve the source time without treating a later sample as a new NAV.
+
+    :param rows: Raw price rows with UTC sample and optional NAV timestamps.
+    :return: Earlier source timestamp per row, falling back to the sample time.
+    """
+    return pc.min_element_wise(rows["timestamp"], rows["nav_timestamp"])
+
+
 def preserve_unreplaced_greylist_rows(
     history: pa.Table,
     replacements: set[tuple[str, int]],
@@ -1261,8 +1270,9 @@ def scan_historical_prices_to_parquet(
         row is seven days old. Routine live scans enable this.
 
     :param expected_live_vaults:
-        Vaults already verified as meaningful by a current-state probe. If
-        their historical reader yields no sample, report an overdue result.
+        Vaults already verified as meaningful. During a live freshness audit,
+        keep saved rows for expected vaults without a reader and report them
+        overdue when their retained source observation is missing or stale.
 
     :param rpc_request_stats:
         Optional phase accumulator for physical JSON-RPC request accounting.
@@ -1273,6 +1283,7 @@ def scan_historical_prices_to_parquet(
 
     timings = ScanTimings()
     stateful = reader_states is not None
+    expected_addresses = {address.lower() for address in (expected_live_vaults or ())} if enforce_live_freshness else set()
     # Explicit range repairs must either cover their targets or fail before
     # publication. Only the live pipeline owns degraded coverage reporting.
     allow_unavailable_price_tokens = allow_unavailable_price_tokens and stateful and enforce_live_freshness and start_block is None
@@ -1493,7 +1504,7 @@ def scan_historical_prices_to_parquet(
         previous_mask = pc.and_(previous_mask, pc.is_in(source_table["address"], value_set=selected_addresses))
         previous_mask = pc.and_(previous_mask, pc.is_finite(source_table["share_price"]))
         prior = source_table.select(["address", "timestamp", "nav_timestamp"]).filter(previous_mask)
-        effective_time = pc.min_element_wise(prior["timestamp"], pc.coalesce(prior["nav_timestamp"], prior["timestamp"]))
+        effective_time = _source_observation_times(prior)
         prior = prior.set_column(prior.schema.get_field_index("timestamp"), "timestamp", effective_time).select(["address", "timestamp"])
         if len(prior):
             grouped = prior.group_by("address").aggregate([("timestamp", "max")])
@@ -1520,6 +1531,8 @@ def scan_historical_prices_to_parquet(
 
     protected_history = None
     replaced_vault_addresses = set()
+    missing_readers = expected_addresses.difference(address.lower() for address in reader.readers) if expected_addresses else set()
+    retained_mask = None
     if existing_table is not None:
         logger.info(
             "Detected existing file %s with %d rows",
@@ -1542,12 +1555,12 @@ def scan_historical_prices_to_parquet(
             mask = pc.and_(mask, False)
         if latest_mask is not None:
             mask = pc.and_(mask, pc.invert(latest_mask))
-        if reader.unavailable_price_tokens:
-            # The live source view normalises EVM casing while the original
-            # table retains the exact saved values. A deferred reader cannot
-            # replace any row, even an overlapping row newer than its cursor.
-            deferred = pc.is_in(source_table["address"], value_set=pa.array(sorted(reader.unavailable_price_tokens)))
-            mask = pc.and_(mask, pc.invert(deferred))
+        unavailable_addresses = reader.unavailable_price_tokens.keys() | missing_readers
+        if unavailable_addresses:
+            # A missing reader cannot replace an overlapping row, even when
+            # a bounded repair wrote it ahead of the live cursor.
+            unavailable = pc.is_in(source_table["address"], value_set=pa.array(sorted(unavailable_addresses)))
+            mask = pc.and_(mask, pc.invert(unavailable))
         if preserved_addresses:
             # Keep only the protected source rows slated for replacement. At
             # publication we retain keys not replaced by a complete successful
@@ -1559,7 +1572,8 @@ def scan_historical_prices_to_parquet(
         rows_deleted = pc.sum(mask).as_py() or 0
         if rows_deleted:
             replaced_vault_addresses.update(pc.unique(pc.utf8_lower(existing_table["address"].filter(mask))).to_pylist())
-        existing_table = existing_table.filter(pc.invert(mask))
+        retained_mask = pc.invert(mask)
+        existing_table = existing_table.filter(retained_mask)
         existing_row_count = existing_table.num_rows
         logger.info(
             "Removed existing %d rows out of %d rows for chain %d from the vault time-series data, existing table has %d rows",
@@ -1670,7 +1684,7 @@ def scan_historical_prices_to_parquet(
                     # their actual timestamp for the audit, never written_at or
                     # the current scan horizon, so stale history stays stale.
                     finite_history = preserved.filter(pc.and_(pc.is_finite(preserved["share_price"]), pc.is_finite(preserved["total_assets"])))
-                    effective_time = pc.min_element_wise(finite_history["timestamp"], pc.coalesce(finite_history["nav_timestamp"], finite_history["timestamp"]))
+                    effective_time = _source_observation_times(finite_history)
                     for address, timestamp in zip(finite_history["address"].to_pylist(), effective_time.to_pylist()):
                         reader.last_retained_at[address.lower()] = max(reader.last_retained_at.get(address.lower(), timestamp), timestamp)
                 logger.info("Preserved %d unavailable or unsampled vault source rows", preserved.num_rows)
@@ -1703,7 +1717,6 @@ def scan_historical_prices_to_parquet(
             if enforce_live_freshness:
                 assert freshness_horizon is not None
                 horizon = freshness_horizon
-                expected_addresses = {address.lower() for address in (expected_live_vaults or ())}
                 contextual_addresses = {address.lower() for address, historical_reader in reader.readers.items() if historical_reader.uses_contextual_history}
                 contextual_history = None
                 if contextual_addresses and source_table is not None:
@@ -1740,21 +1753,40 @@ def scan_historical_prices_to_parquet(
                     if retained is None or horizon - retained > MAX_VAULT_PRICE_ROW_AGE:
                         reason = "no_valid_source_observation" if address.lower() not in reader.latest_observed_at else "source_observation_not_retained"
                         overdue_vaults[address.lower()] = "denomination_unavailable" if address.lower() in reader.denomination_unavailable_vaults else reason
-                missing_readers = expected_addresses - {address.lower() for address in reader.readers}
                 freshness_eligible_vaults += len(missing_readers)
+                retained_missing: dict[str, datetime.datetime] = {}
+                if missing_readers and retained_mask is not None:
+                    # Check rows that will survive this rewrite. A sample taken
+                    # after the horizon cannot attest to coverage at that time.
+                    missing_mask = pc.and_(
+                        pc.equal(source_table["chain"], chain_id),
+                        pc.is_in(source_table["address"], value_set=pa.array(sorted(missing_readers))),
+                    )
+                    prior = source_table.select(["address", "timestamp", "nav_timestamp", "share_price", "total_assets"]).filter(pc.and_(missing_mask, retained_mask))
+                    complete = pc.and_(pc.is_finite(prior["share_price"]), pc.is_finite(prior["total_assets"]))
+                    prior = prior.filter(pc.and_(complete, pc.less_equal(prior["timestamp"], horizon)))
+                    effective_time = _source_observation_times(prior)
+                    grouped = prior.select(["address"]).append_column("source_time", effective_time).group_by("address").aggregate([("source_time", "max")])
+                    retained_missing = dict(zip(grouped["address"].to_pylist(), grouped["source_time_max"].to_pylist()))
+                fresh_without_reader = 0
                 for address in missing_readers:
-                    retained = reader.last_retained_at.get(address)
+                    retained = retained_missing.get(address)
                     if retained is None or horizon - retained > MAX_VAULT_PRICE_ROW_AGE:
                         overdue_vaults[address] = "reader_unavailable"
                     else:
-                        logger.warning("Vault %s on chain %d has no historical reader in this scan; last price row is %s", address, chain_id, retained)
+                        fresh_without_reader += 1
+                        logger.warning("Vault %s on chain %d has no historical reader in this scan. Latest retained source time is %s", address, chain_id, retained)
                 logger.info(
-                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d",
+                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d, missing_readers=%d, fresh_without_reader=%d, overdue_without_reader=%d, horizon=%s",
                     chain_id,
                     freshness_eligible_vaults,
                     reader.freshness_rows_written,
                     len(overdue_vaults),
                     len(reader.unknown_conversion_vaults),
+                    len(missing_readers),
+                    fresh_without_reader,
+                    len(missing_readers) - fresh_without_reader,
+                    horizon,
                 )
                 if overdue_vaults:
                     logger.warning(

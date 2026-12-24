@@ -1,6 +1,7 @@
 """Offline coverage of real vault price-row freshness decisions."""
 
 import datetime
+import logging
 import pickle
 import runpy
 from collections.abc import Iterator
@@ -26,6 +27,7 @@ from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetails
 from eth_defi.vault import historical
 from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
 from eth_defi.vault.historical import VaultHistoricalReadMulticaller, scan_historical_prices_to_parquet
+from eth_defi.vault.rpc_scan_state import fetch_reader_publication_progress
 from eth_defi.vault.scan_all_chains import fetch_current_vault_tvl_usd
 
 
@@ -302,18 +304,24 @@ def test_stateful_quiet_scan_preserves_last_retained_row(tmp_path: Path, monkeyp
     """Advancing from saved state never deletes an unread continuation block."""
     vault = DummyVault(VaultSpec(1, "0x0000000000000000000000000000000000000004"), DummyToken())
     start = datetime.datetime.fromisoformat("2026-01-01T00:00:00")
-    reader_available = True
 
-    def fake_read_historical(self: VaultHistoricalReadMulticaller, vaults: list[DummyVault], start_block: int, end_block: int, **_: object):
-        """Yield initial source observations, then an empty live interval."""
+    def fake_read_historical(self: VaultHistoricalReadMulticaller, vaults: list[DummyVault], start_block: int, end_block: int, saved_states: dict | None = None, **_: object) -> Iterator[VaultHistoricalRead]:
+        """Prepare available readers before streaming initial observations."""
         assert vaults == [vault]
         reader = DummyReader(vault, [])
-        self.readers = {vault.address: reader} if reader_available else {}
-        for block in range(start_block, min(end_block, 3)):
-            timestamp = start + datetime.timedelta(days=block - 1)
-            row = reader.make_read(block, timestamp)
-            self.last_retained_at[vault.address] = timestamp
-            yield row
+        if saved_states and vault.spec in saved_states:
+            reader.reader_state.load(saved_states[vault.spec])
+        self.readers = {vault.address: reader}
+
+        def observations() -> Iterator[VaultHistoricalRead]:
+            """Yield the initial range and leave subsequent live intervals empty."""
+            for block in range(start_block, min(end_block, 3)):
+                timestamp = start + datetime.timedelta(days=block - 1)
+                row = reader.make_read(block, timestamp)
+                self.last_retained_at[vault.address] = timestamp
+                yield row
+
+        return observations()
 
     monkeypatch.setattr(VaultHistoricalReadMulticaller, "read_historical", fake_read_historical)
     web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, get_block=lambda block: {"timestamp": int((start + datetime.timedelta(days=block - 1)).replace(tzinfo=datetime.UTC).timestamp())}))
@@ -330,13 +338,10 @@ def test_stateful_quiet_scan_preserves_last_retained_row(tmp_path: Path, monkeyp
     first = scan_historical_prices_to_parquet(**kwargs, start_block=1, end_block=3, reader_states={})
     second = scan_historical_prices_to_parquet(**kwargs, end_block=3, reader_states=first["reader_states"])
     stale = scan_historical_prices_to_parquet(**kwargs, end_block=20, reader_states=first["reader_states"], expected_live_vaults={vault.address})
-    reader_available = False
-    unavailable = scan_historical_prices_to_parquet(**kwargs, end_block=20, reader_states=first["reader_states"], expected_live_vaults={vault.address})
 
     assert second["start_block"] == first["end_block"]
     assert second["rows_deleted"] == 0
     assert stale["overdue_vaults"] == {vault.address: "no_valid_source_observation"}
-    assert unavailable["overdue_vaults"] == {vault.address: "reader_unavailable"}
     assert pq.read_table(path, columns=["block_number"])["block_number"].to_pylist() == [1, 2]
 
     # An operator's address-scoped repair must fail before the blacklist drops
@@ -355,6 +360,107 @@ def test_stateful_quiet_scan_preserves_last_retained_row(tmp_path: Path, monkeyp
     with pytest.raises(ValueError, match="no supplied reader; refusing bounded deletion"):
         scan_historical_prices_to_parquet(**{**kwargs, "vaults": []}, start_block=1, end_block=20, vault_addresses={vault.address})
     assert path.read_bytes() == previous_bytes
+
+
+def test_live_scan_preserves_and_audits_absent_reader_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Publish two live scans with unavailable readers and overlapping saved rows."""
+    horizon = datetime.datetime(2026, 12, 24)
+    one_day = datetime.timedelta(days=1)
+    active = DummyVault(VaultSpec(1, "0x" + "ab" * 20), DummyToken())
+    absent = [f"0x{digit * 40}" for digit in "abcdef1"]
+    recent, boundary, stale_nav, future_nav, missing_assets, invalid_price, future_sample = absent
+    deferred = DummyVault(VaultSpec(1, recent), DummyToken())
+
+    def saved_row(address: str, block: int, age: int, *, chain: int = 1, nav_age: int | None = None) -> dict:
+        """Create a saved raw observation with independently dated NAV and write time."""
+        vault = DummyVault(VaultSpec(chain, address.lower()), DummyToken())
+        row = DummyReader(vault, [], contextual=True).make_read(block, horizon - age * one_day).export()
+        row["address"] = address
+        row["nav_timestamp"] = None if nav_age is None else horizon - nav_age * one_day
+        row["written_at"] = horizon
+        return row
+
+    prior = [
+        saved_row("0x" + recent[2:].upper(), 12, 9),
+        saved_row(boundary, 10, 14),
+        saved_row(stale_nav, 19, 1, nav_age=15),
+        saved_row(stale_nav, 19, 1, chain=8453),
+        saved_row(future_nav, 9, 15, nav_age=1),
+        {**saved_row(missing_assets, 19, 1), "total_assets": None},
+        {**saved_row(missing_assets, 20, 0), "total_assets": float("inf")},
+        {**saved_row(invalid_price, 20, 0), "share_price": float("nan")},
+        saved_row(future_sample, 22, -2, nav_age=0),
+    ]
+    path = tmp_path / "prices.parquet"
+    journal = tmp_path / "publication.pickle"
+    # A repair wrote one row for an active reader at each upcoming endpoint.
+    # The live writer should replace these while retaining the absent keys.
+    active_prior = [{**saved_row(active.address, block, 20 - block), "share_price": 2.0} for block in (20, 21)]
+    pq.write_table(pa.Table.from_pylist(prior + active_prior, schema=VaultHistoricalRead.to_pyarrow_schema()), path)
+
+    def prepare(_scanner: VaultHistoricalReadMulticaller, vaults: list[DummyVault], stateful: bool, saved_states: dict) -> dict[str, DummyReader]:
+        """Load only the available reader's state before the replacement mask is built."""
+        assert vaults == [active, deferred] and stateful
+        reader = DummyReader(active, [])
+        reader.reader_state.load(saved_states[active.spec])
+        return {active.address: reader}
+
+    def numbered(*, calls: dict[EncodedCall, VaultReaderState], end_block: int, **_: object) -> tuple[multicall_batcher.CombinedEncodedCallResult]:
+        """Serve the active vault's encoded observation at the scan horizon."""
+        (call,) = calls
+        block = end_block - 1
+        timestamp = horizon + (block - 20) * one_day
+        result = EncodedCallResult(call, True, bytes(32), block, timestamp)
+        return (multicall_batcher.CombinedEncodedCallResult(block, timestamp, [result]),)
+
+    monkeypatch.setattr(VaultHistoricalReadMulticaller, "prepare_readers", prepare)
+    monkeypatch.setattr(DummyReader, "construct_multicalls", lambda reader: [EncodedCall("price", reader.address, b"", extra_data={"vault": reader.address})], raising=False)
+    monkeypatch.setattr(historical, "read_multicall_historical_stateful", numbered)
+    web3 = SimpleNamespace(eth=SimpleNamespace(chain_id=1, get_block=lambda block: {"timestamp": int((horizon + (block - 20) * one_day).replace(tzinfo=datetime.UTC).timestamp())}))
+    options = dict(
+        output_fname=path,
+        web3=web3,
+        web3factory=None,
+        vaults=[active, deferred],
+        token_cache=SimpleNamespace(filename=tmp_path / "tokens.sqlite"),
+        step=1,
+        enforce_live_freshness=True,
+        expected_live_vaults={"0x" + address[2:].upper() for address in absent},
+        reader_state_journal_path=journal,
+    )
+    absent_state = {"last_block": 8, "last_call_at": horizon - 9 * one_day}
+    states = {active.spec: {"last_block": 10}, deferred.spec: absent_state.copy()}
+
+    with caplog.at_level(logging.INFO, logger=historical.__name__):
+        first = scan_historical_prices_to_parquet(**options, end_block=21, reader_states=states)
+    assert "missing_readers=7, fresh_without_reader=2, overdue_without_reader=5" in caplog.text
+    assert first["start_block"] == 11
+    assert first["audit_error"] is None
+    assert first["freshness_eligible_vaults"] == 8
+    overdue = dict.fromkeys(absent[2:], "reader_unavailable")
+    assert first["overdue_vaults"] == overdue
+    assert any(recent in message and "has no historical reader" in message for message in caplog.messages)
+    assert first["replaced_vault_addresses"] == {active.address}
+    assert fetch_reader_publication_progress(journal, path)[deferred.spec] == absent_state
+
+    # The scheduler restricts replacement to the supplied vaults, even when
+    # other previously qualified vaults still need a freshness decision.
+    second = scan_historical_prices_to_parquet(**options, end_block=22, reader_states=first["reader_states"], vault_addresses={active.address, deferred.address})
+    assert second["start_block"] == 21
+    assert second["audit_error"] is None
+    assert second["overdue_vaults"] == overdue | {boundary: "reader_unavailable"}
+    assert second["rows_deleted"] == 1
+    assert second["reader_states"][active.spec]["last_block"] == 21
+    assert second["reader_states"][deferred.spec] == absent_state
+    assert fetch_reader_publication_progress(journal, path) == second["reader_states"]
+
+    rows = pq.read_table(path).to_pandas()
+    untouched = rows[rows.address != active.address].reset_index(drop=True)
+    original = pa.Table.from_pylist(prior, schema=VaultHistoricalRead.to_pyarrow_schema()).to_pandas()
+    assert untouched.equals(original)
+    active_rows = rows[rows.address == active.address].sort_values("block_number")
+    assert active_rows.block_number.tolist() == [20, 21]
+    assert active_rows.share_price.tolist() == pytest.approx([1.0, 1.0])
 
 
 def test_audit_failure_keeps_published_prices_and_continuation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
