@@ -802,6 +802,12 @@ LIQUITY_V2_WETH_STABILITY_POOL_ILLIQUID = "Liquity V2 WETH Stability Pool vault 
 
 ODINS_RESERVE_ILLIQUID = "Odins Reserve vault is illiquid"
 
+#: Euler Earn on Sonic. The main Silo position cannot fund withdrawals.
+ABRC_ILLIQUID = "Only **589 USDC** of 41,542 USDC was available to withdraw on 13 December 2026. Most deposits were tied up in [Silo market 111](https://sonicscan.org/address/0xae79b0d94e1c53cd2e8160899b8d58ec138d341f)."
+
+#: Euler Earn on Avalanche. Neither underlying Silo position could be redeemed.
+ASY_ILLIQUID = "**No USDC was available to withdraw** on 13 December 2026. Almost all 30,891 USDC was tied up in [Silo market 138](https://snowtrace.io/address/0x20abecf84ce707c3650b4e8afcf7ea1e22bbcd0c)."
+
 BORROWABLE_USDC_SILOID_111_ILLIQUID = "Borrowable USDC Deposit, SiloId: 111 is illiquid"
 
 BORROWABLE_USDC_SILOID_142_ILLIQUID = "Borrowable USDC Deposit, SiloId: 142 is illiquid"
@@ -1260,6 +1266,34 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     "0x7786dba2a1f7a4b0b7abf0962c449154c4f2b8ac": (VaultFlag.illiquid, XUSD_MESSAGE),
     # Borrowable USDC Deposit, SiloId: 105
     "0x4f55e28d36b30a638c3aa1d5cbf9c4ccb3831506": (VaultFlag.illiquid, ILLIQUID_ABNORMAL_SHARE_PRICE),
+    # ABRC (Euler Earn, Sonic). Added 2026-12-22 during the annual protocol
+    # profit review in PR #1902. The wrapper did not inherit Silo 111's
+    # illiquid flag. At block 84,050,800 on 13 December, the withdrawal queue
+    # held 40,948.66 USDC in that market, none redeemable. Only 589.35 of
+    # 41,541.60 USDC (1.42%) was available across all strategies. At block
+    # 84,474,604 on 22 December, assets had grown to 54,150.60 USDC but the
+    # same 589.35 was available. Flag the wrapper because its rising share
+    # price includes a position depositors cannot withdraw from Silo.
+    # This applies only to this address, not the other vaults named ABRC.
+    # - https://tradingstrategy.ai/vaults/abrc-3
+    # - https://sonicscan.org/address/0x94e84f3a18a9f318a2915058d4f49c3565bc935e
+    # - https://sonicscan.org/address/0xae79b0d94e1c53cd2e8160899b8d58ec138d341f
+    # - https://app.euler.finance/earn/0x94e84f3a18a9f318a2915058d4f49c3565bc935e?network=146
+    "0x94e84f3a18a9f318a2915058d4f49c3565bc935e": (VaultFlag.illiquid, ABRC_ILLIQUID),
+    # ASY (Euler Earn, Avalanche). Added 2026-12-22 during the same review.
+    # Both Silo markets are already flagged illiquid here under XUSD_MESSAGE
+    # following the Stream Finance incident. At block 103,041,257 on 13 December,
+    # Silo 138 accounted for 30,890.92 of 30,890.94 USDC. The second market
+    # held the remainder. Neither could pay out any USDC. This was still true
+    # at block 103,830,477 on 22 December despite assets reaching 32,606.58.
+    # Flag the wrapper for its exposure to these inaccessible positions.
+    # - https://tradingstrategy.ai/vaults/asy
+    # - https://snowtrace.io/address/0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9
+    # - https://snowtrace.io/address/0x20abecf84ce707c3650b4e8afcf7ea1e22bbcd0c
+    # - https://snowtrace.io/address/0x672b77f0538b53dc117c9ddfeb7377a678d321a6
+    # - https://app.euler.finance/earn/0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9?network=43114
+    # - https://www.theblock.co/news/ecosystems/2025-11-04-stream-finance-halts-withdrawals-93-million-loss-377400
+    "0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9": (VaultFlag.illiquid, ASY_ILLIQUID),
     # Borrowable USDC Deposit, SiloId: 111 (Sonic)
     "0xae79b0d94e1c53cd2e8160899b8d58ec138d341f": (VaultFlag.illiquid, BORROWABLE_USDC_SILOID_111_ILLIQUID),
     # Borrowable USDC Deposit, SiloId: 148 (Silo Finance on Ethereum).

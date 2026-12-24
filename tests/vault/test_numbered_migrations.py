@@ -280,6 +280,41 @@ def test_steady_wealth_builder_grid_tag_removal(tmp_path: Path) -> None:
     assert repeated.other_data["changed_rows"] == 0
 
 
+#: Both the full batch and individual previews need every reviewed deployment.
+ILLIQUID_VAULT_MIGRATIONS = (
+    (
+        "136-lista-vaults-illiquid.py",
+        (
+            (VaultSpec(56, "0x02a5ca3a749855d1002a78813e679584a96646d0"), "Euler", "99.9%"),
+            (VaultSpec(56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d"), "Euler", "0.20 USDT"),
+        ),
+        {VaultFlag.deposit},
+    ),
+    (
+        "137-reviewed-lending-vaults-illiquid.py",
+        (
+            (VaultSpec(8453, "0x3ec4a293fb906dd2cd440c20decb250def141df1"), "Arcadia Finance", "owed by borrowers"),
+            (VaultSpec(10, "0x3ec4a293fb906dd2cd440c20decb250def141df1"), "Arcadia Finance", "owed by borrowers"),
+            (VaultSpec(143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2"), "Curvance", "80,085 AUSD"),
+        ),
+        {VaultFlag.deposit},
+    ),
+    (
+        "138-alphagrowth-base-rwa-illiquid.py",
+        ((VaultSpec(8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"), "Euler", "466,557 USDC"),),
+        {VaultFlag.deposit, VaultFlag.review_needed},
+    ),
+    (
+        "150-euler-earn-illiquid.py",
+        (
+            (VaultSpec(146, "0x94e84f3a18a9f318a2915058d4f49c3565bc935e"), "Euler", "589 USDC"),
+            (VaultSpec(43114, "0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9"), "Euler", "Silo market 138"),
+        ),
+        {VaultFlag.deposit},
+    ),
+)
+
+
 @pytest.fixture
 def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Create reviewed inventories and unrelated records without real provider calls."""
@@ -299,17 +334,10 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
-    # Migrations 136 to 138 and 145 validate each reviewed deployment before writing.
-    for chain_id, address, protocol in (
-        (56, "0x02a5ca3a749855d1002a78813e679584a96646d0", "Euler"),
-        (56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d", "Euler"),
-        (8453, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
-        (10, "0x3ec4a293fb906dd2cd440c20decb250def141df1", "Arcadia Finance"),
-        (143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2", "Curvance"),
-        (8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e", "Euler"),
-        (5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a", "Securitize"),
-    ):
-        rows[VaultSpec(chain_id, address)] = {"Protocol": protocol, "_flags": {VaultFlag.deposit}, "_notes": "old"}
+    for _, targets, previous_flags in ILLIQUID_VAULT_MIGRATIONS:
+        for spec, protocol, _ in targets:
+            rows[spec] = {"Protocol": protocol, "_flags": previous_flags.copy(), "_notes": "old"}
+    rows[VaultSpec(5000, "0x671642ac281c760e34251d51bc9eef27026f3b7a")] = {"Protocol": "Securitize", "_flags": {VaultFlag.deposit}}
     # Migration 116 also needs Third Eye's original Ember classification.
     third_eye = VaultSpec(1, "0xf3190a3ecc109f88e7947b849b281918c798a0c4")
     rows[third_eye] = {"Protocol": "Ember", "_detection_data": detection(third_eye, ERC4626Feature.ember_like)}
@@ -898,33 +926,7 @@ def test_reviewed_looping_tag_refresh(migrate_metadata: MetadataMigration) -> No
     assert updated[other_chain] == rows[other_chain]
 
 
-@pytest.mark.parametrize(
-    ("name", "targets", "previous_flags"),
-    [
-        (
-            "136-lista-vaults-illiquid.py",
-            (
-                (VaultSpec(56, "0x02a5ca3a749855d1002a78813e679584a96646d0"), "Euler", "99.9%"),
-                (VaultSpec(56, "0x6402d64f035e18f9834591d3b994dfe41a0f162d"), "Euler", "0.20 USDT"),
-            ),
-            {VaultFlag.deposit},
-        ),
-        (
-            "137-reviewed-lending-vaults-illiquid.py",
-            (
-                (VaultSpec(8453, "0x3ec4a293fb906dd2cd440c20decb250def141df1"), "Arcadia Finance", "owed by borrowers"),
-                (VaultSpec(10, "0x3ec4a293fb906dd2cd440c20decb250def141df1"), "Arcadia Finance", "owed by borrowers"),
-                (VaultSpec(143, "0xad4aa2a713fb86fbb6b60de2af9e32a11db6abf2"), "Curvance", "80,085 AUSD"),
-            ),
-            {VaultFlag.deposit},
-        ),
-        (
-            "138-alphagrowth-base-rwa-illiquid.py",
-            ((VaultSpec(8453, "0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e"), "Euler", "466,557 USDC"),),
-            {VaultFlag.deposit, VaultFlag.review_needed},
-        ),
-    ],
-)
+@pytest.mark.parametrize(("name", "targets", "previous_flags"), ILLIQUID_VAULT_MIGRATIONS)
 def test_illiquid_vault_metadata_refresh(migrate_metadata: MetadataMigration, name: str, targets: tuple[tuple[VaultSpec, str, str], ...], previous_flags: set[VaultFlag]) -> None:
     """Preview and persist reviewed illiquid flags for just their chain-scoped rows."""
     other_chain = VaultSpec(1, targets[0][0].vault_address)
