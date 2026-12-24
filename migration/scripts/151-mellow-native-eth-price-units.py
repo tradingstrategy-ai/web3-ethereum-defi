@@ -117,7 +117,23 @@ def _check_reader_states(path: Path) -> None:
         states = pickle.load(stream)  # noqa: S301 - trusted scanner data.
     for spec, history in SCOPES.items():
         state = states[spec]
-        if (state["chain_id"], state["vault_address"].lower()) != (spec.chain_id, spec.vault_address) or (state.get("denomination_token_address") or "").lower() != NATIVE_ASSET_ADDRESS or (state.get("share_token_address") or "").lower() != history.share_manager or any(state.get(field) is not None for field in ("last_tvl", "first_block", "last_block", "first_read_at", "last_call_at", "peaked_at", "peaked_tvl", "faded_at")) or any(state.get(field) != 0 for field in ("last_share_price", "max_tvl", "entry_count")) or state.get("token_symbol") not in ("", None):
+        identity = (
+            state["chain_id"],
+            state["vault_address"].lower(),
+            (state.get("denomination_token_address") or "").lower(),
+            (state.get("share_token_address") or "").lower(),
+        )
+        expected_identity = spec.chain_id, spec.vault_address, NATIVE_ASSET_ADDRESS, history.share_manager
+        if identity != expected_identity:
+            raise ValueError(f"Unexpected valuation or identity in the saved reader for {spec}")
+
+        # These readers must still be empty. Any observed values or progress
+        # require a fresh audit before reusing this migration's fixed bounds.
+        observed_fields = ("last_tvl", "first_block", "last_block", "first_read_at", "last_call_at", "peaked_at", "peaked_tvl", "faded_at")
+        zero_fields = ("last_share_price", "max_tvl", "entry_count")
+        symbol = state.get("token_symbol")
+        has_token_symbol = symbol is not None and symbol != ""
+        if any(state.get(field) is not None for field in observed_fields) or any(state.get(field) != 0 for field in zero_fields) or has_token_symbol:
             raise ValueError(f"Unexpected valuation or identity in the saved reader for {spec}")
 
 
