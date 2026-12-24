@@ -7,8 +7,27 @@ from typing import Any
 
 from atomicwrites import atomic_write
 
+from eth_defi.apex.constants import APEX_CHAIN_ID
+from eth_defi.derive.v3_constants import DERIVE_V3_CHAIN_ID
+from eth_defi.grvt.constants import GRVT_CHAIN_ID
+from eth_defi.hibachi.constants import HIBACHI_CHAIN_ID
+from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
+from eth_defi.lighter.constants import LIGHTER_CHAIN_ID
+from eth_defi.solana import SOLANA_CHAIN_ID
+
 #: Raw Parquet footer records the revisions that produced its native scopes.
 NATIVE_REVISIONS_KEY = b"vault.native_revisions"
+
+#: Native merge protocols and their raw-price partitions.
+NATIVE_SCOPE_CHAIN_IDS = {
+    "hypercore": HYPERCORE_CHAIN_ID,
+    "grvt": GRVT_CHAIN_ID,
+    "lighter": LIGHTER_CHAIN_ID,
+    "hibachi": HIBACHI_CHAIN_ID,
+    "apex": APEX_CHAIN_ID,
+    "derive-v3": DERIVE_V3_CHAIN_ID,
+    "neutral-trade": SOLANA_CHAIN_ID,
+}
 
 
 def file_revision(path: Path) -> list[int | str] | None:
@@ -38,15 +57,22 @@ def duckdb_revision(path: Path) -> list[list[int | str] | None]:
     return [file_revision(path), file_revision(path.with_suffix(path.suffix + ".wal"))]
 
 
-def read_publication_state(path: Path) -> dict[str, Any]:
+def read_publication_state(path: Path, *, allow_missing: bool = True) -> dict[str, Any]:
     """Read an optional checkpoint, using a rebuild for unrecognised state.
 
     :param path: Local checkpoint beside the output.
+    :param allow_missing: Return an empty state for an absent file. When
+        false, propagate :class:`FileNotFoundError` so callers can distinguish
+        absence from an unusable checkpoint without a separate stat.
     :return: Saved state or an empty dictionary.
     """
     try:
         state = json.loads(path.read_text())
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
+        if not allow_missing:
+            raise
+        return {}
+    except ValueError:
         return {}
     return state if isinstance(state, dict) else {}
 

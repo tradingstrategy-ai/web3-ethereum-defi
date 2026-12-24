@@ -14,6 +14,7 @@ Multicall contract can execute.
 """
 
 import datetime
+import json
 import logging
 import os
 import tempfile
@@ -47,6 +48,7 @@ from eth_defi.erc_4626.vault import DENOMINATION_UNAVAILABLE_EXCHANGE_RATE, UNKN
 from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE, HYPEREVM_CHAIN_ID, BatchCallState, CombinedEncodedCallResult, EncodedCall, EncodedCallResult, MulticallStateProblem, get_multicall_contract, read_multicall_historical, read_multicall_historical_stateful
 from eth_defi.event_reader.timestamp_cache import DEFAULT_TIMESTAMP_CACHE_FOLDER
 from eth_defi.event_reader.web3factory import Web3Factory
+from eth_defi.lighter.constants import LIGHTER_DEPLOYMENTS, LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
@@ -55,7 +57,7 @@ from eth_defi.rpc_url import redact_rpc_urls
 from eth_defi.token import TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract, is_native_vault_denomination
 from eth_defi.utils import chunked
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
-from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
+from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY, NATIVE_SCOPE_CHAIN_IDS
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
 from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure, is_contract_read_failure, save_reader_publication_journal
 from eth_defi.vault.scan_timing import ScanTimings
@@ -1451,9 +1453,11 @@ def scan_historical_prices_to_parquet(
         freshness_horizon = datetime.datetime.fromtimestamp(horizon_block["timestamp"], tz=datetime.UTC).replace(tzinfo=None)
 
     timings.finish("setup")
+    source_schema = None
     if output_fname.exists():
         logger.info("Reading existing Parquet file %s", output_fname)
         existing_table = pq.read_table(output_fname)
+        source_schema = existing_table.schema
         existing_table = VaultHistoricalRead.migrate_parquet_schema(existing_table)
     else:
         logger.info("Creating Parquet from the scratch %s", output_fname)
@@ -1583,11 +1587,23 @@ def scan_historical_prices_to_parquet(
         canonical_names = set(canonical_schema.names)
         extra_fields = [f for f in existing_table.schema if f.name not in canonical_names]
         metadata = existing_table.schema.metadata or {}
-        # EVM writes retain native rows and their committed source revisions.
-        native_metadata = {key: value for key, value in metadata.items() if key == NATIVE_REVISIONS_KEY or key.startswith(b"perp_dex.")}
+        native_metadata = {key: value for key, value in metadata.items() if key.startswith(b"perp_dex.")}
         writer_schema = canonical_schema.with_metadata((canonical_schema.metadata or {}) | native_metadata)
         for field in extra_fields:
             writer_schema = writer_schema.append(field)
+        # Schema migration strips the receipt. Carry it forward only when
+        # neither the column layout nor any native partition can have changed.
+        # Arrow filtering also drops unknown mask entries, so require a
+        # complete mask before certifying retention of every native row.
+        native_receipt = (source_schema.metadata or {}).get(NATIVE_REVISIONS_KEY)
+        if native_receipt is not None and chain_id not in NATIVE_SCOPE_CHAIN_IDS.values() and chain_id != LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID and mask.null_count == 0 and source_schema.remove_metadata().equals(writer_schema.remove_metadata(), check_metadata=True):
+            try:
+                revisions = json.loads(native_receipt)
+            except ValueError:
+                revisions = None
+            known_scopes = NATIVE_SCOPE_CHAIN_IDS.keys() | {f"lighter/{deployment.slug}" for deployment in LIGHTER_DEPLOYMENTS}
+            if isinstance(revisions, dict) and revisions.keys() <= known_scopes:
+                writer_schema = writer_schema.with_metadata(writer_schema.metadata | {NATIVE_REVISIONS_KEY: native_receipt})
     else:
         writer_schema = canonical_schema
 

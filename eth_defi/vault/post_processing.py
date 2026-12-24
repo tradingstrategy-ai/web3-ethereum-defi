@@ -74,8 +74,8 @@ from eth_defi.vault.data_file_export import (
     resolve_exchange_rate_database_path,
     resolve_exchange_rate_parquet_path,
 )
-from eth_defi.vault.incremental_cleaning import changed_histories, cleaning_inputs, cleaning_snapshot, replace_changed_histories
-from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY, duckdb_revision, file_revision, read_publication_state, write_publication_state
+from eth_defi.vault.incremental_cleaning import CleaningChanges, cleaning_contract, cleaning_inputs, cleaning_policy, cleaning_snapshot, compare_cleaning_histories, replace_changed_histories
+from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY, NATIVE_SCOPE_CHAIN_IDS, duckdb_revision, file_revision, read_publication_state, write_publication_state
 from eth_defi.vault.sample_export import export_sample_files_to_r2
 from eth_defi.vault.scan_manifest import publish_hypercore_permission_manifest, publish_vault_scan_manifest
 from eth_defi.vault.scan_timing import ScanTimings
@@ -500,6 +500,81 @@ def _read_native_revisions(path: Path) -> dict[str, Any]:
     return revisions if isinstance(revisions, dict) else {}
 
 
+def _native_revision_reason(previous: Any, current: list) -> str:
+    """Explain a revision decision before a native builder runs.
+
+    :param previous: Committed scope revision, if any.
+    :param current: Current scope revision, excluding Hypercore side outputs.
+    :return: Stable reason for reuse or for the first changed revision input.
+    """
+    if previous == current:
+        return "revision_unchanged"
+    if previous is None:
+        return "no_previous_revision"
+    if not isinstance(previous, list) or len(previous) != len(current):
+        return "revision_unusable"
+    if previous[0] != current[0]:
+        return "builder_changed"
+    if previous[1] != current[1]:
+        return "registry_changed"
+    match current:
+        case [_, _, _, engine, _] if previous[3] != engine:
+            # Lighter computes per-deployment hashes using this DuckDB version.
+            return "builder_changed"
+        case [_, _, files, _] if previous[2] == files:
+            # Neutral Trade includes its explicit inventory after the sources.
+            return "inventory_changed"
+    return "source_changed"
+
+
+def _hypercore_revision_reason(previous: Any, revision: list, catalogue_path: Path, permissions_path: Path) -> str:
+    """Check Hypercore permission history and catalogue coverage after the sources match.
+
+    :param previous: Published revision with optional side output identities.
+    :param revision: Current builder, capability registry and source files.
+    :param catalogue_path: Combined catalogue, which other collectors can extend.
+    :param permissions_path: Permission history published by the Hypercore builder.
+    :return: The first reason to rebuild or confirmation that all outputs are current.
+    """
+    reason = _native_revision_reason(previous[:3] if isinstance(previous, list) else previous, revision)
+    if reason != "revision_unchanged":
+        return reason
+    if len(previous) != len(revision) + 1 or not isinstance(previous[-1], dict):
+        return "hypercore_side_receipt_missing"
+    side = previous[-1]
+    if not permissions_path.is_file() or file_revision(permissions_path) != side.get("permissions"):
+        return "hypercore_permissions_changed"
+    if not catalogue_path.is_file():
+        return "hypercore_catalogue_changed"
+    if file_revision(catalogue_path) == side.get("catalogue"):
+        return "revision_unchanged"
+    # An EVM refresh replaces the catalogue without changing its native records.
+    addresses = side.get("vaults")
+    if not isinstance(addresses, list) or not all(isinstance(address, str) for address in addresses):
+        return "hypercore_side_receipt_missing"
+    try:
+        catalogue = VaultDatabase.read(catalogue_path)
+    except (OSError, RuntimeError):
+        return "hypercore_catalogue_changed"
+    if set(addresses).issubset(spec.vault_address for spec in catalogue.rows if spec.chain_id == HYPERCORE_CHAIN_ID):
+        return "revision_unchanged"
+    return "hypercore_catalogue_changed"
+
+
+def _log_native_merge_decision(scope: str, action: str, reason: str, started_at: float) -> None:
+    """Report one pre-build decision for each affected native scope.
+
+    :param scope: Native protocol or Lighter deployment key.
+    :param action: Planned action before reading and publishing prices.
+    :param reason: Stable reason code with no source identities.
+    :param started_at: Monotonic time when the revision check began.
+    """
+    scopes = [f"lighter/{deployment.slug}" for deployment in LIGHTER_DEPLOYMENTS] if scope == "lighter" else [scope]
+    elapsed = time.perf_counter() - started_at
+    for key in scopes:
+        logger.log(logging.WARNING if action == "defer" else logging.INFO, "Native merge decision scope=%s action=%s reason=%s check_seconds=%.2f", key, action, reason, elapsed)
+
+
 def _lighter_revisions(path: Path) -> dict[str, Any]:
     """Fingerprint Lighter's independently replaceable source deployments.
 
@@ -903,6 +978,9 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
         "neutral-trade": (neutral_trade_db_path or NEUTRAL_TRADE_DATABASE,),
     }
     if incremental and any(enabled.values()) and not parquet_path.is_file():
+        for protocol, active in enabled.items():
+            if active:
+                _log_native_merge_decision(protocol, "defer", "raw_missing", started_at)
         logger.warning("Native merge deferred: restore the combined raw Parquet or run EVM price collection first. For a new native-only dataset, initialise it once with INCREMENTAL_POST_PROCESSING=false.")
         return {f"{protocol}-price-merge": False for protocol, active in enabled.items() if active}
     applied = _read_native_revisions(parquet_path) if incremental and any(enabled.values()) else {}
@@ -914,25 +992,29 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
     catalogue_path = vault_db_path or parquet_path.parent / "vault-metadata-db.pickle"
     permissions_path = permission_history_path or parquet_path.parent / PERMISSION_FILENAME
     lighter_scopes = None
-    skipped = 0
     for protocol, active in enabled.items():
-        if not incremental or not active:
+        if not active:
+            continue
+        check_started_at = time.perf_counter()
+        if not incremental:
+            _log_native_merge_decision(protocol, "merge", "forced", check_started_at)
             continue
         paths = source_paths[protocol]
         captured_files[protocol] = [duckdb_revision(path) for path in paths]
         previous = applied.get(protocol)
-        previous_files = previous[2] if isinstance(previous, list) and len(previous) >= 3 else []
-        missing_committed_source = any(before[0] is not None and after[0] is None for before, after in zip(previous_files, captured_files[protocol]))
+        previous_files = previous[2] if isinstance(previous, list) and len(previous) >= 3 and isinstance(previous[2], list) else []
+        missing_committed_source = any(isinstance(before, list) and before and before[0] is not None and after[0] is None for before, after in zip(previous_files, captured_files[protocol]))
         if missing_committed_source or not any(path.is_file() for path in paths):
             enabled[protocol] = False
             steps[f"{protocol}-price-merge"] = not missing_committed_source and not (protocol == "lighter" and any(key.startswith("lighter/") for key in applied))
-            logger.log(logging.INFO if steps[f"{protocol}-price-merge"] else logging.WARNING, "Native merge source missing for %s; retained its existing rows", protocol)
+            _log_native_merge_decision(protocol, "skip" if steps[f"{protocol}-price-merge"] else "defer", "source_missing", check_started_at)
             continue
         if protocol == "lighter":
+            lighter_fallback = "legacy_lighter_source"
             try:
                 scoped = _lighter_revisions(paths[0])
             except duckdb.Error:
-                logger.warning("Could not read Lighter source revisions; retrying the full source")
+                lighter_fallback = "lighter_revision_unavailable"
                 scoped = {}
             if scoped:
                 lighter_scopes = []
@@ -940,10 +1022,12 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
                     key = f"lighter/{deployment.slug}"
                     revision = [NATIVE_MERGE_VERSION, registry_version, str(paths[0].resolve()), duckdb.__version__, scoped[deployment.slug]]
                     revisions[key] = revision
-                    if revision != applied.get(key):
-                        lighter_scopes.append(deployment)
+                    reason = _native_revision_reason(applied.get(key), revision)
+                    if reason == "revision_unchanged":
+                        _log_native_merge_decision(key, "reuse", reason, check_started_at)
                     else:
-                        skipped += 1
+                        lighter_scopes.append(deployment)
+                        _log_native_merge_decision(key, "merge", reason, check_started_at)
                 if not lighter_scopes:
                     enabled[protocol] = False
                     steps["lighter-price-merge"] = True
@@ -954,21 +1038,19 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
         # the caller explicitly enables revision checks for that invocation.
         if protocol == "neutral-trade":
             revision.append(sorted(neutral_trade_vault_ids) if neutral_trade_vault_ids is not None else None)
-        if protocol == "hypercore" and isinstance(previous, list) and len(previous) == 4 and revision == previous[:3] and isinstance(previous[3], dict):
-            side = previous[3]
-            if catalogue_path.is_file() and permissions_path.is_file() and file_revision(permissions_path) == side.get("permissions"):
-                try:
-                    catalogue_matches = file_revision(catalogue_path) == side["catalogue"] or set(side["vaults"]).issubset(spec.vault_address for spec in VaultDatabase.read(catalogue_path).rows if spec.chain_id == HYPERCORE_CHAIN_ID)
-                except (OSError, EOFError, pickle.UnpicklingError):
-                    catalogue_matches = False
-                if catalogue_matches:
-                    revision.append(side)
-        if revision == applied.get(protocol) and (protocol != "hypercore" or len(revision) == 4):
+        if protocol == "lighter":
+            # A matching whole-source receipt can still reuse a legacy source.
+            reason = "revision_unchanged" if revision == previous else lighter_fallback
+        elif protocol == "hypercore":
+            reason = _hypercore_revision_reason(previous, revision, catalogue_path, permissions_path)
+        else:
+            reason = _native_revision_reason(previous, revision)
+        reuse = reason == "revision_unchanged"
+        _log_native_merge_decision(protocol, "reuse" if reuse else "merge", reason, check_started_at)
+        if reuse:
             enabled[protocol] = False
             steps[f"{protocol}-price-merge"] = True
-            skipped += 1
 
-    logger.info("Native merge revision checks: %d unchanged scopes skipped", skipped)
     published_scopes = set()
 
     if enabled["hypercore"]:
@@ -1148,15 +1230,7 @@ def merge_native_protocols(  # noqa: PLR0914 - one established coordinator owns 
             logger.warning("Neutral Trade price merge deferred: %s", exc)
             steps["neutral-trade-price-merge"] = False
 
-    scope_chains = {
-        "hypercore": HYPERCORE_CHAIN_ID,
-        "grvt": GRVT_CHAIN_ID,
-        "lighter": LIGHTER_CHAIN_ID,
-        "hibachi": HIBACHI_CHAIN_ID,
-        "apex": APEX_CHAIN_ID,
-        "derive-v3": DERIVE_V3_CHAIN_ID,
-        "neutral-trade": SOLANA_DATASET_CHAIN_ID,
-    }
+    scope_chains = NATIVE_SCOPE_CHAIN_IDS
     if incremental:
         # An empty builder cannot retire previously published history. Keep
         # its revision pending even if another protocol can publish this tick.
@@ -1704,6 +1778,39 @@ def export_top_vaults_json(  # noqa: PLR0914 - R2 export settings are resolved t
         return False
 
 
+def _log_cleaning_decision(
+    action: str,
+    reason: str,
+    check_seconds: float,
+    *,
+    snapshot_seconds: float | None = None,
+    compare_seconds: float | None = None,
+    changes: CleaningChanges | None = None,
+) -> None:
+    """Report the cleaning plan and counts from a comparable snapshot pair.
+
+    :param action: Planned cleaning action.
+    :param reason: Stable reason selected before publication.
+    :param check_seconds: Time spent checking files and checkpoint provenance.
+    :param snapshot_seconds: Time spent fingerprinting committed histories, if applicable.
+    :param compare_seconds: Time spent comparing per-vault histories, if applicable.
+    :param changes: Dirty histories and row counts, if a comparison was possible.
+    """
+    logger.log(
+        logging.WARNING if action == "defer" else logging.INFO,
+        "Vault price cleaning decision action=%s reason=%s check_seconds=%.2f snapshot_seconds=%s compare_seconds=%s stablecoin_vaults=%s eth_btc_vaults=%s dirty_rows=%s total_rows=%s",
+        action,
+        reason,
+        check_seconds,
+        f"{snapshot_seconds:.2f}" if snapshot_seconds is not None else "unavailable",
+        f"{compare_seconds:.2f}" if compare_seconds is not None else "unavailable",
+        len(changes.stable_ids) if changes is not None else "unavailable",
+        len(changes.native_ids) if changes is not None else "unavailable",
+        changes.dirty_rows if changes is not None else "unavailable",
+        changes.total_rows if changes is not None else "unavailable",
+    )
+
+
 def _clean_incrementally(
     raw_path: Path,
     vault_db_path: Path,
@@ -1724,27 +1831,74 @@ def _clean_incrementally(
     :param crypto_path: Private daily prices.
     :return: Public and crypto cleaning success flags.
     """
-    if not raw_path.is_file() or not vault_db_path.is_file():
-        logger.warning("Price cleaning deferred until the combined prices and catalogue are available")
-        return False, False
     started_at = time.perf_counter()
+    timings = ScanTimings()
+    if not raw_path.is_file() or not vault_db_path.is_file():
+        _log_cleaning_decision("defer", "inputs_missing", time.perf_counter() - started_at)
+        return False, False
     daily_path = hourly_path.with_name("cleaned-vault-prices-1d.parquet")
     output_paths = (hourly_path, daily_path, crypto_path)
     checkpoint_path = hourly_path.with_suffix(".cleaning.json")
-    previous = read_publication_state(checkpoint_path)
+    reason = None
+    try:
+        previous = read_publication_state(checkpoint_path, allow_missing=False)
+    except FileNotFoundError:
+        previous = {}
+        reason = "state_missing"
     outputs = [file_revision(path) for path in output_paths]
     inputs = cleaning_inputs(raw_path, vault_db_path, settlement_path)
-    outputs_match = all(outputs) and previous.get("outputs") == outputs
-    if outputs_match and previous.get("inputs") == inputs:
-        logger.info("Vault price cleaning skipped: sources and outputs unchanged")
-        return True, True
+    policy = cleaning_policy()
+    prior_snapshot = previous.get("snapshot")
+    old_contract = prior_snapshot.get("contract") if isinstance(prior_snapshot, dict) else None
+    if reason is None:
+        if not isinstance(old_contract, list) or len(old_contract) != len(policy) + 2 or not isinstance(prior_snapshot.get("vaults"), dict) or not isinstance(previous.get("inputs"), list) or not isinstance(previous.get("outputs"), list):
+            reason = "state_unusable"
+        elif not all(outputs):
+            reason = "outputs_missing"
+        elif previous["outputs"] != outputs:
+            reason = "outputs_replaced"
+        elif old_contract[:-2] != policy:
+            reason = "policy_changed"
+        elif previous["inputs"] == inputs:
+            _log_cleaning_decision("skip", "inputs_and_outputs_unchanged", time.perf_counter() - started_at)
+            return True, True
 
     try:
-        snapshot = cleaning_snapshot(raw_path, vault_db_path, settlement_path)
-        changed = changed_histories(previous.get("snapshot", {}), snapshot) if outputs_match else None
-        if changed is None:
-            logger.info("Running full price cleaning to establish a current output baseline")
-            if not clean_prices(vault_db_path, raw_path, hourly_path, settlement_path):
+        contract = None
+        if reason is None:
+            contract = cleaning_contract(raw_path)
+            if old_contract != contract:
+                reason = "schema_changed"
+        check_seconds = time.perf_counter() - started_at
+        timings.finish("checks")
+        action = "full"
+        if reason is not None:
+            _log_cleaning_decision(action, reason, check_seconds)
+
+        snapshot_started_at = time.perf_counter()
+        snapshot = cleaning_snapshot(raw_path, vault_db_path, settlement_path, contract=contract)
+        snapshot_seconds = time.perf_counter() - snapshot_started_at
+        timings.finish("snapshot")
+        changes = None
+        if reason is None:
+            compare_started_at = time.perf_counter()
+            changes = compare_cleaning_histories(prior_snapshot, snapshot)
+            compare_seconds = time.perf_counter() - compare_started_at
+            timings.finish("comparison")
+            if changes is None:
+                reason = "state_unusable"
+            elif changes.over_half:
+                reason = "dirty_rows_over_half"
+            elif not changes.stable_ids and not changes.native_ids:
+                action, reason = "skip", "histories_unchanged"
+            else:
+                action, reason = "incremental", "source_histories_changed"
+            _log_cleaning_decision(action, reason, check_seconds, snapshot_seconds=snapshot_seconds, compare_seconds=compare_seconds, changes=changes)
+
+        if action == "full":
+            hourly_ok = clean_prices(vault_db_path, raw_path, hourly_path, settlement_path)
+            timings.finish("stablecoin")
+            if not hourly_ok:
                 return False, False
             crypto_ok = clean_crypto_vault_prices(
                 vault_db_path=vault_db_path,
@@ -1754,15 +1908,18 @@ def _clean_incrementally(
                 cleaned_stablecoin_daily_path=daily_path,
                 settlement_db_path=settlement_path,
             )
+            timings.finish("crypto")
             if not crypto_ok:
                 return True, False
             if not daily_path.is_file() or daily_path.stat().st_mtime_ns < hourly_path.stat().st_mtime_ns:
                 logger.warning("Daily sidecar needs repair; retaining the hourly fallback")
                 return True, False
-        else:
+        elif action == "incremental":
+            assert changes is not None
             crypto_ok = replace_changed_histories(
                 snapshot,
-                *changed,
+                changes.stable_ids,
+                changes.native_ids,
                 raw_path=raw_path,
                 vault_db_path=vault_db_path,
                 settlement_path=settlement_path,
@@ -1770,6 +1927,7 @@ def _clean_incrementally(
                 daily_path=daily_path,
                 crypto_path=crypto_path,
             )
+            timings.finish("replacement")
             if not crypto_ok:
                 return True, False
         if cleaning_inputs(raw_path, vault_db_path, settlement_path) != inputs:
@@ -1777,7 +1935,15 @@ def _clean_incrementally(
             return False, False
         published = [file_revision(path) for path in output_paths]
         write_publication_state(checkpoint_path, {"inputs": inputs, "outputs": published, "snapshot": snapshot})
-        logger.info("Vault cleaner finished in %.2fs. Output sizes before and after: %s -> %s bytes", time.perf_counter() - started_at, [item[3] if item else 0 for item in outputs], [item[3] for item in published])
+        timings.finish("checkpoint")
+        logger.info(
+            "Vault cleaner finished action=%s reason=%s %s output_bytes_before=%s output_bytes_after=%s",
+            action,
+            reason,
+            timings,
+            [item[3] if item is not None else "unavailable" for item in outputs],
+            [item[3] if item is not None else "unavailable" for item in published],
+        )
         return True, True
     except (duckdb.Error, AssertionError, OSError, ValueError, KeyError, RuntimeError, TypeError, pa.ArrowException) as exc:
         logger.warning("Incremental price cleaning deferred: %s", exc)
@@ -1927,9 +2093,10 @@ def run_post_processing(  # noqa: PLR0914 - orchestration keeps stage options ex
         steps["clean-prices"] = cleaning_ok
     else:
         if skip_cleaning:
-            logger.info("Skipping price cleaning (SKIP_CLEANING=true)")
+            _log_cleaning_decision("crypto_only", "stablecoin_disabled", 0.0)
             cleaning_ok = True
         else:
+            _log_cleaning_decision("full", "forced", 0.0)
             cleaning_ok = clean_prices(
                 vault_db_path=resolved_vault_db_path,
                 uncleaned_path=uncleaned_parquet_path,
