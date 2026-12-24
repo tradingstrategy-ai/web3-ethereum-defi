@@ -1,6 +1,7 @@
 """Offline coverage of real vault price-row freshness decisions."""
 
 import datetime
+import logging
 import pickle
 import runpy
 from collections.abc import Iterator
@@ -437,7 +438,9 @@ def test_live_scan_preserves_and_audits_absent_reader_history(tmp_path: Path, mo
     absent_state = {"last_block": 8, "last_call_at": horizon - 9 * one_day}
     states = {active.spec: {"last_block": 10}, deferred.spec: absent_state.copy()}
 
-    first = scan_historical_prices_to_parquet(**options, end_block=21, reader_states=states)
+    with caplog.at_level(logging.INFO, logger=historical.__name__):
+        first = scan_historical_prices_to_parquet(**options, end_block=21, reader_states=states)
+    assert "missing_readers=7, fresh_without_reader=2, overdue_without_reader=5" in caplog.text
     assert first["start_block"] == 11
     assert first["audit_error"] is None
     assert first["freshness_eligible_vaults"] == 8

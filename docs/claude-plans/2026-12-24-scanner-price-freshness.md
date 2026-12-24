@@ -55,3 +55,5 @@ At each block below, direct archive calls using the ERC-4626 interface returned 
 | Arbitrum | `0x345a864ac644c82c2d649491c905c71f240700b2` | 536243488 | 2023-08-22 |
 | Arbitrum | `0x3c7680dfe7f732ca0279c39ff30fe2eafdae49db` | 536243488 | 2023-08-22 |
 | Arbitrum | `0xe719aef17468c7e10c0c205be62c990754dff7e5` | 536243488 | 2023-08-22 |
+
+The live `Vault price freshness` summary reports the audit horizon, `missing_readers`, `fresh_without_reader` and `overdue_without_reader`. A non-zero `fresh_without_reader` confirms the audit used a valid retained source observation for a vault without a reader.

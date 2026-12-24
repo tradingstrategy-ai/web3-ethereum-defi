@@ -1768,19 +1768,25 @@ def scan_historical_prices_to_parquet(
                     effective_time = _source_observation_times(prior)
                     grouped = prior.select(["address"]).append_column("source_time", effective_time).group_by("address").aggregate([("source_time", "max")])
                     retained_missing = dict(zip(grouped["address"].to_pylist(), grouped["source_time_max"].to_pylist()))
+                fresh_without_reader = 0
                 for address in missing_readers:
                     retained = retained_missing.get(address)
                     if retained is None or horizon - retained > MAX_VAULT_PRICE_ROW_AGE:
                         overdue_vaults[address] = "reader_unavailable"
                     else:
+                        fresh_without_reader += 1
                         logger.warning("Vault %s on chain %d has no historical reader in this scan. Latest retained source time is %s", address, chain_id, retained)
                 logger.info(
-                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d",
+                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d, missing_readers=%d, fresh_without_reader=%d, overdue_without_reader=%d, horizon=%s",
                     chain_id,
                     freshness_eligible_vaults,
                     reader.freshness_rows_written,
                     len(overdue_vaults),
                     len(reader.unknown_conversion_vaults),
+                    len(missing_readers),
+                    fresh_without_reader,
+                    len(missing_readers) - fresh_without_reader,
+                    horizon,
                 )
                 if overdue_vaults:
                     logger.warning(
