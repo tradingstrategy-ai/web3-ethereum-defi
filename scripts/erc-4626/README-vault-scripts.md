@@ -1179,6 +1179,27 @@ Ethereum failures or compares metadata reads using a trusted catalogue copy.
 See the [fixed-block instructions and results](../../docs/claude-plans/2026-12-21-vault-scanner-rpc.md#implementation-and-measured-verification)
 for the required inputs and the scope of the before and after counts.
 
+To compare direct and batched Enzyme Blue metadata at a fixed block, use a
+trusted local catalogue copy and load the archive RPC configuration for the
+chosen chain. For Ethereum, run the following command.
+
+```bash
+PYTHONPATH="$PWD" SCANNER_RPC_METADATA_BLUE_ONLY=true \
+  SCANNER_RPC_METADATA_CATALOGUE=/path/to/vault-catalogue.pickle \
+  SCANNER_RPC_METADATA_CHAIN_ID=1 SCANNER_RPC_METADATA_BLOCK=26697941 \
+  PROFILE_VAULT_METADATA_RPC=true MAX_WORKERS=1 \
+  poetry run python scripts/erc-4626/check-scanner-rpc-recovery.py
+```
+
+Use chain ID `1` with `JSON_RPC_ETHEREUM`, `42161` with
+`JSON_RPC_ARBITRUM`, or `8453` with `JSON_RPC_BASE`. Replay an archive block
+for the selected chain. The check samples up to sixteen named vaults whose
+only detected feature is Enzyme Blue, ordered by deposit count and address.
+It uses separate temporary token caches for the direct and batched passes
+and repeats each with its cache warmed. It compares metadata fields and
+reports physical RPC attempts, preparation time and direct methods and selectors.
+`PROFILE_VAULT_METADATA_RPC=true` also logs the encoded preparation subcalls.
+
 The all-chain scanner, `scan-vaults.py`, and `scan-prices.py` store physical
 EVM JSON-RPC attempts in `~/.tradingstrategy/rpc-tracking.duckdb`. Override the
 path for an isolated run with `RPC_TRACKING_DATABASE_PATH`. The scanners hold

@@ -43,6 +43,8 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     methods = []
     payload_sizes = []
     call_targets = []
+    direct_calls = []
+    aggregate_calls = []
     asset = "0x" + "a" * 40
     chain_id = getattr(request, "param", 1)
     malformed_proxy = 2
@@ -98,11 +100,13 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
                 _, calls = eth_abi.decode(["bool", "(address,bytes)[]"], data[4:])
                 payload_sizes.append(len(calls))
                 call_targets.extend(address.lower() for address, _ in calls)
+                aggregate_calls.extend((address.lower(), payload[:4], params[1]) for address, payload in calls)
                 outputs = [multicall_outputs.get((address.lower(), payload[:4])) or contract_result(address, payload) for address, payload in calls]
                 result = "0x" + eth_abi.encode(["uint256", "bytes32", "(bool,bytes)[]"], [20_000_000, bytes(32), outputs]).hex()
             else:
                 address = transaction["to"]
                 call_targets.append(address.lower())
+                direct_calls.append((address.lower(), data[:4], params[1]))
                 if error := direct_errors.get((address.lower(), data[:4])):
                     return {"jsonrpc": "2.0", "id": 1, "error": error}
                 success, payload = direct_outputs.get((address.lower(), data[:4])) or contract_result(address, data)
@@ -120,6 +124,8 @@ def recording_factory(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
     factory = MultiProviderWeb3Factory("https://rpc.example", retries=0, skip_verification=True, expected_chain_id=chain_id, rpc_request_stats=stats)
     factory.recorded_payload_sizes = payload_sizes
     factory.call_targets = call_targets
+    factory.direct_calls = direct_calls
+    factory.aggregate_calls = aggregate_calls
     factory.multicall_outputs = multicall_outputs
     factory.direct_outputs = direct_outputs
     factory.direct_errors = direct_errors
@@ -227,6 +233,112 @@ def test_polygon_euler_and_blue_inputs_share_a_fixed_block(recording_factory: tu
         assert cache[token_key]["decimals"] == 6
     finally:
         cache.close()
+
+
+@pytest.mark.parametrize("recording_factory", [1, 42161, 8453], indirect=True)
+def test_blue_metadata_dispatch_keeps_fallback_local(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]], tmp_path: Path) -> None:
+    """Keep Blue's two-stage input and direct fallback tied to each proxy.
+
+    :param recording_factory: Transport recording the target, selector and block.
+    :param tmp_path: Isolated SQLite token cache directory.
+    """
+    factory, _, _ = recording_factory
+    web3 = factory()
+    chain_id = web3.eth.chain_id
+    block = 19_000_001
+    now = datetime.datetime(2026, 12, 24)
+    blue = ERC4626Feature.enzyme_blue_like
+    feature_sets = ({blue}, {blue}, {blue}, set(), {blue, ERC4626Feature.euler_like})
+    detections = [ERC4262VaultDetection(chain=chain_id, address=f"0x{index:040x}", first_seen_at_block=1, first_seen_at=now, features=features, updated_at=now, deposit_count=100, redeem_count=0) for index, features in enumerate(feature_sets, 1)]
+    healthy, bad_accessor, bad_denomination, generic, ambiguous = (detection.address for detection in detections)
+    accessor_selector = Web3.keccak(text="getAccessor()")[:4]
+    asset_selector = Web3.keccak(text="getDenominationAsset()")[:4]
+    supply_selector = Web3.keccak(text="totalSupply()")[:4]
+    comptroller1, comptroller2, comptroller3 = ("0x" + char * 40 for char in "bde")
+    asset1, asset2, asset3 = ("0x" + char * 40 for char in "cf9")
+
+    # The fixture already gives proxy 2 a malformed accessor in the batch.
+    # Its direct read has a different comptroller and denomination from proxy 1.
+    factory.direct_outputs[bad_accessor, accessor_selector] = (True, eth_abi.encode(["address"], [comptroller2]))
+    factory.direct_outputs[comptroller2, asset_selector] = (True, eth_abi.encode(["address"], [asset2]))
+    factory.multicall_outputs[bad_denomination, accessor_selector] = (True, eth_abi.encode(["address"], [comptroller3]))
+    factory.multicall_outputs[comptroller3, asset_selector] = (True, b"\xff" * 32)
+    factory.direct_outputs[comptroller3, asset_selector] = (True, eth_abi.encode(["address"], [asset3]))
+
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        snapshots = prepare_metadata_batch(detections, factory, block, 1, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+        assert set(snapshots) == {healthy, bad_accessor, bad_denomination, generic}
+        assert ambiguous not in factory.call_targets
+        assert {address for address, selector, _ in factory.aggregate_calls if selector == accessor_selector} == {healthy, bad_accessor, bad_denomination}
+        assert {address for address, selector, _ in factory.aggregate_calls if selector == asset_selector} == {comptroller1, comptroller3}
+        assert {source for _, _, source in factory.aggregate_calls} == {hex(block)}
+        assert "getAccessor" not in snapshots[bad_accessor]
+        assert "asset" not in snapshots[bad_accessor]
+        assert "getAccessor" in snapshots[bad_denomination]
+        assert "asset" not in snapshots[bad_denomination]
+
+        for detection, expected_asset in zip(detections[:3], (asset1, asset2, asset3), strict=True):
+            vault = create_vault_instance(web3, detection.address, detection.features, token_cache=cache, default_block_identifier=block)
+            snapshot = snapshots[detection.address]
+            assert rpc_batch.is_metadata_snapshot_compatible(vault, snapshot, block)
+            vault._rpc_metadata_snapshot = snapshot
+            assert vault.fetch_denomination_token_address().lower() == expected_asset
+            assert vault.fetch_total_supply(block) == Decimal(2_000 * (int(detection.address, 16) + 1))
+
+        assert factory.direct_calls == [
+            (bad_accessor, accessor_selector, hex(block)),
+            (comptroller2, asset_selector, hex(block)),
+            (comptroller3, asset_selector, hex(block)),
+        ]
+
+        vault = create_vault_instance(web3, healthy, {blue}, token_cache=cache, default_block_identifier=block)
+        snapshot = snapshots[healthy]
+        assert not rpc_batch.is_metadata_snapshot_compatible(vault, snapshot, block - 1)
+        assert not rpc_batch.is_metadata_snapshot_compatible(vault, {**snapshot, "chain": 10}, block)
+        assert not rpc_batch.is_metadata_snapshot_compatible(vault, {**snapshot, "vault": bad_accessor}, block)
+        assert not rpc_batch.is_metadata_snapshot_compatible(vault, {**snapshot, "adapter": "ERC4626Vault"}, block)
+        vault._rpc_metadata_snapshot = snapshot
+        assert vault.fetch_total_supply(block - 1) == Decimal(4_000)
+        assert factory.direct_calls[-1] == (healthy, supply_selector, hex(block - 1))
+
+        # In a later refresh a zero accessor and reverted supply on the
+        # same proxy must not reuse values from the previous observation.
+        factory.multicall_outputs[healthy, accessor_selector] = (True, bytes(32))
+        factory.multicall_outputs[healthy, supply_selector] = (False, b"")
+        factory.direct_outputs[healthy, supply_selector] = (True, eth_abi.encode(["uint256"], [7_000_000]))
+        later = prepare_metadata_batch(detections[:1], factory, block + 1, 1, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+        updated = create_vault_instance(web3, healthy, {blue}, token_cache=cache, default_block_identifier=block + 1)
+        updated._rpc_metadata_snapshot = later[healthy]
+        assert updated.fetch_denomination_token_address().lower() == asset1
+        assert updated.fetch_total_supply(block + 1) == Decimal(7)
+        assert factory.direct_calls[-3:] == [
+            (healthy, accessor_selector, hex(block + 1)),
+            (comptroller1, asset_selector, hex(block + 1)),
+            (healthy, supply_selector, hex(block + 1)),
+        ]
+
+
+@pytest.mark.parametrize("recording_factory", [10, 999], indirect=True)
+def test_blue_metadata_excludes_unreviewed_chains(recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]]) -> None:
+    """Leave exact Blue detections on other chains to their ordinary adapter.
+
+    :param recording_factory: Transport for an unreviewed chain.
+    """
+    factory, _, methods = recording_factory
+    chain_id = factory().eth.chain_id
+    now = datetime.datetime(2026, 12, 24)
+    detection = ERC4262VaultDetection(
+        chain=chain_id,
+        address="0x" + "1" * 40,
+        first_seen_at_block=1,
+        first_seen_at=now,
+        features={ERC4626Feature.enzyme_blue_like},
+        updated_at=now,
+        deposit_count=100,
+        redeem_count=0,
+    )
+    assert fetch_metadata_snapshots([detection], factory, 19_000_001, max_workers=1) == {}
+    assert "eth_call" not in methods
 
 
 @pytest.mark.parametrize("recording_factory", [42161], indirect=True)

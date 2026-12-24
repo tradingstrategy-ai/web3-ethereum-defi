@@ -39,16 +39,17 @@ logger = logging.getLogger(__name__)
 #: Size of a single static metadata return value, in bytes.
 ABI_WORD_SIZE = 32
 
-#: Blue's two-stage input path has been verified on Polygon only.
-BLUE_METADATA_CHAIN_ID = 137
+#: Chains eligible for Blue's two-stage metadata input path.
+BLUE_METADATA_CHAIN_IDS = frozenset({1, 137, 42161, 8453})
 
 
 def fetch_metadata_snapshots(detections: list[ERC4262VaultDetection], web3factory: MultiProviderWeb3Factory, block_identifier: int, max_workers: int, *, batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE, include_optional: bool = False) -> dict[str, dict]:
     """Read ordinary metadata inputs in shared batches at one source block.
 
-    Generic ERC-4626, Euler EVK, Morpho v1/v2, IPOR and Enzyme Blue on Polygon
-    are enabled. Adapter consumers verify input identity and the source block.
-    HyperEVM and other adapter families keep their specialised reads.
+    Generic ERC-4626, Euler EVK, Morpho v1/v2 and IPOR use shared inputs.
+    Enzyme Blue uses them on Ethereum, Polygon, Arbitrum and Base. Adapters
+    verify input identity and the source block. HyperEVM and other adapter
+    families keep their specialised reads.
 
     Called by lead discovery and pending-metadata recovery after scheduling has
     selected candidates. These are raw inputs, not final metadata records:
@@ -170,7 +171,7 @@ def _metadata_adapter(detection: ERC4262VaultDetection) -> type[VaultBase] | Non
     """
     if detection.chain == 999:
         return None
-    if detection.chain == BLUE_METADATA_CHAIN_ID and detection.features == {ERC4626Feature.enzyme_blue_like}:
+    if detection.chain in BLUE_METADATA_CHAIN_IDS and detection.features == {ERC4626Feature.enzyme_blue_like}:
         return EnzymeBlueVault
     families = {frozenset(): ERC4626Vault, frozenset({ERC4626Feature.euler_like}): EulerVault, frozenset({ERC4626Feature.morpho_like}): MorphoV1Vault, frozenset({ERC4626Feature.ipor_like}): IPORVault, frozenset({ERC4626Feature.morpho_v2_like}): MorphoV2Vault}
     return families.get(frozenset(detection.features))
