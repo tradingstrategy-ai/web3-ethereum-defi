@@ -13,6 +13,7 @@ from web3 import Web3
 from web3.contract import Contract
 from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
+from web3.logs import DISCARD
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
@@ -34,6 +35,8 @@ from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import AsyncVaultRequestStatus
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
+#: Wildcat's wildUSD. Its batch payout emits no ``WithdrawalProcessed`` event.
+WILDUSD = "0x18EE038C114a07f4B08b420fb1E4149a4F357249"
 pytestmark = [pytest.mark.skipif(not JSON_RPC_ETHEREUM, reason="JSON_RPC_ETHEREUM required"), pytest.mark.xdist_group("fork:ethereum:midnight")]
 
 
@@ -74,6 +77,7 @@ def _perform(web3: Web3, custody: tuple[Contract, Contract, HexAddress], functio
         ("0x74aD2F789Ed583DBd141bbdafC673fE1F033718b", 9_696_832, 9_999_999, False, False),
         ("0x74aD2F789Ed583DBd141bbdafC673fE1F033718b", 9_696_832, 9_999_999, False, True),
         ("0x74aD2F789Ed583DBd141bbdafC673fE1F033718b", 9_696_832, 9_980_000, True, False),
+        (WILDUSD, 9_131_706, 9_999_999, False, True),
         ("0xE9B725010A9E419412ed67d0fA5f3A5f40159D32", 9_737_856, 9_999_999, False, False),
         ("0x998D7b14c123c1982404562b68edDB057b0477cB", 9_366_802, 9_999_999, False, False),
         ("0x80E1048eDE66ec4c364b4F22C8768fc657FF6A42", 9_463_784, 9_999_999, False, False),
@@ -112,10 +116,13 @@ def test_guarded_upshift_round_trip(web3: Web3, custody: tuple[Contract, Contrac
             simple.functions.performCall(target, data).call({"from": custody[2]})
         # A real accepted stablecoin is also excluded from this deployment's
         # denomination-only configuration, despite the library accepting it.
-        alternative = next(token for token in vault.fetch_all_denomination_tokens() if token.address_lower != vault.denomination_token.address_lower)
-        target, data = encode_simple_vault_transaction(vault.upshift_contract.functions.deposit(alternative.address, 1, simple.address))
-        with pytest.raises((ContractLogicError, ValueError), match="Token not allowed"):
-            simple.functions.performCall(target, data).call({"from": custody[2]})
+        # wildUSD accepts only USDC, so it has no alternative to refuse.
+        alternative = next((token for token in vault.fetch_all_denomination_tokens() if token.address_lower != vault.denomination_token.address_lower), None)
+        assert (alternative is None) == (address == WILDUSD)
+        if alternative is not None:
+            target, data = encode_simple_vault_transaction(vault.upshift_contract.functions.deposit(alternative.address, 1, simple.address))
+            with pytest.raises((ContractLogicError, ValueError), match="Token not allowed"):
+                simple.functions.performCall(target, data).call({"from": custody[2]})
     if not vault.multi_asset_like:
         bad = vault.upshift_contract.functions.requestRedeem(1, simple.address, outsider)
         target, data = encode_simple_vault_transaction(bad)
@@ -148,6 +155,9 @@ def test_guarded_upshift_round_trip(web3: Web3, custody: tuple[Contract, Contrac
         if public_batch:
             tx = vault.upshift_contract.functions.processAllClaimsByDate(ticket.year, ticket.month, ticket.day, 1).transact({"from": outsider})
             assert_transaction_success_with_explanation(web3, tx)
+            # Keep the wildUSD case on the path without the event.
+            events = vault.upshift_contract.events.WithdrawalProcessed().process_receipt(web3.eth.get_transaction_receipt(tx), errors=DISCARD)
+            assert len(events) == (0 if address == WILDUSD else 1)
         else:
             tx = _perform(web3, custody, manager.finish_redemption(ticket))
         assert manager.get_redemption_request_status(ticket) is AsyncVaultRequestStatus.none
@@ -164,8 +174,17 @@ def test_guarded_upshift_round_trip(web3: Web3, custody: tuple[Contract, Contrac
 @pytest.mark.skipif(not os.environ.get("HYPERSYNC_API_KEY"), reason="HYPERSYNC_API_KEY required")
 # 2026-11-13: CI reported Envio remaining=0/100; earlier PR runs passed.
 @pytest.mark.hypersync_retry
-def test_upshift_historical_payout_recovery(web3: Web3) -> None:
-    """Recover a real historical payout through the actual Hypersync provider.
+@pytest.mark.parametrize(
+    "address,owner,raw_shares,request_hash,payout_hash,payout",
+    [
+        ("0x74aD2F789Ed583DBd141bbdafC673fE1F033718b", "0xf76663a0876fd57bbae65291f291df2b4acbe33d", 982_352_046, "0x40efc71d6d4aef920bbadd167a46598adfab13284cc23975f5f271667f4e7901", "0x295dd9ff252902841dde27bd87b75d8f49ff29f6c07a9b663e0172ce67271e28", Decimal("1010.322429")),
+        # 21 December 2026 batch without WithdrawalProcessed. It stopped a live executor.
+        (WILDUSD, "0x79836398110da85D0459199B4699d353e14dCC77", 46_398_628, "0xef504071bbf23a55a6934c87f56e4270c8ce3895702f06fd526bd455a728bd34", "0xca9f7c2311492a4b2fc294e876a1c80458e0e39d777cac8a1599ccd66855b0c7", Decimal("52.610791")),
+    ],
+    ids=["with-event", "without-event"],
+)
+def test_upshift_historical_payout_recovery(address: HexAddress, owner: HexAddress, raw_shares: int, request_hash: str, payout_hash: str, payout: Decimal) -> None:
+    """Recover real historical payouts through the actual Hypersync provider.
 
     1. Reconstruct the known mainnet request from its actual receipt.
     2. Find its completed payout and validate date, shares and USDC transfer.
@@ -173,15 +192,50 @@ def test_upshift_historical_payout_recovery(web3: Web3) -> None:
     # 1. Reconstruct the known mainnet request from its actual receipt.
     # Anvil does not expose arbitrary historical transaction receipts.
     web3 = create_multi_provider_web3(JSON_RPC_ETHEREUM)
-    vault = create_vault_instance_autodetect(web3, "0x74aD2F789Ed583DBd141bbdafC673fE1F033718b")
-    manager = vault.get_deposit_manager()
-    owner = Web3.to_checksum_address("0xf76663a0876fd57bbae65291f291df2b4acbe33d")
-    request = manager.create_redemption_request_for_analysis(owner, 982_352_046)
-    ticket = request.parse_redeem_transaction([HexBytes("0x40efc71d6d4aef920bbadd167a46598adfab13284cc23975f5f271667f4e7901")])
+    manager = create_vault_instance_autodetect(web3, address).get_deposit_manager()
+    request = manager.create_redemption_request_for_analysis(Web3.to_checksum_address(owner), raw_shares)
+    ticket = request.parse_redeem_transaction([HexBytes(request_hash)])
     # 2. Find its completed payout and validate date, shares and USDC transfer.
     tx = manager.fetch_completed_redemption_tx_hash(ticket)
-    assert tx == HexBytes("0x295dd9ff252902841dde27bd87b75d8f49ff29f6c07a9b663e0172ce67271e28")
-    assert manager.analyse_redemption(tx, ticket).denomination_amount == Decimal("1010.322429")
+    assert tx == HexBytes(payout_hash)
+    assert manager.analyse_redemption(tx, ticket).denomination_amount == payout
+
+
+def test_upshift_eventless_batch_attributes_each_receiver(web3: Web3) -> None:
+    """Attribute a shared batch payout that emits no ``WithdrawalProcessed``.
+
+    A batch burns all shares in one transfer, so each receiver's amount and
+    shares must come from its own payment and obligation.
+
+    1. Queue withdrawals of different sizes for three receivers on one date.
+    2. Pay the two newest together and check each receiver's own amounts.
+    3. Refuse the receiver that ``maxLimit`` left out, then pay it separately.
+    """
+    # 1. Queue withdrawals of different sizes for three receivers on one date.
+    vault = create_vault_instance_autodetect(web3, WILDUSD)
+    manager = vault.get_deposit_manager()
+    asset = vault.denomination_token
+    tickets = []
+    for owner, amount in zip(web3.eth.accounts[3:6], (10, 20, 30), strict=True):
+        fund_erc20_on_anvil(web3, asset.address, owner, asset.convert_to_raw(Decimal(amount)))
+        manager.create_deposit_request(owner, amount=Decimal(amount)).broadcast()
+        tickets.append(manager.create_redemption_request(owner, raw_shares=vault.share_token.fetch_raw_balance_of(owner)).broadcast())
+    manager.force_settle(tickets[0])
+    left_out, *paid = tickets
+    batch = vault.upshift_contract.functions.processAllClaimsByDate(left_out.year, left_out.month, left_out.day, 2)
+    # 2. Pay the two newest together and check each receiver's own amounts.
+    tx = batch.transact({"from": web3.eth.accounts[6]})
+    assert_transaction_success_with_explanation(web3, tx)
+    for ticket in paid:
+        analysis = manager.analyse_redemption(tx, ticket)
+        assert analysis.share_count == vault.share_token.convert_to_decimals(ticket.raw_shares)
+        assert analysis.denomination_amount == asset.fetch_balance_of(ticket.to) > 0
+    # 3. Refuse the receiver that maxLimit left out, then pay it separately.
+    with pytest.raises(AssertionError, match="Missing, ambiguous or redirected payout"):
+        manager.analyse_redemption(tx, left_out)
+    tx = batch.transact({"from": web3.eth.accounts[6]})
+    assert_transaction_success_with_explanation(web3, tx)
+    assert manager.analyse_redemption(tx, left_out).denomination_amount == asset.fetch_balance_of(left_out.to) > 0
 
 
 def test_upshift_outside_addition_halts(web3: Web3, custody: tuple[Contract, Contract, HexAddress]) -> None:

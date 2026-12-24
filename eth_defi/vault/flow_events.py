@@ -225,6 +225,7 @@ async def _fetch_vault_flow_logs_for_addresses_hypersync_async(
     end_block: int,
     recv_timeout: float = 90.0,
     require_complete: bool = False,
+    indexed_topics: list[list[str]] | None = None,
 ) -> list[IndexedVaultFlowLog]:
     """Fetch raw vault request logs for multiple vaults with Hypersync.
 
@@ -248,6 +249,10 @@ async def _fetch_vault_flow_logs_for_addresses_hypersync_async(
 
     :param require_complete:
         Refuse truncated or invalid progress when settlement readers require a complete range.
+
+    :param indexed_topics:
+        Accepted values for each indexed event argument after topic0, in
+        order, as 32-byte lowercase hex strings. The server applies them.
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
@@ -262,7 +267,7 @@ async def _fetch_vault_flow_logs_for_addresses_hypersync_async(
         logs=[
             hypersync.LogSelection(
                 address=[str(address).lower() for address in vault_addresses],
-                topics=[topic0_list],
+                topics=[topic0_list, *(indexed_topics or [])],
             )
         ],
         field_selection=hypersync.FieldSelection(
@@ -407,6 +412,7 @@ def fetch_vault_flow_logs_hypersync(
     start_block: int,
     end_block: int,
     require_complete: bool = False,
+    indexed_topics: list[list[str]] | None = None,
 ) -> list[IndexedVaultFlowLog]:
     """Fetch raw vault request logs with Hypersync.
 
@@ -431,6 +437,11 @@ def fetch_vault_flow_logs_hypersync(
     :param require_complete:
         Reject a stream that does not cover the entire range.
 
+    :param indexed_topics:
+        Accepted values for each indexed event argument after topic0, in
+        order, as 32-byte lowercase hex strings. Use this for a busy contract,
+        for example to find one receiver's transfers of a stablecoin.
+
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
@@ -441,6 +452,7 @@ def fetch_vault_flow_logs_hypersync(
         start_block=start_block,
         end_block=end_block,
         require_complete=require_complete,
+        indexed_topics=indexed_topics,
     )
 
 
@@ -452,6 +464,7 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
     start_block: int,
     end_block: int,
     require_complete: bool = False,
+    indexed_topics: list[list[str]] | None = None,
 ) -> list[IndexedVaultFlowLog]:
     """Fetch raw vault request logs for multiple vaults with Hypersync.
 
@@ -476,6 +489,11 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
     :param require_complete:
         Reject a stream that does not cover the entire range.
 
+    :param indexed_topics:
+        Accepted values for each indexed event argument after topic0, in
+        order, as 32-byte lowercase hex strings. Use this for a busy contract,
+        for example to find one receiver's transfers of a stablecoin.
+
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
@@ -486,6 +504,7 @@ def fetch_vault_flow_logs_for_addresses_hypersync(
         start_block=start_block,
         end_block=end_block,
         require_complete=require_complete,
+        indexed_topics=indexed_topics,
     )
     return run_vault_flow_log_fetch(coroutine)
 

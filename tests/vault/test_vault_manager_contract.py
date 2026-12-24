@@ -92,3 +92,49 @@ def test_consumed_upshift_request_defers_for_indexer_lag(monkeypatch: pytest.Mon
     # 3. Defer consumed-ticket valuation without marking an aggregate or zero payout.
     with pytest.raises(VaultFlowUnavailable, match="payout receipt recovery"):
         manager.fetch_pending_redemption_value(ticket)
+
+
+@pytest.mark.parametrize(
+    "consumed_at,error",
+    [(None, None), (100, "indexer is behind"), (99, "no indexed transaction proves its payout")],
+    ids=["unpaid", "not-indexed-yet", "unrecognised"],
+)
+def test_upshift_missing_payout_is_explained(monkeypatch: pytest.MonkeyPatch, consumed_at: int | None, error: str | None) -> None:
+    """Blame indexer lag only when the payout is newer than the index.
+
+    The index normally trails the head by a block. Reporting every missing
+    payout as lag hid that an indexed payout had not been recognised.
+
+    1. Place the index one block behind the head. The only vault payment to
+       the receiver burns no escrowed shares, so it is not a dated payout.
+    2. Check the outcome for the block in which the request was consumed.
+    3. Check the search was complete and the other payment was never decoded.
+    """
+    # 1. Place the index one block behind the head. The only vault payment to
+    # the receiver burns no escrowed shares, so it is not a dated payout.
+    head, indexed = 100, 99
+    vault = MagicMock(spec=UpshiftVault)
+    vault.address = "0x74aD2F789Ed583DBd141bbdafC673fE1F033718b"
+    vault.multi_asset_like = True
+    vault.web3 = MagicMock()
+    vault.web3.eth.block_number = head
+    vault.web3.eth.get_transaction_receipt.return_value = {"blockNumber": 90}
+    vault.upshift_contract.functions.getBurnableAmountByReceiver.return_value.call.side_effect = lambda block_identifier: 10 if consumed_at is None or block_identifier < consumed_at else 0
+    owner = "0x1111111111111111111111111111111111111111"
+    ticket = UpshiftQueuedRedemptionTicket(vault_address=vault.address, owner=owner, to=owner, raw_shares=10, tx_hash=HexBytes("0x" + "12" * 32), year=2026, month=7, day=27, claimable_epoch=1785110400)
+    module = "eth_defi.erc_4626.vault_protocol.upshift.deposit_redeem"
+    search = MagicMock(return_value=[SimpleNamespace(transaction_hash="0x" + "34" * 32)])
+    monkeypatch.setattr("eth_defi.hypersync.utils.configure_hypersync_from_env", lambda web3: SimpleNamespace(hypersync_client=MagicMock()))
+    monkeypatch.setattr(f"{module}.run_vault_flow_log_fetch", lambda awaitable: indexed + 1)
+    monkeypatch.setattr(f"{module}.get_topic_signature_from_event", lambda event: "0x")
+    monkeypatch.setattr(f"{module}.fetch_vault_flow_logs_hypersync", search)
+    manager = UpshiftMultiAssetDepositManager(vault)
+    # 2. Check the outcome for the block in which the request was consumed.
+    if error is None:
+        assert manager.fetch_completed_redemption_tx_hash(ticket) is None
+    else:
+        with pytest.raises(VaultFlowUnavailable, match=error):
+            manager.fetch_completed_redemption_tx_hash(ticket)
+    # 3. Check the search was complete and the other payment was never decoded.
+    assert search.call_args.kwargs["require_complete"] is True
+    vault.web3.eth.get_transaction.assert_not_called()

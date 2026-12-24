@@ -168,3 +168,14 @@ ERC-1967 implementation when the optional getter reverts; it never treats an
 unknown implementation's unreadable cap as unlimited. Its older sender list
 has no receiver-allocation call in the deposit path. Shared deposit/request/
 claim signatures remain in the runtime multi-asset ABI.
+
+Its `processAllClaimsByDate` pays receivers without emitting
+`WithdrawalProcessed`; only `claim()` emits it. The shared implementation emits
+the event from both. The verified sources were compared on 2026-12-24, after
+batch [`0xca9f7c23…`](https://etherscan.io/tx/0xca9f7c2311492a4b2fc294e876a1c80458e0e39d777cac8a1599ccd66855b0c7)
+paid a queued withdrawal that the adapter could not recognise. Payout discovery
+for multi-asset vaults therefore searches for reference-token transfers from
+the vault to the receiver. Legacy vaults keep the event search, because only
+their event shows a payout redirected from a blacklisted receiver. For a batch without the event, `analyse_redemption()` takes the amount
+from that transfer and checks the share burn against the obligations of every
+paid receiver. Do not make the event a requirement for multi-asset payouts.
