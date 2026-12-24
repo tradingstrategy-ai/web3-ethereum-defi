@@ -23,7 +23,7 @@ Start with these three funded Mellow deployments on Ethereum only. From block 25
 
 ## Rollout
 
-Check counters against the journal and review the scripts. With writers stopped, use the [production runbook](../../.claude/docs/migration-scripts.md#production-runbook) and git-stamped image to preview and apply both scripts in order before starting the new scanner. Keep writers stopped on error. Validate ETH, USD conversion, fresh samples and provider counts after restart. No live writes as part of this PR.
+Check counters against the journal and review the scripts. With writers stopped, use the [production runbook](../../.claude/docs/migration-scripts.md#production-runbook) and git-stamped image to preview and apply both scripts in order before starting the new scanner. Keep writers stopped on error. After restart, verify ETH-denominated source values, USD conversion, fresh samples and provider counts. The repair validates historic row counts and the saved target reader states. If those have changed before rollout, audit the new snapshot before proceeding. No live writes as part of this PR.
 
 ## Deferred deployments
 

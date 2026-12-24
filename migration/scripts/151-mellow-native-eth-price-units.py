@@ -17,12 +17,14 @@ import math
 import pickle
 import tempfile
 from collections import Counter
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from eth_typing import HexAddress
 from tqdm_loggable.auto import tqdm
 from web3 import Web3
 
@@ -34,11 +36,28 @@ from eth_defi.vault_protocols.repairs.price_backfill import PRICE_FILE_NAME, REA
 
 # ruff: noqa: N999 - numbered migration module
 
-#: Reviewed ShareManager, total rows, missing pairs, ETH price band and catalogue NAV band.
+
+@dataclass(slots=True, frozen=True)
+class ReviewedHistory:
+    """Identity and acceptance bounds for one audited raw history."""
+
+    #: Expected ShareManager contract address.
+    share_manager: HexAddress
+    #: Total saved rows, including incomplete valuations.
+    rows: int
+    #: Rows with neither share price nor NAV.
+    missing_pairs: int
+    #: Inclusive ETH per share bounds.
+    price_band: tuple[float, float]
+    #: Inclusive accepted catalogue NAV in ETH.
+    nav_band: tuple[float, float]
+
+
+#: Fixed migration inventory. Keep independent of later adapter additions.
 SCOPES = {
-    VaultSpec(1, "0x277c6a642564a91ff78b008022d65683cee5ccc5"): ("0xcd3c0f51798d1daa92fb192e57844ae6cee8a6c7", 531, 1, (1.03, 1.07), (70_000, 110_000)),
-    VaultSpec(1, "0x6a37725ca7f4ce81c004c955f7280d5c704a249e"): ("0xbbfc8683c8fe8cf73777fede7ab9574935fea0a4", 620, 2, (1, 1.04), (70_000, 110_000)),
-    VaultSpec(1, "0xdbc81b33a23375a90c8ba4039d5738cb6f56fe8d"): ("0x4076d217faa2813165235b4f0d9c03b67bff9355", 444, 27, (1.01, 1.06), (10, 150)),
+    VaultSpec(1, "0x277c6a642564a91ff78b008022d65683cee5ccc5"): ReviewedHistory(HexAddress("0xcd3c0f51798d1daa92fb192e57844ae6cee8a6c7"), 531, 1, (1.03, 1.07), (70_000, 110_000)),
+    VaultSpec(1, "0x6a37725ca7f4ce81c004c955f7280d5c704a249e"): ReviewedHistory(HexAddress("0xbbfc8683c8fe8cf73777fede7ab9574935fea0a4"), 620, 2, (1, 1.04), (70_000, 110_000)),
+    VaultSpec(1, "0xdbc81b33a23375a90c8ba4039d5738cb6f56fe8d"): ReviewedHistory(HexAddress("0x4076d217faa2813165235b4f0d9c03b67bff9355"), 444, 27, (1.01, 1.06), (10, 150)),
 }
 FIRST_BLOCK = 25_453_361
 LAST_BLOCK = 26_639_171
@@ -60,13 +79,14 @@ def _metadata_updates(context: MigrationContext) -> dict[VaultSpec, dict]:
     """
     updates = {}
     rows = context.metadata().rows
-    for spec, (manager, _, _, _, (minimum_nav, maximum_nav)) in SCOPES.items():
+    for spec, history in SCOPES.items():
+        minimum_nav, maximum_nav = history.nav_band
         row = rows[spec]
         detection = row["_detection_data"]
         if row.get("Protocol") != "Mellow" or (detection.chain, detection.address.lower()) != (spec.chain_id, spec.vault_address) or ERC4626Feature.mellow_like not in detection.features:
             raise ValueError(f"Unexpected Mellow catalogue identity for {spec}")
         share = row["_share_token"]
-        if (share["chain"], share["address"].lower(), share["decimals"]) != (spec.chain_id, manager, 18):
+        if (share["chain"], share["address"].lower(), share["decimals"]) != (spec.chain_id, history.share_manager, 18):
             raise ValueError(f"Unexpected Mellow ShareManager for {spec}")
         denomination = row["_denomination_token"]
         if (denomination["chain"], denomination["address"].lower(), denomination.get("total_supply")) != (spec.chain_id, NATIVE_ASSET_ADDRESS, None):
@@ -95,9 +115,9 @@ def _check_reader_states(path: Path) -> None:
     """
     with path.open("rb") as stream:
         states = pickle.load(stream)  # noqa: S301 - trusted scanner data.
-    for spec, (manager, *_) in SCOPES.items():
+    for spec, history in SCOPES.items():
         state = states[spec]
-        if (state["chain_id"], state["vault_address"].lower()) != (spec.chain_id, spec.vault_address) or (state.get("denomination_token_address") or "").lower() != NATIVE_ASSET_ADDRESS or (state.get("share_token_address") or "").lower() != manager or any(state.get(field) is not None for field in ("last_tvl", "first_block", "last_block", "first_read_at", "last_call_at", "peaked_at", "peaked_tvl", "faded_at")) or any(state.get(field) != 0 for field in ("last_share_price", "max_tvl", "entry_count")) or state.get("token_symbol") not in ("", None):
+        if (state["chain_id"], state["vault_address"].lower()) != (spec.chain_id, spec.vault_address) or (state.get("denomination_token_address") or "").lower() != NATIVE_ASSET_ADDRESS or (state.get("share_token_address") or "").lower() != history.share_manager or any(state.get(field) is not None for field in ("last_tvl", "first_block", "last_block", "first_read_at", "last_call_at", "peaked_at", "peaked_tvl", "faded_at")) or any(state.get(field) != 0 for field in ("last_share_price", "max_tvl", "entry_count")) or state.get("token_symbol") not in ("", None):
             raise ValueError(f"Unexpected valuation or identity in the saved reader for {spec}")
 
 
@@ -152,7 +172,7 @@ def _prepare_prices(path: Path, candidate: Path) -> Counter[VaultSpec]:
                     if _missing(price) or _missing(assets) or not math.isfinite(assets) or not math.isclose(assets, price * supply, rel_tol=1e-12):
                         raise ValueError(f"Inconsistent Mellow NAV for {spec} at {block}")
 
-                    low, high = SCOPES[spec][3]
+                    low, high = SCOPES[spec].price_band
                     if low <= price <= high:
                         legacy_units.add(False)
                         continue
@@ -170,9 +190,9 @@ def _prepare_prices(path: Path, candidate: Path) -> Counter[VaultSpec]:
                         batch = batch.set_column(column, schema.field(column), pc.replace_with_mask(batch[column], mask, pa.array(values, type=pa.float64())))
             writer.write_batch(batch)
 
-    for spec, (_, expected_rows, expected_missing, _, _) in SCOPES.items():
+    for spec, history in SCOPES.items():
         blocks = observed[spec]
-        if len(blocks) != expected_rows or missing[spec] != expected_missing or not {FIRST_BLOCK, LAST_BLOCK} <= blocks:
+        if len(blocks) != history.rows or missing[spec] != history.missing_pairs or not {FIRST_BLOCK, LAST_BLOCK} <= blocks:
             raise ValueError(f"Unexpected audited Mellow price inventory for {spec}: {len(blocks)} rows, {missing[spec]} missing pairs")
     if len(legacy_units) != 1:
         raise ValueError("Mixed native ETH price units in the reviewed Parquet rows")

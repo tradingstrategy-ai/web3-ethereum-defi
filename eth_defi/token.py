@@ -77,7 +77,7 @@ NATIVE_ASSET_ADDRESS = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 # The marker is shared across chains. The chain and the vault asset role
 # together determine its denomination, independently of any ERC-20 cache.
 # Monad incident: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1915
-_NATIVE_VAULT_DENOMINATIONS = {143: ("Monad", "MON", 18), 999: ("Hyperliquid", "HYPE", 18)}
+_NATIVE_VAULT_DENOMINATIONS = {1: ("Ether", "ETH", 18), 143: ("Monad", "MON", 18), 999: ("Hyperliquid", "HYPE", 18)}
 
 
 #: Ethereum Mellow deployments with reviewed native ETH valuation.
@@ -101,7 +101,9 @@ def is_native_vault_denomination(chain_id: int, address: HexAddress | str, *, va
     """
     if address.lower() != NATIVE_ASSET_ADDRESS:
         return False
-    return chain_id in _NATIVE_VAULT_DENOMINATIONS or (chain_id == 1 and vault_address is not None and vault_address.lower() in MELLOW_NATIVE_ETH_VAULTS)
+    if chain_id == 1:
+        return vault_address is not None and vault_address.lower() in MELLOW_NATIVE_ETH_VAULTS
+    return chain_id in _NATIVE_VAULT_DENOMINATIONS
 
 
 #: Addresses of wrapped native token (WETH9) of different chains
@@ -719,7 +721,7 @@ def fetch_erc20_details(
         # the 18-decimal native unit, including on the first scan after upgrade.
         # The contract object supplies the address for TokenDetails. This
         # branch uses no contract methods and leaves the ERC-20 cache alone.
-        name, symbol, decimals = ("Ether", "ETH", 18) if chain_id == 1 else _NATIVE_VAULT_DENOMINATIONS[chain_id]
+        name, symbol, decimals = _NATIVE_VAULT_DENOMINATIONS[chain_id]
         token = TokenDetails(erc_20, name=name, symbol=symbol, decimals=decimals)
         # Reuse the already resolved chain when TokenDetails.export serialises
         # the descriptor. Exporting native metadata needs no extra chain RPC.
@@ -1127,17 +1129,17 @@ class TokenDiskCache(PersistentKeyValueStore):
         entry["checked_at"] = native_datetime_utc_now().isoformat()
 
         entry["address"] = call_results["symbol"].call.address
-        for field in ("symbol", "name"):
-            result = call_results[field]
-            entry[field] = None
+        for column in ("symbol", "name"):
+            result = call_results[column]
+            entry[column] = None
             if result.success and result.result:
                 # A successful EVM call can still return truncated ABI data.
                 # Decode the optional strings independently so a broken name
                 # cannot discard the scale needed for historical valuation.
                 try:
-                    entry[field] = convert_solidity_bytes_to_string(result.result, self.max_str_length) or None
+                    entry[column] = convert_solidity_bytes_to_string(result.result, self.max_str_length) or None
                 except (DecodingError, OverflowError) as error:
-                    logger.warning("Malformed ERC-20 %s for %s (%s)", field, entry["address"], type(error).__name__)
+                    logger.warning("Malformed ERC-20 %s for %s (%s)", column, entry["address"], type(error).__name__)
 
         decimals_result = call_results["decimals"]
         # A Solidity integer occupies a complete 32-byte ABI word, even
