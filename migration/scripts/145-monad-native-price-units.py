@@ -4,7 +4,7 @@ Purpose: Correct raw denomination amounts misread with zero decimals.
 Scope: aprMON and official shMON on chain 143 in the audited block intervals.
 Branch: fix-monad-native-vault-denomination
 PR title: fix: restore Monad native-denominated vault pricing
-PR: Unassigned until the implementation pull request is opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1916
 Issue: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1915
 Preserves: Raw row identities, other vaults, share units and reader cursors.
 Expected: 4,057 aprMON and 1,644 shMON rows in the audited snapshot.

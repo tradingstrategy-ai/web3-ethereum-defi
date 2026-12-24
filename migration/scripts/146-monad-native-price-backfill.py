@@ -5,7 +5,7 @@ Scope: Two chain 143 vaults from the reviewed reader checkpoint to the
 guarded apply's committed Monad continuation block, clipped to readable state.
 Branch: fix-monad-native-vault-denomination
 PR title: fix: restore Monad native-denominated vault pricing
-PR: Unassigned until the implementation pull request is opened.
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1916
 Issue: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1915
 Preserves: Reader state, earlier unit repairs, unrelated histories and the
 unverified ShMonad-labelled vault's publication hold.
