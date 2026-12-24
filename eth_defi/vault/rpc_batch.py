@@ -39,16 +39,21 @@ logger = logging.getLogger(__name__)
 #: Size of a single static metadata return value, in bytes.
 ABI_WORD_SIZE = 32
 
-#: Blue's two-stage input path has been verified on Polygon only.
-BLUE_METADATA_CHAIN_ID = 137
+#: Chains eligible for Blue's two-stage metadata input path.
+BLUE_METADATA_CHAIN_IDS = frozenset({1, 137, 42161, 8453})
+
+
+#: Exact detection feature sets eligible for standard metadata inputs.
+_STANDARD_METADATA_ADAPTERS = {frozenset(): ERC4626Vault, frozenset({ERC4626Feature.euler_like}): EulerVault, frozenset({ERC4626Feature.morpho_like}): MorphoV1Vault, frozenset({ERC4626Feature.ipor_like}): IPORVault, frozenset({ERC4626Feature.morpho_v2_like}): MorphoV2Vault}
 
 
 def fetch_metadata_snapshots(detections: list[ERC4262VaultDetection], web3factory: MultiProviderWeb3Factory, block_identifier: int, max_workers: int, *, batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE, include_optional: bool = False) -> dict[str, dict]:
     """Read ordinary metadata inputs in shared batches at one source block.
 
-    Generic ERC-4626, Euler EVK, Morpho v1/v2, IPOR and Enzyme Blue on Polygon
-    are enabled. Adapter consumers verify input identity and the source block.
-    HyperEVM and other adapter families keep their specialised reads.
+    Generic ERC-4626, Euler EVK, Morpho v1/v2 and IPOR use shared inputs.
+    Enzyme Blue uses them on Ethereum, Polygon, Arbitrum and Base. Adapters
+    verify input identity and the source block. HyperEVM and other adapter
+    families keep their specialised reads.
 
     Called by lead discovery and pending-metadata recovery after scheduling has
     selected candidates. These are raw inputs, not final metadata records:
@@ -138,24 +143,36 @@ def fetch_metadata_snapshots(detections: list[ERC4262VaultDetection], web3factor
             # absent so the adapter performs its normal validation/fallback.
             snapshot["share_reverted"] = True
     comptroller_calls = []
+    blue_snapshots = []
     for detection, adapter in eligible:
         if adapter is not EnzymeBlueVault:
             continue
         address = detection.address.lower()
-        accessor = snapshots.get(address, {}).get("getAccessor")
+        snapshot = snapshots.get(address, {})
+        blue_snapshots.append(snapshot)
+        accessor = snapshot.get("getAccessor")
         if not accessor:
             continue
         comptroller = get_deployed_contract(offline_web3, "enzyme/ComptrollerLib.json", convert_uint256_bytes_to_address(accessor))
         # A comptroller can have its own implementation and block history.
         # Tie each result to the original VaultProxy rather than its call target.
         comptroller_calls.append(EncodedCall.from_contract_call(comptroller.functions.getDenominationAsset(), extra_data={"vault": address}))
-    if not comptroller_calls:
-        return snapshots
-    if profile:
-        logger.info("Vault metadata Multicall inputs chain=%d getDenominationAsset=%d", chain_id, len(comptroller_calls))
-    for result in read_multicall_chunked(chain_id, web3factory, comptroller_calls, block_identifier=block_identifier, max_workers=max_workers, chunk_size=batch_size, batch_size=batch_size, timestamped_results=False, backend="threading", progress_bar_desc="Batched Blue denomination inputs", rpc_request_stats=web3factory.rpc_request_stats):
-        if result.success and len(result.result) == ABI_WORD_SIZE and not any(result.result[:12]) and any(result.result[12:]):
-            snapshots[result.call.extra_data["vault"]]["asset"] = result.result
+    if comptroller_calls:
+        if profile:
+            logger.info("Vault metadata Multicall inputs chain=%d getDenominationAsset=%d", chain_id, len(comptroller_calls))
+        for result in read_multicall_chunked(chain_id, web3factory, comptroller_calls, block_identifier=block_identifier, max_workers=max_workers, chunk_size=batch_size, batch_size=batch_size, timestamped_results=False, backend="threading", progress_bar_desc="Batched Blue denomination inputs", rpc_request_stats=web3factory.rpc_request_stats):
+            if result.success and len(result.result) == ABI_WORD_SIZE and not any(result.result[:12]) and any(result.result[12:]):
+                snapshots[result.call.extra_data["vault"]]["asset"] = result.result
+    if blue_snapshots:
+        logger.info(
+            "Enzyme Blue metadata batch chain=%d block=%d candidates=%d accessor_inputs=%d supply_inputs=%d denomination_inputs=%d",
+            chain_id,
+            block_identifier,
+            len(blue_snapshots),
+            len(comptroller_calls),
+            sum("totalSupply" in snapshot for snapshot in blue_snapshots),
+            sum("asset" in snapshot for snapshot in blue_snapshots),
+        )
     return snapshots
 
 
@@ -170,10 +187,9 @@ def _metadata_adapter(detection: ERC4262VaultDetection) -> type[VaultBase] | Non
     """
     if detection.chain == 999:
         return None
-    if detection.chain == BLUE_METADATA_CHAIN_ID and detection.features == {ERC4626Feature.enzyme_blue_like}:
+    if detection.chain in BLUE_METADATA_CHAIN_IDS and detection.features == {ERC4626Feature.enzyme_blue_like}:
         return EnzymeBlueVault
-    families = {frozenset(): ERC4626Vault, frozenset({ERC4626Feature.euler_like}): EulerVault, frozenset({ERC4626Feature.morpho_like}): MorphoV1Vault, frozenset({ERC4626Feature.ipor_like}): IPORVault, frozenset({ERC4626Feature.morpho_v2_like}): MorphoV2Vault}
-    return families.get(frozenset(detection.features))
+    return _STANDARD_METADATA_ADAPTERS.get(frozenset(detection.features))
 
 
 def is_metadata_snapshot_compatible(vault: VaultBase, snapshot: dict, block_identifier: int) -> bool:

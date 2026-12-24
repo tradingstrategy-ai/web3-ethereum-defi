@@ -13,7 +13,10 @@ Set ``SCANNER_RPC_METADATA_CATALOGUE`` to a trusted local vault catalogue
 pickle to compare metadata batches on a bounded cohort with independent cold
 and warm token caches. By default this uses ``JSON_RPC_POLYGON``. Set
 ``SCANNER_RPC_METADATA_CHAIN_ID`` to ``8453`` or ``42161`` for the
-corresponding Base or Arbitrum check. Set ``SCANNER_RPC_METADATA_BLOCK`` to
+corresponding Base or Arbitrum Euler check. Set
+``SCANNER_RPC_METADATA_BLUE_ONLY=true`` to compare direct and batched reads for
+up to sixteen exact Enzyme Blue detections on Ethereum (1), Arbitrum (42161)
+or Base (8453). Blue mode defaults to Ethereum. Set ``SCANNER_RPC_METADATA_BLOCK`` to
 replay an exact block instead of using the provider head minus 16. Set
 ``MAX_WORKERS`` to change the two threads used to prepare shared inputs.
 Endpoint validation and automatic block selection run once outside the
@@ -25,11 +28,12 @@ import logging
 import os
 import re
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from unittest.mock import patch
 
 from eth_abi import decode
@@ -207,6 +211,7 @@ def fetch_metadata_pass(
     *,
     selector: Callable[[ERC4262VaultDetection], type[VaultBase] | None],
     label: str,
+    profile_blue: bool = False,
 ) -> tuple[list[dict], int]:
     """Measure one pass from shared input preparation through adapter extraction.
 
@@ -221,6 +226,7 @@ def fetch_metadata_pass(
     :param max_workers: Number of preparation threads.
     :param selector: Baseline or current batch eligibility function.
     :param label: Chain and measurement mode for operator progress.
+    :param profile_blue: Report preparation metrics and direct Blue selectors.
     :return: Comparable records in sample order and physical RPC attempts.
     :raises RuntimeError: If a candidate yielded incomplete metadata.
     """
@@ -230,8 +236,18 @@ def fetch_metadata_pass(
     # With one worker joblib executes in the caller thread. Give each pass a
     # fresh reader cache so neither baseline nor comparison inherits a Web3
     # connection whose initial verification was charged to an earlier pass.
+    started = perf_counter()
     with patch.object(rpc_batch, "_metadata_adapter", selector), patch.object(multicall_batcher, "_reader_instance", threading.local()):
         snapshots = rpc_batch.prepare_metadata_batch(detections, factory, block, max_workers, cache, min_lending_nav=ACTIVITY_STATUS_MIN_NAV)
+    prepared = perf_counter()
+    preparation_attempts = stats.calls.total()
+    if profile_blue:
+        preparation_methods = Counter()
+        for (_provider, method), count in stats.calls.items():
+            preparation_methods[method] += count
+        logger.info("%s preparation attempts=%d seconds=%.3f methods=%s", label, preparation_attempts, prepared - started, dict(sorted(preparation_methods.items())))
+        # Blue mode selects a single exact feature set for the whole pass.
+        stats.metadata_adapter = EnzymeBlueVault.__name__
     stats.operation = "metadata"
     web3 = factory()
     records = []
@@ -247,33 +263,40 @@ def fetch_metadata_pass(
             token = row[key]
             record[key] = (token["chain"], token["address"].lower(), token["decimals"]) if token else None
         records.append(record)
+    if profile_blue:
+        direct_methods = {(method, selector): count for (_adapter, method, selector), count in stats.metadata_calls.items()}
+        logger.info("%s direct attempts=%d seconds=%.3f methods and selectors=%s", label, stats.calls.total() - preparation_attempts, perf_counter() - prepared, dict(sorted(direct_methods.items())))
     return records, stats.calls.total()
 
 
-def check_metadata(catalogue: Path, rpc: str, chain_id: int, block: int, max_workers: int) -> None:
+def check_metadata(catalogue: Path, rpc: str, chain_id: int, block: int, max_workers: int, *, blue_only: bool = False) -> None:
     """Compare initial and repeated reads with independent temporary caches.
 
     Take four high-activity vaults from each of the eight largest Polygon
-    families, or up to sixteen Euler vaults on the other chains. The baseline
-    retains legacy batching for all previously supported families.
+    families, or up to sixteen Euler vaults on the other chains by default.
+    Blue mode samples up to sixteen exact Blue detections and uses a direct
+    baseline. The default baseline retains previously supported batching.
 
     :param catalogue: Trusted scanner catalogue, opened read-only.
     :param rpc: Supplied chain archive provider configuration.
     :param chain_id: Chain to sample from the catalogue.
     :param block: Fixed replay block for all candidates.
     :param max_workers: Number of threads for shared metadata preparation.
-    :return: None. Raise on incomplete or changed metadata or no request gain.
+    :param blue_only: Select only Enzyme Blue and report per-pass profiling.
+    :raises RuntimeError: If metadata changes or the batched pass saves no requests.
     """
     by_protocol = defaultdict(list)
+    sampled_feature = ERC4626Feature.enzyme_blue_like if blue_only else ERC4626Feature.euler_like
     for spec, row in VaultDatabase.read(catalogue).rows.items():
         detection = row.get("_detection_data")
         name = row.get("Name") or ""
         if spec.chain_id != chain_id or not isinstance(detection, ERC4262VaultDetection) or detection.first_seen_at_block > block or not name or name.startswith("<"):
             continue
-        if chain_id == POLYGON_CHAIN_ID or detection.features == {ERC4626Feature.euler_like}:
-            by_protocol[str(row["Protocol"])].append(detection)
+        if (chain_id == POLYGON_CHAIN_ID and not blue_only) or detection.features == {sampled_feature}:
+            by_protocol["Enzyme Blue" if blue_only else str(row["Protocol"])].append(detection)
     protocols = sorted(by_protocol, key=lambda protocol: (-len(by_protocol[protocol]), protocol))[:8]
-    detections = [d for protocol in protocols for d in sorted(by_protocol[protocol], key=lambda item: (-item.deposit_count, item.address))[: 4 if chain_id == POLYGON_CHAIN_ID else 16]]
+    sample_size = 4 if chain_id == POLYGON_CHAIN_ID and not blue_only else 16
+    detections = [d for protocol in protocols for d in sorted(by_protocol[protocol], key=lambda item: (-item.deposit_count, item.address))[:sample_size]]
     if not detections or not any(rpc_batch._metadata_adapter(d) in NEW_BATCH_ADAPTERS for d in detections):
         raise ValueError(f"No reviewed metadata batching targets at chain {chain_id}, block {block:,}")
 
@@ -291,7 +314,7 @@ def check_metadata(catalogue: Path, rpc: str, chain_id: int, block: int, max_wor
                 for temperature in ("cold", "warm"):
                     label = f"Chain {chain_id} {mode} ({temperature})"
                     logger.info("%s reading %d vaults at block %d", label, len(detections), block)
-                    results[mode, temperature] = fetch_metadata_pass(detections, rpc, block, cache, max_workers, selector=selector, label=label)
+                    results[mode, temperature] = fetch_metadata_pass(detections, rpc, block, cache, max_workers, selector=selector, label=label, profile_blue=blue_only)
 
     for temperature in ("cold", "warm"):
         before, before_count = results["before", temperature]
@@ -319,11 +342,18 @@ def main() -> None:
             raise ValueError(message)
         check_gas_recovery(rpc, Path(log))
     if catalogue:
-        chain_id = int(os.environ.get("SCANNER_RPC_METADATA_CHAIN_ID", "137"))
-        rpc_variable = {POLYGON_CHAIN_ID: "JSON_RPC_POLYGON", 8453: "JSON_RPC_BASE", 42161: "JSON_RPC_ARBITRUM"}.get(chain_id)
-        if rpc_variable is None:
-            message = "SCANNER_RPC_METADATA_CHAIN_ID must be 137, 8453 or 42161"
-            raise ValueError(message)
+        blue_only = os.environ.get("SCANNER_RPC_METADATA_BLUE_ONLY", "false").lower() == "true"
+        default_chain_id = "1" if blue_only else str(POLYGON_CHAIN_ID)
+        chain_id = int(os.environ.get("SCANNER_RPC_METADATA_CHAIN_ID", default_chain_id))
+        rpc_variables = {8453: "JSON_RPC_BASE", 42161: "JSON_RPC_ARBITRUM"}
+        if blue_only:
+            rpc_variables[1] = "JSON_RPC_ETHEREUM"
+        else:
+            rpc_variables[POLYGON_CHAIN_ID] = "JSON_RPC_POLYGON"
+        if chain_id not in rpc_variables:
+            supported = ", ".join(str(chain) for chain in sorted(rpc_variables))
+            raise ValueError(f"SCANNER_RPC_METADATA_CHAIN_ID must be one of {supported} for this mode")
+        rpc_variable = rpc_variables[chain_id]
         max_workers = int(os.environ.get("MAX_WORKERS", "2"))
         if max_workers < 1:
             message = "MAX_WORKERS must be positive"
@@ -333,12 +363,14 @@ def main() -> None:
         if web3.eth.chain_id != chain_id:
             raise ValueError(f"{rpc_variable} must point to chain {chain_id}")
         block = os.environ.get("SCANNER_RPC_METADATA_BLOCK")
-        check_metadata(Path(catalogue), rpc, chain_id, int(block) if block else web3.eth.block_number - 16, max_workers)
+        check_metadata(Path(catalogue), rpc, chain_id, int(block) if block else web3.eth.block_number - 16, max_workers, blue_only=blue_only)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.CRITICAL, format="%(levelname)s %(message)s")
     logger.setLevel(logging.INFO)
+    if os.environ.get("PROFILE_VAULT_METADATA_RPC", "false").lower() == "true":
+        logging.getLogger(rpc_batch.__name__).setLevel(logging.INFO)
     logging.getLogger("tqdm_loggable").setLevel(logging.INFO)
     install_rpc_logging(from_environment=True)
     try:
