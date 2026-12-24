@@ -30,7 +30,7 @@ from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import MultiProviderWeb3Factory
-from eth_defi.token import TokenDetails, TokenDiskCache, fetch_erc20_details
+from eth_defi.token import TokenDetails, TokenDiskCache, fetch_erc20_details, is_native_vault_denomination
 from eth_defi.vault.base import VaultBase
 from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure, is_contract_read_failure
 
@@ -234,7 +234,13 @@ def prepare_metadata_batch(
         for field in ("asset", "share"):
             value = snapshot.get(field)
             if value is not None and any(value) and not any(value[:12]):
-                token_addresses.add(Web3.to_checksum_address("0x" + value[-20:].hex()))
+                token_address = Web3.to_checksum_address("0x" + value[-20:].hex())
+                if field == "asset" and is_native_vault_denomination(detection.chain, token_address):
+                    # Keep asset() in the snapshot so the adapter knows the
+                    # denomination. Exclude its native marker from ERC-20
+                    # warmup so metadata cannot reseed the bad cache in #1915.
+                    continue
+                token_addresses.add(token_address)
     chain_id = detections[0].chain
     # Blue requires a strict token read. A failed decimals() subcall must
     # leave the adapter free to retry instead of publishing unscaled assets.
@@ -248,6 +254,11 @@ def prepare_metadata_batch(
         if asset is None or assets is None or any(asset[:12]) or not any(asset):
             continue
         token_address = Web3.to_checksum_address("0x" + asset[-20:].hex())
+        if is_native_vault_denomination(chain_id, token_address):
+            # A native idle balance belongs to the vault account. The
+            # adapter reads it at the same block through eth_getBalance
+            # because this ERC-20 batch can only call balanceOf on contracts.
+            continue
         entry = token_cache.get(TokenDetails.generate_cache_key(chain_id, token_address))
         # Supported scanner denomination tokens have positive decimals. Zero is
         # expected unavailable metadata; retain adapter fallback, without new

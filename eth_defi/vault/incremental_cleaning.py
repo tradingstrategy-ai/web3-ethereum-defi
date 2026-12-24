@@ -25,6 +25,7 @@ from eth_defi.research.wrangle_vault_prices import (
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.crypto_vaults import calculate_crypto_native_admission
 from eth_defi.vault.denomination import DenominationFamily, classify_denomination
+from eth_defi.vault.monad_native import MONAD_NATIVE_RELEASE_FILE, monad_native_price_holds
 from eth_defi.vault.publication_state import duckdb_revision, file_revision
 from eth_defi.vault.settlement_data import load_vault_settlements
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -50,9 +51,13 @@ def cleaning_inputs(raw_path: Path, vault_db_path: Path, settlement_path: Path) 
     :param raw_path: Combined raw Parquet.
     :param vault_db_path: Catalogue pickle.
     :param settlement_path: Settlement DuckDB.
-    :return: Input generations, including an in-place DuckDB update.
+    :return: Committed input generations, including settlement changes
+        and release of the reviewed Monad histories.
     """
-    return [*_cleaning_policy(), file_revision(raw_path), file_revision(vault_db_path), duckdb_revision(settlement_path)]
+    # Migration 146 can change the release policy independently of the raw
+    # or catalogue revisions. Include its receipt so #1915 can invalidate
+    # a cached clean even when the previous scan reported no changed rows.
+    return [*_cleaning_policy(), file_revision(raw_path), file_revision(vault_db_path), duckdb_revision(settlement_path), file_revision(vault_db_path.parent / MONAD_NATIVE_RELEASE_FILE)]
 
 
 def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path) -> dict[str, Any]:
@@ -75,9 +80,13 @@ def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path
 
     catalogue = VaultDatabase.read(vault_db_path)
     policy = {}
+    # A missing held ID is a removal in the checkpoint comparison. This
+    # lets the incremental cleaner withdraw a previously published history
+    # while the original raw data stays available to the repair.
+    held_ids = {spec.as_string_id() for spec in monad_native_price_holds(vault_db_path.parent)}
     for vault_id, row in disambiguate_vault_names(catalogue.rows, logger.debug).items():
         family = classify_denomination(row.get("Denomination"))
-        if family not in PUBLISHED_FAMILIES or not is_public_metadata(row):
+        if vault_id in held_ids or family not in PUBLISHED_FAMILIES or not is_public_metadata(row):
             continue
         detection = row["_detection_data"]
         policy[vault_id] = [family.value, row["Name"], row["Protocol"], detection.deposit_count + detection.redeem_count, ERC4626Feature.buoy_like in detection.features]

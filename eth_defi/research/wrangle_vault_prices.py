@@ -52,6 +52,7 @@ from eth_defi.vault.denomination import (
     classify_denomination,
     convert_usd_threshold_to_denomination,
 )
+from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.publication_state import publish_verified_parquet
 from eth_defi.vault.settlement_data import (
     merge_vault_settlements_into_cleaned_prices,
@@ -2792,6 +2793,10 @@ def generate_cleaned_vault_datasets(  # noqa: PLR0914,PLR0917 - stable cleaner o
     rows = vault_db.rows
     selected_families = frozenset(denomination_families or {DenominationFamily.stablecoin})
     filter_specs = set(raw_vault_specs) if raw_vault_specs is not None else {spec for spec, row in rows.items() if classify_denomination(row.get("Denomination")) in selected_families}
+    # Issue #1915 preserves the old raw rows for audit and repair. Suppress
+    # them before loading histories for either an explicit incremental
+    # selection or a full public rebuild.
+    filter_specs -= monad_native_price_holds(vault_db_path.parent)
     candidate_specs = set(filter_specs)
     filter_specs = {spec for spec in filter_specs if is_neutral_trade_public_metadata(rows.get(spec, {}))}
     intentional_native_suppression = bool(candidate_specs) and not filter_specs and all(rows.get(spec, {}).get("Protocol") == "Neutral Trade" for spec in candidate_specs)
