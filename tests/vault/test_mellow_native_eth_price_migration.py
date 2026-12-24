@@ -56,7 +56,7 @@ def mellow_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
 
 def test_mellow_migration_batch_preview_failure_and_retry(mellow_pipeline: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Preview both scripts, reject a bad gap, then retry after a price-file rename."""
+    """Preview the batch and recover after interrupted unit and gap writes."""
     data, scripts = mellow_pipeline
     files = [data / name for name in (RAW, META, STATES)]
     metadata_path, state_path = data / META, data / "migration.json"
@@ -93,28 +93,40 @@ def test_mellow_migration_batch_preview_failure_and_retry(mellow_pipeline: tuple
     assert not state_path.exists()
     assert not list(data.glob("*.bak-*"))
 
-    valid_gap = False
-    with pytest.raises(ValueError, match="Invalid Mellow ETH valuation"):
-        run_pending_migrations(dry_run=False, **options)
-    journal = load_state(state_path)
-    assert journal[REPAIR]["success"] and not journal[BACKFILL]["success"]
-    assert pq.read_table(data / RAW).num_rows == original_rows.num_rows
-    assert files[2].read_bytes() == original_bytes[2]
-    repaired_inputs = cleaning_snapshot(data / RAW, metadata_path, data / "settlements.duckdb")
-    assert set(repaired_inputs["vaults"]) == {spec.as_string_id() for spec, *_ in REVIEWED}
-    assert not original_snapshots["vaults"]
-
-    valid_gap = True
     publish = price_backfill.publish_staged_price_backfill
 
     def interrupt_publication(context: MigrationContext, path: Path, candidate: Path) -> None:
         """Simulate a retry after the staged raw history reached its final path."""
         publish(context, path, candidate)
-        raise RuntimeError("interrupted after publishing the gap")
+        message = "interrupted after publishing prices"
+        raise RuntimeError(message)
 
+    # The unit repair already wrote both files when the runner loses its
+    # acknowledgement. Retrying must recognise those same corrected units.
     with monkeypatch.context() as patch:
         patch.setattr(price_backfill, "publish_staged_price_backfill", interrupt_publication)
-        with pytest.raises(RuntimeError, match="interrupted after publishing the gap"):
+        with pytest.raises(RuntimeError, match="interrupted after publishing prices"):
+            run_pending_migrations(dry_run=False, **options)
+    failed_repair = load_state(state_path)[REPAIR]
+    assert not failed_repair["success"]
+    assert failed_repair["other_data"]["price_rows_changed"] == 1_565
+    repaired_bytes = [path.read_bytes() for path in files]
+
+    valid_gap = False
+    with pytest.raises(ValueError, match="Invalid Mellow ETH valuation"):
+        run_pending_migrations(dry_run=False, **options)
+    journal = load_state(state_path)
+    assert journal[REPAIR]["success"] and not journal[BACKFILL]["success"]
+    assert journal[REPAIR]["other_data"]["price_rows_changed"] == 0
+    assert [path.read_bytes() for path in files] == repaired_bytes
+    repaired_inputs = cleaning_snapshot(data / RAW, metadata_path, data / "settlements.duckdb")
+    assert set(repaired_inputs["vaults"]) == {spec.as_string_id() for spec, *_ in REVIEWED}
+    assert not original_snapshots["vaults"]
+
+    valid_gap = True
+    with monkeypatch.context() as patch:
+        patch.setattr(price_backfill, "publish_staged_price_backfill", interrupt_publication)
+        with pytest.raises(RuntimeError, match="interrupted after publishing prices"):
             run_pending_migrations(dry_run=False, **options)
     assert not load_state(state_path)[BACKFILL]["success"]
     assert run_pending_migrations(dry_run=False, **options) == [BACKFILL]
@@ -124,7 +136,6 @@ def test_mellow_migration_batch_preview_failure_and_retry(mellow_pipeline: tuple
     assert calls == expected_calls * 4
     journal = load_state(state_path)
     assert journal[BACKFILL]["success"]
-    assert journal[REPAIR]["other_data"]["price_rows_changed"] == 1_565
     assert journal[BACKFILL]["other_data"]["price_backfill_published"]
     assert files[2].read_bytes() == original_bytes[2]
     table = pq.read_table(data / RAW)
@@ -174,28 +185,3 @@ def test_mellow_unit_repair_rejects_invalid_history(mellow_pipeline: tuple[Path,
         run_pending_migrations(dry_run=False, data_dir=data, scripts_dir=scripts)
     assert [path.read_bytes() for path in (raw, data / META, data / STATES)] == before
     assert not list(data.glob("*.bak-*"))
-
-
-def test_mellow_unit_repair_retries_after_both_writes(mellow_pipeline: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    """A retry recognises corrected catalogue and price units without rewriting either file."""
-    data, scripts = mellow_pipeline
-    (scripts / BACKFILL).unlink()
-    publish = price_backfill.publish_staged_price_backfill
-
-    def interrupt_publication(context: MigrationContext, path: Path, candidate: Path) -> None:
-        """Simulate the data files landing before their migration acknowledgement."""
-        publish(context, path, candidate)
-        raise RuntimeError("interrupted after repairing the units")
-
-    options = {"data_dir": data, "scripts_dir": scripts, "dry_run": False}
-    with monkeypatch.context() as patch:
-        patch.setattr(price_backfill, "publish_staged_price_backfill", interrupt_publication)
-        with pytest.raises(RuntimeError, match="interrupted after repairing the units"):
-            run_pending_migrations(**options)
-
-    original = [path.read_bytes() for path in (data / RAW, data / META)]
-    assert run_pending_migrations(**options) == [REPAIR]
-    assert [path.read_bytes() for path in (data / RAW, data / META)] == original
-    journal = load_state(data / "migration.json")
-    assert journal[REPAIR]["success"]
-    assert journal[REPAIR]["other_data"]["price_rows_changed"] == 0
