@@ -1,6 +1,7 @@
 """Tests for batched native-protocol Parquet price merging."""
 
 import datetime
+import json
 import logging
 from collections import Counter
 from collections.abc import Iterator
@@ -590,16 +591,27 @@ def test_evm_writer_preserves_only_reusable_native_receipts(tmp_path: Path, monk
         yield VaultHistoricalRead(vault, block_number, timestamp, Decimal("1.25"), Decimal(10000), Decimal(8000), None, None, None)
 
     monkeypatch.setattr(VaultHistoricalReadMulticaller, "read_historical", read_sample)
-    result = scan_historical_prices_to_parquet(
-        output_fname=raw,
-        web3=SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id)),
-        web3factory=None,
-        vaults=[vault],
-        token_cache=SimpleNamespace(filename=tmp_path / "tokens.sqlite"),
-        start_block=block_number,
-        end_block=block_number + 1,
-        step=1,
-    )
+    with caplog.at_level(logging.INFO):
+        result = scan_historical_prices_to_parquet(
+            output_fname=raw,
+            web3=SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id)),
+            web3factory=None,
+            vaults=[vault],
+            token_cache=SimpleNamespace(filename=tmp_path / "tokens.sqlite"),
+            start_block=block_number,
+            end_block=block_number + 1,
+            step=1,
+        )
+    status = {
+        "unrelated_chain": "preserved",
+        "schema_migration": "schema_changed",
+        "native_partition": "native_partition_written",
+        "receipt_missing": "absent",
+        "invalid_json": "invalid_receipt",
+        "unknown_scope": "invalid_receipt",
+    }[rewrite]
+    scopes_preserved = len(json.loads(original_receipt)) if status == "preserved" else 0
+    assert f"native_receipt={status} native_scopes_preserved={scopes_preserved}" in caplog.text
     assert result["rows_written"] == result["rows_deleted"] == 1
     rewritten = pq.read_table(raw)
     assert rewritten.filter(pa.compute.equal(rewritten["chain"], chain_id))["share_price"].to_pylist() == [1.25]

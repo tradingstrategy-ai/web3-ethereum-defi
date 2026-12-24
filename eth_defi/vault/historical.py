@@ -1580,6 +1580,8 @@ def scan_historical_prices_to_parquet(
         existing = False
         existing_row_count = 0
 
+    native_receipt_status = "absent"
+    native_scopes_preserved = 0
     # Build a unified writer schema: canonical columns + any extra columns
     # from native protocol merges (e.g. account_pnl, leader_fraction).
     # This preserves native protocol data when the EVM scanner rewrites the file.
@@ -1596,14 +1598,25 @@ def scan_historical_prices_to_parquet(
         # Arrow filtering also drops unknown mask entries, so require a
         # complete mask before certifying retention of every native row.
         native_receipt = (source_schema.metadata or {}).get(NATIVE_REVISIONS_KEY)
-        if native_receipt is not None and chain_id not in NATIVE_SCOPE_CHAIN_IDS.values() and chain_id != LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID and mask.null_count == 0 and source_schema.remove_metadata().equals(writer_schema.remove_metadata(), check_metadata=True):
-            try:
-                revisions = json.loads(native_receipt)
-            except ValueError:
-                revisions = None
-            known_scopes = NATIVE_SCOPE_CHAIN_IDS.keys() | {f"lighter/{deployment.slug}" for deployment in LIGHTER_DEPLOYMENTS}
-            if isinstance(revisions, dict) and revisions.keys() <= known_scopes:
-                writer_schema = writer_schema.with_metadata(writer_schema.metadata | {NATIVE_REVISIONS_KEY: native_receipt})
+        if native_receipt is not None:
+            if chain_id in NATIVE_SCOPE_CHAIN_IDS.values() or chain_id == LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID:
+                native_receipt_status = "native_partition_written"
+            elif mask.null_count:
+                native_receipt_status = "retention_unverified"
+            elif not source_schema.remove_metadata().equals(writer_schema.remove_metadata(), check_metadata=True):
+                native_receipt_status = "schema_changed"
+            else:
+                try:
+                    revisions = json.loads(native_receipt)
+                except ValueError:
+                    revisions = None
+                known_scopes = NATIVE_SCOPE_CHAIN_IDS.keys() | {f"lighter/{deployment.slug}" for deployment in LIGHTER_DEPLOYMENTS}
+                if isinstance(revisions, dict) and revisions.keys() <= known_scopes:
+                    writer_schema = writer_schema.with_metadata(writer_schema.metadata | {NATIVE_REVISIONS_KEY: native_receipt})
+                    native_receipt_status = "preserved"
+                    native_scopes_preserved = len(revisions)
+                else:
+                    native_receipt_status = "invalid_receipt"
     else:
         writer_schema = canonical_schema
 
@@ -1826,7 +1839,7 @@ def scan_historical_prices_to_parquet(
 
     timings.finish("preserve_verify_publish")
     logger.info(
-        "Raw price writer timing chain=%d vaults=%d retained_rows=%d removed_rows=%d new_rows=%d batches=%d %s",
+        "Raw price writer timing chain=%d vaults=%d retained_rows=%d removed_rows=%d new_rows=%d batches=%d %s native_receipt=%s native_scopes_preserved=%d",
         chain_id,
         len(vaults),
         existing_row_count,
@@ -1834,6 +1847,8 @@ def scan_historical_prices_to_parquet(
         rows_written,
         chunks_done,
         timings,
+        native_receipt_status,
+        native_scopes_preserved,
     )
     return ParquetScanResult(
         rows_written=rows_written,
