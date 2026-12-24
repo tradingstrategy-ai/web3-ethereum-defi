@@ -86,7 +86,7 @@ DEFAULT_BLACK_LIST = [
 
 
 #: Why an ERC-20 denomination or share scale could not be used.
-PriceTokenUnavailableReason = Literal["zero_address", "contract_execution_failure", "undecodable_return_data", "scale_out_of_range", "share_scale_overflow"]
+PriceTokenUnavailableReason = Literal["zero_address", "unsupported_native_denomination", "contract_execution_failure", "undecodable_return_data", "scale_out_of_range", "share_scale_overflow"]
 
 
 class ParquetScanResult(TypedDict):
@@ -472,7 +472,7 @@ class VaultHistoricalReadMulticaller:
 
         return address
 
-    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> tuple[TokenDetails, None] | tuple[None, PriceTokenUnavailableReason]:
+    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> TokenDetails | PriceTokenUnavailableReason:
         """Resolve the unit of a warmed token without requiring display metadata.
 
         A vault may have an ERC-20 share or asset without a symbol. Its
@@ -483,13 +483,12 @@ class VaultHistoricalReadMulticaller:
         :param web3: Connection used for the contract and any direct retry.
         :param chain_id: Chain namespace of the warmup.
         :param address: ERC-20 address, excluding native asset markers.
-        :return: A token with a usable scale or a bounded failure reason,
-            with the other tuple element set to ``None``. A successful retry
-            repairs the shared cache.
+        :return: A token with a usable scale or the recorded failure reason.
+            A successful retry repairs the shared cache.
         :raises Web3Exception: Provider failures propagate to the scheduler.
         """
         if address.lower() == ZERO_ADDRESS_STR:
-            return None, "zero_address"
+            return "zero_address"
 
         key = TokenDetails.generate_cache_key(chain_id, address)
         # Warmup must account for every requested address. A missing record
@@ -511,17 +510,17 @@ class VaultHistoricalReadMulticaller:
                 if classify_rpc_scan_failure(error) == "transient" or not is_contract_read_failure(error):
                     raise
                 if isinstance(error, BadFunctionCallOutput):
-                    return None, "undecodable_return_data"
-                return None, "contract_execution_failure"
+                    return "undecodable_return_data"
+                return "contract_execution_failure"
             if not 0 <= decimals <= 99:
-                return None, "scale_out_of_range"
+                return "scale_out_of_range"
 
             # Preserve the observation time for the daily negative-symbol
             # retry. Mark partial repairs as bulk entries so strict consumers
             # still require complete metadata before trusting this record.
             entry = {**entry, "chain_id": chain_id, "decimals": decimals, "decimals_verified": True}
             self.token_cache[key] = entry
-        return TokenDetails.from_cache_entry(contract, chain_id, entry), None
+        return TokenDetails.from_cache_entry(contract, chain_id, entry)
 
     def prepare_readers(
         self,
@@ -630,7 +629,7 @@ class VaultHistoricalReadMulticaller:
         # A first scan has no saved states but still needs verified units.
         # Memoise successes and confirmed failures for this pass only. A
         # shared broken asset then costs at most one direct RPC per scan.
-        tokens: dict[str, tuple[TokenDetails, None] | tuple[None, PriceTokenUnavailableReason]] = {}
+        tokens: dict[str, TokenDetails | PriceTokenUnavailableReason] = {}
         prepared = {}
         for address, reader in readers.items():
             state = reader.reader_state
@@ -645,7 +644,6 @@ class VaultHistoricalReadMulticaller:
                     # Synthetic USD and other adapter-defined units have no
                     # contract. Leave their cached properties to the adapter.
                     continue
-                reason = None
                 key = token_address.lower()
                 if role == "denomination_token" and is_native_vault_denomination(chain_id, token_address):
                     # A restored state stores the marker address alone. Use
@@ -655,20 +653,20 @@ class VaultHistoricalReadMulticaller:
                 else:
                     if key not in tokens:
                         tokens[key] = self._fetch_price_token(vault.web3, chain_id, token_address)
-                    token, reason = tokens[key]
+                    token = tokens[key]
 
                 # convertToAssets takes one whole share encoded as uint256.
                 # 10**78 already exceeds that type, including the legacy
                 # broken-share sentinel of 99 decimals.
-                if token is not None and role == "share_token" and token.decimals > 77:
-                    reason = "share_scale_overflow"
-                if token is None or reason is not None:
+                if isinstance(token, TokenDetails) and role == "share_token" and token.decimals > 77:
+                    token = "share_scale_overflow"
+                if not isinstance(token, TokenDetails):
+                    reason = token or "unsupported_native_denomination"
                     if not self.allow_unavailable_price_tokens or chain_id == MONAD_CHAIN_ID:
                         raise TokenDetailError(f"Unusable {role} scale for {token_address} on chain {chain_id}, vault {address}")
                     self.unavailable_price_tokens[address.lower()] = {"role": role, "token": key}
-                    if reason is not None:
-                        self.unavailable_price_token_reasons[address.lower()] = reason
-                    logger.warning("Deferring vault %s on chain %d because %s %s has no usable scale", address, chain_id, role, token_address)
+                    self.unavailable_price_token_reasons[address.lower()] = reason
+                    logger.warning("Deferring vault %s on chain %d because %s %s has no usable scale: %s", address, chain_id, role, token_address, reason)
                     break
                 hydrated[role] = token
             else:

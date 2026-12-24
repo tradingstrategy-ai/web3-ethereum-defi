@@ -244,3 +244,7 @@ Published means present in the issue's 24 December export. Each group uses the b
 ## Integration check
 
 After a local merge with #1929, all 77 reader batching and freshness cases passed. The optional reason key can be absent, including for a native marker awaiting deployment review. Use the existing role and address mapping as the complete deferred set. Historical scans construct a new multicaller per invocation.
+
+## Reading the scheduled outcome
+
+Join `unavailable_price_token_reasons` to `unavailable_price_tokens` by normalised vault address within the same chain result. `undecodable_return_data` describes a failed read and does not establish whether the contract has code. `unsupported_native_denomination` applies when the native asset policy cannot resolve the marker for that deployment, including deployments deferred in #1921. A missing reason in an older outcome means it was unrecorded. The scale limits are 0–99 for denomination tokens and 0–77 for shares. The share limit keeps one whole share representable in a uint256.
