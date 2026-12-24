@@ -68,7 +68,7 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         vault_sync,
         "create_vault_scan_record",
-        lambda _web3, detection, _block_number, _token_cache: {
+        lambda _web3, detection, _block_number, _token_cache, **_kwargs: {
             "_detection_data": detection,
             "features": set(detection.features),
             "Name": "GMX market",
@@ -107,7 +107,7 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         vault_sync,
         "create_vault_scan_record",
-        lambda _web3, detection, _block_number, _token_cache: {
+        lambda _web3, detection, _block_number, _token_cache, **_kwargs: {
             "_detection_data": detection,
             "features": set(detection.features),
             "Name": "<broken: temporary RPC failure>",
@@ -139,7 +139,7 @@ def test_fetch_and_sync_gmx_vault_catalogue_is_idempotent(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         vault_sync,
         "create_vault_scan_record",
-        lambda _web3, detection, _block_number, _token_cache: {
+        lambda _web3, detection, _block_number, _token_cache, **_kwargs: {
             "_detection_data": detection,
             "features": set(detection.features),
             "Name": "GMX market refreshed",

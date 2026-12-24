@@ -92,7 +92,10 @@ def can_batch_gmx_catalogue_reads(chain_id: int, block_identifier: BlockIdentifi
     :param block_identifier: Requested catalogue block number, hash or tag.
     :return: Whether this is a fixed Arbitrum block with Multicall deployed.
     """
-    return chain_id == GMX_CATALOGUE_MULTICALL_CHAIN_ID and type(block_identifier) is int and block_identifier >= get_multicall_block_number(chain_id)
+    if chain_id != GMX_CATALOGUE_MULTICALL_CHAIN_ID or type(block_identifier) is not int:
+        return False
+    deployed_at = get_multicall_block_number(chain_id)
+    return deployed_at is not None and block_identifier >= deployed_at
 
 
 def fetch_gmx_catalogue_multicall(web3: Web3, calls: Sequence[ContractFunction], block_number: int) -> list[bool | int | None]:
@@ -275,6 +278,7 @@ def _fetch_gm_products(
         short_token = to_checksum_address(named_market["shortToken"])
         symbol, name, decimals = _fetch_token_metadata(web3, chain_id, market_address, token_cache)
         disabled = disabled_flags.get(market_address)
+        enabled = _fetch_market_enabled(datastore, market_address, block_identifier) if disabled is None else not disabled
         yield GMXVaultProduct(
             chain_id=chain_id,
             token_address=market_address,
@@ -284,7 +288,7 @@ def _fetch_gm_products(
             decimals=decimals,
             component_addresses=(market_address, index_token, long_token, short_token),
             accepted_deposit_tokens=(long_token, short_token),
-            is_enabled=not disabled if disabled is not None else _fetch_market_enabled(datastore, market_address, block_identifier),
+            is_enabled=enabled,
         )
 
 

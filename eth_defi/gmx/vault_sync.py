@@ -618,13 +618,12 @@ def fetch_and_sync_gmx_vault_catalogue(
             deposit_count=0,
             redeem_count=0,
         )
-        snapshot = supply_snapshots.get(product.token_address.lower())
         row = create_vault_scan_record(
             web3,
             detection,
             block_number,
             token_cache,
-            **({"metadata_snapshot": snapshot} if snapshot is not None else {}),
+            metadata_snapshot=supply_snapshots.get(product.token_address.lower()),
         )
         scan_failed = str(row.get("Name", "")).startswith("<broken:")
         row["_gmx_component_addresses"] = tuple(address.lower() for address in product.component_addresses)
