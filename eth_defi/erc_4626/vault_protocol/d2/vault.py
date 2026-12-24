@@ -1360,14 +1360,18 @@ class D2Vault(ERC4626Vault):  # noqa: PLR0904 - Implements the shared vault inte
         D2 has no post-request cooldown: redemptions become available in the
         withdrawal phase after a trading epoch. Consequently the shortest
         wait is zero and the longest normal wait is one configured epoch.
+        Backtests that assume requests arrive uniformly during the trading
+        epoch can use half its configured length as the expected wait.
 
         :return:
             Current epoch-length withdrawal window bounds.
         """
+        epoch_length = self.get_estimated_lock_up()
         return WithdrawalPeriod(
             min_period=datetime.timedelta(0),
-            max_period=self.get_estimated_lock_up(),
+            max_period=epoch_length,
             delay_type=WithdrawalDelayType.epoch,
+            estimated_settlement=epoch_length / 2,
         )
 
     def fetch_observation_time(self) -> datetime.datetime:
