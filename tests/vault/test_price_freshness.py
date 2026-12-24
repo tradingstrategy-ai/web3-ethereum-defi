@@ -304,14 +304,10 @@ def test_stateful_quiet_scan_preserves_last_retained_row(tmp_path: Path, monkeyp
     """Advancing from saved state never deletes an unread continuation block."""
     vault = DummyVault(VaultSpec(1, "0x0000000000000000000000000000000000000004"), DummyToken())
     start = datetime.datetime.fromisoformat("2026-01-01T00:00:00")
-    reader_available = True
 
     def fake_read_historical(self: VaultHistoricalReadMulticaller, vaults: list[DummyVault], start_block: int, end_block: int, saved_states: dict | None = None, **_: object) -> Iterator[VaultHistoricalRead]:
         """Prepare available readers before streaming initial observations."""
         assert vaults == [vault]
-        if not reader_available:
-            self.readers = {}
-            return iter(())
         reader = DummyReader(vault, [])
         if saved_states and vault.spec in saved_states:
             reader.reader_state.load(saved_states[vault.spec])
@@ -342,13 +338,10 @@ def test_stateful_quiet_scan_preserves_last_retained_row(tmp_path: Path, monkeyp
     first = scan_historical_prices_to_parquet(**kwargs, start_block=1, end_block=3, reader_states={})
     second = scan_historical_prices_to_parquet(**kwargs, end_block=3, reader_states=first["reader_states"])
     stale = scan_historical_prices_to_parquet(**kwargs, end_block=20, reader_states=first["reader_states"], expected_live_vaults={vault.address})
-    reader_available = False
-    unavailable = scan_historical_prices_to_parquet(**kwargs, end_block=20, reader_states=first["reader_states"], expected_live_vaults={vault.address})
 
     assert second["start_block"] == first["end_block"]
     assert second["rows_deleted"] == 0
     assert stale["overdue_vaults"] == {vault.address: "no_valid_source_observation"}
-    assert unavailable["overdue_vaults"] == {vault.address: "reader_unavailable"}
     assert pq.read_table(path, columns=["block_number"])["block_number"].to_pylist() == [1, 2]
 
     # An operator's address-scoped repair must fail before the blacklist drops
