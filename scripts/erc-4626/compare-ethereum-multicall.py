@@ -90,7 +90,11 @@ def fetch_pinned_inputs(log_path: Path) -> dict[int, list[EncodedCall]]:
 
 
 def classify_rejection(error: Exception | dict) -> str:
-    """Map a live HTTP or JSON-RPC failure to a fixed public label."""
+    """Map a delivered failure to a label that is safe to log.
+
+    :param error: Transport exception or JSON-RPC error object.
+    :return: Failure category without the original provider message.
+    """
     message = str(error.get("message", "")) if isinstance(error, dict) else str(error)
     if is_multicall_gas_error(ValueError(message)):
         return "aggregate_gas"
@@ -115,8 +119,6 @@ class Attempt:
     reply_bytes: int = 0
     #: Wall time in seconds for the HTTP exchange.
     elapsed: float = 0.0
-    #: Physical subcalls accepted by the reader, including served reverts.
-    accepted: int = 0
     #: Transport or JSON-RPC outcome, independent of reader acceptance.
     reply: str = "no_reply"
     #: Sanitised rejection category.
@@ -233,21 +235,22 @@ class ReplayObserver:
             attempt.reply = "invalid_reply"
             attempt.reason = "bad_response"
 
-    def report(self, accepted: int = 0) -> None:
+    def report(self, accepted: int | None = None) -> None:
         """Attribute outputs accepted by the reader and report newly observed attempts.
 
-        :param accepted: Number of prefix outputs returned by the reader or
-            carried in its recovery exception since the previous report.
+        :param accepted: Number of prefix outputs accepted since the previous
+            report. Use None for setup or a fatal attempt without a known prefix.
         :raises ReplayError: Provider replies cannot explain the accepted prefix.
         """
-        for attempt in self.attempts[self.reported :]:
-            if accepted and attempt.reply == "rpc_result" and attempt.aggregate_size:
-                if attempt.aggregate_size > accepted:
-                    message = "The reader accepted an incomplete physical aggregate"
-                    raise ReplayError(message)
-                attempt.accepted = attempt.aggregate_size
-                self.accepted_prefix += attempt.accepted
-                accepted -= attempt.accepted
+        attempts = self.attempts[self.reported :]
+        if accepted is not None:
+            returned = sum(attempt.aggregate_size for attempt in attempts if attempt.reply == "rpc_result")
+            if returned != accepted:
+                message = "Physical replies do not account for the reader's accepted prefix"
+                raise ReplayError(message)
+        for attempt in attempts:
+            count = attempt.aggregate_size if accepted is not None and attempt.reply == "rpc_result" else 0
+            self.accepted_prefix += count
             logger.info(
                 "provider=%d method=%s aggregate_size=%d reply=%s reason=%s accepted=%d accepted_prefix=%d request_bytes=%d reply_bytes=%d rpc_elapsed=%.3fs",
                 attempt.provider,
@@ -255,16 +258,13 @@ class ReplayObserver:
                 attempt.aggregate_size,
                 attempt.reply,
                 attempt.reason,
-                attempt.accepted,
+                count,
                 self.accepted_prefix,
                 attempt.request_bytes,
                 attempt.reply_bytes,
                 attempt.elapsed,
             )
         self.reported = len(self.attempts)
-        if accepted:
-            message = "Physical replies do not account for the reader's accepted prefix"
-            raise ReplayError(message)
 
 
 # Keep the real transport available while the diagnostic observes one process's
@@ -276,6 +276,12 @@ class ObservedMulticallReader(MultiprocessMulticallReader):
     """Use the real retry coordinator and observe completed physical fragments."""
 
     def __init__(self, web3: Web3, batch_size: int, observer: ReplayObserver) -> None:
+        """Bind the production reader and the observer to the same replay.
+
+        :param web3: Fresh Ethereum provider connection for this pass.
+        :param batch_size: Initial maximum subcalls per physical aggregate.
+        :param observer: Physical request and accepted-prefix recorder.
+        """
         super().__init__(web3, batch_size=batch_size)
         self.observer = observer
 
@@ -288,7 +294,7 @@ class ObservedMulticallReader(MultiprocessMulticallReader):
         require_multicall_result: bool,  # noqa: FBT001 - Keep the reader override signature.
     ) -> list[tuple[bool, bytes]]:
         self.observer.report()
-        accepted = 0
+        accepted = None
         try:
             result = super().fetch_multicall_with_batch_size(multicall_contract, block_identifier, batch_size, encoded_calls, require_multicall_result)
             accepted = len(result)

@@ -62,3 +62,5 @@ Use the [comparison script](../../scripts/erc-4626/compare-ethereum-multicall.py
 | Prices | 16 | 16 / 16 | 11 / 11 | 1 / 1 | 2.76 / 2.47 |
 
 Keep the default of 100. A healthy 100-call group needs one aggregate. The smaller limits require at least three, four or seven respectively. Two healthy groups at 40 would already outweigh the three requests saved on the rejected price sample. The replay has no saved scanner context. The separate Parquet regression verifies that a later exhausted batch leaves the previous file and publication journal intact and the retry resumes without losing or duplicating rows. Nine healthy discovery groups at 40 would cost 18 extra requests against 17 saved. Neither comparison includes a representative mix of those healthy groups.
+
+The comparison reports all JSON-RPC result envelopes, including setup replies, separately from accepted subcalls. It stops if the accepted prefix cannot be reconciled with complete aggregate replies. The processed results are read-only and the experiment never publishes price data.
