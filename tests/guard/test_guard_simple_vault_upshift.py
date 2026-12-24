@@ -12,6 +12,7 @@ from hexbytes import HexBytes
 from web3 import Web3
 from web3.contract import Contract
 from web3.contract.contract import ContractFunction
+from web3.datastructures import AttributeDict
 from web3.exceptions import ContractLogicError
 from web3.logs import DISCARD
 
@@ -178,7 +179,7 @@ def test_guarded_upshift_round_trip(web3: Web3, custody: tuple[Contract, Contrac
     "address,owner,raw_shares,request_hash,payout_hash,payout",
     [
         ("0x74aD2F789Ed583DBd141bbdafC673fE1F033718b", "0xf76663a0876fd57bbae65291f291df2b4acbe33d", 982_352_046, "0x40efc71d6d4aef920bbadd167a46598adfab13284cc23975f5f271667f4e7901", "0x295dd9ff252902841dde27bd87b75d8f49ff29f6c07a9b663e0172ce67271e28", Decimal("1010.322429")),
-        # 21 December 2026 batch without WithdrawalProcessed. It stopped a live executor.
+        # 21 December 2026 batch without WithdrawalProcessed. It kept a live executor from restarting.
         (WILDUSD, "0x79836398110da85D0459199B4699d353e14dCC77", 46_398_628, "0xef504071bbf23a55a6934c87f56e4270c8ce3895702f06fd526bd455a728bd34", "0xca9f7c2311492a4b2fc294e876a1c80458e0e39d777cac8a1599ccd66855b0c7", Decimal("52.610791")),
     ],
     ids=["with-event", "without-event"],
@@ -201,15 +202,16 @@ def test_upshift_historical_payout_recovery(address: HexAddress, owner: HexAddre
     assert manager.analyse_redemption(tx, ticket).denomination_amount == payout
 
 
-def test_upshift_eventless_batch_attributes_each_receiver(web3: Web3) -> None:
+def test_upshift_eventless_batch_attributes_each_receiver(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
     """Attribute a shared batch payout that emits no ``WithdrawalProcessed``.
 
     A batch burns all shares in one transfer, so each receiver's amount and
     shares must come from its own payment and obligation.
 
     1. Queue withdrawals of different sizes for three receivers on one date.
-    2. Pay the two newest together and check each receiver's own amounts.
+    2. Pay the two newest together and check each receiver's own amount.
     3. Refuse the receiver that ``maxLimit`` left out, then pay it separately.
+    4. Refuse the same evidence from a transaction that did not call the vault.
     """
     # 1. Queue withdrawals of different sizes for three receivers on one date.
     vault = create_vault_instance_autodetect(web3, WILDUSD)
@@ -223,19 +225,23 @@ def test_upshift_eventless_batch_attributes_each_receiver(web3: Web3) -> None:
     manager.force_settle(tickets[0])
     left_out, *paid = tickets
     batch = vault.upshift_contract.functions.processAllClaimsByDate(left_out.year, left_out.month, left_out.day, 2)
-    # 2. Pay the two newest together and check each receiver's own amounts.
+    # 2. Pay the two newest together and check each receiver's own amount.
     tx = batch.transact({"from": web3.eth.accounts[6]})
     assert_transaction_success_with_explanation(web3, tx)
-    for ticket in paid:
-        analysis = manager.analyse_redemption(tx, ticket)
-        assert analysis.share_count == vault.share_token.convert_to_decimals(ticket.raw_shares)
-        assert analysis.denomination_amount == asset.fetch_balance_of(ticket.to) > 0
+    assert [manager.analyse_redemption(tx, ticket).denomination_amount for ticket in paid] == [Decimal("19.999999"), Decimal("29.999999")]
+    assert [asset.fetch_raw_balance_of(ticket.to) for ticket in tickets] == [0, 19_999_999, 29_999_999]
     # 3. Refuse the receiver that maxLimit left out, then pay it separately.
     with pytest.raises(AssertionError, match="Missing, ambiguous or redirected payout"):
         manager.analyse_redemption(tx, left_out)
     tx = batch.transact({"from": web3.eth.accounts[6]})
     assert_transaction_success_with_explanation(web3, tx)
-    assert manager.analyse_redemption(tx, left_out).denomination_amount == asset.fetch_balance_of(left_out.to) > 0
+    assert manager.analyse_redemption(tx, left_out).denomination_amount == Decimal("9.999999")
+    # 4. Refuse the same evidence from a transaction that did not call the vault.
+    # Without the event, a wrapper's calldata would not prove which call ran.
+    receipt = web3.eth.get_transaction_receipt(tx)
+    monkeypatch.setattr(web3.eth, "get_transaction_receipt", lambda tx_hash: AttributeDict({**receipt, "to": web3.eth.accounts[6]}))
+    with pytest.raises(AssertionError, match="not a direct batch"):
+        manager.analyse_redemption(tx, left_out)
 
 
 def test_upshift_outside_addition_halts(web3: Web3, custody: tuple[Contract, Contract, HexAddress]) -> None:

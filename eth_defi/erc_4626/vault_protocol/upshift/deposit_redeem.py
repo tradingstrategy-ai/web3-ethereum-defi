@@ -839,7 +839,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         assert target.lower() == self.vault.address.lower(), "Payout targets another vault"
         return self.vault.upshift_contract.decode_function_input(data)
 
-    def _fetch_vault_asset_payments(self, receipt: TxReceipt) -> list[tuple[HexAddress, int]]:
+    def _parse_vault_asset_payments(self, receipt: TxReceipt) -> list[tuple[HexAddress, int]]:
         """Read every reference-token transfer the vault made in a transaction.
 
         :param receipt: Mined transaction receipt.
@@ -849,7 +849,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
         transfers = token.contract.events.Transfer().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
         return [(log["args"]["to"], int(log["args"]["value"])) for log in transfers if log["address"].lower() == token.address_lower and log["args"]["from"].lower() == self.vault.address.lower()]
 
-    def _fetch_escrow_burn(self, receipt: TxReceipt) -> int:
+    def _parse_escrow_burn(self, receipt: TxReceipt) -> int:
         """Sum the queued shares a transaction burnt from the vault's escrow.
 
         ``requestRedeem()`` moves shares into the vault, and only a dated
@@ -900,7 +900,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             ticket = RedemptionTicket(vault_address=self.vault.address, owner=owner, to=args["receiverAddr"], raw_shares=int(args["shares"]), tx_hash=tx_hash)
         block = int(receipt["blockNumber"])
         # Zero-value transfers stay in: their receivers' shares are burnt too.
-        asset_payments = self._fetch_vault_asset_payments(receipt)
+        asset_payments = self._parse_vault_asset_payments(receipt)
         receiver_payments = [value for receiver, value in asset_payments if receiver.lower() == ticket.to.lower()]
         if isinstance(ticket, UpshiftQueuedRedemptionTicket):
             assert function.fn_name in {"claim", "processAllClaimsByDate"}, "Unexpected dated payout call"
@@ -930,7 +930,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             # receiver. This detects a net same-block change in the requests,
             # but not changes that cancel each other out across receivers.
             expected_burn = sum(int(self.vault.upshift_contract.functions.getBurnableAmountByReceiver(ticket.year, ticket.month, ticket.day, receiver).call(block_identifier=block - 1)) for receiver in receivers)
-            assert self._fetch_escrow_burn(receipt) == expected_burn, "Upshift payout combined same-block or unattributed requests"
+            assert self._parse_escrow_burn(receipt) == expected_burn, "Upshift payout combined same-block or unattributed requests"
         elif self.vault.multi_asset_like:
             assert function.fn_name == "instantRedeem" and int(args["shares"]) == ticket.raw_shares and args["receiverAddr"].lower() == ticket.to.lower()
             logs = self.vault.upshift_contract.events.Withdraw().process_receipt(receipt, errors=EventLogErrorFlags.Discard)
@@ -969,8 +969,11 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
 
         :param ticket: Persisted request identity.
         :return: Attributable payout hash, or ``None`` if the request is unpaid.
-        :raise VaultFlowUnavailable: The request is consumed but its payout is
-            not indexed yet, or is indexed and could not be recognised.
+        :raise VaultFlowUnavailable: Hypersync is not available for the chain,
+            or the request is consumed and its payout is not indexed yet, or is
+            indexed and could not be recognised. The last case is not an
+            invariant violation: a consumed ticket uses ordinary recovery, and
+            callers stop when they value it.
         """
         # Keep the Hypersync extra optional for normal RPC execution.
         from eth_defi.hypersync.utils import configure_hypersync_from_env  # noqa: PLC0415
@@ -995,7 +998,7 @@ class UpshiftMultiAssetDepositManager(ERC4626DepositManager):  # noqa: PLR0904
             # Skip other payments to the receiver, such as a multi-asset
             # instant redemption, before decoding: an unknown wrapper halts
             # recovery.
-            if not self._fetch_escrow_burn(self.web3.eth.get_transaction_receipt(tx_hash)):
+            if not self._parse_escrow_burn(self.web3.eth.get_transaction_receipt(tx_hash)):
                 continue
             function, args = self._fetch_redemption_call(tx_hash)
             if function.fn_name not in {"claim", "processAllClaimsByDate"} or tuple(int(args[k]) for k in ("year", "month", "day")) != (ticket.year, ticket.month, ticket.day):

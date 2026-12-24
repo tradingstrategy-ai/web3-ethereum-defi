@@ -253,6 +253,7 @@ async def _fetch_vault_flow_logs_for_addresses_hypersync_async(
     :param indexed_topics:
         Accepted values for each indexed event argument after topic0, in
         order, as 32-byte lowercase hex strings. The server applies them.
+
     :return:
         Raw logs sorted by ``(block_number, log_index)``.
     """
