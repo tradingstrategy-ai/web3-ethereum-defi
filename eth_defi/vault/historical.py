@@ -86,6 +86,10 @@ DEFAULT_BLACK_LIST = [
 
 
 #: Why an ERC-20 denomination or share scale could not be used.
+#: Largest share scale for a whole share to fit in a uint256.
+MAX_SHARE_DECIMALS = 77
+
+
 PriceTokenUnavailableReason = Literal["zero_address", "unsupported_native_denomination", "contract_execution_failure", "undecodable_return_data", "scale_out_of_range", "share_scale_overflow"]
 
 
@@ -658,7 +662,7 @@ class VaultHistoricalReadMulticaller:
                 # convertToAssets takes one whole share encoded as uint256.
                 # 10**78 already exceeds that type, including the legacy
                 # broken-share sentinel of 99 decimals.
-                if isinstance(token, TokenDetails) and role == "share_token" and token.decimals > 77:
+                if isinstance(token, TokenDetails) and role == "share_token" and token.decimals > MAX_SHARE_DECIMALS:
                     token = "share_scale_overflow"
                 if not isinstance(token, TokenDetails):
                     reason = token or "unsupported_native_denomination"
