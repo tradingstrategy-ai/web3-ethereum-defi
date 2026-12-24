@@ -16,7 +16,7 @@ and warm token caches. By default this uses ``JSON_RPC_POLYGON``. Set
 corresponding Base or Arbitrum Euler check. Set
 ``SCANNER_RPC_METADATA_BLUE_ONLY=true`` to compare direct and batched reads for
 up to sixteen exact Enzyme Blue detections on Ethereum (1), Arbitrum (42161)
-or Base (8453). Set ``SCANNER_RPC_METADATA_BLOCK`` to
+or Base (8453). Blue mode defaults to Ethereum. Set ``SCANNER_RPC_METADATA_BLOCK`` to
 replay an exact block instead of using the provider head minus 16. Set
 ``MAX_WORKERS`` to change the two threads used to prepare shared inputs.
 Endpoint validation and automatic block selection run once outside the
@@ -283,7 +283,7 @@ def check_metadata(catalogue: Path, rpc: str, chain_id: int, block: int, max_wor
     :param block: Fixed replay block for all candidates.
     :param max_workers: Number of threads for shared metadata preparation.
     :param blue_only: Select only Enzyme Blue and report per-pass profiling.
-    :return: None. Raise on incomplete or changed metadata or no request gain.
+    :raises RuntimeError: If metadata changes or the batched pass saves no requests.
     """
     by_protocol = defaultdict(list)
     sampled_feature = ERC4626Feature.enzyme_blue_like if blue_only else ERC4626Feature.euler_like
@@ -342,8 +342,9 @@ def main() -> None:
             raise ValueError(message)
         check_gas_recovery(rpc, Path(log))
     if catalogue:
-        chain_id = int(os.environ.get("SCANNER_RPC_METADATA_CHAIN_ID", "137"))
         blue_only = os.environ.get("SCANNER_RPC_METADATA_BLUE_ONLY", "false").lower() == "true"
+        default_chain_id = "1" if blue_only else str(POLYGON_CHAIN_ID)
+        chain_id = int(os.environ.get("SCANNER_RPC_METADATA_CHAIN_ID", default_chain_id))
         rpc_variables = {8453: "JSON_RPC_BASE", 42161: "JSON_RPC_ARBITRUM"}
         if blue_only:
             rpc_variables[1] = "JSON_RPC_ETHEREUM"

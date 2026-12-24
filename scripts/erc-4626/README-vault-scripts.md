@@ -1179,7 +1179,7 @@ Ethereum failures or compares metadata reads using a trusted catalogue copy.
 See the [fixed-block instructions and results](../../docs/claude-plans/2026-12-21-vault-scanner-rpc.md#implementation-and-measured-verification)
 for the required inputs and the scope of the before and after counts.
 
-To compare direct and batched Enzyme Blue metadata at a fixed block, use a
+The Enzyme Blue comparison defaults to Ethereum. To compare direct and batched metadata at a fixed block, use a
 trusted local catalogue copy and load the archive RPC configuration for the
 chosen chain. For Ethereum, run the following command.
 

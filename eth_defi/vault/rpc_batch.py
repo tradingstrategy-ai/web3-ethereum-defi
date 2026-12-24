@@ -43,6 +43,10 @@ ABI_WORD_SIZE = 32
 BLUE_METADATA_CHAIN_IDS = frozenset({1, 137, 42161, 8453})
 
 
+#: Exact detection feature sets eligible for standard metadata inputs.
+_STANDARD_METADATA_ADAPTERS = {frozenset(): ERC4626Vault, frozenset({ERC4626Feature.euler_like}): EulerVault, frozenset({ERC4626Feature.morpho_like}): MorphoV1Vault, frozenset({ERC4626Feature.ipor_like}): IPORVault, frozenset({ERC4626Feature.morpho_v2_like}): MorphoV2Vault}
+
+
 def fetch_metadata_snapshots(detections: list[ERC4262VaultDetection], web3factory: MultiProviderWeb3Factory, block_identifier: int, max_workers: int, *, batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE, include_optional: bool = False) -> dict[str, dict]:
     """Read ordinary metadata inputs in shared batches at one source block.
 
@@ -173,8 +177,7 @@ def _metadata_adapter(detection: ERC4262VaultDetection) -> type[VaultBase] | Non
         return None
     if detection.chain in BLUE_METADATA_CHAIN_IDS and detection.features == {ERC4626Feature.enzyme_blue_like}:
         return EnzymeBlueVault
-    families = {frozenset(): ERC4626Vault, frozenset({ERC4626Feature.euler_like}): EulerVault, frozenset({ERC4626Feature.morpho_like}): MorphoV1Vault, frozenset({ERC4626Feature.ipor_like}): IPORVault, frozenset({ERC4626Feature.morpho_v2_like}): MorphoV2Vault}
-    return families.get(frozenset(detection.features))
+    return _STANDARD_METADATA_ADAPTERS.get(frozenset(detection.features))
 
 
 def is_metadata_snapshot_compatible(vault: VaultBase, snapshot: dict, block_identifier: int) -> bool:
