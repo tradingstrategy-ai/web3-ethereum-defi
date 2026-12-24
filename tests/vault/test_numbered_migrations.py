@@ -65,6 +65,8 @@ WRAPPED = VaultSpec(999, "0x06fd9d03b3d0f18e4919919b72d30c582f0a97e5")
 ARCADIA = VaultSpec(4663, "0xa5e1e1f92a244f192943899eb5810e2bab372ea4")
 #: Gearbox deployment required by migration 025.
 EDGE_ULTRAYIELD = VaultSpec(143, "0x6b343f7b797f1488aa48c49d540690f2b2c89751")
+#: Lagoon test deployment excluded by migration 153.
+LAGOON_BASE_TEST = VaultSpec(8453, "0xd8c01557b5a3565a3a188474c54f6d38d243a732")
 #: 3Jane tranche deployments reviewed by migrations 029 and 146.
 THREEJANE_TRANCHES = (VaultSpec(1, "0x056b269eb1f75477a8666ae8c7fe01b64dd55ecc"), VaultSpec(1, "0xf689555121e529ff0463e191f9bd9d1e496164a7"))
 #: Centrifuge route with the stale JAAA price reviewed by migration 147.
@@ -337,6 +339,7 @@ def batch_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         rows[spec] = {"Protocol": "Peapods", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[K3_CLUSTER] = {"Protocol": "Euler", "_flags": {VaultFlag.paused}, "_notes": "old"}
     rows[EDGE_ULTRAYIELD] = {"Protocol": "Gearbox", "_flags": {VaultFlag.paused}, "_notes": "old"}
+    rows[LAGOON_BASE_TEST] = {"Protocol": "Lagoon Finance", "Name": "test", "_flags": {VaultFlag.deposit}}
     for _, targets, previous_flags in ILLIQUID_VAULT_MIGRATIONS:
         for spec, protocol, _ in targets:
             rows[spec] = {"Protocol": protocol, "_flags": previous_flags.copy(), "_notes": "old"}
@@ -585,6 +588,13 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert database.rows[WRAPPED]["_notes"] == get_notes(WRAPPED.vault_address, chain_id=999, protocol_name="Hyperlend")
     assert database.rows[EDGE_ULTRAYIELD]["_flags"] == {VaultFlag.paused, VaultFlag.illiquid}
     assert database.rows[EDGE_ULTRAYIELD]["_notes"] == "EDGE UltraYield USDC is illiquid."
+    assert database.rows[LAGOON_BASE_TEST] == {
+        "Protocol": "Lagoon Finance",
+        "Name": "test",
+        "_flags": {VaultFlag.deposit, VaultFlag.unofficial},
+        "_notes": "This appears to be a test vault and should not be shown to end users.",
+    }
+    assert database.rows[LAGOON_BASE_TEST]["_flags"] & BAD_FLAGS
     assert database.rows[K3_CLUSTER]["_flags"] == {VaultFlag.paused, VaultFlag.illiquid}
     assert database.rows[K3_CLUSTER]["_notes"] == "This vault is illiquid."
     for spec in PEAPODS_USDC:
