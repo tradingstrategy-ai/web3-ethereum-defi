@@ -100,6 +100,7 @@ def test_d2_withdrawal_period_is_epoch_based(monkeypatch: pytest.MonkeyPatch) ->
     assert period.min_period == datetime.timedelta(0)
     assert period.max_period == datetime.timedelta(days=30)
     assert period.delay_type is WithdrawalDelayType.epoch
+    assert period.estimated_settlement == datetime.timedelta(days=15)
 
 
 def test_upshift_withdrawal_period_uses_configured_lag_duration() -> None:
