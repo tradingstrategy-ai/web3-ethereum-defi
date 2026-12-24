@@ -1616,6 +1616,8 @@ def scan_prices_for_chain(
         # degraded coverage. Keep the token and role with this attempt's
         # block range so a recovered contract can be repaired by address.
         unavailable_tokens = result.get("unavailable_price_tokens", {})
+        if reasons := result.get("unavailable_price_token_reasons"):
+            metrics["unavailable_price_token_reasons"] = reasons
         if unavailable_tokens:
             warning = f"Deferred {len(unavailable_tokens)} vaults with unusable token scales in blocks [{result['start_block']}, {result['end_block']})"
             metrics["warning"] = f"{metrics['warning']}. {warning}" if metrics.get("warning") else warning

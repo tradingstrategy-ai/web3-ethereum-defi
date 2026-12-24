@@ -16,6 +16,7 @@ import pytest
 from requests.exceptions import ConnectionError
 from web3 import HTTPProvider, Web3
 
+from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
@@ -582,6 +583,7 @@ def test_historical_price_token_recovery(
         options = dict(output_fname=path, web3=horizon, web3factory=factory, token_cache=cache, max_workers=1, step=1, enforce_live_freshness=True, allow_unavailable_price_tokens=True, reader_states=states, reader_state_journal_path=journal, expected_live_vaults={broken.address})
         result = scan_historical_prices_to_parquet(**options, vaults=[broken, healthy], end_block=10)
         assert result["unavailable_price_tokens"] == {broken.address.lower(): {"role": role, "token": failed_token.lower()}}
+        assert result["unavailable_price_token_reasons"] == {broken.address.lower(): "contract_execution_failure"}
         assert result["overdue_vaults"][broken.address.lower()] == "reader_unavailable"
         assert result["rows_written_by_vault"] == {healthy.address.lower(): 1}
         assert result["rows_deleted"] == 0
@@ -608,6 +610,7 @@ def test_historical_price_token_recovery(
         result = scan_historical_prices_to_parquet(**options, vaults=[broken, healthy], end_block=11)
         assert result["start_block"] == 10
         assert result["unavailable_price_tokens"] == {}
+        assert result["unavailable_price_token_reasons"] == {}
         assert result["reader_states"][broken.get_spec()]["last_block"] == 10
         assert cache[key]["decimals_verified"] and cache[key]["decimals"] == 6
         assert cache[key]["symbol"] is None
@@ -698,6 +701,7 @@ def test_historical_shared_bad_scale_and_provider_failure(
         scanner = VaultHistoricalReadMulticaller(factory, None, max_workers=1, token_cache=cache, allow_unavailable_price_tokens=True)
         readers = scanner.prepare_readers(vaults, stateful=True, saved_states=states)
         assert set(readers) == {v.address for v in vaults[2:]}
+        assert scanner.unavailable_price_token_reasons == {v.address: "contract_execution_failure" for v in vaults[:2]}
         assert methods.count("eth_call") == 2  # One cold batch, one direct confirmation.
         with pytest.raises(TokenDetailError, match="2 of 3"):
             scanner.prepare_readers(vaults[:3], stateful=True, saved_states=states)
@@ -708,16 +712,59 @@ def test_historical_shared_bad_scale_and_provider_failure(
             scanner.prepare_readers(vaults, stateful=True, saved_states=states)
 
 
+def test_historical_scale_limits_depend_on_token_role(
+    recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
+    tmp_path: Path,
+) -> None:
+    """Only shares must fit one whole token in the uint256 conversion call.
+
+    Confirm a scale rejected by Multicall directly before reporting it out of
+    range. A shared, valid 78-decimal scale can still denominate another vault.
+    """
+    factory, _, methods = recording_factory
+    web3 = factory()
+    overflow, denomination, out_of_range, healthy = (ERC4626Vault(web3, VaultSpec(1, f"0x{i:040x}")) for i in range(1, 5))
+    asset = "0x" + "a" * 40
+    high_scale = "0x" + "b" * 40
+    states = {
+        overflow.get_spec(): {"share_token_address": overflow.address, "denomination_token_address": asset},
+        denomination.get_spec(): {"share_token_address": denomination.address, "denomination_token_address": overflow.address},
+        out_of_range.get_spec(): {"share_token_address": out_of_range.address, "denomination_token_address": high_scale},
+        healthy.get_spec(): {"share_token_address": healthy.address, "denomination_token_address": asset},
+    }
+    selector = Web3.keccak(text="decimals()")[:4]
+    factory.multicall_outputs[overflow.address, selector] = (True, (78).to_bytes(32))
+    factory.multicall_outputs[high_scale, selector] = (False, b"")
+    factory.direct_outputs[high_scale, selector] = (True, (100).to_bytes(32))
+    with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
+        scanner = VaultHistoricalReadMulticaller(factory, None, max_workers=1, token_cache=cache, allow_unavailable_price_tokens=True)
+        readers = scanner.prepare_readers([overflow, denomination, out_of_range, healthy], stateful=True, saved_states=states)
+        assert set(readers) == {denomination.address, healthy.address}
+        assert denomination.denomination_token.decimals == 78
+        assert scanner.unavailable_price_token_reasons == {overflow.address: "share_scale_overflow", out_of_range.address: "scale_out_of_range"}
+        assert methods.count("eth_call") == 2  # Warmup and the direct confirmation of 100.
+
+
+@pytest.mark.parametrize(
+    ("missing", "reason"),
+    [
+        (ZERO_ADDRESS_STR, "zero_address"),
+        ("0x" + "b" * 40, "undecodable_return_data"),
+    ],
+)
 def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     recording_factory: tuple[MultiProviderWeb3Factory, RPCRequestStats, list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    missing: str,
+    reason: str,
 ) -> None:
-    """Surface an empty token response even when no healthy reader is due.
+    """Report missing scales in scheduled outcomes even when no reader is due.
 
     Exercise the scheduler's live opt-in and its stricter manual selection
-    through the same writer. A missing-code address returns empty bytes for
-    decimals, including when Multicall reports a successful execution.
+    through the same writer. An empty successful subcall still needs direct
+    confirmation for a nonzero token address.
     """
     factory, _, _ = recording_factory
     web3 = factory()
@@ -726,9 +773,9 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     metadata = tmp_path / "metadata.pickle"
     VaultDatabase(rows={d.get_spec(): {"_detection_data": d} for d in detections}).write(metadata)
     state_path = tmp_path / "readers.pickle"
-    missing = "0x" + "0" * 40
     bad, good = detections
-    states = {d.get_spec(): {"last_block": 8, "share_token_address": d.address, "denomination_token_address": missing if d is bad else "0x" + "a" * 40} for d in detections}
+    states = {d.get_spec(): {"last_block": 8, "share_token_address": d.address, "denomination_token_address": "0x" + "a" * 40} for d in detections}
+    states[bad.get_spec()]["denomination_token_address"] = missing
     state_path.write_bytes(pickle.dumps(states))
     decimals = missing, Web3.keccak(text="decimals()")[:4]
     factory.multicall_outputs[decimals] = (True, b"")
@@ -744,10 +791,14 @@ def test_price_scheduler_reports_unavailable_reader_on_empty_pass(
     with closing(TokenDiskCache(tmp_path / "tokens.sqlite")) as cache:
         monkeypatch.setattr(scan_all_chains, "TokenDiskCache", lambda: cache)
         options = dict(rpc_url="https://rpc.example", max_workers=1, frequency="1h", vault_db_path=metadata, reader_state_path=state_path, uncleaned_price_path=tmp_path / "prices.parquet")
-        success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+        with caplog.at_level(logging.INFO, logger=historical.__name__):
+            success, metrics = scan_all_chains.scan_prices_for_chain(**options)
+        assert ("Skipped zero-address token probes chain=1" in caplog.messages) == (missing == ZERO_ADDRESS_STR)
         assert success and metrics["rows_written"] == 0
         assert metrics["reader_unavailable"] == [bad.address]
         assert metrics["unavailable_price_tokens"] == {bad.address: {"role": "denomination_token", "token": missing}}
+        assert metrics["unavailable_price_token_reasons"] == {bad.address: reason}
+        assert factory.call_targets.count(missing) == (0 if missing == ZERO_ADDRESS_STR else 5)
         assert "[9, 10)" in metrics["warning"]
         saved = pickle.loads(state_path.read_bytes())
         assert saved[bad.get_spec()] == states[bad.get_spec()]
