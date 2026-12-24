@@ -132,7 +132,7 @@ from eth_defi.abi import get_deployed_contract
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.mellow.abi import ERC20_ABI_FILENAME, FEE_MANAGER_ABI_FILENAME, ORACLE_ABI_FILENAME, VAULT_ABI_FILENAME
 from eth_defi.mellow.offchain_metadata import MellowApiVaultMetadata
-from eth_defi.token import TokenDetails, fetch_erc20_details
+from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetails, fetch_erc20_details, is_native_vault_denomination
 from eth_defi.vault.base import TradingUniverse, VaultBase, VaultDepositManager, VaultFlowManager, VaultHistoricalReader, VaultInfo, VaultPortfolio, VaultSpec
 from eth_defi.vault.fee import BROKEN_FEE_DATA, FeeData
 from eth_defi.vault.lower_case_dict import LowercaseDict
@@ -469,6 +469,11 @@ class MellowVault(VaultBase):
         token_address = self.fetch_denomination_token_address()
         if token_address is None:
             return None
+        native_asset = self.chain_id in (1, 42161) and token_address.lower() == NATIVE_ASSET_ADDRESS
+        if native_asset and not is_native_vault_denomination(self.chain_id, token_address, vault_address=self.address):
+            # A native marker has no ERC-20 metadata. Until the deployment is
+            # reviewed, its oracle denomination cannot be used for valuation.
+            return None
         return fetch_erc20_details(
             self.web3,
             token_address,
@@ -476,6 +481,8 @@ class MellowVault(VaultBase):
             raise_on_error=False,
             cache=self.token_cache,
             cause_diagnostics_message=f"Mellow denomination token for vault {self.address}",
+            native_vault_asset=native_asset,
+            native_vault_address=self.address,
         )
 
     def fetch_assets(self) -> list[HexAddress]:

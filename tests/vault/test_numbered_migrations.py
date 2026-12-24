@@ -45,6 +45,9 @@ from eth_defi.neutral_trade import metrics as neutral_trade_metrics
 from eth_defi.neutral_trade.api import parse_vault
 from eth_defi.provider import broken_provider, multi_provider
 from eth_defi.provider import env as provider_env
+from eth_defi.testing.mellow_native import CURSOR as MELLOW_CURSOR
+from eth_defi.testing.mellow_native import LAST as MELLOW_LAST_BLOCK
+from eth_defi.testing.mellow_native import build_legacy_mellow_native_eth_rows
 from eth_defi.token import NATIVE_ASSET_ADDRESS
 from eth_defi.vault import post_processing
 from eth_defi.vault.base import RedemptionRequestObservation, VaultBase, VaultSpec, normalise_vault_description, normalise_vault_short_description
@@ -396,7 +399,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     backfilled = []
 
     def record_backfill(_context: runner.MigrationContext, targets: Sequence[price_backfill.PriceBackfillTarget], **_kwargs: object) -> list[price_backfill.PriceBackfillOutcome]:
-        """Record requested ranges and represent successful Monad provider reads."""
+        """Record requested ranges and represent successful native provider reads."""
         backfilled.extend(targets)
         return [
             price_backfill.PriceBackfillOutcome(
@@ -413,7 +416,7 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
                 last_written_at=None,
             )
             for target in targets
-            if target.as_spec() in MONAD_NATIVE_REPAIR_VAULTS
+            if target.as_spec() in MONAD_NATIVE_REPAIR_VAULTS or target.as_spec() in mellow_metadata
         ]
 
     monkeypatch.setattr(price_backfill, "run_price_backfill", record_backfill)
@@ -531,17 +534,21 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     database = VaultDatabase.read(path)
     for spec in MONAD_NATIVE_REPAIR_VAULTS:
         database.rows[spec] = {"Protocol": "ERC-4626", "NAV": Decimal(100 * 10**18), "Denomination": None, "_denomination_token": {"address": NATIVE_ASSET_ADDRESS, "decimals": 0}}
+    mellow_metadata, mellow_states, mellow_prices = build_legacy_mellow_native_eth_rows()
+    database.rows.update(mellow_metadata)
     database.write(path)
     # Migration 018 validates the price file even when no reviewed vault has rows.
-    unrelated_price = dict(chain=1, address="0x0000000000000000000000000000000000000001", block_number=12345, timestamp=datetime.datetime(2026, 11, 20), share_price=1.25, total_assets=125.0, available_liquidity=123.0, max_deposit=0.0)
+    unrelated_price = dict(chain=1, address="0x0000000000000000000000000000000000000001", block_number=12345, timestamp=datetime.datetime(2026, 11, 20), share_price=1.25, total_assets=125.0, available_liquidity=123.0, max_deposit=0.0, total_supply=None, utilisation=None, max_redeem=None)
     legacy_mon_prices = [{**unrelated_price, "chain": spec.chain_id, "address": spec.vault_address, "block_number": 132_700_000, "share_price": 1.1e18, "total_assets": 100e18, "available_liquidity": None} for spec in MONAD_NATIVE_REPAIR_VAULTS]
-    prices = pa.Table.from_pylist([unrelated_price, *legacy_mon_prices])
+    prices = pa.Table.from_pylist([unrelated_price, *legacy_mon_prices, *mellow_prices])
     timestamp_column = prices.schema.get_field_index("timestamp")
     pq.write_table(prices.set_column(timestamp_column, "timestamp", prices["timestamp"].cast(pa.timestamp("ms"))), prices_path)
     reader_states = {
         VaultSpec(999, BUOY_REVIEWED_LEADS[0][0]): {"last_block": BUOY_REVIEW_BLOCK - 1},
         EDGE_ULTRAYIELD: {"last_block": 133_250_000},
         **{spec: {"last_block": 133_070_208, "denomination_token_address": NATIVE_ASSET_ADDRESS} for spec in MONAD_NATIVE_REPAIR_VAULTS},
+        VaultSpec(1, unrelated_price["address"]): {"last_block": MELLOW_CURSOR},
+        **mellow_states,
     }
     reader_path.write_bytes(pickle.dumps(reader_states))
     (batch_database / "timestamps.duckdb").write_bytes(b"unrecoverable history")
@@ -608,7 +615,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert all((batch_database / name).read_bytes() == payload for name, payload in original.items() if name not in {path.name, prices_path.name, reader_path.name})
     repaired_prices = pq.read_table(prices_path).to_pylist()
     assert repaired_prices[0] == unrelated_price
-    assert [row["share_price"] for row in repaired_prices[1:]] == pytest.approx([1.1, 1.1])
+    assert [row["share_price"] for row in repaired_prices[1 : 1 + len(legacy_mon_prices)]] == pytest.approx([1.1, 1.1])
+    assert all(database.rows[spec]["Denomination"] == "ETH" for spec in mellow_metadata)
     assert all(database.rows[spec]["Denomination"] == "MON" for spec in MONAD_NATIVE_REPAIR_VAULTS)
     repaired_states = pickle.loads(reader_path.read_bytes())
     assert {spec: state["last_block"] for spec, state in repaired_states.items()} == {spec: state["last_block"] for spec, state in reader_states.items()}
@@ -616,7 +624,8 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     applied = path.read_bytes()
     # No reviewed Wildcat market is registered by the batch's lead cursor at block 12,345
     buoy_specs = {VaultSpec(999, address) for address, _, _ in BUOY_REVIEWED_LEADS}
-    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS) | set(MONAD_NATIVE_REPAIR_VAULTS)
+    assert {target.as_spec() for target in backfilled} == {VaultSpec(chain_id, address) for chain_id, address in NEUTRAL_AUTOPILOT_VAULT_METADATA} | {LLAMA_LEND_WSTGBP} | buoy_specs | SIGMA_BACKFILL_SPECS | set(EMBER_RECLASSIFICATION_SPECS) | set(MONAD_NATIVE_REPAIR_VAULTS) | set(mellow_metadata)
+    assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() in mellow_metadata} == {(MELLOW_LAST_BLOCK + 1, MELLOW_CURSOR + 1)}
     assert all(database.rows[spec]["Protocol"] == "Ember" and database.rows[spec]["_detection_data"].features == {ERC4626Feature.ember_like} for spec in EMBER_RECLASSIFICATION_SPECS)
     zodiac = VaultSpec(143, "0x9d753059f0abdd90b197f3be9d3cbc49bc01d31a")
     assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() == zodiac} == {(109_915_307, 112_802_140)}

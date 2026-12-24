@@ -52,7 +52,7 @@ from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.rpc_url import redact_rpc_urls
-from eth_defi.token import TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract, is_native_vault_denomination
+from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract, is_native_vault_denomination
 from eth_defi.utils import chunked
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
 from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
@@ -577,10 +577,10 @@ class VaultHistoricalReadMulticaller:
         logger.info("Preparing denomination/share tokens for %d vaults", len(vaults))
         token_load_max_workers = self.max_workers
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_denomination_token)(r) for r in readers.values())
-        # Issue #1915 traced the Monad outage to a decimals() call against
-        # the native marker during this warmup. Its units come from the chain
-        # and are independent of any previous zero-decimal cache entry.
-        denomination_token_addresses = [a for a in token_addresses if a is not None and not is_native_vault_denomination(chain_id, a)]
+        # ERC-7528 markers have no ERC-20 metadata. Resolve approved
+        # deployments separately below, even when they share the marker
+        # with an unreviewed deployment in this same batch.
+        denomination_token_addresses = [a for a in token_addresses if a is not None and a.lower() != NATIVE_ASSET_ADDRESS]
         # Share tokens still need their own scale. The denomination exception
         # applies only to addresses returned in the asset role.
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_share_token)(r) for r in readers.values())
@@ -626,11 +626,12 @@ class VaultHistoricalReadMulticaller:
                     # contract. Leave their cached properties to the adapter.
                     continue
                 key = token_address.lower()
-                if role == "denomination_token" and is_native_vault_denomination(chain_id, token_address):
-                    # A restored state stores the marker address alone. Use
-                    # the same descriptor as a cold adapter read so strict
-                    # scale validation accepts MON without probing the marker.
-                    token = fetch_erc20_details(vault.web3, token_address, chain_id=chain_id, cache=self.token_cache, native_vault_asset=True)
+                if role == "denomination_token" and key == NATIVE_ASSET_ADDRESS:
+                    # An earlier scanner may have cached a scale for the
+                    # marker. Only the reviewed chain and vault determine it.
+                    token = None
+                    if is_native_vault_denomination(chain_id, token_address, vault_address=vault.address):
+                        token = fetch_erc20_details(vault.web3, token_address, chain_id=chain_id, cache=self.token_cache, native_vault_asset=True, native_vault_address=vault.address)
                 else:
                     if key not in tokens:
                         tokens[key] = self._fetch_price_token(vault.web3, chain_id, token_address)
@@ -651,6 +652,9 @@ class VaultHistoricalReadMulticaller:
                 # scales are usable. The adapter can now avoid asset() RPCs.
                 vault.__dict__.update(hydrated)
                 prepared[address] = reader
+                denomination = hydrated.get("denomination_token")
+                if chain_id == 1 and denomination is not None and denomination.address.lower() == NATIVE_ASSET_ADDRESS:
+                    logger.info("Mellow native denomination ready chain=%d vault=%s symbol=%s decimals=%d", chain_id, address.lower(), denomination.symbol, denomination.decimals)
 
         # A shared asset or faulty endpoint can break many readers at once.
         # Fail before moving the chain cursor if most coverage would be lost.
