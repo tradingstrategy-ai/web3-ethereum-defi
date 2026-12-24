@@ -2,7 +2,7 @@ feeder-id: gdai
 name: Gains Network DAI
 role: stablecoin
 website: https://gains.trade/
-twitter: GainsNetwork_io
+twitter: gains_trade
 linkedin: gains-network
 # 2026-10-26 maintain-curators: gov.gains.trade is NXDOMAIN on 8.8.8.8 and
 # 1.1.1.1 — its CNAME gainsnetwork.hosted-by-discourse.com no longer exists, so

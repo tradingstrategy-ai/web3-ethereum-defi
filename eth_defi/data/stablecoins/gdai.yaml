@@ -39,7 +39,7 @@ links:
   homepage: https://gains.trade/
   coingecko: ''
   defillama: ''
-  twitter: https://x.com/GainsNetwork_io
+  twitter: https://x.com/gains_trade
 contract_addresses:
   - chain: arbitrum
     address: '0xd85E038593d7A098614721EaE955EC2022B9B91B'
