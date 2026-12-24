@@ -40,6 +40,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
 from eth_defi import hypersync
+from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.chain import EVM_BLOCK_TIMES, get_chain_name
 from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.erc_4626.core import HYPEREVM_LATEST_NAV_ADDRESSES, uses_hyperevm_latest_nav
@@ -84,6 +85,10 @@ DEFAULT_BLACK_LIST = [
 ]
 
 
+#: Why an ERC-20 denomination or share scale could not be used.
+PriceTokenUnavailableReason = Literal["zero_address", "contract_execution_failure", "undecodable_return_data", "scale_out_of_range", "share_scale_overflow"]
+
+
 class ParquetScanResult(TypedDict):
     """Result of generating historical prices Parquet file.
 
@@ -109,6 +114,9 @@ class ParquetScanResult(TypedDict):
 
     #: Lower-case vault address to unavailable token role and contract address.
     unavailable_price_tokens: dict[str, dict[str, str]]
+
+    #: Scale failure reason keyed by lower-case vault address.
+    unavailable_price_token_reasons: dict[str, PriceTokenUnavailableReason]
 
     #: Addresses of raw histories whose existing rows were replaced.
     replaced_vault_addresses: set[str]
@@ -355,6 +363,7 @@ class VaultHistoricalReadMulticaller:
         self.allow_greylist_unavailable = allow_greylist_unavailable
         self.allow_unavailable_price_tokens = allow_unavailable_price_tokens
         self.unavailable_price_tokens: dict[str, dict[str, str]] = {}
+        self.unavailable_price_token_reasons: dict[str, PriceTokenUnavailableReason] = {}
         self.greylist = frozenset(HexAddress(address.lower()) for address in greylist)
 
         if token_cache is None:
@@ -463,7 +472,7 @@ class VaultHistoricalReadMulticaller:
 
         return address
 
-    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> TokenDetails | None:
+    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> tuple[TokenDetails, None] | tuple[None, PriceTokenUnavailableReason]:
         """Resolve the unit of a warmed token without requiring display metadata.
 
         A vault may have an ERC-20 share or asset without a symbol. Its
@@ -474,10 +483,14 @@ class VaultHistoricalReadMulticaller:
         :param web3: Connection used for the contract and any direct retry.
         :param chain_id: Chain namespace of the warmup.
         :param address: ERC-20 address, excluding native asset markers.
-        :return: Token with a usable scale, or None for a confirmed bad
-            contract response. A successful retry repairs the shared cache.
+        :return: A token with a usable scale or a bounded failure reason,
+            with the other tuple element set to ``None``. A successful retry
+            repairs the shared cache.
         :raises Web3Exception: Provider failures propagate to the scheduler.
         """
+        if address.lower() == ZERO_ADDRESS_STR:
+            return None, "zero_address"
+
         key = TokenDetails.generate_cache_key(chain_id, address)
         # Warmup must account for every requested address. A missing record
         # indicates a broken batch or cache and cannot justify skipping a vault.
@@ -497,16 +510,18 @@ class VaultHistoricalReadMulticaller:
             except (Web3Exception, ExtraValueError) as error:
                 if classify_rpc_scan_failure(error) == "transient" or not is_contract_read_failure(error):
                     raise
-                return None
+                if isinstance(error, BadFunctionCallOutput):
+                    return None, "undecodable_return_data"
+                return None, "contract_execution_failure"
             if not 0 <= decimals <= 99:
-                return None
+                return None, "scale_out_of_range"
 
             # Preserve the observation time for the daily negative-symbol
             # retry. Mark partial repairs as bulk entries so strict consumers
             # still require complete metadata before trusting this record.
             entry = {**entry, "chain_id": chain_id, "decimals": decimals, "decimals_verified": True}
             self.token_cache[key] = entry
-        return TokenDetails.from_cache_entry(contract, chain_id, entry)
+        return TokenDetails.from_cache_entry(contract, chain_id, entry), None
 
     def prepare_readers(
         self,
@@ -588,7 +603,11 @@ class VaultHistoricalReadMulticaller:
 
         # Many vaults share a denomination. Deduplicate before encoding
         # any cold reads, including checksum variants of the same address.
-        addresses = list({address.lower(): address for address in denomination_token_addresses + share_token_addresses}.values())
+        addresses = {address.lower(): address for address in denomination_token_addresses + share_token_addresses}
+        if stateful:
+            # The zero address has no ERC-20 scale. Keep it in reader state
+            # for diagnosis while leaving it out of the metadata requests.
+            addresses.pop(ZERO_ADDRESS_STR, None)
 
         logger.info(
             "Warming up token cache for %d tokens, cache is %s",
@@ -598,19 +617,20 @@ class VaultHistoricalReadMulticaller:
         self.token_cache.load_token_details_with_multicall(
             chain_id=chain_id,
             web3factory=self.web3factory,
-            addresses=addresses,
+            addresses=list(addresses.values()),
             max_workers=self.max_workers,
             batch_size=self.batch_size,
         )
 
         self.unavailable_price_tokens.clear()
+        self.unavailable_price_token_reasons.clear()
         if not stateful:
             return readers
 
         # A first scan has no saved states but still needs verified units.
         # Memoise successes and confirmed failures for this pass only. A
         # shared broken asset then costs at most one direct RPC per scan.
-        tokens: dict[str, TokenDetails | None] = {}
+        tokens: dict[str, tuple[TokenDetails, None] | tuple[None, PriceTokenUnavailableReason]] = {}
         prepared = {}
         for address, reader in readers.items():
             state = reader.reader_state
@@ -625,6 +645,7 @@ class VaultHistoricalReadMulticaller:
                     # Synthetic USD and other adapter-defined units have no
                     # contract. Leave their cached properties to the adapter.
                     continue
+                reason = None
                 key = token_address.lower()
                 if role == "denomination_token" and is_native_vault_denomination(chain_id, token_address):
                     # A restored state stores the marker address alone. Use
@@ -634,15 +655,19 @@ class VaultHistoricalReadMulticaller:
                 else:
                     if key not in tokens:
                         tokens[key] = self._fetch_price_token(vault.web3, chain_id, token_address)
-                    token = tokens[key]
+                    token, reason = tokens[key]
 
                 # convertToAssets takes one whole share encoded as uint256.
                 # 10**78 already exceeds that type, including the legacy
                 # broken-share sentinel of 99 decimals.
-                if token is None or (role == "share_token" and token.decimals > 77):
+                if token is not None and role == "share_token" and token.decimals > 77:
+                    reason = "share_scale_overflow"
+                if token is None or reason is not None:
                     if not self.allow_unavailable_price_tokens or chain_id == MONAD_CHAIN_ID:
                         raise TokenDetailError(f"Unusable {role} scale for {token_address} on chain {chain_id}, vault {address}")
                     self.unavailable_price_tokens[address.lower()] = {"role": role, "token": key}
+                    if reason is not None:
+                        self.unavailable_price_token_reasons[address.lower()] = reason
                     logger.warning("Deferring vault %s on chain %d because %s %s has no usable scale", address, chain_id, role, token_address)
                     break
                 hydrated[role] = token
@@ -784,6 +809,7 @@ class VaultHistoricalReadMulticaller:
         if not vaults:
             self.readers = {}
             self.unavailable_price_tokens.clear()
+            self.unavailable_price_token_reasons.clear()
             return iter(())
 
         stateful = reader_func != read_multicall_historical
@@ -1834,6 +1860,7 @@ def scan_historical_prices_to_parquet(
         end_block=end_block,
         replaced_vault_addresses=replaced_vault_addresses,
         unavailable_price_tokens=reader.unavailable_price_tokens,
+        unavailable_price_token_reasons=reader.unavailable_price_token_reasons,
         rows_written_by_vault=dict(rows_written_by_vault),
         price_rows_written_by_vault=dict(price_rows_written_by_vault),
         freshness_rows_written=reader.freshness_rows_written,
