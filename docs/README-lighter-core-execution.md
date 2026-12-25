@@ -6,7 +6,7 @@ The [existing guard integration](../eth_defi/lighter/README-lighter-guard.md) re
 
 Pass `LagoonLighterActivation()` as `lighter_activation` to `deploy_multichain_lagoon_vault()`. Its default hub is `hyperliquid`, satellite is `ethereum`, bridge fee ceiling is 0.01 USDC and API-key slot is 4. The deployer must have 20 native USDC on the hub before any worker starts, plus gas on every chain. Native-balance preflight rejects empty wallets; it does not estimate the full deployment gas bill. Keep enough gas for the later relay, activation and owner transactions as well as contract deployment. Configure native USDC explicitly (`any_asset=False`), CCTP destinations and Lighter's canonical Ethereum deployment. Each satellite needs a CCTP route to the hub and the hub needs a route to each satellite. Direct routes between satellites are optional. Other chain configurations retain their Hypercore and ERC-4626 permissions.
 
-Single-chain activation retains its existing 1-USDC subscription and sub-account behaviour; the 20-USDC envelope belongs only to this multichain path.
+The single-chain helper subscribes and deposits 1 USDC to activate the Lighter account. The multichain coordinator starts with a 20-USDC hub subscription and bridges the activation deposit to Ethereum.
 
 The opt-in coordinator keeps each worker's wallet/nonce state, joins all contract deployments, subscribes the accounted bootstrap capital, bridges 1 USDC plus the fee allowance to Ethereum, waits for receipt (including a message already relayed by a third party), activates Lighter and verifies the backed-up key. It then finalises Safe owners and reads back every owner set and threshold. The existing helper retains the deployer. A failed activation prevents owner finalisation; partial finalisation is visible in the protected report.
 
@@ -23,15 +23,15 @@ Scripts require environment inputs only for values that cannot safely be default
 
 `eth_defi.lighter.execution` exposes strict account and investor-holding reads, current pool observations, sizing, signing, submission and receipt reconciliation. Use the pinned optional SDK installation instructions in `scripts/lagoon/lagoon-lighter-trade-example.py`. Inject its synchronous signer methods into `LighterPoolExecutor`; the library adds no mandatory SDK dependency or signing cryptography.
 
-Use one submitting process and executor per account/API-key pair. Supply a durable `persist(operation)` callback. `prepare_pool_deposit()` and `prepare_pool_redemption()` fetch current data, validate capacity/holdings and save the signed hash, payload and nonce before submission. `submit()` sends once through an HTTP session without automatic POST retries. Acceptance is `submitted`, not `confirmed`; call `reconcile()` and confirm actual holdings with `wait_for_pool_shares()`. An uncertain submission blocks subsequent preparation. After restart, load `LighterOperation.from_dict()` and reconcile the original hash before doing anything else.
+Use one submitting process and executor per account/API-key pair. Supply a durable `persist(operation)` callback. `prepare_pool_deposit()` and `prepare_pool_redemption()` fetch current data, validate capacity/holdings and save the signed hash, payload and nonce before submission. `submit()` retries identical signed bytes only after an explicit HTTP 405 or 429 rate limit and within the submission deadline. An accepted transaction moves to `submitted`. Call `reconcile()` for execution confirmation and verify actual holdings with `wait_for_pool_shares()`. An uncertain submission blocks subsequent preparation. After restart, load `LighterOperation.from_dict()` and reconcile the original hash before doing anything else.
 
 Share amounts are raw integers passed directly to `sign_mint_shares` and `sign_burn_shares`. Current monetary sizing divides pool equity by raw share supply; it never uses USDC decimals or daily chart prices for shares. Operator fees are estimated separately on positive investor profit. The API reports both operator fees and minimum operator share rates in percentage points; the execution model converts both to decimal fractions. Signed share transactions have no enforceable USDC slippage field, so estimates are not atomic spending or redemption guarantees. Public-pool capacity and LLP cooldown/staking constraints follow [Lighter's pool rules](https://docs.lighter.xyz/trading/public-pools). LLP entry reads authenticated `accountLimits`; automatic LIT staking is excluded.
 
-Missing required equity or holdings fields raises an error on this execution path. Historical readers retain their existing permissive behaviour. Keep account equity and pool holdings valuations separate until real mint/burn observations establish whether equity includes pool shares.
+Missing required equity or holdings fields raise an error on this execution path. Historical readers retain their existing permissive behaviour. Keep account equity and pool holdings valuations separate until real mint/burn observations establish whether equity includes pool shares.
 
 ## Ethereum priority request contract upgrade
 
-From Ethereum block 26,370,475, issue on-chain withdrawal requests and API-key
+From Ethereum block 26,370,475, send onchain withdrawal requests and API-key
 registrations to L1CoreMessaging. ZkLighter still accepts deposits and claims
 and serves the pending balance. Check the [upgrade announcement](https://t.me/s/lighter_api_updates)
 and the [contract addresses](../eth_defi/lighter/README-lighter-guard.md#lighter-l1-contracts-on-ethereum-mainnet).
@@ -41,15 +41,17 @@ existing standalone guard or trading module, prepare the governance Safe call
 with the Ethereum RPC supplied in `JSON_RPC_ETHEREUM`:
 
 ```shell
-GUARD_ADDRESS=0xYourGuardOrModule SAFE_ADDRESS=0xYourGovernanceSafe \
+PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" \
+  GUARD_ADDRESS=0xYourGuardOrModule SAFE_ADDRESS=0xYourGovernanceSafe \
   poetry run python scripts/lighter/prepare-lighter-guard-upgrade.py
 ```
 
-The script pins a local Anvil fork. It checks which contract the guard allows
-for withdrawal requests and prints a payload only after the atomic policy
-update succeeds on the fork. The script impersonates the guard owner for the
-simulation. Safe signatures and the Safe's own transaction guard are checked
-during real execution.
+Run from the checkout under test. The script pins a local Anvil fork and
+checks the guard's owner and withdrawal permissions. It prints a payload for
+the old-only policy after simulating the atomic update as the guard owner. It
+reports a verified new-only policy as already migrated. If both targets have
+the same permission, review the guard policy manually. Safe signatures and
+the Safe's own transaction guard are checked during real execution.
 
 In Safe Transaction Builder on Ethereum, select the governance Safe, choose
 custom data, and enter the printed `to` and `data` with zero ETH and operation
@@ -58,8 +60,8 @@ including the printed nonce. Review the decoded operations, fork block and
 preserved permissions. Before the final signature, rerun the script and
 compare the nonce and calldata with the proposed transaction. Rebuild the
 proposal if either has changed. After the owners execute the call, check that
-only L1CoreMessaging permits withdrawal requests and that the existing custody
-and USDC permissions are preserved.
+the guard allows withdrawal requests only on L1CoreMessaging and that the
+existing custody and USDC permissions are preserved.
 
 ## Secure withdrawal
 
@@ -67,7 +69,7 @@ After confirmed pool redemption, wait for available collateral. `prepare_secure_
 
 Lighter's relayer can claim a withdrawal before we do, so a history row may go to `completed` without being seen as `claimable`, and our claim can revert. See [the guard guide](../eth_defi/lighter/README-lighter-guard.md#lighters-relayer-may-claim-for-you).
 
-`request_usdc_withdrawal_from_lighter_account()` sends the existing guarded L1 recovery request; `fetch_lighter_pending_balance()` reads the owner’s settled claimable balance. It still requires separate settlement and claim. Neither route uses fast withdrawals, which require an L1 EOA key unavailable to a Safe. The delay estimate is dynamic, as described in [Lighter's withdrawal documentation](https://apidocs.lighter.xyz/docs/deposits-transfers-and-withdrawals).
+`request_usdc_withdrawal_from_lighter_account()` sends a guarded L1 recovery request to L1CoreMessaging. After settlement, `fetch_lighter_pending_balance()` reads the amount claimable on ZkLighter. Neither route uses fast withdrawals, which require an L1 EOA key unavailable to a Safe. The delay estimate is dynamic, as described in [Lighter's withdrawal documentation](https://apidocs.lighter.xyz/docs/deposits-transfers-and-withdrawals).
 
 ## Protected progress and manual recovery
 
@@ -89,16 +91,20 @@ For bootstrap with no pool exposure, conservation is `subscription = all Safe US
 
 A funded mainnet pool round trip on 2026-11-03 (5.999515 USDC, pmalt, account 766589) showed that `entry_timestamp` is in Unix milliseconds and that withdrawal history ends with an empty page repeating an end cursor; the secure withdrawal took 44 minutes. Before production use, confirm fee estimates and the supported transaction-status mapping on a profitable exit. LLP sizing currently treats `accountLimits.max_llp_amount` as a total monetary allocation cap and subtracts current holdings; confirm that interpretation and any percentage limit against a funded account. Unknown transaction statuses retain the original pending operation and never authorise a replay. These checks are not replaced by fixture-only tests.
 
+The manual round trip uses `systemConfig.liquidity_pool_cooldown_period` as a conservative wait before burning shares in any pool. The shared redemption helper checks that cooldown for LLP holdings. Live enforcement for other pools is still an open question. The earlier pmalt run established the withdrawal timing and left the minimum holding time open.
+
 ## Real lifecycle verification
 
-The authenticated, funded manual command is:
+Run from the checkout under test. Set `PYTHONPATH` to that checkout so the shared Poetry environment imports its code.
 
 ```shell
-poetry run python scripts/lagoon/lagoon-lighter-pool-roundtrip.py
+PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" poetry run python scripts/lagoon/lagoon-lighter-pool-roundtrip.py
 ```
 
-Supply the protected deployment report, deliberately selected pool index, Ethereum RPC and claim wallet through the private environment described in its module docstring. Use an idle Safe-owned Lighter account with at least 10 USDC already-accounted collateral by default. The test withdraws the account’s entire available collateral, including unused bootstrap collateral. It signs mint → confirms actual shares → burns → confirms zero shares and available collateral → requests secure withdrawal → waits for the exact claimable history record → claims actual USDC to the Safe. A protected dated report saves separate equity and holdings observations before/after each transition. The script requires exclusive use of the account, scans every withdrawal-history page, rejects existing pending withdrawals and requires exactly one new secure-USDC history ID after confirmation. It then matches that exact ID. The API history schema does not expose a transaction hash, so this test-only identification depends on the exclusive-writer assumption; shared accounts need stronger execution-event evidence.
+Supply the protected deployment report, selected pool index, Ethereum RPC and claim wallet through the private environment described in the script. Use an idle Safe-owned Lighter account with at least 10 USDC of accounted collateral by default. The script confirms the minted shares, waits for the configured cooldown, burns the shares and requests a withdrawal of all available collateral, including any unused bootstrap collateral. It waits for the withdrawal to settle and claims it to the Safe when a manual claim is needed.
 
-For read-only provider decoding, run `source .local-test.env && poetry run pytest tests/lighter/test_execution_live.py -q`. These public reads do not substitute for the funded lifecycle. Production readiness requires the funded lifecycle and demonstrated NAV conservation; record its exact command, date, provider and redacted outcome in the eventual PR comment. No successful funded run is claimed by this document.
+The script requires exclusive use of the account. It scans every page of withdrawal history, rejects existing pending withdrawals and tracks exactly one new secure USDC withdrawal by its history ID. The history does not expose a transaction hash, so shared accounts need stronger evidence to identify a withdrawal. The protected report records equity, holdings and transaction evidence at each stage.
 
-Focused unit checks, native offline signing and public API reads cover the support code; the shared Ethereum fork checks the existing guarded custody route. A fork cannot process transactions through Lighter’s live sequencer. The funded multichain deployment, CCTP relay and complete pool round trip remain unverified on mainnet. Record exact commands and dated results in the PR comment instead of treating public reads as proof of a financial lifecycle.
+On 2026-12-25, the sequencer rejected an immediate pmalt burn with code 21234. The rerun waited for the five minutes reported by system configuration and minted and burned 15,870 raw shares. The secure withdrawal returned 11.002436 USDC to the Safe in about 21 minutes. Redeeming the Lagoon shares refunded 20.001921 USDC to the test wallet from a 20 USDC subscription. The test Safe retained 0.000515 USDC backing fee shares. A guarded L1CoreMessaging withdrawal also succeeded in an Ethereum `eth_call`.
+
+For read-only provider decoding, run `source .local-test.env && poetry run pytest tests/lighter/test_execution_live.py -q`. A fork can exercise guarded Ethereum calls. Lighter sequencer execution requires a live run. The funded result covers an Ethereum-only vault. Production readiness still requires a funded multichain deployment, CCTP relay verification and demonstrated aggregate NAV conservation.

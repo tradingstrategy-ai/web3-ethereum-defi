@@ -211,11 +211,13 @@ def build_lighter_whitelist_call(
     ]
     if priority == zk_lighter:
         if not fresh_guard:
-            raise ValueError("Lighter withdrawal requests already use the custody contract on this chain")
+            msg = "Lighter withdrawal requests already use the custody contract on this chain"
+            raise ValueError(msg)
         return whitelist, entries
 
     if not fresh_guard and not functions.isAllowedCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR).call():
-        raise ValueError("The guard has no legacy Lighter withdrawal permission to migrate")
+        msg = "The guard has no legacy Lighter withdrawal permission to migrate"
+        raise ValueError(msg)
 
     calls = [
         functions.whitelistLighter(priority, usdc, asset_index, notes),

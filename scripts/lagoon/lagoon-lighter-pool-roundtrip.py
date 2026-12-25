@@ -21,8 +21,9 @@ Required private environment inputs:
 
 Optional ``LIGHTER_POOL_TEST_USDC`` defaults to ``10``. Optional
 ``LIGHTER_POOL_TEST_REPORT`` defaults to a fresh protected JSONL file. Routine
-timeouts and polling use the library defaults. The private key stays in memory;
-short-lived auth tokens and signed payloads are never printed.
+timeouts and polling use the library defaults. The script reads the claim wallet
+key from the environment and the API key from the private deployment report.
+The protected round-trip report stores signed operations for recovery.
 
 Install the optional SDK using the pinned installation commands in
 ``scripts/lagoon/lagoon-lighter-trade-example.py``. The signing methods used here
@@ -92,7 +93,7 @@ def load_setup(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     assert path.stat().st_mode & 0o077 == 0, "Deployment report must be private"
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows[-1]["stage"] == "complete", "Deployment is incomplete; recover it before trading"
+    assert rows and rows[-1]["stage"] == "complete", "Deployment is incomplete; recover it before trading"
     ethereum = [r["deployment"] for r in rows if r["stage"] == "chain_setup_complete" and r["deployment"]["chain_id"] == 1]
     keys = [r for r in rows if r["stage"] == "lighter_key_saved"]
     assert len(ethereum) == len(keys) == 1
@@ -117,9 +118,6 @@ async def run_roundtrip() -> None:  # noqa: PLR0914
     create_activation_report(report)
     safe = LagoonSatelliteVault(web3, safe_address=deployment["safe_address"], trading_strategy_module_address=deployment["trading_strategy_module_address"])
     usdc = fetch_erc20_details(web3, USDC_NATIVE_TOKEN[1])
-    # The client only signs here, with nonces from the executor's protected reads.
-    signer = create_lighter_signer_client(key["account_index"], key["api_key_index"], key["private_key"])
-    assert signer.chain_id == LIGHTER_SIGNING_CHAIN_ID, "Unexpected SDK signing network"
     logger.info("Funded pool lifecycle report: %s", report)
 
     def persist(op: LighterOperation) -> None:
@@ -134,7 +132,6 @@ async def run_roundtrip() -> None:  # noqa: PLR0914
 
     with create_lighter_session() as session:
         identity = LighterAccountIdentity(key["account_index"], key["api_key_index"])
-        executor = LighterPoolExecutor(session, identity, signer, persist)
 
         def observe(stage: str) -> None:
             """Keep equity and investor pool values separate for NAV analysis."""
@@ -142,7 +139,11 @@ async def run_roundtrip() -> None:  # noqa: PLR0914
             holdings = tuple(fetch_pool_holdings(session, identity.account_index))
             record_activation(report, stage, equity_usdc=str(equity.total_asset_value), available_usdc=str(equity.available_balance), collateral_usdc=str(equity.collateral), shares=account["shares"], pool_gross_usdc=str(sum((row.gross_value for row in holdings), Decimal(0))), estimated_operator_fees_usdc=str(sum((row.estimated_fee for row in holdings), Decimal(0))))
 
+        # Keep the optional SDK client open for the signing and polling lifecycle.
+        signer = create_lighter_signer_client(key["account_index"], key["api_key_index"], key["private_key"])
         try:
+            assert signer.chain_id == LIGHTER_SIGNING_CHAIN_ID, "Unexpected SDK signing network"
+            executor = LighterPoolExecutor(session, identity, signer, persist)
             account, equity = fetch_execution_account(session, identity.account_index)
             assert account["l1_address"].lower() == deployment["safe_address"].lower()
             assert not account["shares"] and not account["positions"] and int(account["pending_order_count"]) == 0, "Use an idle account without existing exposure"
@@ -158,11 +159,12 @@ async def run_roundtrip() -> None:  # noqa: PLR0914
             observe("after_mint")
             pool = fetch_pool_state(session, pool_index)
             (holding,) = fetch_pool_holdings(session, identity.account_index)
-            if pool.is_llp:
-                ready = holding.entered_at + pool.cooldown
-                while native_datetime_utc_now() < ready:
-                    logger.info("Waiting for LLP cooldown until %s UTC", ready)
-                    time.sleep(max(0, min(30, (ready - native_datetime_utc_now()).total_seconds())))
+            # Lighter rejected an early pmalt burn in the funded Ethereum run.
+            # Waiting for the configured interval worked for that pool.
+            ready = holding.entered_at + pool.cooldown
+            while (remaining := (ready - native_datetime_utc_now()).total_seconds()) > 0:
+                logger.info("Waiting for Lighter pool cooldown until %s UTC", ready)
+                time.sleep(min(30, remaining))
             _, before_burn_equity = fetch_execution_account(session, identity.account_index)
             burn = prepare_pool_redemption(executor, pool_index)
             assert burn.amount == mint.amount

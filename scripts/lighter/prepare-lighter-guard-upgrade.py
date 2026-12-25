@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import requests
 from eth_typing import HexAddress
 from hexbytes import HexBytes
+from safe_eth.safe import Safe
 from web3 import HTTPProvider, Web3
 from web3.contract import Contract
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
@@ -22,7 +23,6 @@ from eth_defi.lighter.constants import (
     LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID,
     LIGHTER_L1_CONTRACT,
     LIGHTER_L1_CORE_MESSAGING,
-    LIGHTER_L1_CORE_MESSAGING_BLOCK,
     LIGHTER_USDC_ETHEREUM,
 )
 from eth_defi.lighter.deployment import (
@@ -31,6 +31,7 @@ from eth_defi.lighter.deployment import (
     LIGHTER_WITHDRAW_SELECTOR,
     LighterDeployment,
     build_lighter_whitelist_call,
+    fetch_lighter_priority_contract,
 )
 from eth_defi.provider.anvil import ArchiveNodeRequired, fork_network_anvil, is_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
@@ -46,13 +47,13 @@ TRANSFER_SELECTOR = Web3.keccak(text="transfer(address,uint256)")[:4]
 APPROVE_SELECTOR = Web3.keccak(text="approve(address,uint256)")[:4]
 
 
-def _get_guard(web3: Web3, guard_address: HexAddress, safe_address: HexAddress) -> Contract:
-    """Bind the owner interface and check the module is active on its custody Safe.
+def _fetch_guard_and_owner(web3: Web3, guard_address: HexAddress, safe_address: HexAddress) -> tuple[Contract, Safe]:
+    """Verify the governance Safe and bind the guard or its enabled trading module.
 
     :param web3: Pinned Anvil fork.
     :param guard_address: Standalone guard or Zodiac trading module.
     :param safe_address: Expected governance Safe.
-    :return: ABI-backed guard or trading module.
+    :return: ABI-backed guard or module and the governing Safe.
     """
     if not web3.eth.get_code(guard_address) or not web3.eth.get_code(safe_address):
         msg = "The guard and governance Safe must be deployed contracts"
@@ -72,7 +73,7 @@ def _get_guard(web3: Web3, guard_address: HexAddress, safe_address: HexAddress) 
     try:
         version = module.functions.getTradingStrategyModuleVersion().call()
     except (BadFunctionCallOutput, ContractLogicError):
-        return get_deployed_contract(web3, "guard/GuardV0.json", guard_address)
+        return get_deployed_contract(web3, "guard/GuardV0.json", guard_address), safe
     if not version:
         msg = "The trading module returned an empty version"
         raise ValueError(msg)
@@ -84,10 +85,10 @@ def _get_guard(web3: Web3, guard_address: HexAddress, safe_address: HexAddress) 
     if not custody_safe.contract.functions.isModuleEnabled(guard_address).call():
         msg = "The custody Safe has not enabled the trading module"
         raise ValueError(msg)
-    return module
+    return module, safe
 
 
-def _custody_permissions(guard: Contract) -> dict[str, bool]:
+def _fetch_custody_permissions(guard: Contract) -> dict[str, bool]:
     """Read the specific custody and token permissions the batch must preserve.
 
     :param guard: Guard or trading module whose policy to inspect.
@@ -134,7 +135,7 @@ def _check_operation_list(guard: Contract, calldata: str, asset_index: int, pres
     if not preserved["usdcAsset"]:
         expected.append(("removeAsset", (LIGHTER_USDC_ETHEREUM, NOTES)))
 
-    actual = [(function.fn_name, arguments) for function, arguments in map(guard.decode_function_input, next(iter(batch.values())))]
+    actual = [(function.fn_name, arguments) for function, arguments in map(guard.decode_function_input, batch["data"])]
     if [(function, tuple(arguments.values())) for function, arguments in actual] != expected:
         msg = "The guard batch contains unexpected operations or arguments"
         raise RuntimeError(msg)
@@ -172,24 +173,23 @@ def prepare_upgrade(web3: Web3, guard_address: HexAddress, safe_address: HexAddr
     :param guard_address: Target guard or module.
     :param safe_address: Governance Safe that owns the target.
     :return: Unsigned Safe call and decoded operations, or None for a migrated guard.
+    :raises ValueError: If the guard or its owner is unsuitable for the migration.
+    :raises RuntimeError: If the decoded batch or simulated policy differs from the intended update.
     """
-    if urlsplit(getattr(web3.provider, "endpoint_uri", "")).hostname not in {"localhost", "127.0.0.1", "::1"} or not is_anvil(web3) or web3.eth.chain_id != LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID:
+    if urlsplit(getattr(web3.provider, "endpoint_uri", "")).hostname not in {"localhost", "127.0.0.1", "::1"} or not is_anvil(web3):
         msg = "Simulation requires a local Anvil Ethereum fork"
         raise ValueError(msg)
+    fetch_lighter_priority_contract(web3)
     head = web3.eth.get_block("latest")
-    if head["number"] < LIGHTER_L1_CORE_MESSAGING_BLOCK or not web3.eth.get_code(LIGHTER_L1_CORE_MESSAGING):
-        msg = "L1CoreMessaging withdrawals are unavailable at this block"
-        raise ValueError(msg)
 
-    guard = _get_guard(web3, guard_address, safe_address)
+    guard, safe = _fetch_guard_and_owner(web3, guard_address, safe_address)
     functions = guard.functions
-    new = functions.isAllowedCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR).call()
-    if functions.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR).call() == new:
-        msg = "Both withdrawal targets are allowed or both are denied. Review the guard policy manually."
+    priority_allowed = functions.isAllowedCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR).call()
+    if functions.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR).call() == priority_allowed:
+        msg = f"Both withdrawal targets are {'allowed' if priority_allowed else 'denied'}. Review the guard policy manually."
         raise ValueError(msg)
 
-    zk_lighter = get_deployed_contract(web3, "lighter/ZkLighter.json", LIGHTER_L1_CONTRACT)
-    asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
+    asset_index = get_deployed_contract(web3, "lighter/ZkLighter.json", LIGHTER_L1_CONTRACT).functions.USDC_ASSET_INDEX().call()
     if not _has_explicit_custody_registration(guard, asset_index):
         msg = "The guard must already register ZkLighter and explicitly allow its USDC asset index"
         raise ValueError(msg)
@@ -197,14 +197,14 @@ def prepare_upgrade(web3: Web3, guard_address: HexAddress, safe_address: HexAddr
         msg = "L1CoreMessaging has an unexpected custody or spender permission. Review the guard policy manually."
         raise ValueError(msg)
 
-    if new:
+    if priority_allowed:
         if not functions.isAllowedLighter(LIGHTER_L1_CORE_MESSAGING).call():
             msg = "The guard allows the new selector without registering L1CoreMessaging"
             raise ValueError(msg)
         return None
 
-    preserved = _custody_permissions(guard)
-    safe_nonce = fetch_safe_deployment(web3, safe_address).retrieve_nonce()
+    preserved = _fetch_custody_permissions(guard)
+    safe_nonce = safe.retrieve_nonce()
     call, _ = build_lighter_whitelist_call(web3, guard, LighterDeployment.create_ethereum(), NOTES)
     calldata = call._encode_transaction_data()
     operations = _check_operation_list(guard, calldata, asset_index, preserved)
@@ -219,7 +219,7 @@ def prepare_upgrade(web3: Web3, guard_address: HexAddress, safe_address: HexAddr
     if functions.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR).call() or not functions.isAllowedCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR).call() or not functions.isAllowedLighter(LIGHTER_L1_CORE_MESSAGING).call() or _priority_has_custody_permissions(guard):
         msg = "The simulated migration did not produce the expected Lighter withdrawal policy"
         raise RuntimeError(msg)
-    if not _has_explicit_custody_registration(guard, asset_index) or _custody_permissions(guard) != preserved:
+    if not _has_explicit_custody_registration(guard, asset_index) or _fetch_custody_permissions(guard) != preserved:
         msg = "The simulated migration changed the custody or USDC permissions"
         raise RuntimeError(msg)
 

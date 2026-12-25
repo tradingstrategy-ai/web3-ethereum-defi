@@ -172,8 +172,13 @@ def build_change_pubkey_safe_tx(  # noqa: PLR0917
     the Safe owners, or submit the encoded transaction through the Safe
     Transaction Service.
 
-    :return:
-        An unsigned :class:`~safe_eth.safe.safe_tx.SafeTx`.
+    :param web3: Connection used to select the key registry for the chain and block.
+    :param safe: Safe that owns the Lighter account and will execute the call.
+    :param account_index: Lighter master or sub-account index.
+    :param api_key_index: Automated API-key slot from 4 to 254.
+    :param pubkey: Raw 40-byte Lighter public key.
+    :param zk_lighter: Custody deployment or explicit key registry address.
+    :return: An unsigned :class:`~safe_eth.safe.safe_tx.SafeTx`.
     """
     target = _fetch_key_registry_address(web3, zk_lighter)
     target, data = encode_change_pubkey(web3, account_index, api_key_index, pubkey, target)

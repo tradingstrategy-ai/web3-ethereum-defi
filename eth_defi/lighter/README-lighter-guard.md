@@ -120,21 +120,16 @@ and their checks:
    → `require(isAllowedReceiver(_to))` and `require(allowedAssetIndices[_assetIndex])`.
 2. **`withdrawPendingBalance(_owner, _assetIndex, …)`** — `_owner` receives the
    released L1 funds. → same two checks on `_owner` and `_assetIndex`.
-3. **`withdraw(_accountIndex, _assetIndex, …)`** — **not a fund-egress vector.**
-   It only moves an account's balance into that account's *pending balance*; no
-   tokens leave `ZkLighter` and there is no recipient parameter. The only L1
-   egress is `withdrawPendingBalance` (item 2), receiver-checked to the Safe, so
-   funds can only ever be claimed out to a whitelisted Safe. →
-   `require(allowedAssetIndices[_assetIndex])` only. `_accountIndex` is not bound
-   to the Safe (validateCall has no Safe address). The `L1CoreMessaging` contract
-   binds the withdrawal to `msg.sender`, not the supplied `_accountIndex` —
-   `withdraw()` sets `masterAccountIndex = validateAndGetAccountIndexFromAddress(msg.sender)`
-   (reverting `AdditionalZkLighter_AccountIsNotRegistered()` for an unregistered
-   caller). So a compromised asset manager cannot withdraw a foreign account
-   through the guard — verified end-to-end by
-   `tests/guard/test_guard_lighter_lagoon.py::test_guard_lighter_withdraw_account_index_bound_by_protocol`,
-   which asserts the guard permits the call but the protocol reverts with that
-   exact error. `approve` is bounded by the approval destination + USDC token.
+3. **`withdraw(_accountIndex, _assetIndex, …)`** queues a withdrawal request.
+   After settlement, the caller claims the pending amount from ZkLighter
+   through `withdrawPendingBalance` (item 2). The guard checks the asset index.
+   L1CoreMessaging binds the request to the caller's master account, and the
+   sequencer can debit that account or one of its sub-accounts. For an
+   unregistered caller, L1CoreMessaging reverts with
+   `L1CoreMessaging_AccountIsNotRegistered()`. The
+   `test_guard_lighter_withdraw_account_index_bound_by_protocol` fork test
+   verifies this check. The guard checks the token and approval destination
+   for `approve`.
 
 **`anyAsset` joker.** When the guard runs in "allow all assets" mode
 (`anyAsset == true`), the asset-index check is skipped — receiver checks still
@@ -502,14 +497,10 @@ setup_lighter_whitelisting(
 )
 ```
 
-`setup_lighter_whitelisting()` reads the USDC asset index from the ZkLighter
-contract (`USDC_ASSET_INDEX()`) and calls `whitelistLighter(zkLighter, usdc,
-usdcAssetIndex, notes)` + `allowReceiver(safe)` (preferably batched via
-`multicall`). It lives in
-`eth_defi/lighter/deployment.py` (the production module) and is also called by
-the Lagoon vault deployment flow (`eth_defi/erc_4626/vault_protocol/lagoon/
-deployment.py`) when a `lighter_deployment` is configured. The Anvil-fork
-tests reuse the same function.
+`setup_lighter_whitelisting()` reads `USDC_ASSET_INDEX()` from ZkLighter and
+installs the custody and priority permissions in a guard multicall. It adds
+the Safe receiver in a separate call when needed. Both Lagoon deployment and
+the Anvil fork tests use the helper in `eth_defi/lighter/deployment.py`.
 
 ## Limitations (current scope)
 
@@ -517,12 +508,9 @@ tests reuse the same function.
   Safe whitelisting, API-key rotation and example flows all target Ethereum
   mainnet. The deployment-aware native-pool metrics pipeline does not make
   these custody helpers multi-chain.
-- **USDC-only.** A single deposit asset (USDC) is whitelisted; its asset index
-  is read from `ZkLighter.USDC_ASSET_INDEX()`. Additional assets are not
-  supported yet — `whitelistLighter` takes one `assetIndex` per call (each call
-  adds to `LighterLib.allowedAssetIndices`), and there is no multi-asset
-  convenience helper or multicall batching like
-  `setup_hypercore_whitelisting`.
+- **USDC-only.** The helper reads `ZkLighter.USDC_ASSET_INDEX()` and configures
+  that one asset. Each `whitelistLighter` call registers one asset index in
+  `LighterLib.allowedAssetIndices`.
 - **Deposit / withdraw only.** On-book trading (`createOrder`) and trading-key
   rotation (`changePubKey`) are out of guard scope; trading happens off-chain
   via the Lighter L2 API. See
@@ -541,11 +529,10 @@ guard/module at deployment time, exactly like `GmxLib` and `HypercoreVaultLib`
 On an Anvil **Ethereum mainnet fork** (this guard integration targets Lighter's
 Ethereum L1 custody contract):
 
-1. Deploy the guard with `LighterLib` linked; run `setup_lighter_whitelisting`
-   (`whitelistLighter(zkLighter, usdc, usdcAssetIndex, notes)` + `allowReceiver(safe)`).
-2. Assert `validateCall` accepts `approve`, `deposit(safe, USDC_ASSET_INDEX, …)`,
-   `withdraw(accountIndex, USDC_ASSET_INDEX, …)`,
-   `withdrawPendingBalance(safe, USDC_ASSET_INDEX, …)`.
+1. Fork Ethereum at block 26,370,475 or later. Deploy the guard with
+   `LighterLib` linked and run `setup_lighter_whitelisting`.
+2. Assert `validateCall` accepts USDC approvals for ZkLighter, deposits and
+   pending-balance claims on ZkLighter, and withdrawal requests on L1CoreMessaging.
 3. Assert `validateCall` reverts on `deposit(attacker, …)`,
    `deposit(safe, WRONG_ASSET_INDEX, …)`, `withdrawPendingBalance(attacker, …)`,
    `changePubKey(…)` (not in scope), and any non-whitelisted selector.

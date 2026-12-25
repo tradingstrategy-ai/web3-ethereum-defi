@@ -121,22 +121,22 @@ def priority(web3: Web3) -> Contract:
 
 
 @pytest.fixture()
-def deployer(web3: Web3) -> str:
+def deployer(web3: Web3) -> HexAddress:
     return web3.eth.accounts[0]
 
 
 @pytest.fixture()
-def owner(web3: Web3) -> str:
+def owner(web3: Web3) -> HexAddress:
     return web3.eth.accounts[1]
 
 
 @pytest.fixture()
-def asset_manager(web3: Web3) -> str:
+def asset_manager(web3: Web3) -> HexAddress:
     return web3.eth.accounts[2]
 
 
 @pytest.fixture()
-def safe(web3: Web3) -> str:
+def safe(web3: Web3) -> HexAddress:
     """Stand-in for the asset-managed Safe (the only allowed Lighter owner)."""
     return web3.eth.accounts[3]
 
@@ -149,17 +149,17 @@ def usdc(web3: Web3) -> TokenDetails:
 @pytest.fixture()
 def zk_lighter(web3: Web3) -> Contract:
     """The live ZkLighter L1 contract (via the mainnet fork)."""
-    return get_deployed_contract(web3, "lighter/ZkLighter.json", Web3.to_checksum_address(LIGHTER_L1_CONTRACT))
+    return get_deployed_contract(web3, "lighter/ZkLighter.json", LIGHTER_L1_CONTRACT)
 
 
 @pytest.fixture()
 def vault(
     *,
     web3: Web3,
-    deployer: str,
-    owner: str,
-    asset_manager: str,
-    safe: str,
+    deployer: HexAddress,
+    owner: HexAddress,
+    asset_manager: HexAddress,
+    safe: HexAddress,
     lighter_lib: Contract,
 ) -> Contract:
     """Deploy SimpleVaultV0 with LighterLib linked, then whitelist Lighter.
@@ -198,8 +198,8 @@ def test_guard_lighter_validation(
     zk_lighter: Contract,
     priority: Contract,
     usdc: TokenDetails,
-    asset_manager: str,
-    safe: str,
+    asset_manager: HexAddress,
+    safe: HexAddress,
 ) -> None:
     """Lighter whitelisting + happy-path validation.
 
@@ -233,8 +233,8 @@ def test_guard_lighter_validation(
 def test_guard_lighter_blocks_exfiltration(
     guard: Contract,
     zk_lighter: Contract,
-    asset_manager: str,
-    safe: str,
+    asset_manager: HexAddress,
+    safe: HexAddress,
 ) -> None:
     """Bad-path: the guard rejects fund-egress and out-of-scope calls.
 
@@ -286,8 +286,8 @@ def test_guard_lighter_deposit_execution(
     vault: Contract,
     zk_lighter: Contract,
     usdc: TokenDetails,
-    asset_manager: str,
-    safe: str,
+    asset_manager: HexAddress,
+    safe: HexAddress,
 ) -> None:
     """End-to-end: approve + deposit execute through SimpleVaultV0.performCall.
 
@@ -326,7 +326,7 @@ def test_guard_lighter_withdraw_account_index_bound_by_protocol(
     guard: Contract,
     zk_lighter: Contract,
     priority: Contract,
-    asset_manager: str,
+    asset_manager: HexAddress,
 ) -> None:
     """The L1CoreMessaging protocol — not the guard — binds withdraw to ``msg.sender``.
 
@@ -380,8 +380,8 @@ def test_guard_lighter_sub_account_withdraw_and_claim(
     guard: Contract,
     zk_lighter: Contract,
     usdc: TokenDetails,
-    owner: str,
-    asset_manager: str,
+    owner: HexAddress,
+    asset_manager: HexAddress,
     priority: Contract,
 ) -> None:
     """A vault drains a sub-account with the key-free L1 withdraw path.
