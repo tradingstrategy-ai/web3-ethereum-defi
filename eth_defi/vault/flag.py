@@ -1312,6 +1312,14 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # HaUSDC Share - Test on Hyperliquid
     "0x7db7bcd6746f4dcfa2fdcdd80c1c313cc371f166": (VaultFlag.unofficial, TEST_VAULT),
     "0x25b4dc5f96312c7083a58d80d8ecad6ecddbbdfb": (VaultFlag.unofficial, TEST_VAULT),
+    # test (Lagoon Finance, Base, USDC), 2026-12-24.
+    # The production scanner could not retrieve metadata for the configured Safe at 21:10 UTC.
+    # Flag this apparent test deployment as unofficial to exclude it from the public catalogue.
+    # The address is absent from the Trading Strategy listing export.
+    # https://basescan.org/address/0xD8c01557B5a3565a3a188474C54F6D38d243a732
+    # https://basescan.org/address/0xb03EdA433d5bB1ef76b63087D4042A92C02822bD
+    # https://app.lagoon.finance/vault/8453/0xD8c01557B5a3565a3a188474C54F6D38d243a732
+    "0xd8c01557b5a3565a3a188474c54f6d38d243a732": (VaultFlag.unofficial, TEST_VAULT),
     # Valamor aUSDC/USDC/USDT etc.
     # https://x.com/VarlamoreCap/status/1986290754688541003
     "0x3d7b0c3997e48fa3fc96cd057d1fb4e5f891835b": (VaultFlag.illiquid, XUSD_MESSAGE),
