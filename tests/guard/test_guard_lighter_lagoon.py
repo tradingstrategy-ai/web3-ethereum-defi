@@ -21,43 +21,54 @@ The tests verify:
    the guard.
 """
 
+import importlib.util
 import os
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
 
 import pytest
 from eth_abi import encode
 from eth_typing import HexAddress, HexStr
-from web3 import Web3
+from pytest_mock import MockerFixture
+from web3 import HTTPProvider, Web3
 from web3.contract import Contract
+from web3.contract.contract import ContractFunction
 from web3.exceptions import ContractLogicError
 
 from eth_defi.abi import get_deployed_contract
-from eth_defi.provider.fallback import ExtraValueError
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_USDC_ETHEREUM
+from eth_defi.deploy import GUARD_LIBRARIES, deploy_contract
+from eth_defi.hotwallet import HotWallet
 from eth_defi.lighter.api import LIGHTER_SUB_ACCOUNT_INDEX_START
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_USDC_ETHEREUM
 from eth_defi.lighter.deployment import (
     LIGHTER_CLAIM_SELECTOR,
     LIGHTER_DEPOSIT_SELECTOR,
     LIGHTER_WITHDRAW_SELECTOR,
     LighterDeployment,
     deploy_lighter_lib,
-    build_lighter_whitelist_call,
     fetch_lighter_priority_contract,
     setup_lighter_whitelisting,
 )
 from eth_defi.lighter.lagoon import fetch_lighter_pending_balance, wait_for_lighter_pending_balance
 from eth_defi.lighter.testing import credit_lighter_pending_balance_on_anvil, deploy_lighter_simple_vault, register_lighter_account_on_anvil
-from eth_defi.provider.anvil import AnvilLaunch, fork_network_anvil, fund_erc20_on_anvil
+from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
+from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import create_multi_provider_web3
+from eth_defi.safe.deployment import deploy_safe
+from eth_defi.safe.simulate import simulate_safe_execution_anvil
 from eth_defi.simple_vault.transact import encode_simple_vault_transaction
+from eth_defi.testing.anvil_fork_pool import AnvilForkPool
+from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
 from eth_defi.token import TokenDetails, fetch_erc20_details
 from eth_defi.trace import TransactionAssertionError, assert_transaction_success_with_explanation
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 
-pytestmark = pytest.mark.skipif(
-    JSON_RPC_ETHEREUM is None,
-    reason="Set JSON_RPC_ETHEREUM env to run Lighter guard tests",
-)
+pytestmark = [
+    pytest.mark.skipif(not JSON_RPC_ETHEREUM, reason="Set JSON_RPC_ETHEREUM env to run Lighter guard tests"),
+    pytest.mark.xdist_group("fork:ethereum:lighter"),
+]
 
 #: Non-whitelisted attacker address for negative tests.
 ATTACKER = HexAddress(HexStr("0x2222222222222222222222222222222222222222"))
@@ -76,30 +87,37 @@ FOREIGN_ACCOUNT_INDEX = 1
 REVERT_ERRORS = (ContractLogicError, ExtraValueError)
 
 
-@pytest.fixture(scope="module")
-def anvil_ethereum_fork() -> AnvilLaunch:
-    """Fork Ethereum mainnet at a fixed block (Lighter is L1)."""
-    # Fixed block where the current ZkLighter implementation (with
-    # USDC_ASSET_INDEX) is active. Earlier blocks predate the upgrade.
-    launch = fork_network_anvil(
-        JSON_RPC_ETHEREUM,
-        fork_block_number=25_000_000,
-    )
-    try:
-        yield launch
-    finally:
-        launch.close()
+@pytest.fixture(scope="session")
+def anvil_ethereum_fork(anvil_fork_pool: AnvilForkPool) -> AnvilLaunch:
+    """Share the Ethereum fork at the priority-contract activation block."""
+    assert JSON_RPC_ETHEREUM
+    return anvil_fork_pool.get_launch(JSON_RPC_ETHEREUM, LIGHTER_L1_CORE_MESSAGING_BLOCK)
+
+
+@pytest.fixture(scope="session")
+def web3(anvil_ethereum_fork: AnvilLaunch) -> Web3:
+    """Connect to the isolated local Ethereum fork."""
+    web3 = create_multi_provider_web3(anvil_ethereum_fork.json_rpc_url, default_http_timeout=(3, 250.0))
+    assert web3.eth.chain_id == 1
+    return web3
+
+
+@pytest.fixture(scope="session")
+def lighter_lib(web3: Web3) -> Contract:
+    """Deploy the shared guard library before taking per-test snapshots."""
+    return deploy_lighter_lib(web3, web3.eth.accounts[0])
+
+
+@pytest.fixture(autouse=True)
+def _evm_snapshot(anvil_ethereum_fork: AnvilLaunch, lighter_lib: Contract) -> Iterator[None]:  # noqa: ARG001 -- deploy before taking the snapshot
+    """Isolate all per-test changes on the pooled fork."""
+    yield from evm_snapshot_revert(anvil_ethereum_fork, strict=True)
 
 
 @pytest.fixture()
-def web3(anvil_ethereum_fork: AnvilLaunch) -> Web3:
-    """Web3 connected to the Ethereum mainnet fork."""
-    web3 = create_multi_provider_web3(
-        anvil_ethereum_fork.json_rpc_url,
-        default_http_timeout=(3, 250.0),
-    )
-    assert web3.eth.chain_id == 1
-    return web3
+def priority(web3: Web3) -> Contract:
+    """Bind the current Lighter withdrawal request contract."""
+    return fetch_lighter_priority_contract(web3)
 
 
 @pytest.fixture()
@@ -136,11 +154,13 @@ def zk_lighter(web3: Web3) -> Contract:
 
 @pytest.fixture()
 def vault(
+    *,
     web3: Web3,
     deployer: str,
     owner: str,
     asset_manager: str,
     safe: str,
+    lighter_lib: Contract,
 ) -> Contract:
     """Deploy SimpleVaultV0 with LighterLib linked, then whitelist Lighter.
 
@@ -148,7 +168,6 @@ def vault(
     exercises the same code path as the Lagoon deployment flow. The vault holds
     the funds and acts as ``msg.sender`` for ``performCall``.
     """
-    lighter_lib = deploy_lighter_lib(web3, deployer)
     vault = deploy_lighter_simple_vault(web3, deployer, asset_manager, owner, lighter_lib)
     guard = get_deployed_contract(web3, "guard/GuardV0.json", vault.functions.guard().call())
 
@@ -168,19 +187,20 @@ def guard(web3: Web3, vault: Contract) -> Contract:
     return get_deployed_contract(web3, "guard/GuardV0.json", vault.functions.guard().call())
 
 
-def _calldata(func) -> str:
+def _calldata(func: ContractFunction) -> str:
     """Return ABI-encoded calldata (selector + args) for a bound function."""
     return func._encode_transaction_data()
 
 
 def test_guard_lighter_validation(
-    web3: Web3,
+    *,
     guard: Contract,
     zk_lighter: Contract,
+    priority: Contract,
     usdc: TokenDetails,
     asset_manager: str,
     safe: str,
-):
+) -> None:
     """Lighter whitelisting + happy-path validation.
 
     1. Assert whitelisting state (contract / asset-index / receiver / sender).
@@ -203,20 +223,19 @@ def test_guard_lighter_validation(
     deposit_data = _calldata(zk_lighter.functions.deposit(safe, asset_index, 0, 1_000 * 10**6))
     guard.functions.validateCall(asset_manager, zk_address, deposit_data).call()
 
-    withdraw_data = _calldata(zk_lighter.functions.withdraw(0, asset_index, 0, 1_000_000))
-    guard.functions.validateCall(asset_manager, zk_address, withdraw_data).call()
+    withdraw_data = _calldata(priority.functions.withdraw(0, asset_index, 0, 1_000_000))
+    guard.functions.validateCall(asset_manager, priority.address, withdraw_data).call()
 
     claim_data = _calldata(zk_lighter.functions.withdrawPendingBalance(safe, asset_index, 1_000 * 10**6))
     guard.functions.validateCall(asset_manager, zk_address, claim_data).call()
 
 
 def test_guard_lighter_blocks_exfiltration(
-    web3: Web3,
     guard: Contract,
     zk_lighter: Contract,
     asset_manager: str,
     safe: str,
-):
+) -> None:
     """Bad-path: the guard rejects fund-egress and out-of-scope calls.
 
     1. deposit to a non-Safe receiver is rejected.
@@ -262,14 +281,14 @@ def test_guard_lighter_blocks_exfiltration(
 
 
 def test_guard_lighter_deposit_execution(
+    *,
     web3: Web3,
     vault: Contract,
-    guard: Contract,
     zk_lighter: Contract,
     usdc: TokenDetails,
     asset_manager: str,
     safe: str,
-):
+) -> None:
     """End-to-end: approve + deposit execute through SimpleVaultV0.performCall.
 
     Proves the linked LighterLib works in the live execution path (not just the
@@ -301,18 +320,20 @@ def test_guard_lighter_deposit_execution(
 
 
 def test_guard_lighter_withdraw_account_index_bound_by_protocol(
+    *,
     web3: Web3,
     vault: Contract,
     guard: Contract,
     zk_lighter: Contract,
+    priority: Contract,
     asset_manager: str,
-):
-    """The ZkLighter protocol — not the guard — binds withdraw to ``msg.sender``.
+) -> None:
+    """The L1CoreMessaging protocol — not the guard — binds withdraw to ``msg.sender``.
 
     ``LighterLib`` deliberately leaves ``withdraw``'s ``_accountIndex``
     unchecked (it is not a fund-egress vector: it only moves funds to the
     account owner's pending balance, and the only L1 egress,
-    ``withdrawPendingBalance``, is receiver-checked). The verified ``ZkLighter``
+    ``withdrawPendingBalance``, is receiver-checked). The verified ``L1CoreMessaging``
     source backs this: ``withdraw`` sets
     ``masterAccountIndex = validateAndGetAccountIndexFromAddress(msg.sender)`` —
     the withdrawal is bound to the *caller's* master account, never to the
@@ -324,12 +345,11 @@ def test_guard_lighter_withdraw_account_index_bound_by_protocol(
        asset index is validated, not the account index.
     2. Executed through ``performCall`` with otherwise-valid arguments
        (``routeType=Perps=0``, nonzero in-cap ``baseAmount``), the call reverts
-       with the specific ``AdditionalZkLighter_AccountIsNotRegistered()`` custom
+       with the specific ``L1CoreMessaging_AccountIsNotRegistered()`` custom
        error: the vault is not a registered Lighter account, proving the binding
        is to ``msg.sender`` and a compromised asset manager cannot withdraw a
        foreign account.
     """
-    zk_address = Web3.to_checksum_address(LIGHTER_L1_CONTRACT)
     asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
 
     # Otherwise-valid withdraw: routeType=0 is RouteType.Perps, baseAmount=1 is
@@ -338,14 +358,14 @@ def test_guard_lighter_withdraw_account_index_bound_by_protocol(
     withdraw_args = (FOREIGN_ACCOUNT_INDEX, asset_index, 0, 1)
 
     # 1. The guard permits the call (asset-index check only; account unbound)
-    withdraw_data = _calldata(zk_lighter.functions.withdraw(*withdraw_args))
-    guard.functions.validateCall(asset_manager, zk_address, withdraw_data).call()
+    withdraw_data = _calldata(priority.functions.withdraw(*withdraw_args))
+    guard.functions.validateCall(asset_manager, priority.address, withdraw_data).call()
 
     # 2. The protocol reverts with AccountIsNotRegistered — the withdrawal is
     # bound to msg.sender (the vault), not the supplied _accountIndex. The revert
     # may surface at gas estimation (REVERT_ERRORS) or as a failed receipt.
-    not_registered_selector = Web3.keccak(text="AdditionalZkLighter_AccountIsNotRegistered()")[:4].hex().removeprefix("0x").lower()
-    target, call_data = encode_simple_vault_transaction(zk_lighter.functions.withdraw(*withdraw_args))
+    not_registered_selector = Web3.keccak(text="L1CoreMessaging_AccountIsNotRegistered()")[:4].hex().removeprefix("0x").lower()
+    target, call_data = encode_simple_vault_transaction(priority.functions.withdraw(*withdraw_args))
     with pytest.raises((TransactionAssertionError, *REVERT_ERRORS)) as excinfo:
         tx_hash = vault.functions.performCall(target, call_data).transact({"from": asset_manager})
         assert_transaction_success_with_explanation(web3, tx_hash)
@@ -354,6 +374,7 @@ def test_guard_lighter_withdraw_account_index_bound_by_protocol(
 
 
 def test_guard_lighter_sub_account_withdraw_and_claim(
+    *,
     web3: Web3,
     vault: Contract,
     guard: Contract,
@@ -361,7 +382,8 @@ def test_guard_lighter_sub_account_withdraw_and_claim(
     usdc: TokenDetails,
     owner: str,
     asset_manager: str,
-):
+    priority: Contract,
+) -> None:
     """A vault drains a sub-account with the key-free L1 withdraw path.
 
     A Lighter sub-account belongs to its owner's master account. Its API key
@@ -387,7 +409,7 @@ def test_guard_lighter_sub_account_withdraw_and_claim(
     assert_transaction_success_with_explanation(web3, guard.functions.allowReceiver(vault.address, "Lighter claim receiver").transact({"from": owner}))
 
     # 2. Execute withdraw(subAccountIndex, USDC, Perps, amount) through the guard.
-    target, call_data = encode_simple_vault_transaction(zk_lighter.functions.withdraw(sub_account_index, asset_index, 0, amount))
+    target, call_data = encode_simple_vault_transaction(priority.functions.withdraw(sub_account_index, asset_index, 0, amount))
     assert_transaction_success_with_explanation(web3, vault.functions.performCall(target, call_data).transact({"from": asset_manager}))
 
     # 3. Forge the proof-backed pending balance and wait for it with the public reader.
@@ -403,61 +425,150 @@ def test_guard_lighter_sub_account_withdraw_and_claim(
     assert fetch_lighter_pending_balance(web3, owner=vault.address, usdc=usdc) == 0
 
 
-def test_guard_lighter_routes_post_upgrade_calls():
-    """Permit withdrawal requests only on the new contract after the split."""
-    launch = fork_network_anvil(JSON_RPC_ETHEREUM, fork_block_number=LIGHTER_L1_CORE_MESSAGING_BLOCK)
-    try:
-        web3 = create_multi_provider_web3(launch.json_rpc_url)
-        deployer, owner, asset_manager, safe = web3.eth.accounts[:4]
-        lighter_lib = deploy_lighter_lib(web3, deployer)
-        vault = deploy_lighter_simple_vault(web3, deployer, asset_manager, owner, lighter_lib)
+def test_guard_lighter_routes_post_upgrade_calls(guard: Contract, priority: Contract) -> None:
+    """Fresh guards grant withdrawals on the priority contract only."""
+    custody = LIGHTER_L1_CONTRACT
+    assert priority.address == LIGHTER_L1_CORE_MESSAGING
+    assert guard.functions.isAllowedLighter(priority.address).call()
+    assert guard.functions.isAllowedApprovalDestination(custody).call()
+    assert not guard.functions.isAllowedApprovalDestination(priority.address).call()
+    for selector in (LIGHTER_DEPOSIT_SELECTOR, LIGHTER_CLAIM_SELECTOR):
+        assert guard.functions.isAllowedCallSite(custody, selector).call()
+        assert not guard.functions.isAllowedCallSite(priority.address, selector).call()
+    assert guard.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call()
+    assert not guard.functions.isAllowedCallSite(custody, LIGHTER_WITHDRAW_SELECTOR).call()
+    assert not guard.functions.isAllowedCallSite(priority.address, SEL_CHANGE_PUBKEY).call()
+
+
+@pytest.fixture(scope="module")
+def upgrade_script() -> ModuleType:
+    """Load the operator script through the same entry point used by its CLI."""
+    script_path = Path(__file__).parents[2] / "scripts" / "lighter" / "prepare-lighter-guard-upgrade.py"
+    spec = importlib.util.spec_from_file_location("prepare_lighter_guard_upgrade", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("module_target", [False, True], ids=["standalone-guard", "trading-module"])
+def test_prepare_lighter_guard_upgrade(
+    *,
+    anvil_ethereum_fork: AnvilLaunch,
+    lighter_lib: Contract,
+    zk_lighter: Contract,
+    upgrade_script: ModuleType,
+    mocker: MockerFixture,
+    module_target: bool,
+) -> None:
+    """Simulate a legacy update from the Safe and preserve revoked permissions."""
+    web3 = Web3(HTTPProvider(anvil_ethereum_fork.json_rpc_url))
+    wallet = HotWallet.create_for_testing(web3, eth_amount=10)
+    governance = deploy_safe(web3, wallet.account, [wallet.address], 1)
+    if module_target:
+        custody = deploy_safe(web3, wallet.account, [wallet.address], 1)
+        guard = deploy_contract(
+            web3,
+            "safe-integration/TradingStrategyModuleV0.json",
+            web3.eth.accounts[0],
+            web3.eth.accounts[0],
+            custody.address,
+            libraries={**GUARD_LIBRARIES, "LighterLib": lighter_lib.address},
+        )
+    else:
+        vault = deploy_lighter_simple_vault(web3, web3.eth.accounts[0], web3.eth.accounts[1], web3.eth.accounts[0], lighter_lib)
         guard = get_deployed_contract(web3, "guard/GuardV0.json", vault.functions.guard().call())
 
-        setup_lighter_whitelisting(web3, guard, owner, LighterDeployment.create_ethereum(), safe)
+    funcs = guard.functions
+    asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
+    approve = Web3.keccak(text="approve(address,uint256)")[:4]
+    for call in (
+        funcs.whitelistLighter(LIGHTER_L1_CONTRACT, LIGHTER_USDC_ETHEREUM, asset_index, "legacy"),
+        funcs.removeCallSite(LIGHTER_L1_CONTRACT, LIGHTER_DEPOSIT_SELECTOR, "wind down"),
+        funcs.removeApprovalDestination(LIGHTER_L1_CONTRACT, "wind down"),
+        funcs.removeCallSite(LIGHTER_USDC_ETHEREUM, approve, "wind down"),
+        funcs.removeAsset(LIGHTER_USDC_ETHEREUM, "wind down"),
+    ):
+        assert_transaction_success_with_explanation(web3, call.transact({"from": web3.eth.accounts[0]}))
 
-        custody = LIGHTER_L1_CONTRACT
-        priority = fetch_lighter_priority_contract(web3)
-        assert priority.address == LIGHTER_L1_CORE_MESSAGING
-        assert guard.functions.isAllowedLighter(priority.address).call()
-        assert guard.functions.isAllowedApprovalDestination(custody).call()
-        assert not guard.functions.isAllowedApprovalDestination(priority.address).call()
-        for selector in (LIGHTER_DEPOSIT_SELECTOR, LIGHTER_CLAIM_SELECTOR):
-            assert guard.functions.isAllowedCallSite(custody, selector).call()
-            assert not guard.functions.isAllowedCallSite(priority.address, selector).call()
-        assert guard.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call()
-        assert not guard.functions.isAllowedCallSite(custody, LIGHTER_WITHDRAW_SELECTOR).call()
-        assert not guard.functions.isAllowedCallSite(priority.address, SEL_CHANGE_PUBKEY).call()
+    assert_transaction_success_with_explanation(web3, funcs.transferOwnership(governance.address).transact({"from": web3.eth.accounts[0]}))
+    if module_target:
+        with pytest.raises(ValueError, match="has not enabled"):
+            upgrade_script.prepare_upgrade(web3, guard.address, governance.address)
+        tx_hash = simulate_safe_execution_anvil(web3, custody.address, custody.contract.functions.enableModule(guard.address))
+        assert_transaction_success_with_explanation(web3, tx_hash)
+        with pytest.raises(ValueError, match="does not own"):
+            upgrade_script.prepare_upgrade(web3, guard.address, custody.address)
 
-        zk_lighter = get_deployed_contract(web3, "lighter/ZkLighter.json", custody)
-        asset_index = zk_lighter.functions.USDC_ASSET_INDEX().call()
-        data = _calldata(priority.functions.withdraw(1, asset_index, 0, 1_000_000))
-        guard.functions.validateCall(asset_manager, priority.address, data).call()
+    for change, restore, error in (
+        (
+            funcs.setAnyAssetAllowed(True, "broad policy"),
+            funcs.setAnyAssetAllowed(False, "explicit policy"),
+            "explicitly allow",
+        ),
+        (
+            funcs.allowApprovalDestination(LIGHTER_L1_CORE_MESSAGING, "unexpected spender"),
+            funcs.removeApprovalDestination(LIGHTER_L1_CORE_MESSAGING, "remove spender"),
+            "unexpected custody or spender",
+        ),
+        (
+            funcs.multicall(
+                [
+                    _calldata(funcs.removeCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR, "disable old")),
+                    _calldata(funcs.allowCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR, "selector only")),
+                ]
+            ),
+            funcs.multicall(
+                [
+                    _calldata(funcs.allowCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR, "restore old")),
+                    _calldata(funcs.removeCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR, "remove selector")),
+                ]
+            ),
+            "without registering L1CoreMessaging",
+        ),
+    ):
+        assert_transaction_success_with_explanation(web3, simulate_safe_execution_anvil(web3, governance.address, change))
+        with pytest.raises(ValueError, match=error):
+            upgrade_script.prepare_upgrade(web3, guard.address, governance.address)
+        assert_transaction_success_with_explanation(web3, simulate_safe_execution_anvil(web3, governance.address, restore))
 
-        # Start a second guard with the old policy, then revoke deposits and USDC permissions.
-        legacy = deploy_lighter_simple_vault(web3, deployer, asset_manager, owner, lighter_lib)
-        old = get_deployed_contract(web3, "guard/GuardV0.json", legacy.functions.guard().call())
-        funcs = old.functions
-        usdc = LIGHTER_USDC_ETHEREUM
-        approve = Web3.keccak(text="approve(address,uint256)")[:4]
-        transfer = Web3.keccak(text="transfer(address,uint256)")[:4]
-        for call in (
-            funcs.whitelistLighter(custody, usdc, asset_index, "legacy"),
-            funcs.removeCallSite(custody, LIGHTER_DEPOSIT_SELECTOR, "wind down"),
-            funcs.removeApprovalDestination(custody, "wind down"),
-            funcs.removeCallSite(usdc, approve, "wind down"),
-            funcs.removeAsset(usdc, "wind down"),
-        ):
-            assert_transaction_success_with_explanation(web3, call.transact({"from": owner}))
-        migration, _ = build_lighter_whitelist_call(web3, old, LighterDeployment.create_ethereum(), "move withdrawals")
-        assert_transaction_success_with_explanation(web3, migration.transact({"from": owner}))
-        assert funcs.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call()
-        assert not funcs.isAllowedCallSite(custody, LIGHTER_WITHDRAW_SELECTOR).call()
-        assert not funcs.isAllowedCallSite(custody, LIGHTER_DEPOSIT_SELECTOR).call()
-        assert not funcs.isAllowedApprovalDestination(custody).call()
-        assert not funcs.isAllowedCallSite(usdc, approve).call()
-        assert not funcs.allowedAssets(usdc).call()
-        assert funcs.isAllowedCallSite(usdc, transfer).call()
-        assert funcs.isAllowedCallSite(custody, LIGHTER_CLAIM_SELECTOR).call()
+    unsafe_call = funcs.multicall([funcs.whitelistLighter(LIGHTER_L1_CORE_MESSAGING, LIGHTER_USDC_ETHEREUM, asset_index, upgrade_script.NOTES)._encode_transaction_data()])
+    builder = mocker.patch.object(upgrade_script, "build_lighter_whitelist_call", return_value=(unsafe_call, []))
+    with pytest.raises(RuntimeError, match="unexpected operations"):
+        upgrade_script.prepare_upgrade(web3, guard.address, governance.address)
+    mocker.stop(builder)
 
-    finally:
-        launch.close()
+    simulation = mocker.patch.object(upgrade_script, "simulate_safe_execution_anvil", side_effect=RuntimeError("simulation failed"))
+    with pytest.raises(RuntimeError, match="simulation failed"):
+        upgrade_script.prepare_upgrade(web3, guard.address, governance.address)
+    mocker.stop(simulation)
+    assert funcs.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR).call()
+
+    payload = upgrade_script.prepare_upgrade(web3, guard.address, governance.address)
+    assert payload["chainId"] == 1
+    assert payload["from"] == governance.address
+    assert payload["to"] == guard.address
+    assert payload["operation"] == 0
+    assert payload["nonce"] == governance.retrieve_nonce() == 0
+    assert payload["value"] == "0"
+    assert guard.decode_function_input(payload["data"])[0].fn_name == "multicall"
+
+    assert funcs.isAllowedCallSite(LIGHTER_L1_CORE_MESSAGING, LIGHTER_WITHDRAW_SELECTOR).call()
+    assert not funcs.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR).call()
+    assert not funcs.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_DEPOSIT_SELECTOR).call()
+    assert not funcs.isAllowedApprovalDestination(LIGHTER_L1_CONTRACT).call()
+    assert not funcs.isAllowedCallSite(LIGHTER_USDC_ETHEREUM, approve).call()
+    assert not funcs.allowedAssets(LIGHTER_USDC_ETHEREUM).call()
+    assert funcs.isAllowedCallSite(LIGHTER_USDC_ETHEREUM, Web3.keccak(text="transfer(address,uint256)")[:4]).call()
+    assert funcs.isAllowedCallSite(LIGHTER_L1_CONTRACT, LIGHTER_CLAIM_SELECTOR).call()
+    assert upgrade_script.prepare_upgrade(web3, guard.address, governance.address) is None
+
+    for enable_old in (True, False):
+        if enable_old:
+            call = funcs.allowCallSite(LIGHTER_L1_CONTRACT, LIGHTER_WITHDRAW_SELECTOR, "both targets")
+        else:
+            call = funcs.multicall([funcs.removeCallSite(target, LIGHTER_WITHDRAW_SELECTOR, "neither target")._encode_transaction_data() for target in (LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING)])
+        tx_hash = simulate_safe_execution_anvil(web3, governance.address, call)
+        assert_transaction_success_with_explanation(web3, tx_hash)
+        with pytest.raises(ValueError, match="Both withdrawal targets"):
+            upgrade_script.prepare_upgrade(web3, guard.address, governance.address)

@@ -71,6 +71,9 @@ LIGHTER_ROBINHOOD_LLP_ACCOUNT_INDEX: int = 281474976710654
 #:
 #: See https://etherscan.io/address/0x3b4d794a66304f130a4db8f2551b0070dfcf5ca7
 #:
+#: Lighter publishes both Ethereum proxy addresses and their roles at
+#: https://docs.lighter.xyz/developers/getting-started/environments.
+#:
 #: Stored checksummed so it can be passed directly to web3.py calls.
 LIGHTER_L1_CONTRACT: HexAddress = "0x3B4D794a66304F130a4Db8F2551B0070dfCf5ca7"
 

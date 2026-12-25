@@ -1,6 +1,7 @@
 """Fixed-Ethereum-fork Lighter bootstrap coverage for Lagoon settlement budgets."""
 
 import os
+from collections.abc import Iterator
 from decimal import Decimal
 
 import pytest
@@ -14,29 +15,28 @@ from eth_defi.erc_4626.vault_protocol.lagoon.deployment import (
 )
 from eth_defi.erc_4626.vault_protocol.lagoon.funding import fund_lagoon_vault
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_USDC_ETHEREUM
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_USDC_ETHEREUM
 from eth_defi.lighter.deployment import LighterDeployment
 from eth_defi.lighter.lagoon import deposit_usdc_from_lagoon_safe_into_lighter
 from eth_defi.provider.anvil import AnvilLaunch, fund_erc20_on_anvil
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
-from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.token import fetch_erc20_details
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 
 pytestmark = [
     pytest.mark.skipif(JSON_RPC_ETHEREUM is None, reason="JSON_RPC_ETHEREUM needed for Lighter bootstrap test"),
-    pytest.mark.xdist_group("fork:ethereum:midnight"),
+    pytest.mark.xdist_group("fork:ethereum:lighter"),
 ]
 
 
 @pytest.fixture(scope="module")
 def anvil_ethereum_fork(anvil_fork_pool: AnvilForkPool) -> AnvilLaunch:
-    """Reuse the canonical Ethereum midnight fork for this mutating test module."""
+    """Reuse the post-upgrade Ethereum fork for Lighter custody calls."""
     assert JSON_RPC_ETHEREUM
-    return anvil_fork_pool.get_launch(JSON_RPC_ETHEREUM, ETHEREUM_MIDNIGHT_BLOCK)
+    return anvil_fork_pool.get_launch(JSON_RPC_ETHEREUM, LIGHTER_L1_CORE_MESSAGING_BLOCK)
 
 
 @pytest.fixture()
@@ -48,7 +48,7 @@ def web3(anvil_ethereum_fork: AnvilLaunch) -> Web3:
 
 
 @pytest.fixture(autouse=True)
-def _evm_snapshot(anvil_ethereum_fork: AnvilLaunch):
+def _evm_snapshot(anvil_ethereum_fork: AnvilLaunch) -> Iterator[None]:
     """Revert every bootstrap test back to the pooled fork baseline."""
     yield from evm_snapshot_revert(anvil_ethereum_fork)
 

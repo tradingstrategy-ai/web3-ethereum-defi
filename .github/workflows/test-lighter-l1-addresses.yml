@@ -1,0 +1,27 @@
+name: Check Lighter Ethereum contract addresses
+
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check-addresses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CHECK_LIVE_LIGHTER_L1_ADDRESSES: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: pipx install poetry
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: poetry
+      - run: poetry install -E data -E test -E docs -E hypersync -E ccxt -E cloudflare_r2 -E duckdb
+      - run: poetry run pytest tests/lighter/test_l1_contract_addresses.py -q

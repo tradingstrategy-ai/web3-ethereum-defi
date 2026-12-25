@@ -73,6 +73,8 @@ Asset Manager ──▶ TradingStrategyModuleV0 (GuardV0) ──▶ Gnosis Safe 
 
 ## Lighter L1 contracts on Ethereum mainnet
 
+See [Lighter's Environments page](https://docs.lighter.xyz/developers/getting-started/environments) for the published contract addresses and roles.
+
 | Item | Value |
 |------|-------|
 | Custody proxy (`ZkLighter`) | `0x3b4d794a66304f130a4db8f2551b0070dfcf5ca7` |
@@ -90,8 +92,9 @@ contract: `USDC_ASSET_INDEX()`, `tokenToAssetIndex(address)`,
 `setup_lighter_whitelisting()` configures both Lighter contracts through a
 single guard multicall on current Ethereum. It registers both contracts in
 the library, then removes the call sites and approval destination that are
-unused after the upgrade. Before block 26,370,475 all three custody calls
-used ZkLighter. The Safe must also be an allowed receiver.
+unused after the upgrade. The canonical Ethereum configuration requires
+block 26,370,475 or later. The Safe must also be an allowed receiver. For an
+existing guard, follow the [Safe migration instructions](../../docs/README-lighter-core-execution.md#ethereum-priority-request-contract-upgrade).
 
 | Selector | Function | Guard validation |
 |----------|----------|------------------|

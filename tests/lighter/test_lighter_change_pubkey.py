@@ -9,13 +9,16 @@ is L1) and exercise :py:mod:`eth_defi.lighter.pubkey`.
 import os
 
 import pytest
+from eth_typing import HexAddress
+from pytest_mock import MockerFixture
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
 from eth_defi.lighter.pubkey import (
     PUB_KEY_BYTES_SIZE,
+    build_change_pubkey_safe_tx,
     encode_change_pubkey,
     execute_change_pubkey,
     validate_lighter_pubkey,
@@ -116,6 +119,21 @@ def test_encode_change_pubkey_rejects_reserved_api_key_index():
     target, data = encode_change_pubkey(web3, account_index=1, api_key_index=4, pubkey=VALID_PUBKEY)
     assert target == LIGHTER_L1_CORE_MESSAGING
     assert data.hex().startswith("17010c68")
+
+
+@pytest.mark.parametrize(("block_offset", "registry"), [(-1, LIGHTER_L1_CONTRACT), (0, LIGHTER_L1_CORE_MESSAGING)])
+def test_change_pubkey_safe_transaction_uses_active_registry(block_offset: int, registry: HexAddress, mocker: MockerFixture) -> None:
+    """Preserve historical key registration after retiring old withdrawal routing."""
+    web3 = mocker.Mock(spec=Web3)
+    web3.eth = mocker.Mock(chain_id=1, block_number=LIGHTER_L1_CORE_MESSAGING_BLOCK + block_offset)
+    web3.eth.get_code.return_value = b"\x60"
+    safe = mocker.Mock()
+    encode = mocker.patch("eth_defi.lighter.pubkey.encode_change_pubkey", return_value=(registry, b"\x17\x01\x0c\x68"))
+
+    build_change_pubkey_safe_tx(web3, safe, 27, 4, VALID_PUBKEY)
+
+    encode.assert_called_once_with(web3, 27, 4, VALID_PUBKEY, registry)
+    safe.build_multisig_tx.assert_called_once_with(registry, 0, b"\x17\x01\x0c\x68")
 
 
 @requires_rpc

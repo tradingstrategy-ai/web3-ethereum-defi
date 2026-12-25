@@ -37,13 +37,29 @@ and serves the pending balance. Check the [upgrade announcement](https://t.me/s/
 and the [contract addresses](../eth_defi/lighter/README-lighter-guard.md#lighter-l1-contracts-on-ethereum-mainnet).
 
 Fresh deployments install the updated guard permissions automatically. For an
-existing guard that still permits withdrawal requests only on ZkLighter, call
-`build_lighter_whitelist_call(web3, module, LighterDeployment.create_ethereum(), notes)`
-and use the returned function's encoded calldata as a single Safe transaction
-to the trading module with zero ETH. The batch preserves the custody contract’s existing permissions and any
-revoked USDC permissions. Rebuild the batch if the owner changes the policy
-between preparing and executing the Safe transaction. Verify that the module allows the withdrawal selector only on
-L1CoreMessaging and retains the previous permissions on deposits, claims and USDC.
+existing standalone guard or trading module, prepare the governance Safe call
+with the Ethereum RPC supplied in `JSON_RPC_ETHEREUM`:
+
+```shell
+GUARD_ADDRESS=0xYourGuardOrModule SAFE_ADDRESS=0xYourGovernanceSafe \
+  poetry run python scripts/lighter/prepare-lighter-guard-upgrade.py
+```
+
+The script pins a local Anvil fork. It checks which contract the guard allows
+for withdrawal requests and prints a payload only after the atomic policy
+update succeeds on the fork. The script impersonates the guard owner for the
+simulation. Safe signatures and the Safe's own transaction guard are checked
+during real execution.
+
+In Safe Transaction Builder on Ethereum, select the governance Safe, choose
+custom data, and enter the printed `to` and `data` with zero ETH and operation
+`CALL`. [Verify the Safe transaction fields](https://help.safe.global/articles/2485383995-how-to-perform-basic-transactions-checks-on-safewallet),
+including the printed nonce. Review the decoded operations, fork block and
+preserved permissions. Before the final signature, rerun the script and
+compare the nonce and calldata with the proposed transaction. Rebuild the
+proposal if either has changed. After the owners execute the call, check that
+only L1CoreMessaging permits withdrawal requests and that the existing custody
+and USDC permissions are preserved.
 
 ## Secure withdrawal
 

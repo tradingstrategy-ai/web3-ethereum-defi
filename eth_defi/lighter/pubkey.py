@@ -44,8 +44,7 @@ from web3 import Web3
 
 from eth_defi.abi import get_deployed_contract
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING
-from eth_defi.lighter.deployment import fetch_lighter_priority_contract
+from eth_defi.lighter.constants import LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID, LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
 from eth_defi.safe.execute import execute_safe_tx
 from eth_defi.trace import assert_transaction_success_with_explanation
 
@@ -143,6 +142,22 @@ def encode_change_pubkey(
     return zk_lighter, HexBytes(data)
 
 
+def _fetch_key_registry_address(web3: Web3, zk_lighter: HexAddress | str) -> HexAddress:
+    """Resolve the historical or current key registry for Safe registration.
+
+    :param web3: Connection supplying the chain and head block.
+    :param zk_lighter: Custody deployment or explicit key registry address.
+    :return: Address of the deployment's onchain key registry.
+    """
+    address = Web3.to_checksum_address(zk_lighter)
+    if address == LIGHTER_L1_CORE_MESSAGING or (address == LIGHTER_L1_CONTRACT and web3.eth.chain_id == LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID and web3.eth.block_number >= LIGHTER_L1_CORE_MESSAGING_BLOCK):
+        if not web3.eth.get_code(LIGHTER_L1_CORE_MESSAGING):
+            msg = "Lighter L1CoreMessaging has no code at the configured chain head"
+            raise RuntimeError(msg)
+        return LIGHTER_L1_CORE_MESSAGING
+    return address
+
+
 def build_change_pubkey_safe_tx(  # noqa: PLR0917
     web3: Web3,
     safe: Safe,
@@ -160,7 +175,7 @@ def build_change_pubkey_safe_tx(  # noqa: PLR0917
     :return:
         An unsigned :class:`~safe_eth.safe.safe_tx.SafeTx`.
     """
-    target = fetch_lighter_priority_contract(web3, zk_lighter).address
+    target = _fetch_key_registry_address(web3, zk_lighter)
     target, data = encode_change_pubkey(web3, account_index, api_key_index, pubkey, target)
     return safe.build_multisig_tx(target, 0, bytes(data))
 
