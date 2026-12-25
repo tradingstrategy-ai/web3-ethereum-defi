@@ -1,0 +1,21 @@
+BEST VAULTS ON MONAD 2026
+
+Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+
+🥇 aHYPER Looping Vault by @hyperithm on @AccountableData +16.4%
+
+🥈 Hyperithm Delta Neutral Vault by @hyperithm on @AccountableData +10.9%
+
+🥉 Yuzu Money Vault by @YuzuMoneyX on @AccountableData +7.3%
+
+4. sUSN Delta Neutral Yield Vault by @noon_capital on @AccountableData +7.2%
+
+5. Curvance AUSD (0x4806) by @Curvance +7.0%
+
+6. RWA Backed Lending by @Valos_io on @AccountableData +7.0%
+
+7. Curvance USDC by @Curvance +6.4%
+
+8. Curvance AUSD (0xd1bf) by @Curvance +6.0%
+
+More 2026 vault statistics here: https://x.com/TradingProtocol/status/2135692161056129168

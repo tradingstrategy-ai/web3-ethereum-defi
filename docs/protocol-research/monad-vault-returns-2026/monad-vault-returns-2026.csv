@@ -1,0 +1,9 @@
+rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,vault_url
+1,aHYPER Looping Vault,Accountable,3934881.3983,2026-05-06 06:28:14,2026-12-21 17:44:23,16.3792,https://tradingstrategy.ai/vaults/ahyper-looping-vault
+2,Hyperithm Delta Neutral Vault,Accountable,45239050.0553,2026-01-11 01:00:06,2026-12-21 17:44:23,10.9377,https://tradingstrategy.ai/vaults/hyperithm-delta-neutral-vault
+3,Yuzu Money Vault,Accountable,1233957.5020,2026-01-04 15:26:35,2026-12-21 17:44:23,7.2755,https://tradingstrategy.ai/vaults/yuzu-money-vault
+4,sUSN Delta Neutral Yield Vault,Accountable,5547679.9426,2026-01-01 12:17:53,2026-12-21 17:44:23,7.2128,https://tradingstrategy.ai/vaults/susn-delta-neutral-yield-vault
+5,Curvance AUSD,Curvance,222514.7087,2026-03-18 04:39:34,2026-12-21 17:44:23,7.0433,https://tradingstrategy.ai/vaults/curvance-ausd-12
+6,RWA Backed Lending by Valos,Accountable,106937412.4138,2026-02-12 09:01:27,2026-12-21 17:44:23,7.0410,https://tradingstrategy.ai/vaults/rwa-backed-lending-by-valos
+7,Curvance USDC,Curvance,162643.5437,2026-05-12 15:32:43,2026-12-18 14:19:41,6.3890,https://tradingstrategy.ai/vaults/curvance-usdc-4
+8,Curvance AUSD,Curvance,11696582.5220,2026-06-12 18:06:38,2026-12-22 10:22:51,6.0186,https://tradingstrategy.ai/vaults/curvance-ausd-13
