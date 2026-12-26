@@ -91,6 +91,7 @@ from eth_defi.gmx.core.oracle import OraclePrices
 from eth_defi.gmx.precision import cap_size_delta_to_position, is_raw_usd_amount
 from eth_defi.gmx.errors import decode_gmx_revert_selector
 from eth_defi.gmx.events import (
+    OrderExecutionResult,
     _get_event_emitter_contract,
     decode_error_reason,
     decode_gmx_event,
@@ -369,6 +370,26 @@ def _block_timestamp_ms(web3: "Web3", block_number: int | None) -> int | None:
     except Exception as e:  # noqa: BLE001 — fetch_order must never raise here
         logger.debug("_block_timestamp_ms: get_block(%s) failed: %s", block_number, e)
         return None
+
+
+def _positive_raw_price(raw_price) -> float | None:
+    """Parse a raw GMX price, treating the indexer's ``"0"`` placeholder as missing.
+
+    :class:`~eth_defi.gmx.graphql.client.GMXSubsquidClient` serialises an absent
+    ``executionPrice`` as ``"0"``. A real GMX fill or trigger price is never
+    zero, and letting the placeholder through reported "unknown" as a fill price
+    of 0 (or hid it behind a truthy string check).
+
+    :param raw_price: Raw price from the indexer, in GMX 30-decimal format
+    :return: The price as a float, or ``None`` when it is missing or zero
+    """
+    if raw_price is None or raw_price == "":
+        return None
+    try:
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
 
 
 def _resolve_reduce_only_size_delta_usd(
@@ -2136,6 +2157,69 @@ class GMX(ExchangeCompatible):
         cost = abs(size_delta_usd) * rate if size_delta_usd else 0.0
         return {"cost": cost, "currency": currency, "rate": rate}
 
+    def _fetch_execution_result(
+        self,
+        execution_tx_hash: str | None,
+        order_key: bytes | None,
+        web3_instance=None,
+    ) -> OrderExecutionResult | None:
+        """Read and decode a keeper execution receipt.
+
+        Shared by :py:meth:`_resolve_execution_price` and
+        :py:meth:`_extract_fee_from_trade_action`, so a fallback result that has
+        neither a price nor fee data costs one receipt read instead of two.
+
+        :param execution_tx_hash: Keeper execution transaction hash
+        :param order_key: Order key bytes, used to pick the right event in the receipt
+        :param web3_instance: Sync Web3 instance to use. Defaults to ``self.web3``
+        :return: Decoded fill, or ``None`` when the receipt cannot be read
+        """
+        if not execution_tx_hash:
+            return None
+
+        w3 = web3_instance or self.web3
+        try:
+            receipt = w3.eth.get_transaction_receipt(execution_tx_hash)
+            return extract_order_execution_result(w3, receipt, order_key)
+        except Exception as e:  # noqa: BLE001 - a missing receipt must not fail the order
+            logger.warning("_fetch_execution_result: could not read receipt %s: %s", execution_tx_hash, e)
+            return None
+
+    def _resolve_execution_price(
+        self,
+        trade_action: dict,
+        symbol: str,
+        mark_price: float | None,
+        order_key: bytes | None,
+    ) -> tuple[float | None, bool, OrderExecutionResult | None]:
+        """Resolve the fill price to report for an executed order.
+
+        The indexer's ``tradeActions`` and ``positionChanges`` results carry an
+        ``executionPrice``, but the ``orderById`` fallback carries none. When the
+        price is missing, read it from the keeper execution receipt instead of
+        silently reporting the pre-trade mark price as the fill.
+
+        :param trade_action: Trade action (or ``orderById``-shaped dict) from the indexer
+        :param symbol: CCXT market symbol
+        :param mark_price: Pre-trade mark price, reported only when no fill price can be read
+        :param order_key: Order key bytes, used to pick the right event in the receipt
+        :return: ``(price, price_is_estimate, execution_result)``. ``execution_result``
+            is the decoded receipt when one was read, so the caller can hand it to
+            :py:meth:`_extract_fee_from_trade_action`.
+        """
+        market = self.markets.get(symbol)
+        raw_exec_price = _positive_raw_price(trade_action.get("executionPrice"))
+        if raw_exec_price is not None and market:
+            return self._convert_price_to_usd(raw_exec_price, market), False, None
+
+        exec_result = self._fetch_execution_result((trade_action.get("transaction") or {}).get("hash"), order_key)
+        if exec_result and exec_result.execution_price:
+            return self._convert_price_to_usd(exec_result.execution_price, market), False, exec_result
+
+        # Keep a usable value for callers, but the mark price is not the price
+        # the keeper executed at: flag it so nobody stores it as a fill.
+        return mark_price, True, exec_result
+
     def _extract_fee_from_trade_action(
         self,
         trade_action: dict,
@@ -2146,6 +2230,7 @@ class GMX(ExchangeCompatible):
         order_key: bytes | None,
         log_prefix: str = "",
         web3_instance=None,
+        exec_result: OrderExecutionResult | None = None,
     ) -> dict:
         """Extract actual trading fee from trade_action event data.
 
@@ -2165,6 +2250,8 @@ class GMX(ExchangeCompatible):
         :param log_prefix: Prefix for log messages (e.g. order ID)
         :param web3_instance: Sync Web3 instance to use for RPC calls.
             Defaults to ``self.web3``. Pass ``self.sync_web3`` from async exchange.
+        :param exec_result: Already-decoded keeper receipt, when the caller read one
+            to resolve the execution price. Saves a second receipt read.
         :return: CCXT fee dict with cost, currency and rate
         """
         w3 = web3_instance or self.web3
@@ -2201,35 +2288,28 @@ class GMX(ExchangeCompatible):
 
         # If trade_action lacks fee data or collateral data, enrich from on-chain events
         if (total_fee_tokens == 0 or ta_collateral_token is None) and execution_tx_hash:
-            try:
-                exec_receipt = w3.eth.get_transaction_receipt(execution_tx_hash)
-                exec_result = extract_order_execution_result(w3, exec_receipt, order_key)
-                if exec_result:
-                    # Enrich collateral data
-                    if ta_collateral_token is None and exec_result.collateral_token:
-                        ta_collateral_token = exec_result.collateral_token
-                    if ta_collateral_price is None and exec_result.collateral_token_price:
-                        ta_collateral_price = exec_result.collateral_token_price
+            if exec_result is None:
+                exec_result = self._fetch_execution_result(execution_tx_hash, order_key, w3)
+            if exec_result:
+                # Enrich collateral data
+                if ta_collateral_token is None and exec_result.collateral_token:
+                    ta_collateral_token = exec_result.collateral_token
+                if ta_collateral_price is None and exec_result.collateral_token_price:
+                    ta_collateral_price = exec_result.collateral_token_price
 
-                    # Enrich fee amounts from PositionFeesCollected event
-                    if total_fee_tokens == 0 and exec_result.fees:
-                        total_fee_tokens = (exec_result.fees.position_fee or 0) + (exec_result.fees.borrowing_fee or 0) + (exec_result.fees.funding_fee or 0)
-                        logger.info(
-                            "%s: enriched fees from on-chain PositionFeesCollected: position=%s, borrowing=%s, funding=%s, total=%s, collateral_token=%s, collateral_price=%s",
-                            log_prefix,
-                            exec_result.fees.position_fee,
-                            exec_result.fees.borrowing_fee,
-                            exec_result.fees.funding_fee,
-                            total_fee_tokens,
-                            ta_collateral_token,
-                            ta_collateral_price,
-                        )
-            except Exception as e:
-                logger.warning(
-                    "%s: failed to fetch execution receipt for fee/collateral enrichment: %s",
-                    log_prefix,
-                    e,
-                )
+                # Enrich fee amounts from PositionFeesCollected event
+                if total_fee_tokens == 0 and exec_result.fees:
+                    total_fee_tokens = (exec_result.fees.position_fee or 0) + (exec_result.fees.borrowing_fee or 0) + (exec_result.fees.funding_fee or 0)
+                    logger.info(
+                        "%s: enriched fees from on-chain PositionFeesCollected: position=%s, borrowing=%s, funding=%s, total=%s, collateral_token=%s, collateral_price=%s",
+                        log_prefix,
+                        exec_result.fees.position_fee,
+                        exec_result.fees.borrowing_fee,
+                        exec_result.fees.funding_fee,
+                        total_fee_tokens,
+                        ta_collateral_token,
+                        ta_collateral_price,
+                    )
 
         if total_fee_tokens > 0 and market:
             fee_usd = self._convert_token_fee_to_usd(
@@ -8803,18 +8883,28 @@ class GMX(ExchangeCompatible):
                 )
                 self._keeper_cancel_tracker.pop(_success_key, None)
 
-            # Parse execution price from Subsquid (30 decimals) or event
-            # Convert using token-specific decimals (30 - token_decimals)
-            raw_exec_price = trade_action.get("executionPrice")
-            if raw_exec_price:
-                market = self.markets[symbol]
-                execution_price = self._convert_price_to_usd(float(raw_exec_price), market)
-            else:
-                # Use mark price as fallback
-                execution_price = order_result.mark_price
-
+            # Parse the execution price from the indexer (30 decimals, converted
+            # with token-specific decimals) or, when the indexer result has none,
+            # from the keeper's execution receipt. The ``orderById`` fallback has
+            # no ``executionPrice`` at all and serialises an absent one as "0",
+            # which used to be reported as a fill of 0 or as the pre-trade mark
+            # price — silently wrong for every caller that stored it.
             execution_tx_hash = trade_action.get("transaction", {}).get("hash")
             is_long = trade_action.get("isLong")
+            execution_price, price_is_estimate, exec_result = self._resolve_execution_price(
+                trade_action,
+                symbol,
+                getattr(order_result, "mark_price", None),
+                order_key,
+            )
+            if price_is_estimate:
+                logger.warning(
+                    "ORDER_TRACE: create_order() - no execution price for %s (execution tx=%s); reporting mark price %s as an estimate",
+                    symbol,
+                    execution_tx_hash,
+                    execution_price,
+                )
+
             size_delta_usd = float(trade_action.get("sizeDeltaUsd", 0)) / 10**PRECISION if trade_action.get("sizeDeltaUsd") else 0.0
 
             logger.info(
@@ -8832,6 +8922,7 @@ class GMX(ExchangeCompatible):
                 execution_tx_hash,
                 order_key,
                 tx_hash[:16],
+                exec_result=exec_result,
             )
 
             timestamp = self.milliseconds()
@@ -8885,6 +8976,9 @@ class GMX(ExchangeCompatible):
                     "execution_tx_hash": execution_tx_hash,
                     "order_key": order_key.hex(),
                     "execution_price": execution_price,
+                    # True when no fill price could be read and the pre-trade
+                    # mark price stands in for it — not a real execution price.
+                    "price_is_estimate": price_is_estimate,
                     "execution_fee": order_result.execution_fee,
                     "execution_fee_eth": order_result.execution_fee / 1e18,
                     "is_long": is_long,
@@ -9659,8 +9753,8 @@ class GMX(ExchangeCompatible):
         # ``/1e30`` is wrong for DOGE (8), TAO (9), WBTC (8), etc.  Use the
         # standard decimals-aware helper so the persisted price field is
         # always a clean human-readable USD number.
-        exec_price_raw = trade_action.get("executionPrice") or trade_action.get("triggerPrice")
-        exec_price = self._convert_price_to_usd(float(exec_price_raw), market) if exec_price_raw else None
+        exec_price_raw = _positive_raw_price(trade_action.get("executionPrice")) or _positive_raw_price(trade_action.get("triggerPrice"))
+        exec_price = self._convert_price_to_usd(exec_price_raw, market) if exec_price_raw else None
 
         # ``sizeDeltaUsd`` is pure USD (always /1e30 — fees + USD-only fields).
         # ``sizeDeltaInTokens`` is base-token in token decimals.  CCXT's
