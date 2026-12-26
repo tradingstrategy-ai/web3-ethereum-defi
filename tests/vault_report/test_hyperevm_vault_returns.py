@@ -1,0 +1,56 @@
+"""Eligibility for the 2026 HyperEVM vault rankings."""
+
+import runpy
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-hyperevm-vault-returns-2026.py"
+
+
+def test_closed_windows_qualify_for_hyperevm_ranking(tmp_path: Path) -> None:
+    """Keep closed deposit and redemption windows subject to normal eligibility.
+
+    :param tmp_path: Directory for synthetic hourly price observations.
+    """
+    rank_vaults = runpy.run_path(str(SCRIPT_PATH))["rank_vaults"]
+    end_at = pd.Timestamp("2026-12-23")
+    ids = ["redemptions-closed", "deposits-closed", "open", "stale", "short-history", "blacklisted", "illiquid"]
+    vaults = pd.DataFrame(
+        {
+            "id": ids,
+            "address": ids,
+            "protocol": "Example",
+            "protocol_identified": True,
+            "flags": [None] * len(ids),
+            "group": "other",
+            "risk": "Low",
+            "risk_numeric": 1,
+            "denomination": "USDC",
+            "current_nav": 100_000,
+            "one_year_cagr_best": 0.1,
+            "end_date": end_at,
+            "deposit_closed_reason": [None, "Funding phase closed", None, None, None, None, None],
+            "redemption_closed_reason": ["Epoch in progress", None, None, None, None, None, None],
+            "redemption_request_observation": [{"status": "closed"}, None, None, None, None, None, None],
+            "withdrawal_capacity_limit": [{"pause_warning": True}, None, None, None, None, None, {"capacity_warning": True}],
+        },
+        index=ids,
+    )
+    vaults.at["blacklisted", "risk"] = "Blacklisted"
+    vaults.at["open", "current_nav"] = 200_000
+    prices = []
+    for vault_id in ids:
+        first = pd.Timestamp("2026-09-01" if vault_id == "short-history" else "2026-01-01")
+        last = pd.Timestamp("2026-12-01") if vault_id == "stale" else end_at
+        closing_price = 1.1 if vault_id in ids[:3] else 2.0
+        prices.extend([(vault_id, first, 1.0), (vault_id, last, closing_price)])
+    prices.extend([("deposits-closed", end_at, float("inf")), ("deposits-closed", end_at + pd.Timedelta(days=1), 2.0)])
+    path = tmp_path / "prices.parquet"
+    pd.DataFrame(prices, columns=["id", "timestamp", "share_price"]).to_parquet(path)
+
+    ranked, _ = rank_vaults(vaults, path, end_at)
+    assert ranked.index.tolist() == ["open", "deposits-closed", "redemptions-closed"]
+    assert ranked["annualised_return_pct"].tolist() == pytest.approx([100 * (1.1 ** (365.25 / 356) - 1)] * 3)
+    assert ranked["cumulative_return_pct"].tolist() == pytest.approx([10.0] * 3)

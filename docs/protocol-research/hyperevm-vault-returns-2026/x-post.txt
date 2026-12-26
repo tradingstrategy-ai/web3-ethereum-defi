@@ -1,0 +1,21 @@
+BEST VAULTS ON HYPEREVM 2026
+
+Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history. Vaults with closed deposit or redemption windows were eligible.
+
+🥇 texasHedge by @D2_Finance +92.0%
+
+🥈 HYPE++ Hyperliquid by @D2_Finance +8.3%
+
+🥉 Felix USDe by @felixprotocol on @Morpho +6.5%
+
+4. Felix USDT0 by @felixprotocol on @Morpho +6.2%
+
+5. Felix USDT0 (Frontier) by @felixprotocol on @Morpho +6.2%
+
+6. HypurrFi Earn USDC by @HypurrFi on @eulerfinance +6.0%
+
+7. Felix USDC (Frontier) by @felixprotocol on @Morpho +6.0%
+
+8. Clearstar Yield by @ClearstarLabs on @eulerfinance +5.9%
+
+More 2026 vault statistics here: https://x.com/TradingProtocol/status/2135692161056129168

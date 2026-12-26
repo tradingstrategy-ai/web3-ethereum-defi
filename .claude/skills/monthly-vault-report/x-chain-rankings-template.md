@@ -4,10 +4,12 @@ Use the [published Arbitrum rankings](https://x.com/TradingProtocol/status/21360
 
 Copy the text below and substitute the chain, year, ranked vaults and link to that year's statistics thread. Use up to eight eligible vaults in CSV order, even when rounded returns tie. Display signed annualised percentages to one decimal place. Verify each X handle, use the same handle once per row when curator and protocol are the same, and use the organisation name if the handle cannot be verified. For duplicate vault names, add a short contract identifier as shown in the chart.
 
+Vaults with closed deposit or redemption windows remain eligible when they meet the TVL, freshness, price history and other ranking criteria. Record the snapshot's closure reasons in the CSV where available.
+
 ```text
 BEST VAULTS ON {CHAIN IN UPPERCASE} {YEAR}
 
-Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history. Vaults with closed deposit or redemption windows were eligible.
 
 🥇 {Vault name} by @{curator} on @{protocol} {signed annualised return}
 
