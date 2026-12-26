@@ -6,18 +6,24 @@ Copy the text below and substitute the chain, year, ranked vaults and link to th
 
 Vaults with closed deposit or redemption windows remain eligible when they meet the TVL, freshness, price history and other ranking criteria. Record the snapshot's closure reasons in the CSV where available.
 
+Put each vault's short description on the line below its ranked entry. Use a concise, source-backed description if the snapshot has no short description.
+
 ```text
 BEST VAULTS ON {CHAIN IN UPPERCASE} {YEAR}
 
 Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history. Vaults with closed deposit or redemption windows were eligible.
 
 🥇 {Vault name} by @{curator} on @{protocol} {signed annualised return}
+{Vault short description}
 
 🥈 {Vault name} by @{curator} on @{protocol} {signed annualised return}
+{Vault short description}
 
 🥉 {Vault name} by @{curator} on @{protocol} {signed annualised return}
+{Vault short description}
 
 4. {Vault name} by @{curator} on @{protocol} {signed annualised return}
+{Vault short description}
 
 {Continue through rank 8 if eligible vaults remain, with one blank line between ranks.}
 

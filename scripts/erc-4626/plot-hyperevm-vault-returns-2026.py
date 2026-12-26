@@ -7,7 +7,7 @@ Run from the repository root with the matched production snapshot files::
     OUTPUT_DIR=/tmp/hyperevm-vault-returns-2026 \
     poetry run python scripts/erc-4626/plot-hyperevm-vault-returns-2026.py
 
-The renderer writes a PNG and CSV for editorial review. Set `CACHE_DIR` to
+The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
 override the shared report cache for Treasury yields and the chain logo.
 """
 
@@ -36,6 +36,58 @@ START_AT = pd.Timestamp("2026-01-01")
 STOP_AT = pd.Timestamp("2027-01-01")
 REPORT_NAME = "hyperevm-vault-returns-2026"
 CRITERIA = ReportCriteria(reporting_period="1Y")
+
+# Handles verified for this edition. New curators or protocols use their names.
+X_HANDLES = {
+    "clearstar-labs": "@ClearstarLabs",
+    "d2-finance": "@D2_Finance",
+    "euler": "@eulerfinance",
+    "felix": "@felixprotocol",
+    "hypurrfi": "@HypurrFi",
+    "morpho": "@Morpho",
+}
+
+# The 24 December export lacks short descriptions for these vaults. Felix
+# describes its lending markets at https://forum.morpho.org/t/introducing-felix-vaults/2047.
+# The HypurrFi and Clearstar allocations are documented in eth_defi/vault/flag.py
+# and the Clearstar Yield snapshot description.
+X_DESCRIPTION_FALLBACKS = {
+    "clearstar-yield-6": "Lending in isolated markets for HYPE-related assets.",
+    "felix-usdc-frontier": "USDC lending in Frontier markets on Morpho.",
+    "felix-usde": "USDe lending against established crypto collateral.",
+    "felix-usdt0": "USDT0 lending in established markets with liquid collateral.",
+    "felix-usdt0-frontier": "USDT0 lending against newer or more volatile collateral, with tighter risk limits.",
+    "hypurrfi-earn-usdc": "USDC lending through Euler Earn, with allocation to Clearstar Yield.",
+}
+
+
+def build_x_post(leaders: pd.DataFrame) -> str:
+    """Write ranked vaults with their short descriptions for editorial review.
+
+    :param leaders: Vault metrics in ranking order, with unrounded annualised returns.
+    :return: X draft with one description below each entry where available.
+    """
+    paragraphs = [
+        "BEST VAULTS ON HYPEREVM 2026",
+        "Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history. Vaults with closed deposit or redemption windows were eligible.",
+    ]
+    medals = ("🥇", "🥈", "🥉")
+    duplicates = leaders["name"].duplicated(keep=False)
+    for rank, (vault_id, row) in enumerate(leaders.iterrows(), start=1):
+        prefix = medals[rank - 1] if rank <= len(medals) else f"{rank}."
+        name = f"{row['name']} ({row['address'][:6]})" if duplicates.loc[vault_id] else row["name"]
+        curator = X_HANDLES.get(row.get("curator_slug"), row.get("curator_name"))
+        protocol = X_HANDLES.get(row.get("protocol_slug"), row["protocol"])
+        attribution = f"by {curator} on {protocol}" if isinstance(curator, str) and curator and curator != protocol else f"by {protocol}"
+        entry = f"{prefix} {name} {attribution} {row['annualised_return_pct']:+.1f}%"
+        description = row.get("short_description")
+        if not isinstance(description, str) or not description.strip():
+            description = X_DESCRIPTION_FALLBACKS.get(row.get("vault_slug"))
+        if description:
+            entry += "\n" + " ".join(description.split())
+        paragraphs.append(entry)
+    paragraphs.append("More 2026 vault statistics here: https://x.com/TradingProtocol/status/2135692161056129168")
+    return "\n\n".join(paragraphs) + "\n"
 
 
 def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -138,7 +190,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
 
 
 def main() -> None:
-    """Read the explicit snapshot and write a chart and its ranked CSV."""
+    """Read the explicit snapshot and write the chart, CSV and X draft."""
     setup_console_logging("info")
     cache_dir = Path(os.environ.get("CACHE_DIR", "~/.cache/tradingstrategy/vault-report")).expanduser()
     output_dir = Path(os.environ["OUTPUT_DIR"]).expanduser()
@@ -173,6 +225,7 @@ def main() -> None:
     summary = leaders.reindex(columns=list(columns)).rename(columns=columns)
     summary.index = pd.RangeIndex(1, len(summary) + 1, name="rank")
     summary.to_csv(output_dir / f"{REPORT_NAME}.csv", float_format="%.4f")
+    (output_dir / "x-post.txt").write_text(build_x_post(leaders), encoding="utf-8")
 
 
 if __name__ == "__main__":
