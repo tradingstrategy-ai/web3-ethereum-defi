@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import aiohttp
 import pytest
@@ -20,6 +20,7 @@ import requests
 
 import eth_defi.lighter.session as session_module
 from eth_defi.lighter.session import (
+    LIGHTER_SDK_DEFAULT_POLICY,
     LIGHTER_SDK_SLOW_TRANSACTION_POLICY,
     LIGHTER_SEND_TX_PATH,
     LighterSDKRetryPolicy,
@@ -38,7 +39,7 @@ REPOSITORY_ROOT = Path(__file__).parents[2]
 class ScriptedResponse:
     """The parts of the SDK's ``RESTResponse`` the session uses."""
 
-    def __init__(self, status: int, retry_after: str | None = None, read_error: Exception | None = None):
+    def __init__(self, status: int, retry_after: str | None = None, read_error: Exception | None = None) -> None:
         self.status = status
         self.retry_after = retry_after
         self.read_error = read_error
@@ -60,7 +61,7 @@ class ScriptedResponse:
 class ScriptedRESTClient:
     """Stand-in for the SDK's ``RESTClientObject`` that plays back a script."""
 
-    def __init__(self, *steps: ScriptedResponse | Exception):
+    def __init__(self, *steps: ScriptedResponse | Exception) -> None:
         self.steps = list(steps)
         self.calls: list[dict[str, Any]] = []
         self.closed = False
@@ -80,12 +81,12 @@ class ScriptedRESTClient:
         self.closed = True
 
 
-def create_session(rest_client: ScriptedRESTClient, policy: LighterSDKRetryPolicy = LighterSDKRetryPolicy()) -> tuple[LighterSDKSession, list[float]]:
+def create_session(rest_client: ScriptedRESTClient, policy: LighterSDKRetryPolicy = LIGHTER_SDK_DEFAULT_POLICY) -> tuple[LighterSDKSession, list[float]]:
     """Create a session on a virtual clock and return it with its recorded waits."""
     now = [0.0]
     waits: list[float] = []
 
-    async def sleep(delay: float) -> None:
+    async def sleep(delay: float) -> None:  # noqa: RUF029 -- match the SDK's awaitable sleep callback
         waits.append(delay)
         now[0] += delay
 
@@ -158,7 +159,7 @@ def test_reads_survive_outage_and_truncated_body(caplog: pytest.LogCaptureFixtur
 
     1. Script each transient failure and then a good response.
     2. Assert the good response is returned with its body already cached.
-    3. Assert the query string, which can hold a token, stays out of the logs.
+    3. Verify that backoff doubles up to the cap and that the token stays out of logs.
     """
     # 1. Script the failures.
     good = ScriptedResponse(200)
@@ -169,27 +170,17 @@ def test_reads_survive_outage_and_truncated_body(caplog: pytest.LogCaptureFixtur
         ScriptedResponse(429),
         good,
     )
-    session, waits = create_session(rest_client)
+    session, waits = create_session(rest_client, LighterSDKRetryPolicy(max_delay=3.0))
 
     # 2. The read succeeds.
     assert asyncio.run(session.request("GET", READ_URL)) is good
     assert good.data == b"{}"
-    assert len(waits) == 4
+    assert 1.0 <= waits[0] <= 1.25
+    assert 2.0 <= waits[1] <= 2.5
+    assert waits[2:] == [3.0, 3.0]
 
-    # 3. The token is not logged.
     assert "secret-token" not in caplog.text
     assert "/api/v1/account" in caplog.text
-
-
-@pytest.mark.timeout(30)
-def test_backoff_doubles_to_the_cap() -> None:
-    """Waits double, and jitter cannot take them past the cap."""
-    policy = LighterSDKRetryPolicy(initial_delay=10.0, max_delay=20.0, read_deadline=10_000.0)
-    rest_client = ScriptedRESTClient(ScriptedResponse(429), ScriptedResponse(429), ScriptedResponse(429), ScriptedResponse(200))
-    session, waits = create_session(rest_client, policy)
-    asyncio.run(session.request("GET", READ_URL))
-    assert 10.0 <= waits[0] <= 12.5
-    assert waits[1:] == [20.0, 20.0]
 
 
 @pytest.mark.timeout(30)
@@ -256,13 +247,13 @@ class SubmissionHandler(BaseHTTPRequestHandler):
     """Local ``sendTx`` endpoint replaying a scripted list of behaviours."""
 
     #: Scripted ``(status, headers)`` tuples, or ``None`` to drop the connection.
-    script: list[tuple[int, dict[str, str]] | None] = []
+    script: ClassVar[list[tuple[int, dict[str, str]] | None]] = []
 
     #: Seconds to wait before answering.
     response_delay: float = 0.0
 
     #: Bodies received.
-    received: list[bytes] = []
+    received: ClassVar[list[bytes]] = []
 
     def do_POST(self) -> None:  # noqa: N802
         """Serve the next scripted behaviour."""

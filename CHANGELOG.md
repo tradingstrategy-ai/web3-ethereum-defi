@@ -1,5 +1,7 @@
 # 1.2
 
+- fix: Prepare fork-verified Safe migrations for legacy Lighter guards, require L1CoreMessaging for canonical Ethereum withdrawals and guard setup from block 26,370,475, and check published contract addresses daily (2026-12-25, [#1936](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1936)).
+
 - feat: Chart 2026 Monad stablecoin vault returns and add an X template for annual chain rankings (2026-12-25).
 
 - fix: Recognise Upshift batch payouts that emit no `WithdrawalProcessed` event, as Wildcat's wildUSD does, by finding the reference-token transfer to the receiver, and report an unrecognised payout separately from Hypersync lag (2026-12-24, [#1927](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1927)).

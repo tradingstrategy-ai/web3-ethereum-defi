@@ -9,13 +9,17 @@ is L1) and exercise :py:mod:`eth_defi.lighter.pubkey`.
 import os
 
 import pytest
+from eth_typing import HexAddress
+from pytest_mock import MockerFixture
+from safe_eth.safe import Safe
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from eth_defi.hotwallet import HotWallet
-from eth_defi.lighter.constants import LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
 from eth_defi.lighter.pubkey import (
     PUB_KEY_BYTES_SIZE,
+    build_change_pubkey_safe_tx,
     encode_change_pubkey,
     execute_change_pubkey,
     validate_lighter_pubkey,
@@ -69,12 +73,12 @@ def deployer(web3: Web3) -> HotWallet:
 
 
 @pytest.fixture()
-def safe(web3: Web3, deployer: HotWallet):
+def safe(web3: Web3, deployer: HotWallet) -> Safe:
     """A single-owner Safe standing in for the Lagoon vault's Safe."""
     return deploy_safe(web3, deployer.account, [deployer.address], 1, post_deploy_delay_seconds=0.0)
 
 
-def test_validate_lighter_pubkey():
+def test_validate_lighter_pubkey() -> None:
     """Client-side pubkey validation mirrors the contract checks.
 
     1. A canonical 40-byte key is accepted.
@@ -98,7 +102,7 @@ def test_validate_lighter_pubkey():
         validate_lighter_pubkey((b"\xff" * 8) + (b"\x01" * 32))
 
 
-def test_encode_change_pubkey_rejects_reserved_api_key_index():
+def test_encode_change_pubkey_rejects_reserved_api_key_index() -> None:
     """encode_change_pubkey enforces the 4..254 automated user-key range.
 
     1. Reserved indices 0..3 (web/mobile) are rejected.
@@ -118,8 +122,22 @@ def test_encode_change_pubkey_rejects_reserved_api_key_index():
     assert data.hex().startswith("17010c68")
 
 
+def test_change_pubkey_safe_transaction_uses_legacy_registry_before_activation(mocker: MockerFixture) -> None:
+    """Keep ZkLighter registration at the block immediately before activation."""
+    web3 = mocker.Mock(spec=Web3)
+    web3.eth = mocker.Mock(chain_id=1, block_number=LIGHTER_L1_CORE_MESSAGING_BLOCK - 1)
+    safe = mocker.Mock()
+    calldata = b"\x17\x01\x0c\x68"
+    encode = mocker.patch("eth_defi.lighter.pubkey.encode_change_pubkey", return_value=(LIGHTER_L1_CONTRACT, calldata))
+
+    build_change_pubkey_safe_tx(web3, safe, 27, 4, VALID_PUBKEY)
+
+    encode.assert_called_once_with(web3, 27, 4, VALID_PUBKEY, LIGHTER_L1_CONTRACT)
+    safe.build_multisig_tx.assert_called_once_with(LIGHTER_L1_CONTRACT, 0, calldata)
+
+
 @requires_rpc
-def test_change_pubkey_requires_registered_account(web3: Web3, deployer: HotWallet, safe):
+def test_change_pubkey_requires_registered_account(web3: Web3, deployer: HotWallet, safe: Safe) -> None:
     """An unregistered Safe cannot register an API key.
 
     ZkLighter.changePubKey binds to msg.sender's registered account
@@ -145,12 +163,12 @@ def test_change_pubkey_requires_registered_account(web3: Web3, deployer: HotWall
 
 @requires_rpc
 @pytest.mark.parametrize(
-    "anvil_ethereum_fork",
-    [25_000_000, LIGHTER_L1_CORE_MESSAGING_BLOCK],
+    ("anvil_ethereum_fork", "registry"),
+    [(25_000_000, LIGHTER_L1_CONTRACT), (LIGHTER_L1_CORE_MESSAGING_BLOCK, LIGHTER_L1_CORE_MESSAGING)],
     ids=["zk-lighter", "l1-core-messaging"],
-    indirect=True,
+    indirect=["anvil_ethereum_fork"],
 )
-def test_change_pubkey_via_safe(web3: Web3, deployer: HotWallet, safe):
+def test_change_pubkey_via_safe(web3: Web3, deployer: HotWallet, safe: Safe, registry: HexAddress) -> None:
     """A registered Safe can register a Lighter API key on L1 via changePubKey.
 
     Lighter recommends the on-chain ChangePubKey for multisigs; this proves the
@@ -177,5 +195,7 @@ def test_change_pubkey_via_safe(web3: Web3, deployer: HotWallet, safe):
         pubkey=VALID_PUBKEY,
     )
 
-    # 3. The Safe transaction mined successfully
+    # 3. Check execution and the actual priority contract addressed by the Safe.
     assert web3.eth.get_transaction_receipt(tx_hash)["status"] == 1
+    _, safe_call = safe.contract.decode_function_input(web3.eth.get_transaction(tx_hash)["input"])
+    assert safe_call["to"] == registry

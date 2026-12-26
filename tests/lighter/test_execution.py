@@ -50,7 +50,6 @@ def test_raw_share_sizing_and_full_exit(pool: ex.LighterPoolState, holding: ex.L
     closed = replace(pool, status=1)
     assert ex.prepare_pool_amount(closed, Decimal("25"), available_collateral=Decimal(0), holding=holding, full_exit=True) == holding.shares
     assert ex.prepare_pool_amount(closed, Decimal("7.99"), available_collateral=Decimal(0), holding=holding) == 3
-    assert holding.estimated_proceeds == Decimal(24)
     # Explicitly reported zero equity is distinct from missing valuation data
     empty = replace(pool, equity=Decimal(0), available_balance=Decimal(0), status=1)
     assert ex.prepare_pool_amount(empty, Decimal(0), available_collateral=Decimal(0), holding=holding, full_exit=True) == holding.shares
@@ -108,6 +107,7 @@ def test_holdings_use_investor_shares_and_current_value(monkeypatch: pytest.Monk
     (row,) = ex.fetch_pool_holdings(session, 123)
     assert row.gross_value == Decimal(25) and row.estimated_fee == Decimal(1)
     assert row.principal == Decimal(20) and row.entry_usdc == Decimal(19)
+    assert row.estimated_proceeds == Decimal(24)
     # The API reports entry_timestamp in Unix milliseconds
     assert row.entered_at == datetime.datetime(2023, 11, 14, 22, 13, 20)
 
@@ -118,6 +118,7 @@ def test_current_pool_converts_operator_fee_percentage(monkeypatch: pytest.Monke
     monkeypatch.setattr(ex, "fetch_lighter_account_by_index", lambda *_: account)
     monkeypatch.setattr(ex, "fetch_system_config", lambda *_: {"liquidity_pool_index": 99, "liquidity_pool_cooldown_period": 300000})
     state = ex.fetch_pool_state(session, 42)
+    assert state.is_llp is False
     assert state.operator_fee == Decimal("0.2")
     assert state.min_operator_share_rate == Decimal("0.1")
     account["pool_info"]["total_shares"] = 100.5
@@ -145,21 +146,15 @@ def receipt(operation: ex.LighterOperation, status: int = 2) -> dict:
     return {"code": 200, "hash": operation.tx_hash, "type": operation.tx_type, "account_index": 123, "api_key_index": 4, "nonce": operation.nonce, "status": status, "executed_at": 1700000000 if status == 2 else 0}
 
 
-def test_prepare_is_persisted_before_submission(executor: ex.LighterPoolExecutor) -> None:
-    """The signer receives exact integers and an explicit tracked nonce."""
-    operation = executor.prepare("mint_shares", 4, 42)
+def test_acceptance_waits_for_execution(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:
+    """Persist the exact signed operation before submission and confirm execution by receipt."""
+    op = executor.prepare("mint_shares", 4, 42)
     executor.signer.sign_mint_shares.assert_called_once_with(42, 4, nonce=7, api_key_index=4)
-    executor.persist.assert_called_once_with(operation)
+    executor.persist.assert_called_once_with(op)
     with pytest.raises(AssertionError, match="Reconcile"):
         executor.prepare("mint_shares", 4, 42)
-    loaded = ex.LighterOperation.from_dict(operation.as_dict())
-    assert loaded == operation and loaded.identity.signing_chain_id == 304
-    assert "signed" not in repr(operation)
+    assert op.tx_info not in repr(op)
 
-
-def test_acceptance_waits_for_execution(monkeypatch: pytest.MonkeyPatch, executor: ex.LighterPoolExecutor) -> None:
-    """API acceptance alone is submitted; a matching executed receipt confirms."""
-    op = executor.prepare("mint_shares", 4, 42)
     response = Mock()
     response.status_code = 200
     response.json.return_value = {"code": 200, "tx_hash": op.tx_hash}
@@ -207,6 +202,7 @@ def test_restart_reconciliation_and_timeout(monkeypatch: pytest.MonkeyPatch, exe
     """Restart uses the original saved hash; unconfirmed results remain blocked."""
     op = executor.prepare("burn_shares", 10, 42)
     saved = ex.LighterOperation.from_dict(op.as_dict())
+    assert saved == op and saved.identity.signing_chain_id == 304
     monkeypatch.setattr(ex, "fetch_operation_status", lambda *_: None)
     with pytest.raises(TimeoutError):
         executor.reconcile(saved, timeout=0)
@@ -257,18 +253,16 @@ def test_status_checks_nonce_account_and_hash(session: Mock, executor: ex.Lighte
         ex.fetch_operation_status(session, op)
 
 
-def test_matching_withdrawal_paginates_and_uses_exact_id(monkeypatch: pytest.MonkeyPatch, session: Mock) -> None:
-    """No similar amount or timestamp can select another withdrawal."""
-    pages = iter([{"withdraws": [{"id": "other"}], "cursor": "page2"}, {"withdraws": [{"id": "wanted", "type": "secure", "asset_id": 3, "amount": "0.9999", "status": "claimable"}], "cursor": ""}])
-    monkeypatch.setattr(ex, "fetch_withdrawal_history", lambda *_: next(pages))
-    row = ex.fetch_matching_withdrawal(session, 123, "wanted", "secret")
-    assert row["amount"] == "0.9999"
-
-
 def test_wait_claimable_uses_actual_amount(monkeypatch: pytest.MonkeyPatch, session: Mock) -> None:
-    """Claimable proceeds can differ from the originally requested collateral."""
-    monkeypatch.setattr(ex, "fetch_matching_withdrawal", lambda *_: {"status": "claimable", "amount": "0.998"})
-    assert ex.wait_for_claimable_withdrawal(session, 123, "id", lambda: "secret")["amount"] == "0.998"
+    """Return the matching secure withdrawal and use its actual claimable amount."""
+    other = {"id": "other", "type": "secure", "asset_id": 3, "amount": "0.998", "status": "claimable"}
+    wanted = {**other, "id": "wanted"}
+    history = Mock(side_effect=[{"withdraws": [other], "cursor": "page2"}, {"withdraws": [wanted], "cursor": ""}])
+    monkeypatch.setattr(ex, "fetch_withdrawal_history", history)
+
+    assert ex.wait_for_claimable_withdrawal(session, 123, "wanted", lambda: "secret") == wanted
+    assert [call.args[-1] for call in history.call_args_list] == [None, "page2"]
+
     # Lighter's relayer can claim first, so the row is returned for the caller to skip the claim.
     monkeypatch.setattr(ex, "fetch_matching_withdrawal", lambda *_: {"status": "completed", "amount": "0.998"})
     assert ex.wait_for_claimable_withdrawal(session, 123, "id", lambda: "secret")["status"] == "completed"
