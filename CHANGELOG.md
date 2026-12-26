@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Chart 2026 HyperEVM stablecoin vault returns and include qualifying vaults with closed deposit or redemption windows (2026-12-26).
+
 - fix: Prepare fork-verified Safe migrations for legacy Lighter guards, require L1CoreMessaging for canonical Ethereum withdrawals and guard setup from block 26,370,475, and check published contract addresses daily (2026-12-25, [#1936](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1936)).
 
 - feat: Chart 2026 Monad stablecoin vault returns and add an X template for annual chain rankings (2026-12-25).
