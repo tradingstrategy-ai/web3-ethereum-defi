@@ -11,6 +11,7 @@ The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR`
 override the shared report cache for Treasury yields and the chain logo.
 """
 
+import datetime
 import logging
 import os
 from pathlib import Path
@@ -35,7 +36,14 @@ CHAIN_ID = 999
 START_AT = pd.Timestamp("2026-01-01")
 STOP_AT = pd.Timestamp("2027-01-01")
 REPORT_NAME = "hyperevm-vault-returns-2026"
-CRITERIA = ReportCriteria(reporting_period="1Y")
+# Fix the published edition's thresholds so newsletter defaults do not change
+# a regenerated ranking.
+CRITERIA = ReportCriteria(
+    reporting_period="1Y",
+    min_tvl=100_000,
+    max_data_age=datetime.timedelta(days=7),
+    performance_chart_vaults=8,
+)
 
 # Handles verified for this edition. New curators or protocols use their names.
 X_HANDLES = {
