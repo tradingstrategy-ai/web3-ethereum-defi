@@ -25,7 +25,7 @@ Links
 - `Vaults <https://gains.trade/vaults>`__
 - `Documentation <https://docs.gains.trade/>`__
 - `GitHub <https://github.com/GainsNetwork-org>`__
-- `Twitter <https://x.com/GainsNetwork_io>`__
+- `Twitter <https://x.com/gains_trade>`__
 - `DefiLlama <https://defillama.com/protocol/gains-network>`__
 - `Domination Finance vault <https://app.domination.finance/vault>`__
 - `Domination Finance documentation <https://docs.domination.finance/>`__

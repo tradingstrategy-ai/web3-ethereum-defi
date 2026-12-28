@@ -322,7 +322,7 @@ def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle
     number of header lines. The glow is drawn before the chart, so it shows
     through the chart's transparent background.
 
-    :py:func:`eth_defi.vault_report.report.render_report_charts` calls this
+    :py:func:`eth_defi.vault_report.panels.render_report_charts` calls this
     for every chart with the panel texts of the post, writing over the raw
     Kaleido render.
 
@@ -547,7 +547,7 @@ def render_hero_image(
 
     :param vaults_df:
         Top vaults in rank order, at most five are drawn, see
-        :py:func:`eth_defi.vault_report.report.select_hero_vaults`. Needs the
+        :py:func:`eth_defi.vault_report.rankings.select_hero_vaults`. Needs the
         ``name``, ``address``, ``protocol_label``, ``chain``,
         net and gross annualised return columns for the period, indexed by vault ID.
 
@@ -573,7 +573,7 @@ def render_hero_image(
 
     :param properties:
         Vault id -> ``(text, icon)`` pairs in the order curator, protocol, chain,
-        see :py:func:`eth_defi.vault_report.report.make_vault_properties`. The
+        see :py:func:`eth_defi.vault_report.panels.make_vault_properties`. The
         icons are Pillow images, rasterised from the chart logo URIs by
         :py:func:`eth_defi.vault_report.charts.rasterise_logos`, or ``None``.
         Vaults without an entry show their protocol and chain as text.

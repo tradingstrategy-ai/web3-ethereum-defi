@@ -1,5 +1,15 @@
 # 1.2
 
+- feat: Chart 2026 HyperEVM stablecoin vault returns and include qualifying vaults with closed deposit or redemption windows (2026-12-26).
+
+- fix: Prepare fork-verified Safe migrations for legacy Lighter guards, require L1CoreMessaging for canonical Ethereum withdrawals and guard setup from block 26,370,475, and check published contract addresses daily (2026-12-25, [#1936](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1936)).
+
+- feat: Chart 2026 Monad stablecoin vault returns and add an X template for annual chain rankings (2026-12-25).
+
+- fix: Recognise Upshift batch payouts that emit no `WithdrawalProcessed` event, as Wildcat's wildUSD does, by finding the reference-token transfer to the receiver, and report an unrecognised payout separately from Hypersync lag (2026-12-24, [#1927](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1927)).
+
+- feat: Rank eligible Arbitrum stablecoin vaults by annualised 2026 returns and chart their cumulative returns against US Treasury bills (2026-12-24).
+
 - fix: Fetch GMX leverage tiers for all markets with one Subsquid query and keep the last known tiers when it fails, so a slow indexer no longer blocks Freqtrade for one timeout per market (2026-12-22).
 
 - feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
@@ -7,6 +17,8 @@
 - feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
 
 - feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 143 to publish the text and strategy tags (2026-12-21, [#1908](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908)).
+
+- feat: Chart curators with at least $10,000 in stablecoin vault TVL, top-quartile vault returns by protocol and vault deployments alongside US mutual fund and ETF launches. Flag ABRC on Sonic and ASY on Avalanche as illiquid in migration 150 (2026-12-24, [#1902](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1902)).
 
 - fix: Rate Pallas's technical risk as Severe instead of Dangerous, and correct its description to state that two of five signers control each Arbitrum vault's trading account (2026-12-15).
 

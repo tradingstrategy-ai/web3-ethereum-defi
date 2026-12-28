@@ -73,6 +73,39 @@ TokenAddress: TypeAlias = str
 NATIVE_ASSET_ADDRESS = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 
+#: Reviewed native denominations, as name, symbol and decimals.
+# The marker is shared across chains. The chain and the vault asset role
+# together determine its denomination, independently of any ERC-20 cache.
+# Monad incident: https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1915
+_NATIVE_VAULT_DENOMINATIONS = {1: ("Ether", "ETH", 18), 143: ("Monad", "MON", 18), 999: ("Hyperliquid", "HYPE", 18)}
+
+
+#: Ethereum Mellow deployments with reviewed native ETH valuation.
+MELLOW_NATIVE_ETH_VAULTS = (
+    HexAddress("0x277c6a642564a91ff78b008022d65683cee5ccc5"),
+    HexAddress("0x6a37725ca7f4ce81c004c955f7280d5c704a249e"),
+    HexAddress("0xdbc81b33a23375a90c8ba4039d5738cb6f56fe8d"),
+)
+
+
+def is_native_vault_denomination(chain_id: int, address: HexAddress | str, *, vault_address: HexAddress | None = None) -> bool:
+    """Identify a supported ERC-7528 marker in the denomination role.
+
+    Use this for the asset address returned by the vault. The marker has
+    no ERC-20 methods. A wrapped native token has its own contract address.
+
+    :param chain_id: EVM chain of the vault.
+    :param address: Vault asset address.
+    :param vault_address: Deployment identity for the reviewed Ethereum scope.
+    :return: Whether the descriptor can be resolved without token RPCs.
+    """
+    if address.lower() != NATIVE_ASSET_ADDRESS:
+        return False
+    if chain_id == 1:
+        return vault_address is not None and vault_address.lower() in MELLOW_NATIVE_ETH_VAULTS
+    return chain_id in _NATIVE_VAULT_DENOMINATIONS
+
+
 #: Addresses of wrapped native token (WETH9) of different chains
 WRAPPED_NATIVE_TOKEN: dict[int, HexAddress | str] = {
     # Mainnet
@@ -485,6 +518,24 @@ class TokenDetails:
         assert address.startswith("0x"), f"Bad token address: {address}"
         return f"{chain_id}-{address.lower()}"
 
+    @classmethod
+    def from_cache_entry(cls, contract: Contract, chain_id: int, entry: dict) -> "TokenDetails":
+        """Bind cached ERC-20 metadata to the caller's Web3 connection.
+
+        Both strict metadata reads and historical pricing use this conversion
+        after checking the fields required by their own consumers. No network
+        call is made and a missing optional field stays unknown.
+
+        :param contract: ERC-20 contract for the cached address.
+        :param chain_id: Chain namespace of the entry.
+        :param entry: Decoded token cache record, owned by the caller.
+        :return: Token with the same symbol overrides as a direct read.
+        """
+        # The Arbitrum bridge token reports USDC onchain. Preserve the
+        # distinction from native USDC even when Multicall supplied the name.
+        bridged_usdc = chain_id == 42161 and contract.address.lower() == BRIDGED_USDC_TOKEN[42161]
+        return cls(contract, entry.get("name"), "USDC.e" if bridged_usdc else entry.get("symbol"), entry.get("supply"), entry["decimals"], extra_data={"cached": True})
+
     def export(self) -> dict:
         """Create a serialisable entry of this class.
 
@@ -585,6 +636,7 @@ def fetch_erc20_details(
     chain_id: int | None = None,
     cause_diagnostics_message: str | None = None,
     native_vault_asset: bool = False,
+    native_vault_address: HexAddress | None = None,
 ) -> TokenDetails:
     """Read token details from onchain data.
 
@@ -644,10 +696,13 @@ def fetch_erc20_details(
         Log in Python logging subsystem why this fetch was done to debug RPC overuse.
 
     :param native_vault_asset:
-        Permit the HyperEVM native HYPE marker as a valuation denomination.
+        Permit a supported native marker as a valuation denomination.
         Its descriptor supplies units and identity only. Native transfers use
         the EVM balance, and ERC-20 methods do not exist at the marker address.
         See the `ERC-7528 native asset convention <https://eips.ethereum.org/EIPS/eip-7528>`__.
+
+    :param native_vault_address:
+        Vault identity for deployment-scoped native denomination support.
 
     :return:
         Sanitised token info
@@ -660,10 +715,18 @@ def fetch_erc20_details(
         chain_id_given = True
 
     erc_20 = get_erc20_contract(web3, token_address, contract_name)
-    if native_vault_asset and chain_id == 999 and token_address.lower() == NATIVE_ASSET_ADDRESS:
-        # Older caches can contain zero decimals from calling decimals() on
-        # this empty address. HyperEVM vaults return native HYPE in wei.
-        return TokenDetails(erc_20, name="Hyperliquid", symbol="HYPE", decimals=18)
+    if native_vault_asset and is_native_vault_denomination(chain_id, token_address, vault_address=native_vault_address):
+        # Older scanners could cache zero decimals after an empty marker
+        # response. Bypass that entry so metadata and price reads agree on
+        # the 18-decimal native unit, including on the first scan after upgrade.
+        # The contract object supplies the address for TokenDetails. This
+        # branch uses no contract methods and leaves the ERC-20 cache alone.
+        name, symbol, decimals = _NATIVE_VAULT_DENOMINATIONS[chain_id]
+        token = TokenDetails(erc_20, name=name, symbol=symbol, decimals=decimals)
+        # Reuse the already resolved chain when TokenDetails.export serialises
+        # the descriptor. Exporting native metadata needs no extra chain RPC.
+        token.chain_id = chain_id
+        return token
 
     key = TokenDetails.generate_cache_key(chain_id, token_address)
     # The Arbitrum bridge token reports USDC onchain. Keep its established
@@ -697,14 +760,7 @@ def fetch_erc20_details(
             if checked_at is None or native_datetime_utc_now() - datetime.datetime.fromisoformat(checked_at) >= datetime.timedelta(days=1):
                 cached = None
         if cached is not None:
-            return TokenDetails(
-                erc_20,
-                cached["name"],
-                "USDC.e" if bridged_usdc else cached["symbol"],
-                cached["supply"],
-                cached["decimals"],
-                extra_data={"cached": True},
-            )
+            return TokenDetails.from_cache_entry(erc_20, chain_id, cached)
 
     logger.info(
         "Fetching uncached token, chain %s, address %s, chain id given: %s, reason: %s, token cache %s has %d entries",
@@ -1072,24 +1128,27 @@ class TokenDiskCache(PersistentKeyValueStore):
         entry = {}
         entry["checked_at"] = native_datetime_utc_now().isoformat()
 
-        symbol_result = call_results["symbol"]
-        entry["address"] = symbol_result.call.address
-        if symbol_result.success and len(symbol_result.result) > 0:
-            entry["symbol"] = convert_solidity_bytes_to_string(symbol_result.result, self.max_str_length)
-        else:
-            entry["symbol"] = None
-
-        name_result = call_results["name"]
-        if name_result.success and len(name_result.result) > 0:
-            entry["name"] = convert_solidity_bytes_to_string(name_result.result, self.max_str_length)
-        else:
-            entry["name"] = None
+        entry["address"] = call_results["symbol"].call.address
+        for column in ("symbol", "name"):
+            result = call_results[column]
+            entry[column] = None
+            if result.success and result.result:
+                # A successful EVM call can still return truncated ABI data.
+                # Decode the optional strings independently so a broken name
+                # cannot discard the scale needed for historical valuation.
+                try:
+                    entry[column] = convert_solidity_bytes_to_string(result.result, self.max_str_length) or None
+                except (DecodingError, OverflowError) as error:
+                    logger.warning("Malformed ERC-20 %s for %s (%s)", column, entry["address"], type(error).__name__)
 
         decimals_result = call_results["decimals"]
-        if decimals_result.success:
-            entry["decimals"] = convert_int256_bytes_to_int(decimals_result.result)
-        else:
-            entry["decimals"] = 0
+        # A Solidity integer occupies a complete 32-byte ABI word, even
+        # when the declared type is uint8. Empty data from an address with
+        # no code must never certify a genuine zero-decimal token.
+        valid_word = decimals_result.success and len(decimals_result.result) == 32
+        decimals = convert_int256_bytes_to_int(decimals_result.result) if valid_word else 0
+        entry["decimals"] = decimals
+        entry["decimals_verified"] = valid_word and decimals <= 99
 
         total_supply_result = call_results["totalSupply"]
         if total_supply_result.success:
@@ -1187,27 +1246,20 @@ class TokenDiskCache(PersistentKeyValueStore):
                     continue
                 if any(len(result_per_address[name].result) != 32 for name in ("decimals", "totalSupply")) or convert_int256_bytes_to_int(result_per_address["decimals"].result) > 99:
                     continue
-            try:
-                cache_entry = self.create_cache_entry(result_per_address)
-            except (DecodingError, OverflowError) as error:
-                if not require_complete:
-                    raise
-                # Multicall reports whether the EVM call reverted. Its success
-                # flag does not validate the return data against the ERC-20 ABI.
-                # A truncated string or an invalid length affects one token
-                # only. Leave its adapter free to retry using the direct ABI.
-                logger.warning("Skipping malformed token metadata during warmup on chain %d for %s (%s)", chain_id, address, type(error).__name__)
+            cache_entry = self.create_cache_entry(result_per_address)
+            if require_complete and (not cache_entry["symbol"] or not cache_entry["name"]):
+                # Empty, malformed and undecodable strings all leave the
+                # adapter free to retry using its own direct ABI policy.
                 continue
-            if require_complete:
-                # The string decoder maps invalid offsets and undecodable text
-                # to empty strings. Those results are incomplete too, even
-                # though the decoder returned without raising.
-                if not cache_entry["symbol"] or not cache_entry["name"]:
-                    continue
-                # The checks above confirmed a successful numeric response of
-                # the right width and ruled out the bulk decoder's cap.
-                cache_entry["decimals_verified"] = True
             key = TokenDetails.generate_cache_key(chain_id, address)
+            if not cache_entry["decimals_verified"]:
+                # An expired negative symbol triggers a refresh of all four
+                # fields. A failed scale subcall during that refresh must not
+                # overwrite a previously confirmed unit with the fallback.
+                previous = self.get(key)
+                if previous and previous.get("decimals_verified") is True:
+                    cache_entry["decimals"] = previous["decimals"]
+                    cache_entry["decimals_verified"] = True
             cache_entry["chain_id"] = chain_id
             try:
                 self[key] = cache_entry

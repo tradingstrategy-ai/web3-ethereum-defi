@@ -15,7 +15,7 @@ by :py:mod:`eth_defi.vault_report.branding`. Styling follows
   diverging bars
 - Glowing lines for charts with few series, like the website's hero charts
 
-:py:func:`eth_defi.vault_report.report.render_report_charts` builds every
+:py:func:`eth_defi.vault_report.panels.render_report_charts` builds every
 chart of the post with the ``create_*_figure`` functions, renders it with
 :py:func:`render_figure_png` inside one :py:func:`chart_renderer` session and
 frames it with :py:func:`eth_defi.vault_report.branding.compose_chart_panel`.
@@ -120,7 +120,7 @@ class VaultProperty:
 
     Properties are drawn in the order curator, protocol, chain, each with its
     own icon, see :py:func:`add_property_rows`. They are made by
-    :py:func:`eth_defi.vault_report.report.make_vault_properties`, which leaves
+    :py:func:`eth_defi.vault_report.panels.make_vault_properties`, which leaves
     out a curator or chain that repeats the protocol, and their logos are then
     replaced with trimmed ones by :py:func:`trim_logos`. Used in the
     performance chart legends, the inflows and outflows chart and, rasterised,
@@ -591,7 +591,7 @@ def add_glow_line(fig: Figure, x: pd.Index, y: np.ndarray, colour: str, name: st
 class PerformanceSeries:
     """One vault in a performance comparison chart.
 
-    Built by :py:func:`eth_defi.vault_report.report.render_report_charts`
+    Built by :py:func:`eth_defi.vault_report.panels.render_report_charts`
     from the vaults chosen for a best-performing section or for the new vaults
     chart.
     """
@@ -611,7 +611,7 @@ class PerformanceSeries:
     #: Rank shown in the legend and the line end badge. Defaults to the position in the chart.
     rank: int | None = None
 
-    #: Annual edition's ranking CAGR, as a fraction. The curve shows cumulative growth.
+    #: Ranking CAGR shown in the legend, as a fraction. The curve shows cumulative growth.
     ranking_cagr: Percent | None = None
 
 
@@ -699,7 +699,6 @@ def create_performance_figure(
     *,
     sharpe_min_periods: int = 30,
     show_negative_sharpe: bool = False,
-    annualise_returns: bool = True,
     data_end_at: pd.Timestamp | None = None,
 ) -> Figure:
     """Draw the equity curves of vaults and their benchmarks in one chart.
@@ -708,9 +707,10 @@ def create_performance_figure(
     All vaults share the time axis and the equity axis, so their equity curves
     can be compared directly. Vault colours
     follow the ranking order, and the legend numbers are the ranks. The
-    legend and line end labels show annualised returns over each line's span, as
-    bare percentages; the chart subtitle says they are annualised. A vault
-    younger than the window starts from 0% at its first data point.
+    legend and benchmark end labels always show annualised returns. Use the
+    supplied ranking CAGR when available and otherwise compound over the
+    line's own span. The curve itself shows cumulative return. A vault younger
+    than the window starts from 0% at its first data point.
 
     Benchmarks used by at least half of the vaults, see
     :py:func:`eth_defi.vault_report.benchmarks.select_benchmarks`, are drawn
@@ -725,7 +725,7 @@ def create_performance_figure(
     When the remaining lines return more than ``log_threshold`` percent, the y
     axis switches to a log scale.
 
-    Use cases: :py:func:`eth_defi.vault_report.report.render_report_charts`
+    Use cases: :py:func:`eth_defi.vault_report.panels.render_report_charts`
     draws one chart per best-performing section of the post, over the 90-day
     performance window, and the new vaults chart, whose window is the new
     vault age limit. The perp DEX Sharpe ratio section uses ``measure="sharpe"``
@@ -779,10 +779,6 @@ def create_performance_figure(
 
     :param data_end_at:
         Report date for a common window. When omitted, use the last price day.
-
-    :param annualise_returns:
-        Annualise the equity returns in the legend. When false, label the
-        cumulative return of the plotted series.
 
     :param sharpe_min_periods:
         Minimum daily returns required for each rolling Sharpe value.
@@ -875,16 +871,14 @@ def create_performance_figure(
         return (axis_value - y_range[0]) / (y_range[1] - y_range[0])
 
     def describe(performance: pd.Series) -> str:
-        # Latest Sharpe ratio, or the annualised return over the line's own span, capped like the tables
+        # Annualise over each line's observed span, including for newer vaults.
         if sharpe:
             return f"{performance.iloc[-1]:,.2f}"
-        if not annualise_returns:
-            return f"{performance.iloc[-1]:+,.1f}%"
         # Compound the line's cumulative return to a year, so vaults younger than the window compare fairly
         days = (performance.index[-1] - performance.index[0]) / pd.Timedelta(days=1)
         if days < 1:
             return "---"
-        annualised = ((1 + performance.iloc[-1] / 100) ** (365 / days) - 1) * 100
+        annualised = ((1 + performance.iloc[-1] / 100) ** (365.25 / days) - 1) * 100
         return CAPPED_RETURN_LABEL if annualised >= CAPPED_ANNUALISED_RETURN * 100 else f"{annualised:+,.1f}%"
 
     fig = go.Figure()
@@ -961,7 +955,7 @@ def create_performance_figure(
     tick_spacing = pd.Timedelta(days=window.days // 6 if window.days > 90 else 14)
     ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
     fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %Y" if window.days > 90 else "%b %d", showgrid=False)
-    return_axis = "Cumulative return" if data_end_at is not None else "Returns"
+    return_axis = "Cumulative return"
     if log_scale:
         ticks = [tick for tick in LOG_SCALE_TICKS if 10 ** y_range[0] <= tick <= 10 ** y_range[1]]
         fig.update_yaxes(type="log", title=f"{return_axis} (log scale)")
@@ -1055,7 +1049,7 @@ def create_average_yield_figure(
 
     Use cases: the *Yield by chain and protocol* section of the post, with
     the largest blockchains, the largest protocols and the highest-yielding
-    protocols, see :py:func:`eth_defi.vault_report.report.render_report_charts`.
+    protocols, see :py:func:`eth_defi.vault_report.panels.render_report_charts`.
 
     Layout, in design pixels: groups are rows, the highest average at the
     top, 58 px apart, and the figure grows beyond :py:data:`IMAGE_HEIGHT` for
@@ -1350,7 +1344,7 @@ TVL_CHANGE_OUTLIER_RATIO = 3
 
 
 def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, properties: dict[str, tuple[VaultProperty, ...]] | None = None, logos: dict[str, str | None] | None = None, *, criteria: ReportCriteria | None = None) -> Figure:
-    """Draw the largest one-month TVL increases and decreases as diverging bars.
+    """Draw the largest TVL increases and decreases as diverging bars.
 
     Dollar amounts are quantities, so bars are the right form here: increases
     extend right in green, decreases left in red, with the amount labelled.
@@ -1368,8 +1362,8 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
 
     Layout, in design pixels: one row per vault, 72 px apart, largest increase
     at the top, the figure growing beyond :py:data:`IMAGE_HEIGHT` for more
-    rows. The 470 px left margin holds the label blocks: the name wrapped at
-    40 characters on 21 px lines, then the property rows, centred vertically
+    rows. The 470 px left margin holds the label blocks: a single line for
+    the full name, then the property rows, centred vertically
     on the bar. Label blocks are placed in data y, where one unit is one row,
     so pixel heights are divided by the pixels per row.
 
@@ -1440,19 +1434,25 @@ def create_tvl_change_figure(changes: pd.DataFrame, theme: ChartTheme, propertie
     unit_pixels = (height - fig.layout.margin.t - fig.layout.margin.b) / max(len(df), 1)
     label_x, label_width = -0.515, 0.515 * plot_width - 20
     for position, (vault_id, vault) in enumerate(df.iterrows()):
-        lines = textwrap.wrap(vault["name"] or vault["address"], width=40) or [""]
+        name = " ".join((vault["name"] or vault["address"]).split())
         vault_properties = properties.get(vault_id, ())
         property_rows = len(layout_properties(vault_properties, label_width)) if vault_properties else 0
-        # Top of the label block, so that the whole block is centred on the bar
-        top = position + (len(lines) * 21 + property_rows * PROPERTY_ROW_HEIGHT) / 2 / unit_pixels
         name_x = label_x
         if logos.get(vault_id):
             # A 26 px logo before the name, which moves 36 px right
             fig.add_layout_image(source=logos[vault_id], xref="paper", yref="y", x=label_x, y=position, sizex=26 / plot_width, sizey=26 / unit_pixels, xanchor="left", yanchor="middle")
             name_x += 36 / plot_width
-        fig.add_annotation(text="<br>".join(plain_text(line) for line in lines), xref="paper", yref="y", x=name_x, y=top, xanchor="left", yanchor="top", align="left", showarrow=False, font={"size": 17, "color": theme.text})
+        # Measure the actual glyphs, allowing for the chain logo and a gap before
+        # the bars. Only long names need a smaller font to stay on one line.
+        available = -name_x * plot_width - 20
+        name_width = _measure_text(name, 17)
+        name_size = 17 if name_width <= available else max(1, int(17 * available / name_width))
+        name_height = name_size + 4
+        # Centre the name and its property rows together on the bar.
+        top = position + (name_height + property_rows * PROPERTY_ROW_HEIGHT) / 2 / unit_pixels
+        fig.add_annotation(text=plain_text(name), xref="paper", yref="y", x=name_x, y=top, xanchor="left", yanchor="top", align="left", showarrow=False, font={"size": name_size, "color": theme.text})
         if vault_properties:
-            add_property_rows(fig, vault_properties, theme, label_x, top - (len(lines) * 21 + PROPERTY_ROW_HEIGHT / 2) / unit_pixels, "y", label_width, plot_width, unit_pixels)
+            add_property_rows(fig, vault_properties, theme, label_x, top - (name_height + PROPERTY_ROW_HEIGHT / 2) / unit_pixels, "y", label_width, plot_width, unit_pixels)
     return fig
 
 

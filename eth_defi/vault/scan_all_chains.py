@@ -160,6 +160,7 @@ from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
+from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.post_processing import run_post_processing, validate_top_vaults_config
 from eth_defi.vault.publication_state import read_publication_state, write_publication_state
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
@@ -1099,6 +1100,21 @@ def scan_prices_for_chain(
         # writer's bounded replacement window; batching remains enabled there.
         use_admission_probe_cache = live_freshness and vault_addresses is None
 
+        # Recover the healthy Monad batch before touching the three histories
+        # from #1915. Exclude them before adapter construction and admission
+        # so they cannot issue RPCs, affect this batch's cursor, or enter the
+        # writer's address-scoped replacement set.
+        if chain_id == 143:
+            native_holds = monad_native_price_holds(vault_db_path.parent)
+            # A bounded repair expects every requested reader to participate.
+            # Surface the hold to the operator rather than report an empty
+            # pass. Migration 146 owns the staged read of the held vaults.
+            if vault_addresses is not None and (requested_holds := vault_addresses & {spec.vault_address for spec in native_holds}):
+                raise ValueError(f"Selected vaults are on hold for the Monad native price repair: {sorted(requested_holds)}")
+            excluded_specs = excluded_specs | native_holds
+            metrics["native_price_holds"] = sorted(spec.vault_address for spec in native_holds)
+            logger.info("Monad native price holds %s", ", ".join(metrics["native_price_holds"]))
+
         for row in tqdm(chain_vaults, desc=f"Selecting vaults on chain {chain_id}"):
             detection = row["_detection_data"]
 
@@ -1565,6 +1581,9 @@ def scan_prices_for_chain(
             frequency=frequency,
             reader_states=scanned_reader_states,
             enforce_live_freshness=live_freshness,
+            # Manual address selection and bounded repairs require complete
+            # coverage even when they happen to request freshness checks.
+            allow_unavailable_price_tokens=live_freshness and vault_addresses is None and end_block is None,
             # Explicit range repairs must never stamp a current HyperCore NAV
             # onto a past block. Only a routine live price cycle requests both passes.
             include_latest=chain_id == HYPEREVM_CHAIN_ID and live_freshness and end_block is None,
@@ -1593,8 +1612,19 @@ def scan_prices_for_chain(
             publication_journal.unlink(missing_ok=True)
 
         changed_addresses = result.get("rows_written_by_vault", {}).keys() | result.get("replaced_vault_addresses", set()) | shift_defi_changes
+        # Include both construction failures and later scale failures in
+        # degraded coverage. Keep the token and role with this attempt's
+        # block range so a recovered contract can be repaired by address.
+        unavailable_tokens = result.get("unavailable_price_tokens", {})
+        if reasons := result.get("unavailable_price_token_reasons"):
+            metrics["unavailable_price_token_reasons"] = reasons
+        if unavailable_tokens:
+            warning = f"Deferred {len(unavailable_tokens)} vaults with unusable token scales in blocks [{result['start_block']}, {result['end_block']})"
+            metrics["warning"] = f"{metrics['warning']}. {warning}" if metrics.get("warning") else warning
         return not result.get("audit_error"), {
             **metrics,
+            "reader_unavailable": sorted(set(metrics["reader_unavailable"]) | unavailable_tokens.keys()),
+            "unavailable_price_tokens": unavailable_tokens,
             "error": result.get("audit_error"),
             "error_category": "internal" if result.get("audit_error") else None,
             "rows_written": result["rows_written"] + scoped_rows_written,

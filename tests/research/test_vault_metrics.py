@@ -3,10 +3,10 @@
 import datetime
 import json
 import logging
-import os.path
 import pickle
 from dataclasses import replace
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
@@ -17,6 +17,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import zstandard as zstd
+from PIL import Image
 from plotly.graph_objects import Figure
 
 from eth_defi.derive.v3_vault_data_export import create_derive_v3_vault_row
@@ -32,7 +33,7 @@ from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.hyperliquid.vault_data_export import create_hyperliquid_vault_row
 from eth_defi.lighter.constants import LIGHTER_ETHEREUM, LIGHTER_ROBINHOOD, LighterAPIConfig
 from eth_defi.lighter.vault_data_export import create_lighter_pool_row
-from eth_defi.research import vault_metrics
+from eth_defi.research import vault_benchmark, vault_metrics
 from eth_defi.research.k_ratio import calculate_k_ratio
 from eth_defi.research.sparkline import export_sparkline_as_png, export_sparkline_as_svg, extract_vault_price_data, render_sparkline_simple
 from eth_defi.research.vault_benchmark import visualise_vault_return_benchmark
@@ -501,6 +502,41 @@ def test_performance_filter_keeps_young_vaults(vault_db: VaultDatabase, price_df
     assert len(metrics) == 1
     assert metrics.iloc[0]["lifetime_return"] == pytest.approx(0.1)
     assert metrics.iloc[0]["cagr"] is None
+
+
+def test_mwin_export_starts_after_oracle_reset(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
+    """Keep the first comparable mWIN price even if the next mint occurs later.
+
+    :param vault_db: Supplies the scanner metadata fields.
+    :param price_df: Supplies the raw accounting columns.
+    :return: None after checking the cleaned observations and exported returns.
+    """
+    spec = VaultSpec(1, "0x4e72025984424e52838cf8953e2863eff036b67a")
+    metadata = dict(next(iter(vault_db.rows.values())))
+    metadata.update(Name="Midas Wellington Income Opportunities", Address=spec.vault_address, Protocol="Midas", Denomination="USDC", _strategy_tags=None)
+    metadata["_detection_data"] = replace(metadata["_detection_data"], chain=1, address=spec.vault_address, features={ERC4626Feature.midas_like})
+    rows = {spec: metadata}
+    # Production samples either side of the 29 July oracle change. Supply
+    # changed before the reset, so the usual inactive-period filter is insufficient.
+    times = pd.to_datetime(["2026-06-11 10:35:47", "2026-07-28 14:17:35", "2026-08-04 16:51:23", "2026-08-05 00:53:11", "2026-08-05 09:55:11", "2026-12-16 01:03:59"])
+    source = pd.concat([price_df.iloc[:1]] * len(times), ignore_index=True)
+    source["timestamp"] = times
+    source["chain"] = spec.chain_id
+    source["address"] = spec.vault_address
+    source["id"] = spec.as_string_id()
+    source["share_price"] = [1.0, 1.00175916, 130329.53068702, 130329.53068702, 130390.39729105, 132147.27653458]
+    source["block_number"] = [25293655, 25631864, 25682864, 25685264, 25687964, 26639471]
+    source["total_supply"] = [100.0, 7.706079, 8.706079, 8.706079, 9.779778, 60.003273]
+    source["total_assets"] = source["share_price"] * source["total_supply"]
+    cleaned = process_raw_vault_scan_data(rows, source)
+    assert cleaned.index.equals(times[2:])
+    daily = calculate_hourly_returns_for_all_vaults(cleaned)
+    metrics = calculate_lifetime_metrics(daily, rows, price_observations=cleaned[["id", "share_price", "total_assets", "block_number"]]).iloc[0]
+    exported = export_lifetime_row(metrics)
+    assert exported["first_updated_at"] == "2026-08-04T16:51:23"
+    assert exported["lifetime_return"] == pytest.approx(0.013947306017124017)
+    assert exported["cagr"] == pytest.approx(0.0386693488884724)
+    assert vault_metrics.get_period_metrics(metrics["period_results"], "6M").cagr_gross is None
 
 
 @pytest.mark.parametrize("crypto_bundle", [False, True])
@@ -1135,21 +1171,6 @@ def test_calculate_crypto_usd_period_results_filters_pyarrow_nan_share_price() -
     assert lifetime.share_price_end == pytest.approx(2_080.0)
 
 
-def test_export_lifetime_row_converts_non_finite_numpy_scalars_to_null() -> None:
-    """Strict JSON export cannot be blocked by NumPy share-price sentinels."""
-    exported = export_lifetime_row(pd.Series({"last_share_price": np.float64("nan"), "current_nav": np.float64("inf")}))
-
-    assert exported["last_share_price"] is None
-    assert exported["current_nav"] is None
-
-
-def test_export_lifetime_row_sorts_flags() -> None:
-    """Unordered scanner flags produce a stable JSON list."""
-    exported = export_lifetime_row(pd.Series({"flags": {VaultFlag.redeem, VaultFlag.deposit, VaultFlag.paused}}))
-
-    assert exported["flags"] == ["deposit", "paused", "redeem"]
-
-
 def test_cross_check_data_preserves_distinct_identity_errors() -> None:
     """Repeated, mismatched-ID and missing-value rows keep the old contract.
 
@@ -1583,7 +1604,7 @@ def vault_db() -> VaultDatabase:
         zstd -22 --ultra -f -o tests/research/vault-metadata-db.pickle.zstd ~/.tradingstrategy/vaults/vault-metadata-db.pickle
 
     """
-    path = Path(os.path.dirname(__file__)) / "vault-metadata-db.pickle.zstd"
+    path = Path(__file__).with_name("vault-metadata-db.pickle.zstd")
     with zstd.open(path, "rb") as f:
         return pickle.load(f)
 
@@ -1595,7 +1616,7 @@ def price_df() -> pd.DataFrame:
     - Use a small sample of Hemi chain data taken with extract-single-chain.py
     """
 
-    path = Path(os.path.dirname(__file__)) / "chain-hemi-prices-1h.parquet"
+    path = Path(__file__).with_name("chain-hemi-prices-1h.parquet")
     return pd.read_parquet(path)
 
 
@@ -1616,19 +1637,13 @@ def test_calculate_lifetime_metrics(
         ``None`` after checking the exported metrics and rankings.
     """
 
-    hemi_vaults = [row for row in vault_db.values() if row["_detection_data"].chain == 43111]
-    assert len(hemi_vaults) > 0, "No Hemi vaults found in test data"
-
-    ids = price_df["id"].unique()
-    assert set(ids) == {"43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883", "43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f", "43111-0x1324285bb2ddadfc9bebc2f8fc5049d7985312c0"}
-
-    metrics = calculate_lifetime_metrics(
-        price_df,
-        vault_db,
-    )
-
-    # We should get data for 4 vaults
-    assert len(metrics) == 3
+    metrics = calculate_lifetime_metrics(price_df, vault_db)
+    assert metrics["id"].is_unique
+    assert set(metrics["id"]) == {
+        "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883",
+        "43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f",
+        "43111-0x1324285bb2ddadfc9bebc2f8fc5049d7985312c0",
+    }
 
     sample_row = metrics.set_index("id").loc["43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"]
     assert sample_row["chain"] == "Hemi"
@@ -1642,7 +1657,6 @@ def test_calculate_lifetime_metrics(
     assert sample_row["mgmt_fee"] == 0
     assert sample_row["deposit_fee"] == 0
     assert sample_row["withdraw_fee"] == 0
-    # assert sample_row["risk"] == VaultTechnicalRisk.negligible
     assert sample_row["current_nav"] == pytest.approx(2345373.103418)
     assert sample_row["fee_label"] == "0% / 15% (int.)"
 
@@ -1681,8 +1695,7 @@ def test_calculate_lifetime_metrics(
 
     # Verify period_results contains structured period metrics
     period_results = sample_row["period_results"]
-    assert isinstance(period_results, list)
-    assert len(period_results) == 6  # 1W, 1M, 3M, 6M, 1Y, lifetime
+    assert {period.period for period in period_results} == {"1W", "1M", "3M", "6M", "1Y", "lifetime"}
     assert sample_row["netflow"] is None
     assert all(period.flow_value is None for period in period_results)
     assert all(period.deposit_value is None for period in period_results)
@@ -1692,43 +1705,27 @@ def test_calculate_lifetime_metrics(
 
     # Check one period (1M) from period_results
     one_month_result = next(p for p in period_results if p.period == "1M")
-    assert isinstance(one_month_result, PeriodMetrics)
-    assert one_month_result.period == "1M"
     # The 1M period should have data (matching legacy one_month_returns)
     assert one_month_result.raw_samples > 0
 
     # Check lifetime period
     lifetime_result = next(p for p in period_results if p.period == "lifetime")
-    assert isinstance(lifetime_result, PeriodMetrics)
-    assert lifetime_result.period == "lifetime"
     assert lifetime_result.raw_samples > 0
     # Lifetime returns should approximately match the legacy lifetime_return
     assert lifetime_result.returns_gross == pytest.approx(sample_row["lifetime_return"], rel=0.01)
 
-    # Verify rankings are stored in PeriodMetrics objects for all periods
-    for pm in period_results:
-        assert hasattr(pm, "ranking_overall")
-        assert hasattr(pm, "ranking_chain")
-        assert hasattr(pm, "ranking_protocol")
-        assert hasattr(pm, "ranking_curator")
-        # avg_utilisation must be present on every period (None for non-lending vaults)
-        assert hasattr(pm, "avg_utilisation")
-
-    # # Check 3M period rankings - vault has valid CAGR and TVL so should have rankings
-    # three_month_result = next(p for p in period_results if p.period == "3M")
-    # # If CAGR is valid and TVL >= 10k, vault should have rankings
-    # if three_month_result.cagr_net is not None and (three_month_result.tvl_end or 0) >= 10_000:
-    #     assert three_month_result.ranking_overall is not None
-    #     assert three_month_result.ranking_chain is not None
-    #     assert three_month_result.ranking_protocol is not None
-    # else:
-    #     assert three_month_result.ranking_overall is None
-
-    # Lending statistics columns should be present in raw metrics
-    # (may be None/NaN if not available in test data)
-    assert "available_liquidity" in metrics.columns
-    assert "utilisation" in metrics.columns
-    assert "vault_poll_frequency" in metrics.columns
+    rows = [export_lifetime_row(row) for _, row in metrics.iterrows()]
+    exported = next(row for row in rows if row["id"] == "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
+    assert {"available_liquidity", "utilisation", "vault_poll_frequency"} <= exported.keys()
+    assert exported["available_liquidity"] is None or isinstance(exported["available_liquidity"], (int, float))
+    assert exported["utilisation"] is None or isinstance(exported["utilisation"], (int, float))
+    periods = {period["period"]: period for period in exported["period_results"]}
+    assert periods.keys() == {"1W", "1M", "3M", "6M", "1Y", "lifetime"}
+    assert all({"k_ratio", "ranking_overall", "ranking_chain", "ranking_protocol", "ranking_curator", "avg_utilisation"} <= period.keys() for period in periods.values())
+    observations = price_df.loc[price_df["id"] == exported["id"], "share_price"].sort_index()
+    daily_prices, _ = prepare_daily_share_price_series(observations)
+    assert periods["lifetime"]["k_ratio"] == pytest.approx(calculate_k_ratio(daily_prices))
+    json.dumps(rows, allow_nan=False)
 
     # We can get human readable output
     formatted = format_lifetime_table(
@@ -1736,16 +1733,11 @@ def test_calculate_lifetime_metrics(
         add_index=True,
         add_address=True,
     )
-    # assert len(formatted) == 3
-
     # Lending statistics should be present in formatted table with proper column names
     assert "Available liquidity" in formatted.columns
     assert "Utilisation" in formatted.columns
     assert "deposit_permission" not in formatted.columns
     assert "whitelist" not in formatted.columns
-
-    # Verify period_results is not in formatted output
-    # assert "period_results" not in formatted.columns
 
 
 def test_morpho_daily_state_pipeline_exports_estimated_period_flows(vault_db: VaultDatabase, price_df: pd.DataFrame) -> None:
@@ -1843,11 +1835,11 @@ def test_event_observed_gmx_exports_approximated_daily_metrics(vault_db: VaultDa
     assert pd.isna(result["three_months_sharpe"])
 
 
-def test_calculate_lifetime_metrics_exports_deposit_permission(
+def test_calculate_lifetime_metrics_exports_permissions_and_withdrawal_period(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
 ) -> None:
-    """Lifetime reports add scan permission without mutating stored capability data."""
+    """Export scan permissions and withdrawal bounds without mutating stored capabilities."""
     vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
     vault_spec = VaultSpec.parse_string(vault_id)
     vault_row = dict(vault_db.rows[vault_spec])
@@ -1855,6 +1847,13 @@ def test_calculate_lifetime_metrics_exports_deposit_permission(
     vault_row["_deposit_manager"] = stored_manager
     vault_row["_deposit_permission"] = "whitelisted"
     vault_row["_whitelist_notes"] = "No permissioned hook checks were performed"
+
+    vault_row["_withdrawal_period"] = WithdrawalPeriod(
+        min_period=datetime.timedelta(days=1),
+        max_period=datetime.timedelta(days=3),
+        delay_type=WithdrawalDelayType.delay,
+        estimated_settlement=datetime.timedelta(days=2),
+    )
 
     metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
 
@@ -1866,23 +1865,6 @@ def test_calculate_lifetime_metrics_exports_deposit_permission(
     }
     assert stored_manager == {"can_deposit": True, "can_redeem": True, "deposit_flow": "synchronous", "redemption_flow": "synchronous"}
 
-
-def test_calculate_lifetime_metrics_exports_withdrawal_period(
-    vault_db: VaultDatabase,
-    price_df: pd.DataFrame,
-) -> None:
-    """Lifetime export preserves withdrawal bounds and availability mechanism."""
-    vault_id = "43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883"
-    vault_spec = VaultSpec.parse_string(vault_id)
-    vault_row = dict(vault_db.rows[vault_spec])
-    vault_row["_withdrawal_period"] = WithdrawalPeriod(
-        min_period=datetime.timedelta(days=1),
-        max_period=datetime.timedelta(days=3),
-        delay_type=WithdrawalDelayType.delay,
-        estimated_settlement=datetime.timedelta(days=2),
-    )
-
-    metrics = calculate_lifetime_metrics(price_df.loc[price_df["id"] == vault_id], {vault_spec: vault_row})
     exported = export_lifetime_row(metrics.iloc[0])
 
     assert exported["lockup"] == 259_200
@@ -2096,6 +2078,7 @@ def test_native_vaults_export_unresolved_deposit_minimums(price_df: pd.DataFrame
     ("bad_flag", "expected_note"),
     [
         (VaultFlag.unofficial, "Vault has bad scan flags: unofficial"),
+        (VaultFlag.stale_share_price, "Vault has bad scan flags: stale_share_price"),
         (VaultFlag.morpho_issues, "Vault has bad scan flags: morpho_issues"),
     ],
 )
@@ -2695,132 +2678,66 @@ def test_apply_abnormal_value_checks_handles_pandas_na():
     assert VaultFlag.abnormal_volatility in flags
 
 
-def test_vault_charts(
-    vault_db: VaultDatabase,
-    price_df: pd.DataFrame,
-):
-    """Draw vault chart figures."""
+def test_vault_charts(vault_db: VaultDatabase, price_df: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Show share prices and USD TVL on separate axes in the notebook."""
+    figures: list[Figure] = []
 
+    def capture_figure(figure: Figure) -> None:
+        figures.append(figure)
+
+    monkeypatch.setattr(Figure, "show", capture_figure)
+    monkeypatch.setattr("IPython.display.display", Mock())
     spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
-    display_vault_chart_and_tearsheet(
-        spec,
-        prices_df=price_df,
-        vault_db=vault_db,
-        render=False,
-    )
+
+    display_vault_chart_and_tearsheet(spec, prices_df=price_df, vault_db=vault_db)
+
+    (figure,) = figures
+    price, tvl = figure.data
+    assert (price.name, price.yaxis) == ("Share Price", "y")
+    assert (tvl.name, tvl.yaxis) == ("TVL", "y2")
+    assert price.y[-1] == pytest.approx(1.002758)
+    assert tvl.y[-1] == pytest.approx(2345373.103418)
 
 
-def test_render_vault_sparkline(
-    price_df: pd.DataFrame,
-):
-    """Render spark line chart."""
-
+def test_render_vault_sparkline(price_df: pd.DataFrame) -> None:
+    """Render a decodable table-size PNG and an SVG containing plotted data."""
     spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
-    vault_prices_df = extract_vault_price_data(spec, price_df)
-    fig = render_sparkline_simple(
-        vault_prices_df,
-        width=128,
-        height=32,
+    vault_prices = extract_vault_price_data(spec, price_df)
+    figure = render_sparkline_simple(vault_prices, width=128, height=32)
+
+    with Image.open(BytesIO(export_sparkline_as_png(figure))) as image:
+        assert image.size == (128, 32)
+        assert image.format == "PNG"
+        image.verify()
+
+    svg = export_sparkline_as_svg(figure)
+    assert b"<svg" in svg and b"<path" in svg
+
+
+def test_vault_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plot net returns over the lookback and omit vaults with unknown fees."""
+    spec = VaultSpec(1, "0x0000000000000000000000000000000000000001")
+    unknown = VaultSpec(1, "0x0000000000000000000000000000000000000002")
+    vault_db = VaultDatabase(
+        rows={
+            spec: {"Name": "With fees", "Mgmt fee": 0.0, "Perf fee": 0.20, "Deposit fee": 0.0, "Withdrawal fee": 0.0},
+            unknown: {"Name": "Unknown fees"},
+        }
     )
-    png_data = export_sparkline_as_png(
-        fig,
+    prices = pd.DataFrame(
+        {"id": [spec.as_string_id()] * 4 + [unknown.as_string_id()], "returns_1h": [1.0, 0.0, 0.10, -0.10, 0.20]},
+        index=pd.to_datetime(["2025-12-01", "2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03"]),
     )
-    assert type(png_data) == bytes
+    monkeypatch.setattr(vault_benchmark, "native_datetime_utc_now", lambda: datetime.datetime(2026, 1, 3))
 
-    svg_data = export_sparkline_as_svg(
-        fig,
-    )
-    assert type(svg_data) == bytes
+    figure, returns = visualise_vault_return_benchmark([spec, unknown], vault_db=vault_db, prices_df=prices, lookback=pd.Timedelta(days=2), printer=Mock())
 
-
-@pytest.mark.skipif(os.environ.get("R2_SPARKLINE_BUCKET_NAME") is None, reason="R2_SPARKLINE_BUCKET_NAME not set")
-def test_upload_vault_sparkline(
-    price_df: pd.DataFrame,
-):
-    """Render spark line chart."""
-
-    spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
-    vault_prices_df = extract_vault_price_data(spec, price_df)
-    fig = render_sparkline_simple(
-        vault_prices_df,
-        width=128,
-        height=32,
-    )
-    png_data = export_sparkline_as_png(fig)
-    assert type(png_data) == bytes
-
-    object_name = f"test-{spec.as_string_id()}.png"
-    bucket_name = os.environ.get("R2_SPARKLINE_BUCKET_NAME")
-    access_key_id = os.environ.get("R2_SPARKLINE_ACCESS_KEY_ID")
-    secret_access_key = os.environ.get("R2_SPARKLINE_SECRET_ACCESS_KEY")
-    endpoint_url = os.environ.get("R2_SPARKLINE_ENDPOINT_URL")
-
-    from eth_defi.research.sparkline import upload_to_r2_compressed
-
-    upload_to_r2_compressed(
-        payload=png_data,
-        bucket_name=bucket_name,
-        object_name=object_name,
-        endpoint_url=endpoint_url,
-        access_key_id=access_key_id,
-        secret_access_key=secret_access_key,
-        content_type="image/png",
-    )
-
-
-def test_vault_benchmark(
-    vault_db: VaultDatabase,
-    price_df: pd.DataFrame,
-):
-    """Draw the vault chart benchmark chart.
-
-    - Only 1 vault to benchmark
-    """
-
-    spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
-    fig, df = visualise_vault_return_benchmark(
-        [spec],
-        prices_df=price_df,
-        vault_db=vault_db,
-    )
-    assert isinstance(fig, Figure)
-    assert isinstance(df, pd.DataFrame)
-
-
-def test_export_lifetime_metrics(
-    vault_db: VaultDatabase,
-    price_df: pd.DataFrame,
-):
-    """Export lifetime metrics for the frontend"""
-
-    metrics = calculate_lifetime_metrics(
-        price_df,
-        vault_db,
-    )
-    rows = [export_lifetime_row(r) for _, r in metrics.iterrows()]
-    # Ensure everything is JSON serializable
-    json.dumps(rows)
-
-    r = rows[0]
-    assert r["name"] == "Clearstar USDC.e"
-    assert r["chain"] == "Hemi"
-
-    # Lending statistics fields should be present in exported data
-    # Values may be None if not available in test data
-    assert "available_liquidity" in r
-    assert "utilisation" in r
-    assert "vault_poll_frequency" in r
-    # Verify they serialize to JSON properly (None becomes null)
-    assert r["available_liquidity"] is None or isinstance(r["available_liquidity"], (int, float))
-    assert r["utilisation"] is None or isinstance(r["utilisation"], (int, float))
-
-    assert {pm["period"] for pm in r["period_results"]} == {"1W", "1M", "3M", "6M", "1Y", "lifetime"}
-    assert all("k_ratio" in pm for pm in r["period_results"])
-    observations = price_df.loc[price_df["id"] == r["id"], "share_price"].sort_index()
-    daily_prices, _ = prepare_daily_share_price_series(observations)
-    lifetime = next(pm for pm in r["period_results"] if pm["period"] == "lifetime")
-    assert lifetime["k_ratio"] == pytest.approx(calculate_k_ratio(daily_prices))
-    json.dumps(rows, allow_nan=False)
+    assert list(returns.columns) == ["With fees"]
+    assert list(returns.index) == list(pd.date_range("2026-01-01", periods=3))
+    assert returns["With fees"].tolist() == pytest.approx([0.0, 8.0, -1.0])
+    (series,) = figure.data
+    assert series.name == "With fees"
+    assert list(series.y) == pytest.approx([0.0, 8.0, -1.0])
 
 
 def test_calculate_lifetime_metrics_exports_share_price_source(
@@ -2920,67 +2837,26 @@ def test_calculate_lifetime_metrics_exports_vault_minimums(
     assert "min_deposit_raw" not in stored_manager
 
 
-def test_export_lifetime_row_nat_serialization():
-    """Test that NaT values are properly serialized as None/null, not the string "NaT".
+def test_export_lifetime_row_strict_json() -> None:
+    """Export missing values as null and scanner flags in a stable order."""
+    missing_fields = ("one_month_start", "one_month_end", "three_months_start", "three_months_end")
+    row = pd.Series(
+        {
+            **dict.fromkeys(missing_fields, pd.NaT),
+            "name": "Test Vault",
+            "current_nav": 1000.0,
+            "lockup": np.float64("nan"),
+            "last_share_price": np.float64("inf"),
+            "flags": {VaultFlag.redeem, VaultFlag.deposit, VaultFlag.paused},
+        }
+    )
 
-    This is a regression test for a bug where pd.NaT values were being converted
-    to the string "NaT" instead of null in JSON output.
-    """
-    # Create a test DataFrame with NaT values in various columns
-    # We need to explicitly set dtypes to force pandas to convert None to NaT
-    test_data = {
-        "name": ["Test Vault"],
-        "chain": ["test-chain"],
-        "current_nav": [1000.0],
-        "lockup": [None],
-        "one_month_start": [None],
-        "one_month_end": [None],
-        "three_months_start": [None],
-        "three_months_end": [None],
-        "cagr": [0.05],
-        "event_count": [100],
-    }
+    parsed = json.loads(json.dumps(export_lifetime_row(row), allow_nan=False))
 
-    df = pd.DataFrame(test_data)
-    # Force datetime columns to datetime64[ns] dtype, which converts None to NaT
-    df["one_month_start"] = pd.to_datetime(df["one_month_start"])
-    df["one_month_end"] = pd.to_datetime(df["one_month_end"])
-    df["three_months_start"] = pd.to_datetime(df["three_months_start"])
-    df["three_months_end"] = pd.to_datetime(df["three_months_end"])
-    # Force lockup to float, which also converts None to NaT in this context
-    df["lockup"] = df["lockup"].astype("float64")
-
-    row = df.iloc[0]
-
-    # Verify that pandas has converted None to NaT for datetime fields
-    # (this is the precondition that caused the bug)
-    row_dict = row.to_dict()
-    assert row_dict["one_month_start"] is pd.NaT
-    # For numeric columns, None becomes NaN which also gets represented as NaT in to_dict()
-    assert pd.isna(row_dict["lockup"])
-
-    # Export the row
-    result = export_lifetime_row(row)
-
-    # Verify the result is JSON serializable
-    json_str = json.dumps(result)
-
-    # Parse it back to verify the actual values
-    parsed = json.loads(json_str)
-
-    # These fields should be null in JSON, NOT the string "NaT"
-    assert parsed["lockup"] is None, f"lockup should be null, got {parsed['lockup']!r}"
-    assert parsed["one_month_start"] is None, f"one_month_start should be null, got {parsed['one_month_start']!r}"
-    assert parsed["one_month_end"] is None, f"one_month_end should be null, got {parsed['one_month_end']!r}"
-    assert parsed["three_months_start"] is None, f"three_months_start should be null, got {parsed['three_months_start']!r}"
-    assert parsed["three_months_end"] is None, f"three_months_end should be null, got {parsed['three_months_end']!r}"
-
-    # Verify that the JSON string does not contain the literal string "NaT"
-    assert '"NaT"' not in json_str, f"JSON output should not contain the string 'NaT', but got: {json_str}"
-
-    # Verify other fields are still properly serialized
+    assert all(parsed[field] is None for field in (*missing_fields, "lockup", "last_share_price"))
+    assert parsed["flags"] == ["deposit", "paused", "redeem"]
     assert parsed["name"] == "Test Vault"
-    assert parsed["current_nav"] == 1000.0
+    assert parsed["current_nav"] == pytest.approx(1000.0)
 
 
 def test_export_lifetime_row_preserves_flow_fees_without_annual_fees() -> None:

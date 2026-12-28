@@ -1,0 +1,9 @@
+rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,texasHedge,D2 Finance,437093.9503,2026-02-16 09:15:11,2026-12-22 17:30:55,91.9523,73.7190,https://tradingstrategy.ai/vaults/texashedge,Funding phase closed (opens in 85.6d),
+2,HYPE++ Hyperliquid,D2 Finance,2062958.4353,2026-01-01 01:39:24,2026-12-22 17:30:55,8.3473,8.1195,https://tradingstrategy.ai/vaults/hype-hyperliquid,Funding phase closed (opens in 22.6d),
+3,Felix USDe,Morpho,217873.5579,2026-01-01 01:39:24,2026-12-23 02:22:03,6.5223,6.3525,https://tradingstrategy.ai/vaults/felix-usde,,
+4,Felix USDT0,Morpho,1099775.2387,2026-01-01 01:39:24,2026-12-19 11:48:33,6.2185,5.9937,https://tradingstrategy.ai/vaults/felix-usdt0,,
+5,Felix USDT0 (Frontier),Morpho,171305.1993,2026-01-01 01:39:24,2026-12-19 01:57:31,6.1641,5.9342,https://tradingstrategy.ai/vaults/felix-usdt0-frontier,,
+6,HypurrFi Earn USDC,Euler,137600.9843,2026-01-21 13:30:19,2026-12-22 17:30:55,6.0174,5.5084,https://tradingstrategy.ai/vaults/hypurrfi-earn-usdc,,
+7,Felix USDC (Frontier),Morpho,2291614.6109,2026-01-01 01:39:24,2026-12-23 13:11:14,5.9877,5.8398,https://tradingstrategy.ai/vaults/felix-usdc-frontier,,
+8,Clearstar Yield,Euler,141057.9038,2026-01-08 00:53:32,2026-12-22 17:30:55,5.9228,5.6469,https://tradingstrategy.ai/vaults/clearstar-yield-6,,

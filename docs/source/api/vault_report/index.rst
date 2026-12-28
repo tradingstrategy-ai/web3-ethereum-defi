@@ -26,8 +26,10 @@ Run it with ``scripts/erc-4626/generate-monthly-vault-report.py``. See
 
    eth_defi.vault_report.data
    eth_defi.vault_report.sections
+   eth_defi.vault_report.rankings
    eth_defi.vault_report.theme
    eth_defi.vault_report.charts
+   eth_defi.vault_report.panels
    eth_defi.vault_report.branding
    eth_defi.vault_report.logos
    eth_defi.vault_report.benchmarks

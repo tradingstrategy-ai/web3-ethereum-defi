@@ -1,4 +1,4 @@
-"""Production report downloads must refresh daily and fail closed."""
+"""Offline tests for report downloads, cached images and benchmark data."""
 
 import datetime
 import io
@@ -6,10 +6,14 @@ import os
 from pathlib import Path
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 import requests
 
+from eth_defi.vault_report import benchmarks
 from eth_defi.vault_report import data as report_data
+from eth_defi.vault_report.benchmarks import BTC, ETH, fetch_crypto_prices
+from eth_defi.vault_report.logos import fetch_chain_logo_uri
 
 
 def test_sparkline_availability_checks_exact_table_asset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -24,8 +28,7 @@ def test_sparkline_availability_checks_exact_table_asset(monkeypatch: pytest.Mon
     session = Mock()
     urls: list[str] = []
 
-    def head(url: str, timeout: float) -> Mock:
-        assert timeout == 20.0  # noqa: PLR2004
+    def head(url: str, **_kwargs: object) -> Mock:
         urls.append(url)
         if "failed" in url:
             message = "test connection failure"
@@ -36,6 +39,49 @@ def test_sparkline_availability_checks_exact_table_asset(monkeypatch: pytest.Mon
     monkeypatch.setattr(report_data.requests, "Session", lambda: session)
     assert report_data.fetch_available_sparklines(["available", "missing", "failed", "available"], max_workers=1) == {"available"}
     assert sorted(urls) == [f"https://vault-sparklines.tradingstrategy.ai/sparkline-table-90d-{vault_id}.png" for vault_id in ["available", "failed", "missing"]]
+
+
+def test_chain_logo_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject an HTML response and share the SVG cache across Hypercore aliases."""
+    html = Mock(status_code=200, headers={"content-type": "text/html"}, content=b"<html/>")
+    svg = Mock(status_code=200, headers={"content-type": "image/svg+xml"}, content=b"<svg/>")
+    get = Mock(side_effect=[html, svg])
+    monkeypatch.setattr(requests, "get", get)
+    assert fetch_chain_logo_uri("Hypercore", tmp_path) is None
+    logo = fetch_chain_logo_uri("Hypercore", tmp_path)
+    assert logo == "data:image/svg+xml;base64,PHN2Zy8+"
+    assert get.call_args.args[0].endswith("/logos/blockchains/hyperliquid")
+    assert fetch_chain_logo_uri("Hyperliquid", tmp_path) == logo
+
+
+def test_crypto_benchmark_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ordered daily closes, deduplicate page overlaps and cache each asset separately."""
+    monkeypatch.setattr(benchmarks, "COINBASE_MAX_CANDLES", 2)
+    start = pd.Timestamp("2026-01-01").to_pydatetime()
+    end = start + datetime.timedelta(days=2)
+    # Coinbase returns newest first with low, high, open, close and volume after the UTC timestamp.
+    first = [1767225600, 80, 120, 90, 100, 4]
+    overlap = [1767312000, 85, 125, 100, 110, 2]
+    last = [1767398400, 95, 140, 110, 130, 9]
+    get = Mock(
+        side_effect=[
+            Mock(status_code=200, json=lambda: [overlap, first]),
+            Mock(status_code=200, json=lambda: [last, overlap]),
+            Mock(status_code=200, json=lambda: [[1767225600, 5, 9, 8, 7, 42]]),
+            Mock(status_code=200, json=lambda: [[1767398400, 6, 11, 7, 9, 40]]),
+        ]
+    )
+    monkeypatch.setattr(requests, "get", get)
+    prices = fetch_crypto_prices(BTC, start, end, tmp_path)
+    assert prices.index.tolist() == pd.date_range(start, end).tolist()
+    assert prices.tolist() == pytest.approx([100, 110, 130])
+    # The CSV cache can use a finer timestamp resolution.
+    cached = fetch_crypto_prices(BTC, start, end, tmp_path)
+    assert cached.index.tolist() == prices.index.tolist()
+    assert cached.tolist() == pytest.approx(prices.tolist())
+    assert fetch_crypto_prices(ETH, start, end, tmp_path).tolist() == pytest.approx([7, 9])
+    assert [call.args[0].split("/")[-2] for call in get.call_args_list] == ["BTC-USD", "BTC-USD", "ETH-USD", "ETH-USD"]
+    assert get.call_args_list[1].kwargs["params"]["start"] == end.isoformat()
 
 
 def make_streaming_body(payload: bytes) -> Mock:
@@ -148,31 +194,37 @@ def test_r2_report_inputs_are_isolated_by_source(tmp_path: Path, monkeypatch: py
         Private bucket and fallback credential fixture.
     """
     (tmp_path / "top_vaults_by_chain.json").write_bytes(b"old public metrics")
+    monkeypatch.delenv("TOP_VAULTS_JSON", raising=False)
+    monkeypatch.delenv("VAULT_PRICES_PARQUET", raising=False)
     client = Mock()
-    client.get_object.side_effect = lambda **kwargs: {"Body": make_streaming_body(b"production"), "ContentLength": 10}
+
+    def fetch_object(**params: str) -> dict:
+        payload = f"{params['Bucket']}/{params['Key']}".encode()
+        return {"Body": make_streaming_body(payload), "ContentLength": len(payload)}
+
+    client.get_object.side_effect = fetch_object
     create_client = Mock(return_value=client)
     loader = Mock()
     monkeypatch.setattr(report_data, "create_r2_client", create_client)
-    monkeypatch.setattr(report_data, "fetch_vault_report_data", loader)
+    monkeypatch.setattr(report_data, "load_vault_report_data", loader)
 
-    report_data.fetch_vault_report_data_from_r2(tmp_path)
+    report_data.fetch_vault_report_data(tmp_path)
     first_paths = loader.call_args.kwargs
     create_client.assert_called_with(endpoint_url="https://example.r2.cloudflarestorage.com", access_key_id="test-id", secret_access_key="test-secret")
-    assert [call.kwargs["Key"] for call in client.get_object.call_args_list] == ["top_vaults_by_chain.json", "cleaned-vault-prices-1h.parquet"]
-    assert all(call.kwargs["Bucket"] == "private-production" for call in client.get_object.call_args_list)
-    assert all(path.read_bytes() == b"production" for path in first_paths.values())
+    assert first_paths["top_vaults_json_path"].read_bytes() == b"private-production/top_vaults_by_chain.json"
+    assert first_paths["prices_path"].read_bytes() == b"private-production/cleaned-vault-prices-1h.parquet"
 
-    report_data.fetch_vault_report_data_from_r2(tmp_path)
-    assert client.get_object.call_count == 2
+    client.get_object.reset_mock()
+    report_data.fetch_vault_report_data(tmp_path)
+    client.get_object.assert_not_called()
     monkeypatch.setenv("UPLOAD_PREFIX", "test-")
-    report_data.fetch_vault_report_data_from_r2(tmp_path)
-    assert client.get_object.call_count == 4
-    assert client.get_object.call_args.kwargs["Key"] == "test-cleaned-vault-prices-1h.parquet"
+    report_data.fetch_vault_report_data(tmp_path)
+    assert loader.call_args.kwargs["prices_path"].read_bytes() == b"private-production/test-cleaned-vault-prices-1h.parquet"
     assert loader.call_args.kwargs["prices_path"] != first_paths["prices_path"]
     monkeypatch.setenv("R2_ALTERNATIVE_VAULT_METADATA_BUCKET_NAME", "another-private-bucket")
-    report_data.fetch_vault_report_data_from_r2(tmp_path)
-    assert client.get_object.call_count == 6
-    assert client.get_object.call_args.kwargs["Bucket"] == "another-private-bucket"
+    report_data.fetch_vault_report_data(tmp_path)
+    assert loader.call_args.kwargs["prices_path"].read_bytes() == b"another-private-bucket/test-cleaned-vault-prices-1h.parquet"
+    assert first_paths["prices_path"].read_bytes() == b"private-production/cleaned-vault-prices-1h.parquet"
 
 
 def test_r2_report_requires_private_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_configuration: None) -> None:

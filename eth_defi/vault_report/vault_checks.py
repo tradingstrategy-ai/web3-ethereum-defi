@@ -11,7 +11,7 @@ section of ``eth_defi/vault_report/README-vault-report.md``.
 The check runs in rounds, see :py:func:`run_vault_checks`:
 
 1. The report's top lists are collected with a buffer of extra vaults, see
-   :py:func:`eth_defi.vault_report.report.collect_top_lists`.
+   :py:func:`eth_defi.vault_report.rankings.collect_top_lists`.
 2. New candidates of in-scope protocols get deterministic facts, see
    :py:mod:`eth_defi.vault_report.vault_probes`, and the agent's decisions.
    Other candidates are ``not_in_scope``.
@@ -397,7 +397,7 @@ def build_check_candidates(lists: dict[str, pd.DataFrame]) -> dict[str, CheckCan
 
     :param lists:
         List name -> ranked vaults indexed by vault id, best first, from
-        :py:func:`eth_defi.vault_report.report.collect_top_lists`. Rows are
+        :py:func:`eth_defi.vault_report.rankings.collect_top_lists`. Rows are
         top vaults JSON records: ``name``, ``chain``, ``address``,
         ``protocol``, ``protocol_slug``, ``curator_name``, ``features``,
         ``current_nav``, ``one_month_cagr_best``, ``three_months_cagr_best``,
@@ -1083,7 +1083,7 @@ def run_vault_checks(
 
     :param collect_lists:
         Function ``(comparable_df) -> dict[list name, DataFrame]`` returning the
-        top lists with their buffers, see :py:func:`eth_defi.vault_report.report.collect_top_lists`.
+        top lists with their buffers, see :py:func:`eth_defi.vault_report.rankings.collect_top_lists`.
 
     :param comparable_df:
         Eligible vaults with an identified protocol.

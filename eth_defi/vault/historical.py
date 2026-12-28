@@ -14,6 +14,7 @@ Multicall contract can execute.
 """
 
 import datetime
+import json
 import logging
 import os
 import tempfile
@@ -40,6 +41,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
 
 from eth_defi import hypersync
+from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.chain import EVM_BLOCK_TIMES, get_chain_name
 from eth_defi.compat import native_datetime_utc_fromtimestamp, native_datetime_utc_now
 from eth_defi.erc_4626.core import HYPEREVM_LATEST_NAV_ADDRESSES, uses_hyperevm_latest_nav
@@ -47,17 +49,18 @@ from eth_defi.erc_4626.vault import DENOMINATION_UNAVAILABLE_EXCHANGE_RATE, UNKN
 from eth_defi.event_reader.multicall_batcher import DEFAULT_MULTICALL_BATCH_SIZE, HYPEREVM_CHAIN_ID, BatchCallState, CombinedEncodedCallResult, EncodedCall, EncodedCallResult, MulticallStateProblem, get_multicall_contract, read_multicall_historical, read_multicall_historical_stateful
 from eth_defi.event_reader.timestamp_cache import DEFAULT_TIMESTAMP_CACHE_FOLDER
 from eth_defi.event_reader.web3factory import Web3Factory
+from eth_defi.lighter.constants import LIGHTER_DEPLOYMENTS, LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.broken_provider import get_almost_latest_block_number
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.rpc_url import redact_rpc_urls
-from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details
+from eth_defi.token import NATIVE_ASSET_ADDRESS, TokenDetailError, TokenDetails, TokenDiskCache, fetch_erc20_details, get_erc20_contract, is_native_vault_denomination
 from eth_defi.utils import chunked
 from eth_defi.vault.base import MAX_VAULT_PRICE_ROW_AGE, VAULT_PRICE_REFRESH_INTERVAL, VaultBase, VaultHistoricalRead, VaultHistoricalReader, VaultSpec, is_meaningful_usd_tvl, vault_price_parquet_options, verify_parquet_file
-from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
+from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY, NATIVE_SCOPE_CHAIN_IDS
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
-from eth_defi.vault.rpc_scan_state import save_reader_publication_journal
+from eth_defi.vault.rpc_scan_state import classify_rpc_scan_failure, is_contract_read_failure, save_reader_publication_journal
 from eth_defi.vault.scan_timing import ScanTimings
 from eth_defi.version_info import stamp_parquet_schema_metadata
 
@@ -84,6 +87,14 @@ DEFAULT_BLACK_LIST = [
 ]
 
 
+#: Why an ERC-20 denomination or share scale could not be used.
+#: Largest share scale for a whole share to fit in a uint256.
+MAX_SHARE_DECIMALS = 77
+
+
+PriceTokenUnavailableReason = Literal["zero_address", "unsupported_native_denomination", "contract_execution_failure", "undecodable_return_data", "scale_out_of_range", "share_scale_overflow"]
+
+
 class ParquetScanResult(TypedDict):
     """Result of generating historical prices Parquet file.
 
@@ -106,6 +117,12 @@ class ParquetScanResult(TypedDict):
     chunks_done: int
     start_block: int
     end_block: int
+
+    #: Lower-case vault address to unavailable token role and contract address.
+    unavailable_price_tokens: dict[str, dict[str, str]]
+
+    #: Scale failure reason keyed by lower-case vault address.
+    unavailable_price_token_reasons: dict[str, PriceTokenUnavailableReason]
 
     #: Addresses of raw histories whose existing rows were replaced.
     replaced_vault_addresses: set[str]
@@ -290,6 +307,7 @@ class VaultHistoricalReadMulticaller:
         allow_greylist_unavailable: bool = False,
         greylist: frozenset[HexAddress] = frozenset(),
         batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
+        allow_unavailable_price_tokens: bool = False,
     ) -> None:
         """Configure the multicall reader and its live-row retention state.
 
@@ -303,6 +321,9 @@ class VaultHistoricalReadMulticaller:
             a mismatch between unavailable reads and retained saved rows.
             Defaults to empty; chain-specific policy belongs to the entrypoint.
 
+        :param allow_unavailable_price_tokens:
+            Allow the live exporter to exclude readers without a usable
+            scale. The caller must protect their existing rows and states.
         :param allow_greylist_unavailable:
             Explicitly enable gas-failure deferral for an exporter preserving
             unavailable source rows. Public readers remain strict by default.
@@ -346,6 +367,9 @@ class VaultHistoricalReadMulticaller:
         self.rpc_request_stats = rpc_request_stats
         self.unavailable_observations = 0
         self.allow_greylist_unavailable = allow_greylist_unavailable
+        self.allow_unavailable_price_tokens = allow_unavailable_price_tokens
+        self.unavailable_price_tokens: dict[str, dict[str, str]] = {}
+        self.unavailable_price_token_reasons: dict[str, PriceTokenUnavailableReason] = {}
         self.greylist = frozenset(HexAddress(address.lower()) for address in greylist)
 
         if token_cache is None:
@@ -454,6 +478,56 @@ class VaultHistoricalReadMulticaller:
 
         return address
 
+    def _fetch_price_token(self, web3: Web3, chain_id: int, address: HexAddress) -> TokenDetails | PriceTokenUnavailableReason:
+        """Resolve the unit of a warmed token without requiring display metadata.
+
+        A vault may have an ERC-20 share or asset without a symbol. Its
+        numerical observations are usable if the unit is known. Missing
+        symbols follow the existing unknown USD conversion policy in
+        :attr:`~eth_defi.erc_4626.vault.VaultReaderState.exchange_rate`.
+
+        :param web3: Connection used for the contract and any direct retry.
+        :param chain_id: Chain namespace of the warmup.
+        :param address: ERC-20 address, excluding native asset markers.
+        :return: A token with a usable scale or the recorded failure reason.
+            A successful retry repairs the shared cache.
+        :raises Web3Exception: Provider failures propagate to the scheduler.
+        """
+        if address.lower() == ZERO_ADDRESS_STR:
+            return "zero_address"
+
+        key = TokenDetails.generate_cache_key(chain_id, address)
+        # Warmup must account for every requested address. A missing record
+        # indicates a broken batch or cache and cannot justify skipping a vault.
+        entry = self.token_cache[key]
+        contract = get_erc20_contract(web3, address)
+        decimals = entry.get("decimals")
+        verified = entry.get("decimals_verified")
+        # Old cache formats used 0 for failed reads and capped bulk values
+        # at 99. Ordinary positive legacy scales predate the verification flag.
+        legacy_scale = verified is None and type(decimals) is int and 0 < decimals < 99
+        if not legacy_scale and not (verified is True and type(decimals) is int and 0 <= decimals <= 99):
+            # A failed Multicall subcall may merely have run out of batch gas.
+            # Confirm directly before excluding a reader. Do not fetch symbol()
+            # first because that optional method can revert independently.
+            try:
+                decimals = contract.functions.decimals().call()
+            except (Web3Exception, ExtraValueError) as error:
+                if classify_rpc_scan_failure(error) == "transient" or not is_contract_read_failure(error):
+                    raise
+                if isinstance(error, BadFunctionCallOutput):
+                    return "undecodable_return_data"
+                return "contract_execution_failure"
+            if not 0 <= decimals <= 99:
+                return "scale_out_of_range"
+
+            # Preserve the observation time for the daily negative-symbol
+            # retry. Mark partial repairs as bulk entries so strict consumers
+            # still require complete metadata before trusting this record.
+            entry = {**entry, "chain_id": chain_id, "decimals": decimals, "decimals_verified": True}
+            self.token_cache[key] = entry
+        return TokenDetails.from_cache_entry(contract, chain_id, entry)
+
     def prepare_readers(
         self,
         vaults: list[VaultBase],
@@ -462,10 +536,17 @@ class VaultHistoricalReadMulticaller:
     ) -> dict[HexAddress, VaultHistoricalReader]:
         """Prepare the readers and tokens shared by the historical and latest passes.
 
+        In stateful mode every ERC-20 unit is checked before any numerical
+        reads, including on the first scan. Only the live exporter opts into
+        excluding a bad reader. Its previous state stays in the caller's
+        mapping for the publication journal and the next retry.
+
         :param vaults: Non-empty collection of vaults on the same chain.
         :param stateful: Enable adaptive reader state for the scan.
         :param saved_states: Previously committed reader data keyed by chain and address.
-        :return: Readers keyed by their vault address with token metadata hydrated.
+        :return: Eligible readers keyed by vault address.
+        :raises TokenDetailError: A required scale is unusable and publication
+            cannot proceed with partial coverage.
         """
         logger.info(
             "Preparing readers for %d vaults, using %d threads, stateful is %s",
@@ -511,65 +592,104 @@ class VaultHistoricalReadMulticaller:
             cached_share_tokens,
         )
 
-        # Warm up token disk cache for denomination tokens.
-        # We need to load this up before because we need to calculate share price for amount 1 in denomination token (USDC)
+        # Resolve the addresses first so the reader can encode one whole
+        # share and decode the returned amount in the denomination's units.
         logger.info("Preparing denomination/share tokens for %d vaults", len(vaults))
         token_load_max_workers = self.max_workers
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_denomination_token)(r) for r in readers.values())
-        # ERC-7528 native HYPE has protocol-defined units. Calling ERC-20
-        # decimals() on its empty marker address would seed a bad cache entry.
-        denomination_token_addresses = [a for a in token_addresses if a is not None and not (chain_id == HYPEREVM_CHAIN_ID and a.lower() == NATIVE_ASSET_ADDRESS)]
+        # ERC-7528 markers have no ERC-20 metadata. Resolve approved
+        # deployments separately below, even when they share the marker
+        # with an unreviewed deployment in this same batch.
+        denomination_token_addresses = [a for a in token_addresses if a is not None and a.lower() != NATIVE_ASSET_ADDRESS]
+        # Share tokens still need their own scale. The denomination exception
+        # applies only to addresses returned in the asset role.
         token_addresses = Parallel(n_jobs=token_load_max_workers, backend="threading")(delayed(self._prepare_share_token)(r) for r in readers.values())
         share_token_addresses = [a for a in token_addresses if a is not None]
 
-        addresses = denomination_token_addresses + share_token_addresses
+        # Many vaults share a denomination. Deduplicate before encoding
+        # any cold reads, including checksum variants of the same address.
+        addresses = {address.lower(): address for address in denomination_token_addresses + share_token_addresses}
+        # Keep the zero address in reader state for diagnosis while leaving
+        # it out of both the metadata warmup and the direct retry.
+        if stateful and addresses.pop(ZERO_ADDRESS_STR, None) is not None:
+            logger.info("Skipped zero-address token probes chain=%d", chain_id)
 
         logger.info(
-            "Warmin up token cache for %d tokens, cache is %s",
+            "Warming up token cache for %d tokens, cache is %s",
             len(addresses),
             self.token_cache,
         )
         self.token_cache.load_token_details_with_multicall(
             chain_id=chain_id,
             web3factory=self.web3factory,
-            addresses=addresses,
+            addresses=list(addresses.values()),
             max_workers=self.max_workers,
             batch_size=self.batch_size,
         )
 
-        # Because of JSON-RPC eth_call asset() call in fetch_denomination_token()
-        # slowing down everything, we need to populate these
-        populated_tokens = 0
-        if saved_states:
-            for reader in readers.values():
-                if reader.reader_state is None:
+        self.unavailable_price_tokens.clear()
+        self.unavailable_price_token_reasons.clear()
+        if not stateful:
+            return readers
+
+        # A first scan has no saved states but still needs verified units.
+        # Memoise successes and confirmed failures for this pass only. A
+        # shared broken asset then costs at most one direct RPC per scan.
+        tokens: dict[str, TokenDetails | PriceTokenUnavailableReason] = {}
+        prepared = {}
+        for address, reader in readers.items():
+            state = reader.reader_state
+            if state is None:
+                # Contextual readers may own their token resolution entirely.
+                prepared[address] = reader
+                continue
+            vault = reader.vault
+            hydrated = {}
+            for role, token_address in (("denomination_token", state.denomination_token_address), ("share_token", state.share_token_address)):
+                if token_address is None:
+                    # Synthetic USD and other adapter-defined units have no
+                    # contract. Leave their cached properties to the adapter.
                     continue
-                denomination_token_address = reader.reader_state.denomination_token_address
-                if denomination_token_address is not None:
-                    vault = reader.vault
-                    vault.__dict__["denomination_token"] = fetch_erc20_details(
-                        vault.web3,
-                        token_address=denomination_token_address,
-                        native_vault_asset=True,
-                        chain_id=vault.chain_id,
-                        cache=self.token_cache,
-                    )
-                    populated_tokens += 1
+                key = token_address.lower()
+                if role == "denomination_token" and key == NATIVE_ASSET_ADDRESS:
+                    # An earlier scanner may have cached a scale for the
+                    # marker. Only the reviewed chain and vault determine it.
+                    token = None
+                    if is_native_vault_denomination(chain_id, token_address, vault_address=vault.address):
+                        token = fetch_erc20_details(vault.web3, token_address, chain_id=chain_id, cache=self.token_cache, native_vault_asset=True, native_vault_address=vault.address)
+                else:
+                    if key not in tokens:
+                        tokens[key] = self._fetch_price_token(vault.web3, chain_id, token_address)
+                    token = tokens[key]
 
-                share_token_address = reader.reader_state.share_token_address
-                if share_token_address is not None:
-                    vault = reader.vault
-                    vault.__dict__["share_token"] = fetch_erc20_details(
-                        vault.web3,
-                        token_address=share_token_address,
-                        chain_id=vault.chain_id,
-                        cache=self.token_cache,
-                    )
-                    populated_tokens += 1
+                # convertToAssets takes one whole share encoded as uint256.
+                # 10**78 already exceeds that type, including the legacy
+                # broken-share sentinel of 99 decimals.
+                if isinstance(token, TokenDetails) and role == "share_token" and token.decimals > MAX_SHARE_DECIMALS:
+                    token = "share_scale_overflow"
+                if not isinstance(token, TokenDetails):
+                    reason = token or "unsupported_native_denomination"
+                    if not self.allow_unavailable_price_tokens or chain_id == MONAD_CHAIN_ID:
+                        raise TokenDetailError(f"Unusable {role} scale for {token_address} on chain {chain_id}, vault {address}")
+                    self.unavailable_price_tokens[address.lower()] = {"role": role, "token": key}
+                    self.unavailable_price_token_reasons[address.lower()] = reason
+                    logger.warning("Deferring vault %s on chain %d because %s %s has no usable scale: %s", address, chain_id, role, token_address, reason)
+                    break
+                hydrated[role] = token
+            else:
+                # Only expose both cached properties after all required
+                # scales are usable. The adapter can now avoid asset() RPCs.
+                vault.__dict__.update(hydrated)
+                prepared[address] = reader
+                denomination = hydrated.get("denomination_token")
+                if chain_id == 1 and denomination is not None and denomination.address.lower() == NATIVE_ASSET_ADDRESS:
+                    logger.info("Mellow native denomination ready chain=%d vault=%s symbol=%s decimals=%d", chain_id, address.lower(), denomination.symbol, denomination.decimals)
 
-        logger.info("Populated cache warmed up denomination tokens for %d vaults", populated_tokens)
-
-        return readers
+        # A shared asset or faulty endpoint can break many readers at once.
+        # Fail before moving the chain cursor if most coverage would be lost.
+        if len(self.unavailable_price_tokens) > len(prepared):
+            raise TokenDetailError(f"Unusable token scales for {len(self.unavailable_price_tokens)} of {len(readers)} vaults on chain {chain_id}")
+        return prepared
 
     def generate_vault_historical_calls(
         self,
@@ -663,7 +783,10 @@ class VaultHistoricalReadMulticaller:
         include_latest: bool = False,
         latest_saved_blocks: dict[str, int] | None = None,
     ) -> Iterable[VaultHistoricalRead]:
-        """Create an iterable that extracts vault records from RPC.
+        """Prepare token units immediately and stream historical observations.
+
+        Preparation performs the current metadata reads before returning.
+        Numbered-block and latest price calls run as the iterator advances.
 
         Ordinary scans keep their first successful observation per vault even
         when its values are unchanged. Live scans additionally retain a real
@@ -692,7 +815,10 @@ class VaultHistoricalReadMulticaller:
         if not include_latest:
             vaults = [vault for vault in vaults if not _uses_latest_prices(vault)]
         if not vaults:
-            return
+            self.readers = {}
+            self.unavailable_price_tokens.clear()
+            self.unavailable_price_token_reasons.clear()
+            return iter(())
 
         stateful = reader_func != read_multicall_historical
 
@@ -704,8 +830,34 @@ class VaultHistoricalReadMulticaller:
             saved_states=saved_states,
         )
 
-        # Expose for testing purposes
+        # Resolve eligibility before the Parquet writer builds its deletion
+        # mask, including when the generator will yield no observations.
+        # The expensive block-by-block reads remain lazy.
         self.readers = readers
+        return self._read_prepared(readers, vaults[0].chain_id, start_block, end_block, step, reader_func, latest_saved_blocks)
+
+    def _read_prepared(
+        self,
+        readers: dict[HexAddress, VaultHistoricalReader],
+        chain_id: int,
+        start_block: int,
+        end_block: int,
+        step: int,
+        reader_func: Callable,
+        latest_saved_blocks: dict[str, int] | None,
+    ) -> Iterator[VaultHistoricalRead]:
+        """Stream observations from readers whose token units are ready.
+
+        :param readers: Prepared readers owned by this scan.
+        :param chain_id: Chain shared by all readers.
+        :param start_block: Inclusive start of the historical grid.
+        :param end_block: Exclusive end of the historical grid.
+        :param step: Distance between samples in blocks.
+        :param reader_func: Stateful or stateless historical transport.
+        :param latest_saved_blocks: Last committed live blocks by address.
+        :return: Retained observations, updating adaptive state as consumed.
+        """
+        stateful = reader_func != read_multicall_historical
 
         # A live observation cannot satisfy any block in the archive grid.
         # Partition before generating calls, including on an explicit backfill.
@@ -726,8 +878,6 @@ class VaultHistoricalReadMulticaller:
         logger.info(
             f"Starting historical read loop, total calls {len(calls)} per block, {start_block:,} - {end_block:,} blocks, step is {step}",
         )
-
-        chain_id = vaults[0].chain_id
 
         active_vault_set = set()
         last_block_at = last_block_num = None
@@ -951,7 +1101,7 @@ class VaultHistoricalReadMulticaller:
 
         self.unavailable_observations += error_count
 
-        logger.info("Processed total %d results, total %d combined results, for %d vaults, skipped %d new rows, error count %d", total_results, total_combined_results, len(vaults), skipped_results, error_count)
+        logger.info("Processed total %d results, total %d combined results, for %d vaults, skipped %d new rows, error count %d", total_results, total_combined_results, len(readers), skipped_results, error_count)
 
     def export_reader_states(self) -> dict[VaultSpec, dict]:
         """Serialise reader progress without writing any pipeline file.
@@ -980,6 +1130,15 @@ def _proper_fsync(fd: int) -> None:
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
     else:
         os.fsync(fd)
+
+
+def _source_observation_times(rows: pa.Table) -> pa.ChunkedArray:
+    """Resolve the source time without treating a later sample as a new NAV.
+
+    :param rows: Raw price rows with UTC sample and optional NAV timestamps.
+    :return: Earlier source timestamp per row, falling back to the sample time.
+    """
+    return pc.min_element_wise(rows["timestamp"], rows["nav_timestamp"])
 
 
 def preserve_unreplaced_greylist_rows(
@@ -1029,6 +1188,7 @@ def scan_historical_prices_to_parquet(
     greylist: frozenset[HexAddress] = frozenset(),
     batch_size: int = DEFAULT_MULTICALL_BATCH_SIZE,
     include_latest: bool = False,
+    allow_unavailable_price_tokens: bool = False,
 ) -> ParquetScanResult:
     """Scan vault prices and atomically update the shared raw Parquet file.
 
@@ -1038,6 +1198,12 @@ def scan_historical_prices_to_parquet(
     sparse value-change sampling. Monad scans start at the provider's readable
     historical-state boundary and preserve earlier committed rows.
 
+    :param allow_unavailable_price_tokens:
+        Opt in to reporting and preserving readers without usable token units
+        during a routine stateful scan with live freshness checks. Explicit
+        start blocks, Monad and loss of a majority of readers remain fatal.
+        Callers must report the affected addresses and block interval for
+        potential repair because the chain cursor can advance past them.
     :param include_latest: On live HyperEVM scans also append one observation per admitted current-state vault.
         Explicit historical repairs leave this disabled and preserve existing point-in-time rows.
     :param batch_size: Regular physical Multicall limit, including token warmup.
@@ -1138,8 +1304,9 @@ def scan_historical_prices_to_parquet(
         row is seven days old. Routine live scans enable this.
 
     :param expected_live_vaults:
-        Vaults already verified as meaningful by a current-state probe. If
-        their historical reader yields no sample, report an overdue result.
+        Vaults already verified as meaningful. During a live freshness audit,
+        keep saved rows for expected vaults without a reader and report them
+        overdue when their retained source observation is missing or stale.
 
     :param rpc_request_stats:
         Optional phase accumulator for physical JSON-RPC request accounting.
@@ -1150,6 +1317,10 @@ def scan_historical_prices_to_parquet(
 
     timings = ScanTimings()
     stateful = reader_states is not None
+    expected_addresses = {address.lower() for address in (expected_live_vaults or ())} if enforce_live_freshness else set()
+    # Explicit range repairs must either cover their targets or fail before
+    # publication. Only the live pipeline owns degraded coverage reporting.
+    allow_unavailable_price_tokens = allow_unavailable_price_tokens and stateful and enforce_live_freshness and start_block is None
 
     assert isinstance(output_fname, Path)
     if start_block is not None:
@@ -1258,6 +1429,7 @@ def scan_historical_prices_to_parquet(
         # This atomic writer preserves unreplaced greylisted keys. Standalone
         # historical readers do not own that preservation step and stay strict.
         allow_greylist_unavailable=True,
+        allow_unavailable_price_tokens=allow_unavailable_price_tokens,
         greylist=greylist,
     )
 
@@ -1324,9 +1496,11 @@ def scan_historical_prices_to_parquet(
         freshness_horizon = datetime.datetime.fromtimestamp(horizon_block["timestamp"], tz=datetime.UTC).replace(tzinfo=None)
 
     timings.finish("setup")
+    source_schema = None
     if output_fname.exists():
         logger.info("Reading existing Parquet file %s", output_fname)
         existing_table = pq.read_table(output_fname)
+        source_schema = existing_table.schema
         existing_table = VaultHistoricalRead.migrate_parquet_schema(existing_table)
     else:
         logger.info("Creating Parquet from the scratch %s", output_fname)
@@ -1366,7 +1540,7 @@ def scan_historical_prices_to_parquet(
         previous_mask = pc.and_(previous_mask, pc.is_in(source_table["address"], value_set=selected_addresses))
         previous_mask = pc.and_(previous_mask, pc.is_finite(source_table["share_price"]))
         prior = source_table.select(["address", "timestamp", "nav_timestamp"]).filter(previous_mask)
-        effective_time = pc.min_element_wise(prior["timestamp"], pc.coalesce(prior["nav_timestamp"], prior["timestamp"]))
+        effective_time = _source_observation_times(prior)
         prior = prior.set_column(prior.schema.get_field_index("timestamp"), "timestamp", effective_time).select(["address", "timestamp"])
         if len(prior):
             grouped = prior.group_by("address").aggregate([("timestamp", "max")])
@@ -1393,6 +1567,8 @@ def scan_historical_prices_to_parquet(
 
     protected_history = None
     replaced_vault_addresses = set()
+    missing_readers = expected_addresses.difference(address.lower() for address in reader.readers) if expected_addresses else set()
+    retained_mask = None
     if existing_table is not None:
         logger.info(
             "Detected existing file %s with %d rows",
@@ -1415,6 +1591,12 @@ def scan_historical_prices_to_parquet(
             mask = pc.and_(mask, False)
         if latest_mask is not None:
             mask = pc.and_(mask, pc.invert(latest_mask))
+        unavailable_addresses = reader.unavailable_price_tokens.keys() | missing_readers
+        if unavailable_addresses:
+            # A missing reader cannot replace an overlapping row, even when
+            # a bounded repair wrote it ahead of the live cursor.
+            unavailable = pc.is_in(source_table["address"], value_set=pa.array(sorted(unavailable_addresses)))
+            mask = pc.and_(mask, pc.invert(unavailable))
         if preserved_addresses:
             # Keep only the protected source rows slated for replacement. At
             # publication we retain keys not replaced by a complete successful
@@ -1426,7 +1608,8 @@ def scan_historical_prices_to_parquet(
         rows_deleted = pc.sum(mask).as_py() or 0
         if rows_deleted:
             replaced_vault_addresses.update(pc.unique(pc.utf8_lower(existing_table["address"].filter(mask))).to_pylist())
-        existing_table = existing_table.filter(pc.invert(mask))
+        retained_mask = pc.invert(mask)
+        existing_table = existing_table.filter(retained_mask)
         existing_row_count = existing_table.num_rows
         logger.info(
             "Removed existing %d rows out of %d rows for chain %d from the vault time-series data, existing table has %d rows",
@@ -1443,6 +1626,8 @@ def scan_historical_prices_to_parquet(
         existing = False
         existing_row_count = 0
 
+    native_receipt_status = "absent"
+    native_scopes_preserved = 0
     # Build a unified writer schema: canonical columns + any extra columns
     # from native protocol merges (e.g. account_pnl, leader_fraction).
     # This preserves native protocol data when the EVM scanner rewrites the file.
@@ -1450,11 +1635,34 @@ def scan_historical_prices_to_parquet(
         canonical_names = set(canonical_schema.names)
         extra_fields = [f for f in existing_table.schema if f.name not in canonical_names]
         metadata = existing_table.schema.metadata or {}
-        # EVM writes retain native rows and their committed source revisions.
-        native_metadata = {key: value for key, value in metadata.items() if key == NATIVE_REVISIONS_KEY or key.startswith(b"perp_dex.")}
+        native_metadata = {key: value for key, value in metadata.items() if key.startswith(b"perp_dex.")}
         writer_schema = canonical_schema.with_metadata((canonical_schema.metadata or {}) | native_metadata)
         for field in extra_fields:
             writer_schema = writer_schema.append(field)
+        # Schema migration strips the receipt. Carry it forward only when
+        # neither the column layout nor any native partition can have changed.
+        # Arrow filtering also drops unknown mask entries, so require a
+        # complete mask before certifying retention of every native row.
+        native_receipt = (source_schema.metadata or {}).get(NATIVE_REVISIONS_KEY)
+        if native_receipt is not None:
+            if chain_id in NATIVE_SCOPE_CHAIN_IDS.values() or chain_id == LIGHTER_LEGACY_ROBINHOOD_CHAIN_ID:
+                native_receipt_status = "native_partition_written"
+            elif mask.null_count:
+                native_receipt_status = "retention_unverified"
+            elif not source_schema.remove_metadata().equals(writer_schema.remove_metadata(), check_metadata=True):
+                native_receipt_status = "schema_changed"
+            else:
+                try:
+                    revisions = json.loads(native_receipt)
+                except ValueError:
+                    revisions = None
+                known_scopes = NATIVE_SCOPE_CHAIN_IDS.keys() | {f"lighter/{deployment.slug}" for deployment in LIGHTER_DEPLOYMENTS}
+                if isinstance(revisions, dict) and revisions.keys() <= known_scopes:
+                    writer_schema = writer_schema.with_metadata(writer_schema.metadata | {NATIVE_REVISIONS_KEY: native_receipt})
+                    native_receipt_status = "preserved"
+                    native_scopes_preserved = len(revisions)
+                else:
+                    native_receipt_status = "invalid_receipt"
     else:
         writer_schema = canonical_schema
 
@@ -1537,7 +1745,7 @@ def scan_historical_prices_to_parquet(
                     # their actual timestamp for the audit, never written_at or
                     # the current scan horizon, so stale history stays stale.
                     finite_history = preserved.filter(pc.and_(pc.is_finite(preserved["share_price"]), pc.is_finite(preserved["total_assets"])))
-                    effective_time = pc.min_element_wise(finite_history["timestamp"], pc.coalesce(finite_history["nav_timestamp"], finite_history["timestamp"]))
+                    effective_time = _source_observation_times(finite_history)
                     for address, timestamp in zip(finite_history["address"].to_pylist(), effective_time.to_pylist()):
                         reader.last_retained_at[address.lower()] = max(reader.last_retained_at.get(address.lower(), timestamp), timestamp)
                 logger.info("Preserved %d unavailable or unsampled vault source rows", preserved.num_rows)
@@ -1570,7 +1778,6 @@ def scan_historical_prices_to_parquet(
             if enforce_live_freshness:
                 assert freshness_horizon is not None
                 horizon = freshness_horizon
-                expected_addresses = {address.lower() for address in (expected_live_vaults or ())}
                 contextual_addresses = {address.lower() for address, historical_reader in reader.readers.items() if historical_reader.uses_contextual_history}
                 contextual_history = None
                 if contextual_addresses and source_table is not None:
@@ -1607,21 +1814,40 @@ def scan_historical_prices_to_parquet(
                     if retained is None or horizon - retained > MAX_VAULT_PRICE_ROW_AGE:
                         reason = "no_valid_source_observation" if address.lower() not in reader.latest_observed_at else "source_observation_not_retained"
                         overdue_vaults[address.lower()] = "denomination_unavailable" if address.lower() in reader.denomination_unavailable_vaults else reason
-                missing_readers = expected_addresses - {address.lower() for address in reader.readers}
                 freshness_eligible_vaults += len(missing_readers)
+                retained_missing: dict[str, datetime.datetime] = {}
+                if missing_readers and retained_mask is not None:
+                    # Check rows that will survive this rewrite. A sample taken
+                    # after the horizon cannot attest to coverage at that time.
+                    missing_mask = pc.and_(
+                        pc.equal(source_table["chain"], chain_id),
+                        pc.is_in(source_table["address"], value_set=pa.array(sorted(missing_readers))),
+                    )
+                    prior = source_table.select(["address", "timestamp", "nav_timestamp", "share_price", "total_assets"]).filter(pc.and_(missing_mask, retained_mask))
+                    complete = pc.and_(pc.is_finite(prior["share_price"]), pc.is_finite(prior["total_assets"]))
+                    prior = prior.filter(pc.and_(complete, pc.less_equal(prior["timestamp"], horizon)))
+                    effective_time = _source_observation_times(prior)
+                    grouped = prior.select(["address"]).append_column("source_time", effective_time).group_by("address").aggregate([("source_time", "max")])
+                    retained_missing = dict(zip(grouped["address"].to_pylist(), grouped["source_time_max"].to_pylist()))
+                fresh_without_reader = 0
                 for address in missing_readers:
-                    retained = reader.last_retained_at.get(address)
+                    retained = retained_missing.get(address)
                     if retained is None or horizon - retained > MAX_VAULT_PRICE_ROW_AGE:
                         overdue_vaults[address] = "reader_unavailable"
                     else:
-                        logger.warning("Vault %s on chain %d has no historical reader in this scan; last price row is %s", address, chain_id, retained)
+                        fresh_without_reader += 1
+                        logger.warning("Vault %s on chain %d has no historical reader in this scan. Latest retained source time is %s", address, chain_id, retained)
                 logger.info(
-                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d",
+                    "Vault price freshness on chain %d: eligible=%d, heartbeat rows=%d, overdue=%d, unknown USD conversion=%d, missing_readers=%d, fresh_without_reader=%d, overdue_without_reader=%d, horizon=%s",
                     chain_id,
                     freshness_eligible_vaults,
                     reader.freshness_rows_written,
                     len(overdue_vaults),
                     len(reader.unknown_conversion_vaults),
+                    len(missing_readers),
+                    fresh_without_reader,
+                    len(missing_readers) - fresh_without_reader,
+                    horizon,
                 )
                 if overdue_vaults:
                     logger.warning(
@@ -1677,7 +1903,7 @@ def scan_historical_prices_to_parquet(
 
     timings.finish("preserve_verify_publish")
     logger.info(
-        "Raw price writer timing chain=%d vaults=%d retained_rows=%d removed_rows=%d new_rows=%d batches=%d %s",
+        "Raw price writer timing chain=%d vaults=%d retained_rows=%d removed_rows=%d new_rows=%d batches=%d %s native_receipt=%s native_scopes_preserved=%d",
         chain_id,
         len(vaults),
         existing_row_count,
@@ -1685,6 +1911,8 @@ def scan_historical_prices_to_parquet(
         rows_written,
         chunks_done,
         timings,
+        native_receipt_status,
+        native_scopes_preserved,
     )
     return ParquetScanResult(
         rows_written=rows_written,
@@ -1700,6 +1928,8 @@ def scan_historical_prices_to_parquet(
         start_block=start_block,
         end_block=end_block,
         replaced_vault_addresses=replaced_vault_addresses,
+        unavailable_price_tokens=reader.unavailable_price_tokens,
+        unavailable_price_token_reasons=reader.unavailable_price_token_reasons,
         rows_written_by_vault=dict(rows_written_by_vault),
         price_rows_written_by_vault=dict(price_rows_written_by_vault),
         freshness_rows_written=reader.freshness_rows_written,

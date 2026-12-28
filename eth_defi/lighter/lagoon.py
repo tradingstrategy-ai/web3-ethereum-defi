@@ -54,7 +54,7 @@ from eth_defi.erc_4626.vault_protocol.lagoon.vault import AutomatedSafe
 from eth_defi.gas import apply_gas, estimate_gas_price
 from eth_defi.hotwallet import HotWallet
 from eth_defi.lighter.api import LIGHTER_MIN_MAINNET_USDC, LIGHTER_STATE_POLL_SECONDS
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_ROUTE_PERP
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_ROUTE_PERP
 from eth_defi.lighter.deployment import LIGHTER_WITHDRAW_SELECTOR, fetch_lighter_priority_contract
 from eth_defi.provider.anvil import is_anvil
 from eth_defi.token import TokenDetails
@@ -299,11 +299,22 @@ def fetch_lighter_pending_balance(
 def prepare_lighter_withdrawal_call(web3: Web3, vault: AutomatedSafe, zk_lighter: HexAddress | str, account_index: int, raw_usdc: int) -> tuple[Contract, ContractFunction]:
     """Build the Safe's L1 withdrawal request and check the guard before signing.
 
-    The custody contract supplies the USDC asset index on either side of the
-    upgrade. Return the priority contract and its bound call for the signer.
+    The custody contract supplies the USDC asset index. Canonical Ethereum
+    requests require L1CoreMessaging at or after its activation block.
+
+    :param web3: Connection to the custody and priority contracts.
+    :param vault: Safe and trading module that request the withdrawal.
+    :param zk_lighter: Custody contract address.
+    :param account_index: Master or sub-account index to debit.
+    :param raw_usdc: Amount in raw USDC units.
+    :return: The priority contract and its bound withdrawal call.
     """
+    zk_lighter = Web3.to_checksum_address(zk_lighter)
+    if zk_lighter == LIGHTER_L1_CORE_MESSAGING:
+        msg = "L1CoreMessaging is a priority request contract and cannot be configured as custody"
+        raise ValueError(msg)
+    priority = fetch_lighter_priority_contract(web3, zk_lighter)
     custody = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
-    priority = fetch_lighter_priority_contract(web3, custody.address)
     if not vault.trading_strategy_module.functions.isAllowedCallSite(priority.address, LIGHTER_WITHDRAW_SELECTOR).call():
         raise RuntimeError(f"The Lagoon guard must allow Lighter withdrawals on {priority.address} before withdrawing")
     asset_index = custody.functions.USDC_ASSET_INDEX().call()

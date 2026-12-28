@@ -27,6 +27,7 @@ from eth_defi.event_reader.multicall_batcher import MulticallRetryable
 from eth_defi.middleware import ProbablyNodeHasNoBlock
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.rpcdb import normalise_rpc_error
+from eth_defi.sqlite_cache import SQLiteCacheBusy
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def save_rpc_scan_state(path: Path, entries: dict) -> None:
 
 
 def classify_rpc_scan_failure(error: BaseException) -> str:
-    """Separate retryable transport failures from deterministic code errors.
+    """Separate temporary provider and cache failures from internal errors.
 
     Contract reverts do not become whole-chain retry storms. Adapter version
     failures are handled per candidate before they reach this boundary.
@@ -76,6 +77,10 @@ def classify_rpc_scan_failure(error: BaseException) -> str:
     :param error: Original phase exception.
     :return: ``transient`` or ``internal``.
     """
+    if isinstance(error, SQLiteCacheBusy):
+        # The cache already exhausted its local wait. A later chain attempt
+        # can succeed once the competing process releases its SQLite lock.
+        return "transient"
     if isinstance(error, MulticallRetryable) and error.__cause__ is not None:
         # Physical-batch recovery keeps provider/transport errors chained. The
         # scanner's backoff classification must inspect the actual failure,

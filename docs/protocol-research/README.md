@@ -13,7 +13,9 @@ For tokenised funds, the [contract research](../../eth_defi/tokenised_fund/docs/
 
 ## Historical audits
 
+- [Ember Third Eye and Mantle Index Four pricing incidents, 22 December 2026](stale-share-prices-2026-12-22.md)
 - [IPOR Fusion curator review, 14 December 2026](ipor-curators-2026-12-14.md)
 - [Curator discovery, May 2026](curator-discovery-2026-05.md) and [Morpho curator snapshot, 5 May 2026](morpho-curators-2026-05-05.md)
 - [Stablecoin metadata audit, 10 June 2026](stablecoin-data-audit-2026-06-10.md)
 - [Tokenised fund market research](../../eth_defi/tokenised_fund/docs/tokenised-funds-research.md)
+- [NB05 vault adapter assessment (2026-10-28)](nb05-vault-adapter-assessment-2026-10-28.md): deposit/redemption coverage for the 54 traded vaults, settlement modelling gaps and implementation priorities.

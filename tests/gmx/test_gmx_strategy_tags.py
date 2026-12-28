@@ -239,7 +239,18 @@ def test_catalogue_sync_writes_handwritten_glv_usdg_copy(monkeypatch: pytest.Mon
     monkeypatch.setattr(vault_sync, "fetch_gmx_v2_vault_products", lambda *_args, **_kwargs: iter((gm, glv)))
     monkeypatch.setattr(vault_sync, "_fetch_token_symbol", lambda _web3, _chain_id, _address, _token_cache: "USDG")
     monkeypatch.setattr(vault_sync, "get_tokens_metadata_dict", lambda _chain: registry)
-    monkeypatch.setattr(vault_sync, "create_vault_scan_record", lambda _web3, detection, _block_number, _token_cache: {"_detection_data": detection, "features": set(detection.features), "Name": "GMX", "Protocol": "GMX", "Denomination": "USD"})
+    # This fixture uses blocks before the catalogue can batch supplies.
+    monkeypatch.setattr(
+        vault_sync,
+        "create_vault_scan_record",
+        lambda _web3, detection, _block_number, _token_cache, **_kwargs: {
+            "_detection_data": detection,
+            "features": set(detection.features),
+            "Name": "GMX",
+            "Protocol": "GMX",
+            "Denomination": "USD",
+        },
+    )
     metadata = GMX_VAULT_METADATA[GLV_USDG]
     vault_db = VaultDatabase()
     for block_number in (123, 456):

@@ -85,6 +85,7 @@ add deposit rules.
    cost_status
    cost_report
    cost_worker
+   monad_native
 
 .. autosummary::
    :toctree: _autosummary_vault

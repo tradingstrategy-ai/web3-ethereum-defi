@@ -378,21 +378,6 @@ class GhostContentClient:
         self.session = requests.Session()
         self.session.headers["Accept-Version"] = GHOST_ACCEPT_VERSION
 
-    def fetch_latest_post_by_slug_prefix(self, slug_prefix: str) -> GhostPost | None:
-        """Find the most recently published post whose slug starts with a prefix.
-
-        Uses a `NQL filter <https://ghost.org/docs/content-api/#filtering>`__
-        ``slug:~^'prefix'``.
-
-        :param slug_prefix:
-            E.g. ``the-best-performing-stablecoin-vaults``.
-
-        :return:
-            The latest post including its HTML body, or ``None``.
-        """
-        posts = self.fetch_latest_posts(f"slug:~^'{slug_prefix}'", limit=1)
-        return posts[0] if posts else None
-
     def fetch_latest_posts(self, nql_filter: str, limit: int, *, page: int = 1) -> list[GhostPost]:
         """Fetch the most recently published posts that match a filter.
 

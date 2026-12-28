@@ -62,6 +62,10 @@ history within that window. The prologue lists
 the edition year's published podcasts in one comma-separated paragraph, with
 each episode number and name linked to its blog post.
 
+Always use annualised percentages for return rankings, table cells, chart
+legends, benchmark labels and social copy. Label the historical curve axis
+`Cumulative return`.
+
 ## 3. Update the draft in place
 
 The script refuses to replace an existing draft unless
@@ -109,7 +113,13 @@ Commit it with the report's pull request and post it as a PR comment:
 gh pr comment <pr> --body-file eth_defi/vault_report/excluded-vaults/<date>-excluded-vaults.md
 ```
 
-## 5. Report back
+## 5. Draft annual chain rankings for X
+
+Use the [annual chain rankings template](x-chain-rankings-template.md) to draft
+a standalone X post. Put the copy-ready text and chart in the pull request for
+editorial review.
+
+## 6. Report back
 
 Give the user the Ghost editor link the script prints, the excluded and
 undecided vault counts, any `flag.py` changes awaiting review, and anything

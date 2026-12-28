@@ -265,8 +265,10 @@ class StrategyTag(str, enum.Enum):
     #: Example vault: Pharos Market Maker (PMM) (GRVT).
     market_making_clob = "market_making_clob"
 
-    #: Combines multiple distinct investment strategies.
-    #: Example vault: Axis Origin USDx (Upshift).
+    #: Use for every vault that mixes distinct investment strategies.
+    #: Keep each underlying strategy tag. For example, 3Jane's sUSD3 combines
+    #: crypto credit lines and financing for real-world receivables.
+    #: A single strategy can have several tags without qualifying as mixed.
     multistrategy = "multistrategy"
 
     #: Passively tracks a defined basket using equal weights, market
@@ -548,7 +550,7 @@ For example, [HyperNeutral #1](https://tradingstrategy.ai/vaults/hyperneutral-1)
     },
     StrategyTag.multistrategy: {
         "label": "Multi-strategy",
-        "description": "Combines several investment approaches within one portfolio.",
+        "description": "Combines two or more investment strategies in one portfolio.",
     },
     StrategyTag.index: {
         "label": "Index",

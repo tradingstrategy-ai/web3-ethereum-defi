@@ -16,6 +16,7 @@ from eth_defi.erc_4626.vault_protocol.ember.vault import EmberVault
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.fork_blocks import ETHEREUM_MIDNIGHT_BLOCK
 from eth_defi.vault.base import VaultSpec, VaultTechnicalRisk
+from eth_defi.vault.flag import VaultFlag
 
 JSON_RPC_ETHEREUM = os.environ.get("JSON_RPC_ETHEREUM")
 MIN_DESCRIPTION_LENGTH = 10
@@ -59,8 +60,9 @@ def test_ember(
     assert vault.features == {ERC4626Feature.ember_like}
     assert vault.is_whitelisted_deposit() is False
 
-    # Check risk level (open-source contracts on GitHub)
-    assert vault.get_risk() == VaultTechnicalRisk.low
+    # The current stale-price warning applies even when reading the fixed fork.
+    assert VaultFlag.stale_share_price in vault.get_flags()
+    assert vault.get_risk() == VaultTechnicalRisk.blacklisted
 
     # Offchain metadata from Ember's Bluefin API
     assert vault.ember_metadata is not None
