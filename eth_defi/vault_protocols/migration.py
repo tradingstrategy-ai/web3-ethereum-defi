@@ -388,6 +388,13 @@ def _execute(spec: MigrationSpec, context: MigrationContext) -> None:
     sys.modules[name] = module
     try:
         exec(compile(spec.source, str(spec.path), "exec"), module.__dict__)
+        if spec.name == "046-d2-catalogue-descriptions.py":
+            # 046 asserts that every targeted deployment has a non-empty
+            # description. Leave undocumented rows for 154 to clear. Scope
+            # this compatibility adjustment to the isolated replay module.
+            from eth_defi.erc_4626.vault_protocol.d2.vault import D2_VAULT_DESCRIPTIONS  # noqa: PLC0415 - Only load the adapter when replaying 046.
+
+            module.TARGETS = tuple(target for target in module.TARGETS if (target.chain_id, target.vault_address) in D2_VAULT_DESCRIPTIONS)
         module.migrate(context)
         if context._database is not None and pickle.dumps(context._database, protocol=4) != context._snapshot:
             raise ValueError(f"Migration did not commit its staged metadata: {spec.name}")

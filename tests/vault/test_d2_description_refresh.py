@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from eth_defi.erc_4626.vault_protocol.d2.vault import D2_GLOBAL_MACRO_DESCRIPTION, D2_UNDISCLOSED_SHORT_DESCRIPTION, D2_VAULT_SHORT_DESCRIPTIONS, format_d2_vault_note
+from eth_defi.erc_4626.vault_protocol.d2.vault import D2_GLOBAL_MACRO_DESCRIPTION, D2_VAULT_SHORT_DESCRIPTIONS, format_d2_vault_note
 from eth_defi.vault.base import VaultSpec, normalise_vault_description
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols import migration as runner
@@ -69,7 +69,7 @@ def test_d2_description_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     runner.run_pending_migrations(dry_run=False, **options)
     for spec, row in expected.rows.items():
         if row["Protocol"] == "D2 Finance":
-            row["_short_description"] = D2_VAULT_SHORT_DESCRIPTIONS.get((spec.chain_id, spec.vault_address), D2_UNDISCLOSED_SHORT_DESCRIPTION)
+            row["_short_description"] = D2_VAULT_SHORT_DESCRIPTIONS.get((spec.chain_id, spec.vault_address))
     if target_state == "present":
         expected.rows[GLOBAL_MACRO]["_description"] = normalise_vault_description(D2_GLOBAL_MACRO_DESCRIPTION)
     refresh_note = note_state in {"legacy", "empty"}
@@ -79,8 +79,8 @@ def test_d2_description_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     assert all((data_dir / name).read_bytes() == value for name, value in original.items() if name != path.name)
     report = runner.load_state(data_dir / "migration.json")[SCRIPT_NAME]["other_data"]
     assert report["missing_specs"] == ([GLOBAL_MACRO.as_string_id()] if target_state == "missing" else [])
-    assert report["changed_rows"] == len(rows) - 1
-    assert report["updated_fields"] == len(rows) - 1 + (target_state == "present") + refresh_note
+    assert report["changed_rows"] == len(rows) - 2
+    assert report["updated_fields"] == len(rows) - 2 + (target_state == "present") + refresh_note
     assert report["preserved_note_specs"] == ([] if refresh_note else [HYPE_ETHENA.as_string_id()])
     assert Path(report["backup_paths"][0]).read_bytes() == original[path.name]
     applied = {p.name: p.read_bytes() for p in data_dir.iterdir()}

@@ -469,8 +469,12 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
 
     monkeypatch.setattr(classification, "detect_vault_features", detect_batch_features)
 
+    hgb = VaultSpec(999, "0x0f00008223b4d4c2c466b4456df1d483743cbd60")
+
     def build_onboarded_vault(_web3: object, target: vault_onboarding.VaultOnboardingTarget, _block: int) -> dict:
         """Return the reviewed catalogue rows required by the onboarding migrations."""
+        if target.as_spec() == hgb:
+            return {"Protocol": "D2 Finance", "Shares": 0, "NAV": 0, "_detection_data": detection(hgb, ERC4626Feature.d2_like)}
         if target.as_spec() == SHIFT_DEFI_LIQUID_USDC:
             return {"Protocol": "Shift DeFi", "Denomination": "USDC", "NAV": 1, "_detection_data": detection(target.as_spec(), ERC4626Feature.shift_defi_like)}
         return {"Protocol": target.expected_protocol, "_detection_data": detection(target.as_spec(), ERC4626Feature.llamma_like)}
@@ -641,7 +645,12 @@ def test_complete_batch_preview_apply_and_scanner_semantics(batch_database: Path
     assert {(target.start_block, target.end_block) for target in backfilled if target.as_spec() == zodiac} == {(109_915_307, 112_802_140)}
     assert database.rows[zodiac]["_strategy_tags"] == {StrategyTag.rwa, StrategyTag.rwa_credit, StrategyTag.rwa_lending, StrategyTag.podcast_available}
     assert database.rows[zodiac]["_description"] == "Previously published description."
-    assert set(database.leads) == {LLAMA_LEND_WSTGBP, SHIFT_DEFI_LIQUID_USDC} | buoy_specs
+    assert set(database.leads) == {LLAMA_LEND_WSTGBP, SHIFT_DEFI_LIQUID_USDC, hgb} | buoy_specs
+    hgb_epoch_started_block = 3_009_362
+    assert database.leads[hgb].first_seen_at_block == hgb_epoch_started_block
+    assert database.leads[hgb].deposit_count == 0
+    assert database.leads[hgb].is_candidate()
+    assert database.rows[hgb]["_detection_data"].configuration_count == 1
     assert database.rows[SHIFT_DEFI_LIQUID_USDC]["protocol_slug"] == "shift-defi"
     assert all(database.rows[spec]["Protocol"] == "Buoy" for spec in buoy_specs)
     assert runner.run_pending_migrations(data_dir=batch_database, dry_run=False, provenance=version) == []

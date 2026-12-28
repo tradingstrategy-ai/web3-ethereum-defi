@@ -34,6 +34,7 @@ from eth_defi.erc_4626.classification import ODA_FACT_HARDCODED_LEADS, probe_vau
 from eth_defi.erc_4626.core import RYSK_PREMIUM_CHAIN_IDS, ERC4262VaultDetection, ERC4626Feature, get_erc_4626_contract
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_HARDCODED_LEADS
+from eth_defi.erc_4626.vault_protocol.d2 import D2_HGB_LEAD
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.infinit.constants import INFINIT_HARDCODED_LEADS
 from eth_defi.erc_4626.vault_protocol.k3.constants import K3_HARDCODED_LEADS
@@ -76,6 +77,7 @@ HardcodedVaultLeadSources: TypeAlias = tuple[HardcodedVaultLeadSource, ...]
 #: Protocol deployments that cannot be discovered from supported vault events.
 DEFAULT_HARDCODED_VAULT_LEAD_SOURCES: HardcodedVaultLeadSources = (
     ("Asseto IP Vault", ROYALTY_HARDCODED_LEADS),
+    ("D2 Finance", (D2_HGB_LEAD,)),
     ("Infinit", INFINIT_HARDCODED_LEADS),
     ("Antarctic", ANTARCTIC_HARDCODED_LEADS),
     ("ODA-FACT", ODA_FACT_HARDCODED_LEADS),
@@ -1041,9 +1043,9 @@ class VaultDiscoveryBase(abc.ABC):
                     first_seen_at=first_seen_at,
                     deposit_count=0,
                     withdrawal_count=0,
-                    # Reviewed T3tris and Infinit deployments have a verified
+                    # Reviewed T3tris, D2 and Infinit deployments have a verified
                     # configuration event but no generic vault-local flow log.
-                    configuration_count=1 if protocol_name in {"T3tris", "Infinit"} else 0,
+                    configuration_count=1 if protocol_name in {"T3tris", "Infinit", "D2 Finance"} else 0,
                 )
                 report.new_leads += 1
                 logger.info("Added hardcoded %s vault lead %s", protocol_name, address)

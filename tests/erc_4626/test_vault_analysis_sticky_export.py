@@ -190,6 +190,26 @@ def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch:
     assert reopened["deposit_closed_reason"] is None
 
 
+def test_d2_replay_preserves_routes_and_uses_catalogue_names() -> None:
+    """Refresh historical D2 records even when no metrics were recomputed."""
+    now = datetime.datetime.fromisoformat("2026-12-26T00:00:00")
+    state = top_vaults_json.make_empty_sticky_export_state(now)
+    options = {"now": now, "threshold_tvl": 5000.0, "stale_warning_age_days": 14}
+    alpha = make_metrics_row(chain_id=42161, address="0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004", protocol_slug="d2-finance", name="HYPE++", last_updated_at=now)
+    alpha.update(vault_slug="hype", short_description="Old summary", description="Old copy")
+    unknown = make_metrics_row(protocol_slug="d2-finance", name="Original", last_updated_at=now)
+    unknown["short_description"] = "Strategy details are unavailable for this vault."
+    fresh = top_vaults_json.apply_sticky_export_state(make_lifetime_df(alpha, unknown), state, **options)
+    replay = top_vaults_json.apply_sticky_export_state(make_lifetime_df(), fresh.state, **options)
+    for result in (fresh, replay):
+        records = {row["name"]: row for row in result.vaults}
+        assert records["Alpha Strategies"]["vault_slug"] == "hype"
+        assert "Derive" in records["Alpha Strategies"]["short_description"]
+        assert records["Alpha Strategies"]["description"].startswith("#### Vault's trading strategy")
+        assert records["Original"]["short_description"] is None
+    assert replay.stats.sticky_fallback_exports == len(fresh.vaults)
+
+
 def test_pear_export_removes_name_prefix_and_preserves_route() -> None:
     """Shorten published Pear names on both fresh export and cached replay.
 
