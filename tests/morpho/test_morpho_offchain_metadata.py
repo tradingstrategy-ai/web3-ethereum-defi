@@ -210,8 +210,6 @@ def test_morpho_not_found_adds_dynamic_flag_and_note(monkeypatch: pytest.MonkeyP
         (4217, "Tempo", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
         (4663, "Robinhood", MorphoV1Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v1"),
         (4663, "Robinhood", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
-        (5042, "Arc", MorphoV1Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v1"),
-        (5042, "Arc", MorphoV2Vault, "eth_defi.erc_4626.vault_protocol.morpho.vault_v2"),
     ],
 )
 def test_morpho_api_not_found_bypass_chains_are_temporarily_not_blacklisted(
@@ -305,6 +303,36 @@ def test_morpho_unsupported_chain_short_circuits(monkeypatch: pytest.MonkeyPatch
     assert result.is_not_found
     cache_file = tmp_path / f"morpho_56_{NOT_FOUND_TEST_VAULT.lower()}.json"
     assert not cache_file.exists()
+
+
+@pytest.mark.parametrize("chain_id", [143, 5042])
+def test_morpho_newer_chain_red_warning_reaches_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, chain_id: int) -> None:
+    """A RED warning on Monad or Arc is fetched and flagged, not reported as a missing vault."""
+    _patch_base_vault_flags(monkeypatch)
+    calls = _patch_morpho_api(
+        monkeypatch,
+        [
+            {
+                "data": {
+                    "vaultV2ByAddress": {
+                        "address": NOT_FOUND_TEST_VAULT,
+                        "warnings": [{"type": "deposit_disabled", "level": "RED"}],
+                    }
+                }
+            }
+        ],
+    )
+    result = fetch_morpho_vault_api_result(_FakeWeb3(chain_id), NOT_FOUND_TEST_VAULT, cache_path=tmp_path, api_version="v2")
+    assert result.status == MorphoVaultAPIStatus.found
+    assert calls[0]["variables"]["chainId"] == chain_id
+
+    monkeypatch.setattr("eth_defi.erc_4626.vault_protocol.morpho.vault_v2.fetch_morpho_vault_api_result", lambda *_args, **_kwargs: result)
+    vault = MorphoV2Vault(
+        web3=_FakeWeb3(chain_id),  # type: ignore[arg-type]
+        spec=VaultSpec(chain_id=chain_id, vault_address=NOT_FOUND_TEST_VAULT),
+        token_cache={},
+    )
+    assert vault.get_flags() == {VaultFlag.morpho_issues}
 
 
 def test_morpho_unsupported_chainid_graphql_error_is_not_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
