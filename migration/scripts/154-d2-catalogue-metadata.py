@@ -6,7 +6,7 @@ Scope: Name, _short_description and _description on reviewed D2 deployments.
     Remove the former generic short placeholder from other D2 rows only.
 Branch: audit-d2-vaults-descriptions-export-names
 PR title: feat: use D2 Finance catalogue names, refresh vault descriptions and discover HGB
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1940
 Preserves: Token metadata, slugs, notes, flags, leads, other protocols and all price and reader data.
 Expected: Report unmatched deployments and absent catalogue entries. No network reads.
     Core (1116) is in the reviewed catalogue only. No Core rows are created.

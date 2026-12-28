@@ -5,7 +5,7 @@ Purpose: Add HGB from its EpochStarted event because it emitted no Deposit or Wi
 Scope: HyperEVM HGB only, from block 3,009,362. Requires JSON_RPC_HYPERLIQUID.
 Branch: audit-d2-vaults-descriptions-export-names
 PR title: feat: use D2 Finance catalogue names, refresh vault descriptions and discover HGB
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1940
 Preserves: Existing metadata, flow counts, scanner cursors, prices and reader state.
 Expected: Insert at most one lead and metadata row. Zero shares and no deposits
     through block 54,924,705 mean there is no funded history to backfill.
