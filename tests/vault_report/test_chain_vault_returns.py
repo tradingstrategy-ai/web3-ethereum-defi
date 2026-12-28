@@ -1,4 +1,4 @@
-"""Eligibility for the 2026 HyperEVM vault rankings."""
+"""Eligibility for the 2026 chain vault rankings."""
 
 import runpy
 from pathlib import Path
@@ -6,15 +6,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-hyperevm-vault-returns-2026.py"
+SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-chain-vault-returns-2026.py"
 
 
-def test_closed_windows_qualify_for_hyperevm_ranking(tmp_path: Path) -> None:
-    """Keep closed deposit and redemption windows subject to normal eligibility.
+def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) -> None:
+    """Keep closed windows, and drop a repeated portfolio only when its counterpart qualifies.
 
     :param tmp_path: Directory for synthetic hourly price observations.
     """
-    rank_vaults = runpy.run_path(str(SCRIPT_PATH))["rank_vaults"]
+    script = runpy.run_path(str(SCRIPT_PATH))
+    rank_vaults = script["rank_vaults"]
     end_at = pd.Timestamp("2026-12-23")
     ids = ["redemptions-closed", "deposits-closed", "open", "stale", "short-history", "blacklisted", "illiquid"]
     vaults = pd.DataFrame(
@@ -50,7 +51,12 @@ def test_closed_windows_qualify_for_hyperevm_ranking(tmp_path: Path) -> None:
     path = tmp_path / "prices.parquet"
     pd.DataFrame(prices, columns=["id", "timestamp", "share_price"]).to_parquet(path)
 
-    ranked, _ = rank_vaults(vaults, path, end_at)
+    edition = script["ChainEdition"]("Example", "Example", "example", {"open": "stale"})
+    ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["open", "deposits-closed", "redemptions-closed"]
     assert ranked["annualised_return_pct"].tolist() == pytest.approx([100 * (1.1 ** (365.25 / 356) - 1)] * 3)
     assert ranked["cumulative_return_pct"].tolist() == pytest.approx([10.0] * 3)
+
+    edition = script["ChainEdition"]("Example", "Example", "example", {"open": "deposits-closed"})
+    ranked, _ = rank_vaults(vaults, path, end_at, edition)
+    assert ranked.index.tolist() == ["deposits-closed", "redemptions-closed"]
