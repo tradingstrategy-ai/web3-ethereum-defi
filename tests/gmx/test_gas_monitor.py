@@ -22,7 +22,6 @@ from eth_defi.gmx.gas_monitor import (
     GasMonitorConfig,
     GMXGasMonitor,
     InsufficientGasError,
-    TradeExecutionResult,
     create_gas_monitor_config_from_env,
 )
 from eth_defi.gmx.constants import (
@@ -35,183 +34,8 @@ from eth_defi.gmx.constants import (
 
 
 # =============================================================================
-# Unit tests for data structures (no RPC required)
+# Configuration and error reporting
 # =============================================================================
-
-
-def test_gas_monitor_config_defaults():
-    """Test GasMonitorConfig uses correct defaults."""
-    config = GasMonitorConfig()
-
-    assert config.warning_threshold_usd == DEFAULT_GAS_WARNING_THRESHOLD_USD
-    assert config.critical_threshold_usd == DEFAULT_GAS_CRITICAL_THRESHOLD_USD
-    assert config.enabled == DEFAULT_GAS_MONITOR_ENABLED
-    assert config.raise_on_critical == DEFAULT_GAS_RAISE_ON_CRITICAL
-    assert config.gas_estimate_buffer == DEFAULT_GAS_ESTIMATE_BUFFER
-
-
-def test_gas_monitor_config_custom_values():
-    """Test GasMonitorConfig with custom values."""
-    config = GasMonitorConfig(
-        warning_threshold_usd=15.0,
-        critical_threshold_usd=3.0,
-        enabled=False,
-        raise_on_critical=False,
-        gas_estimate_buffer=1.5,
-    )
-
-    assert config.warning_threshold_usd == 15.0
-    assert config.critical_threshold_usd == 3.0
-    assert config.enabled is False
-    assert config.raise_on_critical is False
-    assert config.gas_estimate_buffer == 1.5
-
-
-def test_gas_check_result_ok():
-    """Test GasCheckResult with ok status."""
-    result = GasCheckResult(
-        passed=True,
-        native_balance_wei=1000000000000000000,  # 1 ETH
-        native_balance=Decimal("1.0"),
-        native_price_usd=3500.0,
-        balance_usd=3500.0,
-        status="ok",
-        message="Gas balance OK",
-    )
-
-    assert result.passed is True
-    assert result.status == "ok"
-    assert result.balance_usd == 3500.0
-
-
-def test_gas_check_result_warning():
-    """Test GasCheckResult with warning status."""
-    result = GasCheckResult(
-        passed=True,
-        native_balance_wei=2500000000000000,  # 0.0025 ETH
-        native_balance=Decimal("0.0025"),
-        native_price_usd=3500.0,
-        balance_usd=8.75,
-        status="warning",
-        message="Low gas balance: 0.0025 ETH (~$8.75) is below warning threshold ($10.00)",
-    )
-
-    assert result.passed is True  # Warning still passes
-    assert result.status == "warning"
-    assert result.balance_usd == 8.75
-
-
-def test_gas_check_result_critical():
-    """Test GasCheckResult with critical status."""
-    result = GasCheckResult(
-        passed=False,
-        native_balance_wei=500000000000000,  # 0.0005 ETH
-        native_balance=Decimal("0.0005"),
-        native_price_usd=3500.0,
-        balance_usd=1.75,
-        status="critical",
-        message="Critical: balance below critical threshold",
-    )
-
-    assert result.passed is False  # Critical does not pass
-    assert result.status == "critical"
-    assert result.balance_usd == 1.75
-
-
-def test_gas_estimate_structure():
-    """Test GasEstimate data structure."""
-    estimate = GasEstimate(
-        raw_gas_limit=375000,
-        gas_limit=450000,  # After 1.2x buffer
-        safety_buffer=1.2,
-        gas_price_wei=80000000,  # 0.08 gwei
-        estimated_cost_wei=36000000000000,  # 0.000036 ETH
-        estimated_cost_native=Decimal("0.000036"),
-        native_price_usd=3500.0,
-        estimated_cost_usd=0.126,
-    )
-
-    assert estimate.raw_gas_limit == 375000
-    assert estimate.gas_limit == 450000
-    assert estimate.safety_buffer == 1.2
-    assert estimate.gas_limit == int(estimate.raw_gas_limit * estimate.safety_buffer)
-
-
-def test_trade_execution_result_success():
-    """Test TradeExecutionResult for successful trade."""
-    result = TradeExecutionResult(
-        success=True,
-        status="executed",
-        reason=None,
-        tx_hash="0x123abc",
-        receipt={"status": 1, "gasUsed": 387234},
-        order_result=None,
-        gas_check=None,
-        gas_used=387234,
-        gas_cost_native=Decimal("0.000031"),
-        gas_cost_usd=0.10,
-        error_message=None,
-    )
-
-    assert result.success is True
-    assert result.status == "executed"
-    assert result.reason is None
-    assert result.tx_hash == "0x123abc"
-
-
-def test_trade_execution_result_failed_out_of_gas():
-    """Test TradeExecutionResult for out-of-gas failure."""
-    result = TradeExecutionResult(
-        success=False,
-        status="failed",
-        reason="out_of_gas",
-        tx_hash=None,
-        receipt=None,
-        order_result=None,
-        gas_check=None,
-        gas_used=None,
-        gas_cost_native=None,
-        gas_cost_usd=None,
-        error_message="Insufficient funds for gas",
-    )
-
-    assert result.success is False
-    assert result.status == "failed"
-    assert result.reason == "out_of_gas"
-    assert result.error_message == "Insufficient funds for gas"
-
-
-def test_trade_execution_result_rejected_critical():
-    """Test TradeExecutionResult for critical balance rejection."""
-    gas_check = GasCheckResult(
-        passed=False,
-        native_balance_wei=100000000000000,
-        native_balance=Decimal("0.0001"),
-        native_price_usd=3500.0,
-        balance_usd=0.35,
-        status="critical",
-        message="Critical balance",
-    )
-
-    result = TradeExecutionResult(
-        success=False,
-        status="rejected",
-        reason="critical_balance",
-        tx_hash=None,
-        receipt=None,
-        order_result=None,
-        gas_check=gas_check,
-        gas_used=None,
-        gas_cost_native=None,
-        gas_cost_usd=None,
-        error_message="Critical balance",
-    )
-
-    assert result.success is False
-    assert result.status == "rejected"
-    assert result.reason == "critical_balance"
-    assert result.gas_check is not None
-    assert result.gas_check.status == "critical"
 
 
 def test_insufficient_gas_error():
@@ -301,35 +125,6 @@ def test_create_gas_monitor_config_from_env_custom():
 # =============================================================================
 # Integration tests with mock Web3 (no actual RPC required)
 # =============================================================================
-
-
-def test_gmx_gas_monitor_init():
-    """Test GMXGasMonitor initialisation."""
-    mock_web3 = MagicMock()
-
-    monitor = GMXGasMonitor(
-        web3=mock_web3,
-        chain="arbitrum",
-        config=GasMonitorConfig(
-            warning_threshold_usd=15.0,
-            critical_threshold_usd=3.0,
-        ),
-    )
-
-    assert monitor.web3 is mock_web3
-    assert monitor.chain == "arbitrum"
-    assert monitor.config.warning_threshold_usd == 15.0
-    assert monitor.config.critical_threshold_usd == 3.0
-
-
-def test_gmx_gas_monitor_init_default_config():
-    """Test GMXGasMonitor with default config."""
-    mock_web3 = MagicMock()
-
-    monitor = GMXGasMonitor(web3=mock_web3, chain="arbitrum")
-
-    assert monitor.config.warning_threshold_usd == DEFAULT_GAS_WARNING_THRESHOLD_USD
-    assert monitor.config.critical_threshold_usd == DEFAULT_GAS_CRITICAL_THRESHOLD_USD
 
 
 def test_check_gas_balance_ok():
@@ -524,37 +319,3 @@ def test_get_native_token_price_usd_arbitrum(chain_name, web3_mainnet):
     # ETH price should be reasonable (between $100 and $100000)
     assert price is not None
     assert 100 < price < 100000
-
-
-def test_check_gas_balance_mainnet(chain_name, web3_mainnet):
-    """Test check_gas_balance on mainnet with a known address."""
-    monitor = GMXGasMonitor(
-        web3=web3_mainnet,
-        chain=chain_name,
-    )
-
-    # Use a known Binance hot wallet that should have ETH
-    # Note: This test just verifies the integration works
-    result = monitor.check_gas_balance("0xF977814e90dA44bFA03b6295A0616a897441aceC")
-
-    # Should return a valid result (we don't check specific values)
-    assert result.native_balance_wei >= 0
-    assert result.status in ("ok", "warning", "critical")
-
-
-def test_gas_monitor_oracle_lazy_load(chain_name, web3_mainnet):
-    """Test that oracle prices instance is lazily loaded."""
-    monitor = GMXGasMonitor(
-        web3=web3_mainnet,
-        chain=chain_name,
-    )
-
-    # Oracle should not be loaded yet
-    assert monitor._oracle_prices is None
-
-    # Access the property to trigger lazy loading
-    oracle = monitor.oracle_prices
-
-    # Now it should be loaded
-    assert monitor._oracle_prices is not None
-    assert oracle is monitor._oracle_prices

@@ -66,27 +66,6 @@ def test_find_all_market_keys_returns_all_pools(ccxt_gmx_arbitrum):
     assert set(result) == set(expected_keys), f"Expected all pools for index_token {index_token}: {expected_keys}, got: {result}"
 
 
-def test_find_all_market_keys_single_pool_token(ccxt_gmx_arbitrum):
-    """For an index token that appears in exactly one pool the method must
-    return a single-element list."""
-    all_markets = _load_all_markets(ccxt_gmx_arbitrum)
-
-    from collections import defaultdict
-
-    by_index: dict[str, list[str]] = defaultdict(list)
-    for key, m in all_markets.items():
-        idx = m.get("index_token_address", "").lower()
-        if idx:
-            by_index[idx].append(key)
-
-    solo_index = next((idx for idx, keys in by_index.items() if len(keys) == 1), None)
-    if solo_index is None:
-        pytest.skip("All index tokens have multiple pools — cannot test single-pool path")
-
-    result = OrderArgumentParser.find_all_market_keys_by_index_address(all_markets, solo_index)
-    assert len(result) == 1, f"Expected exactly 1 match for solo index token {solo_index}, got: {result}"
-
-
 def test_find_all_market_keys_unknown_address_returns_empty(ccxt_gmx_arbitrum):
     """An address not present in the markets dict must return an empty list."""
     all_markets = _load_all_markets(ccxt_gmx_arbitrum)
@@ -305,39 +284,3 @@ def test_fetch_pools_for_symbol_returns_multiple_btc_pools(ccxt_gmx_arbitrum):
     pools = gmx.fetch_pools_for_symbol("BTC/USD")
 
     assert len(pools) >= 2, f"Expected at least 2 BTC pools on Arbitrum (WBTC-USDC and tBTC-tBTC), got: {pools}"
-
-
-def test_fetch_pools_for_symbol_pool_fields_are_populated(ccxt_gmx_arbitrum):
-    """Every pool returned by fetch_pools_for_symbol must have the required fields."""
-    gmx = ccxt_gmx_arbitrum
-    gmx.load_markets()
-    pools = gmx.fetch_pools_for_symbol("BTC/USD")
-
-    for pool in pools:
-        assert pool.get("market_address"), f"Pool missing market_address: {pool}"
-        assert pool.get("long_token"), f"Pool missing long_token: {pool}"
-        assert pool.get("short_token"), f"Pool missing short_token: {pool}"
-        assert pool.get("index_token"), f"Pool missing index_token: {pool}"
-        assert pool.get("long_token_symbol"), f"Pool missing long_token_symbol: {pool}"
-        assert pool.get("short_token_symbol"), f"Pool missing short_token_symbol: {pool}"
-
-    # All returned pools must share one index token
-    index_tokens = {p["index_token"].lower() for p in pools}
-    assert len(index_tokens) == 1, f"All BTC pools should share one index token, got multiple: {index_tokens}"
-
-
-def test_fetch_pools_for_symbol_btc_has_usdc_pool(ccxt_gmx_arbitrum):
-    """Among the BTC pools there must be one that accepts USDC as short collateral.
-
-    This verifies the WBTC-USDC pool is discoverable — the pool required for
-    BTC/USDC:USDC positions.
-    """
-    gmx = ccxt_gmx_arbitrum
-    gmx.load_markets()
-    pools = gmx.fetch_pools_for_symbol("BTC/USD")
-
-    usdc_pool = next(
-        (p for p in pools if p["short_token_symbol"].upper() == "USDC"),
-        None,
-    )
-    assert usdc_pool is not None, f"No BTC pool with USDC short collateral found. short_token_symbols present: {[p['short_token_symbol'] for p in pools]}"

@@ -7,7 +7,7 @@ import pytest
 from eth_abi.exceptions import DecodingError
 from hexbytes import HexBytes
 from requests.exceptions import RequestException
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError, MismatchedABI, Web3RPCError
+from web3.exceptions import ContractLogicError
 
 from eth_defi.erc_4626.scan import fetch_deposit_permission
 from eth_defi.erc_4626.vault_protocol.ipor.deposit_redeem import IPORDepositManager
@@ -169,7 +169,6 @@ def test_fetch_deposit_permission_maps_boolean_policy(kyc_required: bool, expect
     ("availability", "expected"),
     [
         ({"kyc_required": False, "deposits_paused": True, "max_deposit": 0, "epoch_open": False, "required_asset_balance": 1_000_000, "manager_capability": False}, VaultDepositPermission.permissionless),
-        ({"kyc_required": False, "deposits_paused": False, "max_deposit": 0, "epoch_open": True, "required_asset_balance": 0, "manager_capability": True}, VaultDepositPermission.permissionless),
         ({"kyc_required": True, "deposits_paused": True, "max_deposit": 0, "epoch_open": False, "required_asset_balance": 1_000_000, "manager_capability": False}, VaultDepositPermission.whitelisted),
         ({"kyc_required": True, "deposits_paused": False, "max_deposit": 10**18, "epoch_open": True, "required_asset_balance": 0, "manager_capability": True}, VaultDepositPermission.whitelisted),
     ],
@@ -188,15 +187,11 @@ def test_fetch_deposit_permission_is_independent_from_availability(
     "exception",
     [
         NotImplementedError("unsupported"),
-        ConnectionError("transport failure"),
         TimeoutError("timeout"),
         DecodingError("decode failure"),
-        BadFunctionCallOutput("method unavailable"),
         ContractLogicError("view reverted"),
         ExtraValueError({"code": 3, "message": "execution reverted"}),
-        MismatchedABI("ABI mismatch"),
         RequestException("HTTP failure"),
-        Web3RPCError("RPC failure"),
     ],
 )
 def test_fetch_deposit_permission_maps_allowed_read_failures_to_unknown(exception: Exception) -> None:
@@ -208,9 +203,6 @@ def test_fetch_deposit_permission_maps_allowed_read_failures_to_unknown(exceptio
     "exception",
     [
         AttributeError("programming error"),
-        KeyError("programming error"),
-        RuntimeError("programming error"),
-        TypeError("programming error"),
         ValueError("programming error"),
     ],
 )

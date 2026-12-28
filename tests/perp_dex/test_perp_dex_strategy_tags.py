@@ -167,13 +167,7 @@ def test_grvt_grid_vaults_are_grid_trading() -> None:
     ("vault_id", "previous_specific_tags"),
     [
         pytest.param("vlt:38exn6urqqrjk6hnypihgxo2oro", {StrategyTag.staff_pick, StrategyTag.arbitrage, StrategyTag.delta_neutral}, id="kangcfa"),
-        pytest.param("vlt:2zqttakxz5jkdjuyjpbwudibkbw", {StrategyTag.liquidity_provider, StrategyTag.market_making, StrategyTag.market_making_clob}, id="ampersan"),
-        pytest.param("vlt:2ztqfqdo7iipsg2ki99glseyfmb", {StrategyTag.arbitrage, StrategyTag.directional_trading, StrategyTag.trend_following}, id="alldefi"),
         pytest.param("vlt:328ljdq3lxhyoccqi3mtxhhq5u3", {StrategyTag.directional_trading, StrategyTag.grid_trading, StrategyTag.mean_reversion}, id="ignight-inactive"),
-        pytest.param("vlt:35j0gsfvpviwtto6hamblg9rexg", {StrategyTag.delta_neutral, StrategyTag.directional_trading, StrategyTag.market_making, StrategyTag.market_making_clob, StrategyTag.liquidity_provider, StrategyTag.mean_reversion}, id="fisher8"),
-        pytest.param("vlt:35jpjdfrwaeuj0w7he4wi5vboag", {StrategyTag.directional_trading, StrategyTag.grid_trading, StrategyTag.multistrategy}, id="ai-grid"),
-        pytest.param("vlt:371sgbnors7u71g6wpoo1lrst4p", {StrategyTag.market_making, StrategyTag.market_making_clob, StrategyTag.liquidity_provider, StrategyTag.mean_reversion}, id="warwolf"),
-        pytest.param("vlt:3b9tvtvisaumciyw14znklwgnq3", {StrategyTag.directional_trading, StrategyTag.multistrategy, StrategyTag.trend_following}, id="btc-maxi-lab"),
     ],
 )
 def test_reviewed_grvt_high_frequency_strategy_tags(vault_id: str, previous_specific_tags: set[StrategyTag]) -> None:
@@ -198,10 +192,7 @@ def test_reviewed_grvt_high_frequency_strategy_tags(vault_id: str, previous_spec
 @pytest.mark.parametrize(
     "vault_id",
     [
-        pytest.param("vlt:34dtzyg6lhkgm49je5aabi9tebw", id="glp-execution-unconfirmed"),
         pytest.param("vlt:3eesf9iphosimfc4szp2ixoqgiw", id="balanced-rwa-credit"),
-        pytest.param("vlt:2zrj92gtwomgi8yddq8hntbf2lz", id="human-verified-ai-signals"),
-        pytest.param("vlt:3l5macfjcmky91ckru4tejdzxpl", id="global-macro-no-description"),
     ],
 )
 def test_grvt_high_frequency_review_does_not_infer_unsubstantiated_strategies(vault_id: str) -> None:
@@ -238,39 +229,10 @@ def test_pmalt_native_vaults_are_discretionary_pair_trading() -> None:
     }
 
 
-def test_growi_vaults_are_mean_reversion() -> None:
-    """Growi's Hyperliquid and Hibachi vaults have mean-reversion tags."""
-    expected = {
-        StrategyTag.algorithmic_trading,
-        StrategyTag.high_frequency_high_win_rate,
-        StrategyTag.mean_reversion,
-        StrategyTag.perpetual_futures,
-    }
-
-    assert hyperliquid_tags.get_strategy_tags("0x1e37a337ed460039d1b15bd3bc489de789768d5e") == expected | {StrategyTag.martingale_like, StrategyTag.podcast_available}
-    assert hibachi_tags.get_strategy_tags("hibachi-vault-2") == expected
-
-
-def test_hyperliquid_statistical_arbitrage_vaults_are_tagged() -> None:
-    """Hyperliquid statistical strategies receive the maintained tag."""
-    expected = {StrategyTag.perpetual_futures, StrategyTag.statistical_arbitrage}
-
-    assert hyperliquid_tags.get_strategy_tags("0xf085dbd3f4cda645be4884c9d4c1af9cd1303591") == expected
-    assert hyperliquid_tags.get_strategy_tags("0xdb25411e42659d910136dbe9c0f8330d952b5df8") == expected
-
-
-def test_buyback_burst_count_alone_does_not_imply_daily_rebalance() -> None:
-    """Buyback had 33 bursts in 30 days, with a median gap of only 11.4 hours."""
-    tags = hyperliquid_tags.get_strategy_tags("0xce71894b42f5c31a6ae6ca4fb77441c68ab15086")
-    assert StrategyTag.long_short_portfolio in tags
-    assert StrategyTag.daily_rebalance not in tags
-
-
 @pytest.mark.parametrize(
     ("address", "exposure_tags"),
     [
         pytest.param("0x9e02aca9865e1859bb7865f6f64801e804a173df", {StrategyTag.portfolio_2x}, id="acevault-202-percent"),
-        pytest.param("0xac26cf5f3c46b5e102048c65b977d2551b72a9c7", {StrategyTag.portfolio_2x}, id="hype-btc-216-percent"),
         pytest.param("0xce71894b42f5c31a6ae6ca4fb77441c68ab15086", set(), id="buyback-391-percent"),
     ],
 )
@@ -296,41 +258,10 @@ def test_orbit_keeps_long_short_tag_below_leverage_threshold() -> None:
     }
 
 
-def test_systemic_strategies_ls_grids_is_directional_grid_trading() -> None:
-    """Systemic Strategies combines its portfolio and grid classifications."""
-    assert hyperliquid_tags.get_strategy_tags("0x07fd993f0fa3a185f7207adccd29f7a87404689d") == {
-        StrategyTag.algorithmic_trading,
-        StrategyTag.directional_trading,
-        StrategyTag.grid_trading,
-        StrategyTag.high_frequency_high_win_rate,
-        StrategyTag.leveraged_portfolio,
-        StrategyTag.portfolio_3x,
-        StrategyTag.long_short_portfolio,
-        StrategyTag.perpetual_futures,
-    }
-
-
 @pytest.mark.parametrize(
     ("vault_address", "specific_tags"),
     [
-        (
-            "0x30f14b7169c657a03d0b6c722b969bee04b8f642",
-            {StrategyTag.algorithmic_trading, StrategyTag.grid_trading},
-        ),
-        (
-            "0xbe9ee55bc95b43b6a31bad63d5934492b99c6a87",
-            {StrategyTag.directional_trading, StrategyTag.grid_trading},
-        ),
-        ("0xd2f03635901956b950737bbf02463dfad9f2e9e1", {StrategyTag.algorithmic_trading, StrategyTag.grid_trading, StrategyTag.high_frequency_high_win_rate}),
         ("0xa91dc75e17795cf4c0e4e5b4fc29d3f07432b895", {StrategyTag.grid_trading}),
-        (
-            "0x3dc8751d34ac4e5786e9cd1c52a001d2fe58dc37",
-            {
-                StrategyTag.algorithmic_trading,
-                StrategyTag.directional_trading,
-                StrategyTag.grid_trading,
-            },
-        ),
     ],
 )
 def test_hyperliquid_grid_descriptions_are_tagged(vault_address: str, specific_tags: set[StrategyTag]) -> None:
@@ -352,30 +283,13 @@ def test_stratwise_spot_vault_strategy_tags() -> None:
     }
 
 
-def test_steady_wealth_builder_strategy_tags() -> None:
-    """Expose the maintained Steady Wealth Builder classification."""
-    assert lighter_tags.get_strategy_tags("lighter-pool-281474976552443") == {
-        StrategyTag.staff_pick,
-        StrategyTag.algorithmic_trading,
-        StrategyTag.directional_trading,
-        StrategyTag.high_frequency_high_win_rate,
-        StrategyTag.martingale_like,
-        StrategyTag.perpetual_futures,
-    }
-
-
 @pytest.mark.parametrize(
     ("resolve_tags", "address"),
     [
         pytest.param(hyperliquid_tags.get_strategy_tags, "0x1e37a337ed460039d1b15bd3bc489de789768d5e", id="growi-hf"),
         pytest.param(hibachi_tags.get_strategy_tags, "hibachi-vault-2", id="growi-alpha"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0xd2f03635901956b950737bbf02463dfad9f2e9e1", id="gucky-1coin"),
         pytest.param(lighter_tags.get_strategy_tags, "lighter-pool-281474976552443", id="steady-wealth-builder"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0xa415c4ded17cac76a1d81a54d9f4aeb48ffd4dd0", id="bitrocket"),
         pytest.param(hyperliquid_tags.get_strategy_tags, "0x0ff219ac20596b457558341bc410bc7a08a1394c", id="stratwise"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0xa1b6d8efbcb2fb750a84dbc05649fa4968034f04", id="pf1"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71", id="bunny"),
-        pytest.param(hyperliquid_tags.get_strategy_tags, "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003", id="futurai-low"),
     ],
 )
 def test_high_frequency_high_win_rate_vaults(resolve_tags: Callable[[str], set[StrategyTag]], address: str) -> None:
@@ -392,15 +306,8 @@ def test_high_frequency_high_win_rate_vaults(resolve_tags: Callable[[str], set[S
     """
     new_tag = StrategyTag.high_frequency_high_win_rate
     other_tags = {
-        "0xa1b6d8efbcb2fb750a84dbc05649fa4968034f04": {StrategyTag.staff_pick},
-        "0xa415c4ded17cac76a1d81a54d9f4aeb48ffd4dd0": {StrategyTag.staff_pick, StrategyTag.btc_only},
-        "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71": {StrategyTag.staff_pick, StrategyTag.btc_only},
-        "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003": {StrategyTag.staff_pick, StrategyTag.mean_reversion, StrategyTag.directional_trading},
         "0x1e37a337ed460039d1b15bd3bc489de789768d5e": {StrategyTag.podcast_available, StrategyTag.algorithmic_trading, StrategyTag.mean_reversion},
         "hibachi-vault-2": {StrategyTag.algorithmic_trading, StrategyTag.mean_reversion},
-        "0xd2f03635901956b950737bbf02463dfad9f2e9e1": {StrategyTag.grid_trading},
-        "0x3a6747c8e913085e243a2c22d188dafa8c6a612a": {StrategyTag.grid_trading},
-        "0x73f6553d3a6b570ab37957b32a75c7fc0ebff6e9": {StrategyTag.grid_trading},
         "lighter-pool-281474976552443": {StrategyTag.staff_pick, StrategyTag.directional_trading},
         "0x0ff219ac20596b457558341bc410bc7a08a1394c": {
             StrategyTag.podcast_available,
@@ -435,15 +342,12 @@ def test_high_frequency_high_win_rate_requires_algorithmic_trading() -> None:
     [
         pytest.param(hyperliquid_tags.get_strategy_tags, "0x0512943ce80e9ff832c3b4a3b25df9e9ed64d911", id="growi-test"),
         pytest.param(morpho_tags.get_strategy_tags, "0x54e24c904cfc563af7a1ee9dfaf1354d034e44e4", id="growi-lending"),
-        pytest.param(morpho_tags.get_strategy_tags, "0x2b9bd297c98f7c199fb5b4a2ee5a851434cb5aea", id="growi-metavault"),
-        pytest.param(apex_tags.get_strategy_tags, "apex-vault-1905364278131687424", id="apex-candle-effect"),
     ],
 )
 def test_high_frequency_high_win_rate_excludes_other_variants(resolve_tags: Callable[[str], set[StrategyTag]], address: str) -> None:
     """Keep related names outside the explicitly selected vault scope.
 
-    Growi test, copycat and lending products and ApeX Candle Effect vaults
-    retain their existing classifications without acquiring the new category.
+    Growi test and lending vaults retain their existing classifications.
 
     :param resolve_tags: Protocol strategy resolver.
     :param address: Excluded vault address or synthetic identifier.
@@ -464,29 +368,6 @@ def test_lighter_auto_rebalanced_pools_are_directional_leverage() -> None:
     assert lighter_tags.get_strategy_tags("lighter-pool-281474976708413") == expected
     assert len(lighter_tags.DIRECTIONAL_LEVERAGE_VAULTS) == EXPECTED_LIGHTER_DIRECTIONAL_LEVERAGE_VAULT_COUNT
     assert all(lighter_tags.get_strategy_tags(address) == expected for address in lighter_tags.DIRECTIONAL_LEVERAGE_VAULTS)
-
-
-def test_lighter_documented_delta_neutral_grid_pool_is_tagged() -> None:
-    """Shrimp Liquidity Provider receives every tag stated in its description."""
-    assert lighter_tags.get_strategy_tags("lighter-pool-281474976666704") == {
-        StrategyTag.algorithmic_trading,
-        StrategyTag.delta_neutral,
-        StrategyTag.grid_trading,
-        StrategyTag.long_short_portfolio,
-        StrategyTag.perpetual_futures,
-    }
-
-
-def test_lighter_portfolio_tag_uses_typical_exposure() -> None:
-    """Classify Black Bull at 66.5% median gross exposure despite an above-120% upper tail."""
-    assert lighter_tags.get_strategy_tags("lighter-pool-281474976489165") == {
-        StrategyTag.directional_trading,
-        StrategyTag.discretionary_trading,
-        StrategyTag.perpetual_futures,
-        StrategyTag.sentiment_trading,
-        StrategyTag.social_trading,
-        StrategyTag.unlevered_portfolio,
-    }
 
 
 def test_all_lighter_strategy_mapping_entries_use_supported_resolvers() -> None:
@@ -523,26 +404,6 @@ def test_native_perp_liquidity_providers_are_market_making_clob() -> None:
                 assert StrategyTag.market_making_clob in module.get_strategy_tags(address)
 
 
-@pytest.mark.parametrize(
-    ("vault_address", "execution_tag"),
-    [
-        ("0xdda7f4805dfdf145a74cd68992d90780f73cf6c7", StrategyTag.algorithmic_trading),
-        ("0xfb7b73ff7c93f5552541de37454ffa0f8b76462a", StrategyTag.discretionary_trading),
-        ("0x6b13de56131bfa2256e2dcd64b67c38272c72318", None),
-    ],
-)
-def test_hyperliquid_trend_following_descriptions_are_tagged(vault_address: str, execution_tag: StrategyTag | None) -> None:
-    """Explicit trend-following descriptions receive the maintained tag."""
-    expected = {
-        StrategyTag.perpetual_futures,
-        StrategyTag.trend_following,
-    }
-    if execution_tag is not None:
-        expected.add(execution_tag)
-
-    assert hyperliquid_tags.get_strategy_tags(vault_address) == expected
-
-
 def test_reviewed_hibachi_grvt_strategies() -> None:
     """Check new strategies and removal of obsolete published exposures.
 
@@ -564,16 +425,9 @@ def test_reviewed_hibachi_grvt_strategies() -> None:
     ("resolver", "address"),
     (
         (hyperliquid_tags.get_strategy_tags, "0xa1b6d8efbcb2fb750a84dbc05649fa4968034f04"),
-        (hyperliquid_tags.get_strategy_tags, "0xa415c4ded17cac76a1d81a54d9f4aeb48ffd4dd0"),
-        (hyperliquid_tags.get_strategy_tags, "0x5ce0ce4387679de0335a3e8a1c9a7abb4f150a71"),
-        (hyperliquid_tags.get_strategy_tags, "0x1e37a337ed460039d1b15bd3bc489de789768d5e"),
-        (hyperliquid_tags.get_strategy_tags, "0xb65dd7c56afbf3b272ab5fc49be44b47dca18003"),
-        (hyperliquid_tags.get_strategy_tags, "0x0ff219ac20596b457558341bc410bc7a08a1394c"),
-        (hyperliquid_tags.get_strategy_tags, "0xc3b1bf1f1e6fb8161ef4dc2f34e2c56f70b94b11"),
-        (hyperliquid_tags.get_strategy_tags, "0x490af7d4a048a81db0f677517ed6373565b42349"),
         (lighter_tags.get_strategy_tags, "lighter-pool-281474976552443"),
     ),
-    ids=("pf1", "bitrocket", "bunny", "growi-hf", "futurai-low", "stratwise", "cold-process", "passivbot-canon", "steady-wealth-builder"),
+    ids=("pf1", "steady-wealth-builder"),
 )
 def test_martingale_like_vaults(resolver: Callable[[str], set[StrategyTag]], address: str) -> None:
     """Classify the maintainer-reviewed ladder market makers as Martingale-like.

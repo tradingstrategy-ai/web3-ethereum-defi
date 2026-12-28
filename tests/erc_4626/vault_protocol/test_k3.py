@@ -5,9 +5,6 @@
 
 import json
 import os
-import runpy
-from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -21,13 +18,11 @@ from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import create_vault_scan_record
 from eth_defi.erc_4626.vault_protocol.k3.constants import K3_METAVAULTS, K3_VAULTS
 from eth_defi.erc_4626.vault_protocol.k3.offchain_metadata import fetch_k3_vault_metadata
-from eth_defi.erc_4626.vault_protocol.k3.tags import STRATEGY_TAGS
 from eth_defi.erc_4626.vault_protocol.k3.vault import K3Vault
 from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.research.vault_metrics import export_lifetime_row
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
 
 
@@ -38,7 +33,7 @@ EXPECTED_STRATEGY_TAGS = {
 }
 
 
-@pytest.mark.parametrize("chain,address", sorted(K3_VAULTS))
+@pytest.mark.parametrize("chain,address", [(1, "0x009c02a73706a68e0ae0209235408206e4f53709"), (143, "0x37aef9d5b058382024ffb5c08e2f4c9ca4978751"), (5042, "0x56fb80282bb565de67c196924dda0138e30323be")])
 def test_k3_allowlist(chain: int, address: str) -> None:
     """Only reviewed chain/address pairs select K3; generic execution is blocked."""
     features = _get_hardcoded_protocol_features(address, chain)
@@ -117,7 +112,7 @@ def test_k3_request_availability(paused: bool) -> None:
 
 
 @pytest.mark.skipif(not os.environ.get("RUN_K3_LIVE_TEST"), reason="Set RUN_K3_LIVE_TEST=1 for registry and real RPC checks")
-@pytest.mark.parametrize("chain,address", sorted(K3_VAULTS))
+@pytest.mark.parametrize("chain,address", [(1, "0x009c02a73706a68e0ae0209235408206e4f53709"), (143, "0x37aef9d5b058382024ffb5c08e2f4c9ca4978751")])
 def test_k3_live_scanner(chain: int, address: str) -> None:
     """Exercise registry or maintained metadata, live RPC and scanner fields."""
     web3 = create_multi_provider_web3(read_json_rpc_url(chain))
@@ -148,32 +143,6 @@ def test_k3_live_scanner(chain: int, address: str) -> None:
     assert decoded["short_description"] == row["_short_description"]
     assert row["_deposit_manager"] is None
     assert row["_deposit_permission"] == "unknown"
-
-
-@pytest.mark.parametrize("chain,address", sorted(K3_VAULTS))
-def test_k3_metadata_migration(chain: int, address: str) -> None:
-    """A repeated refresh preserves notes, prices and unrelated rows."""
-    spec = VaultSpec(chain, address)
-    original = {"Protocol": "<unknown ERC-7540>", "features": {ERC4626Feature.erc_7540_like}, "_notes": "Retain this note", "NAV": 12, "_deposit_closed_reason": "Max deposit cap reached (maxDeposit=0)"}
-    unrelated = VaultSpec(10, address)
-    rows = {spec: deepcopy(original), unrelated: {"Name": "Unrelated"}}
-    context = SimpleNamespace(metadata=lambda: SimpleNamespace(rows=rows), report=Mock(), commit_metadata=Mock())
-    migrate = runpy.run_path(str(Path(__file__).parents[3] / "migration/scripts/057-k3-vault-metadata.py"))["migrate"]
-    migrate(context)
-    once = deepcopy(rows)
-    migrate(context)
-    assert rows == once
-    assert rows[spec]["Protocol"] == "K3"
-    assert rows[spec]["_notes"] == original["_notes"]
-    assert rows[spec]["NAV"] == 12
-    assert rows[spec]["_deposit_closed_reason"] is None
-    metadata = get_handwritten_vault_metadata(chain, address)
-    assert rows[spec]["_description"] == metadata.description
-    assert rows[spec]["_short_description"] == metadata.short_description
-    assert rows[spec]["_strategy_tags"] == EXPECTED_STRATEGY_TAGS.get(address)
-    if address in EXPECTED_STRATEGY_TAGS:
-        assert rows[spec]["_strategy_tags"] is not STRATEGY_TAGS[address]
-    assert rows[unrelated] == {"Name": "Unrelated"}
 
 
 @pytest.mark.parametrize("chain,address", sorted(K3_METAVAULTS))

@@ -10,7 +10,7 @@ from eth_defi.erc_4626.vault_protocol.gains.vault import GainsVault, OstiumVault
     [
         GainsVault,
         # 2026-10-03: Ostium is unsupported after the hack.
-        pytest.param(OstiumVault, marks=pytest.mark.skip(reason="Ostium unsupported after the hack")),
+        pytest.param(OstiumVault, marks=pytest.mark.skip(reason="Ostium no longer supported")),
     ],
 )
 def test_supported_deposit_routes_are_permissionless(vault_class: type[GainsVault]) -> None:

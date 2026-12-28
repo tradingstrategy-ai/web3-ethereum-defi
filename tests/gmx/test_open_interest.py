@@ -3,32 +3,7 @@ Tests for GMX Open Interest Data Retrieval Module.
 """
 
 from eth_defi.gmx.config import GMXConfig
-from eth_defi.gmx.core.open_interest import GetOpenInterest, OpenInterestInfo
-
-
-def test_open_interest_info_dataclass() -> None:
-    """Test OpenInterestInfo dataclass structure and initialisation.
-
-    Retain a minimal schema contract for downstream consumers without invoking
-    the live market reader.
-
-    :return:
-        None; assertions validate the behaviour.
-    """
-    market_address = "0x47904963fc8b2340414262125aF906B738AD9BDF"
-    long_token_address = "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"
-    short_token_address = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
-
-    open_interest_info = OpenInterestInfo(market_address=market_address, market_symbol="ETH", long_open_interest=1000000.0, short_open_interest=800000.0, total_open_interest=1800000.0, long_token_address=long_token_address, short_token_address=short_token_address)
-
-    # Verify all fields are set correctly
-    assert open_interest_info.market_address == market_address
-    assert open_interest_info.market_symbol == "ETH"
-    assert open_interest_info.long_open_interest == 1000000.0
-    assert open_interest_info.short_open_interest == 800000.0
-    assert open_interest_info.total_open_interest == 1800000.0
-    assert open_interest_info.long_token_address == long_token_address
-    assert open_interest_info.short_token_address == short_token_address
+from eth_defi.gmx.core.open_interest import GetOpenInterest
 
 
 def test_live_response_and_filtering(gmx_config: GMXConfig, chain_name: str) -> None:

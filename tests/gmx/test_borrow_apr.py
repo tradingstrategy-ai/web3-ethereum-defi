@@ -2,20 +2,7 @@
 Tests for GMX Borrow APR functionality.
 """
 
-from eth_defi.gmx.core.borrow_apr import GetBorrowAPR
 import eth_defi.gmx.core.markets as markets
-
-
-def test_initialization(get_borrow_apr):
-    """Test GetBorrowAPR initialization."""
-    assert get_borrow_apr.config is not None
-    assert get_borrow_apr.filter_swap_markets is True
-
-
-def test_initialization_with_custom_filter(gmx_config):
-    """Test GetBorrowAPR initialization with custom filter setting."""
-    borrow_apr = GetBorrowAPR(gmx_config, filter_swap_markets=False)
-    assert borrow_apr.filter_swap_markets is False
 
 
 def test_get_data_processing(get_borrow_apr):

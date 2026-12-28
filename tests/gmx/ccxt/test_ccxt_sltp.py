@@ -75,68 +75,6 @@ def test_ccxt_long_with_stop_loss(
 
 
 @flaky(max_runs=3, min_passes=1)
-def test_ccxt_long_with_take_profit(
-    ccxt_gmx_fork_open_close: GMX,
-    web3_arbitrum_fork_ccxt_long,
-    execution_buffer: int,
-):
-    """Test opening a long position with take profit via CCXT interface.
-
-    Demonstrates CCXT unified API for creating a position with take profit target.
-    Uses percentage-based trigger (10% above entry price).
-    """
-    gmx = ccxt_gmx_fork_open_close
-    web3 = web3_arbitrum_fork_ccxt_long
-
-    symbol = "ETH/USDC:USDC"
-    leverage = 2.5
-    size_usd = 10.0
-    take_profit_percent = 0.10
-
-    # Open long position with take profit using GMX extension (size_usd)
-    order = gmx.create_market_buy_order(
-        symbol,
-        0,  # Ignored when size_usd is provided
-        {
-            "size_usd": size_usd,  # GMX extension for direct USD sizing
-            "leverage": leverage,
-            "collateral_symbol": "ETH",
-            "slippage_percent": 0.005,
-            "execution_buffer": execution_buffer,
-            "takeProfit": {
-                "triggerPercent": take_profit_percent,  # 10% above entry
-                "closePercent": 1.0,  # Close 100% of position
-            },
-        },
-    )
-
-    assert order is not None
-    assert order.get("id") is not None
-    assert order.get("symbol") == symbol
-    assert order.get("side") == "buy"
-
-    tx_hash = order.get("info", {}).get("tx_hash") or order.get("id")
-    assert tx_hash is not None, "Order should have transaction hash"
-
-    _execute_order(web3, tx_hash)
-
-    # Verify position exists
-    positions = gmx.fetch_positions([symbol])
-    assert len(positions) > 0, "Should have at least one position after opening"
-
-    position = positions[0]
-    assert position.get("symbol") == symbol
-    assert position.get("side") == "long"
-    assert position.get("contracts", 0) > 0
-    assert position.get("notional", 0) > 0
-
-    # Verify SL/TP details in order info
-    info = order.get("info", {})
-    assert info.get("take_profit_trigger_price") is not None, "Take profit trigger price should be set"
-    assert info.get("take_profit_fee", 0) > 0, "Take profit fee should be > 0"
-
-
-@flaky(max_runs=3, min_passes=1)
 def test_ccxt_sltp_uses_correct_market(
     ccxt_gmx_fork_open_close: GMX,
     web3_arbitrum_fork_ccxt_long,

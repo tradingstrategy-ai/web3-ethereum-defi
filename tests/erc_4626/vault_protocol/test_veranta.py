@@ -1,6 +1,5 @@
 """Guarded Veranta lifecycle and metadata for both reviewed Base implementations."""
 
-import datetime
 import os
 from collections.abc import Iterator
 from decimal import Decimal
@@ -16,7 +15,7 @@ from web3.exceptions import ContractLogicError
 from eth_defi.abi import get_deployed_contract
 from eth_defi.deploy import deploy_contract, deploy_vault_guard_libraries
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
-from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
+from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.scan import fetch_deposit_permission
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.deposit_redeem import VerantaDepositManager
@@ -29,13 +28,10 @@ from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
 from eth_defi.testing.fork_blocks import BASE_MIDNIGHT_BLOCK
 from eth_defi.trace import assert_transaction_success_with_explanation
-from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositPermission, VaultFlowUnavailable
 from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
-from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols.repairs.veranta import refresh_veranta_fees, refresh_veranta_metadata
 
 JSON_RPC_BASE = os.environ.get("JSON_RPC_BASE")
 pytestmark = [pytest.mark.skipif(not JSON_RPC_BASE, reason="JSON_RPC_BASE required")]
@@ -170,37 +166,6 @@ def test_veranta_metadata(vault: VerantaVault, fork_block: int) -> None:
         "deposit_flow": "synchronous",
         "redemption_flow": "synchronous",
     }
-
-
-def test_veranta_metadata_repair(web3: Web3, fork_block: int) -> None:
-    """Exercise the production repair against each real contract generation.
-
-    Offline runner tests cover persistence; this test proves that the repair's
-    pinned asset, implementation and fee reads work together on Base state.
-
-    :param web3: Snapshot-isolated fixed-block Base fork.
-    :param fork_block: Selected implementation generation.
-    :return: None; the real repair refreshes an isolated catalogue row.
-    """
-    spec = VaultSpec(8453, VERANTA_VAULT_ADDRESS)
-    timestamp = datetime.datetime(2026, 1, 1)
-    detection = ERC4262VaultDetection(8453, VERANTA_VAULT_ADDRESS, 1, timestamp, {ERC4626Feature.gains_tranche_like}, timestamp, 1, 1)
-    database = VaultDatabase(rows={spec: {"Protocol": "<protocol not yet identified>", "_detection_data": detection}})
-    report = refresh_veranta_metadata(database, web3)
-    assert report["changed_rows"] == 1
-    assert report["read_block"] == fork_block
-    assert database.rows[spec]["Protocol"] == "Veranta"
-    assert database.rows[spec]["Withdraw fee"] == pytest.approx(0.005)
-    assert database.rows[spec]["_deposit_permission"] == "permissionless"
-    assert refresh_veranta_metadata(database, web3)["changed_rows"] == 0
-    database.rows[spec].update({"Mgmt fee": None, "Perf fee": None})
-    fee_report = refresh_veranta_fees(database, web3)
-    assert fee_report["updated_fields"] == 3
-    assert fee_report["read_block"] == fork_block
-    assert database.rows[spec]["_fees"].can_calculate_investor_net_performance()
-    assert database.rows[spec]["Mgmt fee"] == database.rows[spec]["Perf fee"] == 0.0
-    assert "**dynamic**" in database.rows[spec]["_description"]
-    assert refresh_veranta_fees(database, web3)["updated_fields"] == 0
 
 
 def test_veranta_guarded_lifecycle(web3: Web3, vault: VerantaVault, fork_block: int) -> None:

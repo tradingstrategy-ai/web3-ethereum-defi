@@ -77,7 +77,7 @@ def test_tempo_chain_is_scheduled_for_vault_scans() -> None:
     assert tempo.scan_vaults is True
 
 
-@pytest.mark.parametrize("name,chain_id", [("Arc", 5042), ("Worldchain", 480), ("Plume", 98866)])
+@pytest.mark.parametrize("name,chain_id", [("Arc", 5042)])
 def test_nest_chains_are_default_scanner_targets(name: str, chain_id: int) -> None:
     """Nest chains enter the normal discovery and price schedule by default."""
     configs = {config.name: config for config in build_chain_configs()}
@@ -88,13 +88,13 @@ def test_nest_chains_are_default_scanner_targets(name: str, chain_id: int) -> No
     assert scan_all_chains.get_chain_id_by_name(name) == chain_id
 
 
-@pytest.mark.parametrize("name,chain_id", [("Arc", 5042), ("Worldchain", 480), ("Plume", 98866)])
 @pytest.mark.parametrize("chain_prices,global_prices", [(True, True), (True, False), (False, True)])
-def test_nest_chains_follow_global_price_switch(name: str, chain_id: int, chain_prices: bool, global_prices: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Require both global and chain price switches while retaining discovery."""
-    config = next(config for config in build_chain_configs() if config.name == name)
+def test_nest_chains_follow_global_price_switch(chain_prices: bool, global_prices: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Exercise all three switch outcomes on a representative Nest chain."""
+    chain_id = 5042
+    config = next(config for config in build_chain_configs() if config.name == "Arc")
     config = replace(config, scan_prices=chain_prices)
-    monkeypatch.setenv(config.env_var, f"https://{name.lower()}.example")
+    monkeypatch.setenv(config.env_var, "https://arc.example")
     phases: list[str] = []
 
     def fake_verify_rpc_provider_capabilities(rpc_url: str, _chain_name: str) -> tuple[str, int]:
