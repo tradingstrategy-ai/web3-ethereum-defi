@@ -151,7 +151,7 @@ def build_x_post(leaders: pd.DataFrame, edition: ChainEdition) -> str:
         if description:
             entry += "\n" + " ".join(description.split())
         paragraphs.append(entry)
-    paragraphs.append("More 2026 top charts for vaults below.")
+    paragraphs.append("👇 More 2026 top vaults in the thread below.")
     return "\n\n".join(paragraphs) + "\n"
 
 

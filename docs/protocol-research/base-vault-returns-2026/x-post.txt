@@ -26,4 +26,4 @@ USDC liquidity backing leveraged trades, with income from trading fees and losse
 8. DeTrade Core USDC by @DeTradeFund on @lagoon_finance +6.8%
 The vault earns stablecoin lending income and rewards, with optional borrowing to increase investments.
 
-More 2026 top charts for vaults below.
+👇 More 2026 top vaults in the thread below.

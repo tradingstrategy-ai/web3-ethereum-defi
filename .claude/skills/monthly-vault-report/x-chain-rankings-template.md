@@ -31,5 +31,5 @@ Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 d
 
 {Continue through rank 8 if eligible vaults remain, with one blank line between ranks.}
 
-More {YEAR} top charts for vaults below.
+👇 More {YEAR} top vaults in the thread below.
 ```
