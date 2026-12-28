@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Use D2 Finance catalogue names, refresh vault descriptions and discover HGB on HyperEVM (2026-12-28, [#1940](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1940)).
+
 - feat: Chart 2026 Base stablecoin vault returns, counting listings of the same portfolio once, and generate HyperEVM and Base rankings with one script (2026-12-28).
 
 - feat: Chart 2026 HyperEVM stablecoin vault returns and include qualifying vaults with closed deposit or redemption windows (2026-12-26).

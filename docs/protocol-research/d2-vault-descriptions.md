@@ -1,5 +1,88 @@
 # D2 vault description research
 
+## Catalogue review, 26 December 2026
+
+The [deployment reconciliation](d2-catalogue-2026-12-26.md) compares the
+[official catalogue](https://d2.finance/api/vaults?page=1&per_page=100&sort=recently_added&direction=desc)
+saved on 5 November with the 24 December scanner metadata and raw price snapshot
+and the [public stablecoin export](https://top-defi-vaults.tradingstrategy.ai/top_vaults_by_chain.json)
+generated on 26 December at 10:24 UTC. Match on integer `network.chain_id`
+and lower-case `address`. Use `name` verbatim, including case, spacing and
+punctuation. The API's `network_id` and `second_name` are different fields.
+
+The saved response contained all 54 entries in its reported total. Cloudflare
+returned HTTP 403 for the live API, including in Chromium. A new complete
+response is still needed to check changes to hidden entries. Repeat the query
+with subsequent page numbers if the total exceeds the first page, and check
+the number of unique chain/address pairs against the total before comparing.
+
+Both pages of the [current strategy list](https://d2.finance/strategies)
+([second page](https://d2.finance/strategies?page=2)) contained 16 deployments
+in total. Fifteen matched the saved catalogue. Two additional Ethereum
+deployments were already present in both scanner and export.
+
+- [CLAV++](https://d2.finance/strategies/1/0xbEDEC0B5228f3f1b105Dc0E2D309b10Dc7803bA6)
+  and its [strategy article](https://medium.com/@D2.Finance/clav-short-fear-maxxing-35febe050881)
+  establish the discretionary risk reversals, hedge, execution venues and
+  WTGXX margin arrangement. The public route is [CLAV++](https://tradingstrategy.ai/vaults/clav).
+- [D2 Earn](https://d2.finance/earn) identifies the borrower, fixed term,
+  contract and share name. [d2Earn](https://tradingstrategy.ai/vaults/d2earn)
+  is distinct from the earlier ftUSDC deployment. The exact API names of
+  both additional deployments await a fresh response.
+
+### Coverage and migration
+
+Of the 54 saved API deployments, 52 were already classified as D2 Finance,
+including 28 absent from the stablecoin export. Of those 28, 23 had other
+denominations. HYPE++ Ethena, Test and Kodiak++ had recorded peak assets
+below the default 5,000-unit export threshold. ftUSDC and USDT0
+Hyperliquid-RWA Strategies had no raw price rows. Their scanner metadata
+showed one and zero units of assets respectively. Existing inclusion rules
+still apply. No funded history was removed or rewritten.
+
+- HGB on HyperEVM was missing. The standard probes returned D2 Finance and
+  the onchain name HGB TEST1. A targeted Hypersync query from genesis through
+  block 54,924,705 found two ownership events, a whitelist change and
+  `EpochStarted` at block 3,009,362 on 26 April 2025 at 13:53 UTC.
+  No deposits or withdrawals occurred. Supply and assets were zero at
+  block 54,925,705. Migration 155 seeds this configuration with zero flows
+  and checks that the contract remains unfunded. There is no funded interval
+  to backfill. Future discovery uses the same event boundary.
+- CoreSolvBTC Covered Call is on Core (1116). There was no scanner cursor,
+  configured Core RPC or registered Hypersync endpoint. The catalogue
+  contains its metadata. Classification, discovery and price history remain
+  unverified. No synthetic scanner record was created.
+
+Migration 154 renamed 18 existing scanner rows in the disposable rehearsal,
+including nine public names. Its 127 unmatched D2 deployments retained their
+names, including 30 public entries. The old placeholder was removed. All 56
+public slugs were reproduced using the original share-token names. A preview,
+apply and repeat run used an isolated copy. Apply both migrations through the
+[production runbook](../../.claude/docs/migration-scripts.md#production-runbook)
+with the scanner stopped before regenerating exports.
+
+### Editorial review
+
+The [current writing guide](../../.claude/docs/description-writing-style.md)
+supersedes the November sentence and placeholder conventions below. Of 56
+reviewed deployments, 47 have useful strategy copy. The seven empty mandates
+and the two institutional mandates (Dewhales v2 and PlsDAO++ v2) lack evidence
+of specific trades or allocations. Leave both fields empty. The same applies
+to unmatched contracts without an attributable strategy.
+
+The [Alpha Strategies mandate](https://d2.finance/strategies/42161/0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004)
+confirms a common portfolio across Arbitrum, HyperEVM and Base.
+The [listed market expansion](https://medium.com/@D2.Finance/31-positive-months-later-d2s-alpha-strategies-hype-expands-its-mandate-to-tradfi-falconx-02de2f1d1276)
+adds equity and options exposure. The
+[texasHedge mandate](https://d2.finance/strategies/999/0x208f63A7F60C319597C05Fa5eC67FDe41839baD6)
+describes the December year-end trade and Anthropic unlocks. Its linked
+June article covers an earlier cycle. The
+[Hot7 mandate](https://d2.finance/strategies/8453/0xAFD240a8E564ad34663B6C42475027Ed083088a2)
+distinguishes the monthly ranking from the option spread hedges.
+These sources supplement the individual historical mandates below.
+
+## November 2026 research
+
 Reviewed 5 November 2026. The [official vault catalogue](https://d2.finance/api/vaults?page=1&per_page=100&sort=recently_added&direction=desc)
 returned 54 entries, including hidden/legacy products. The 47 non-empty
 `explanation` fields support the maintained summaries in the adapter.
@@ -52,12 +135,6 @@ repeating the request burst. No venue was inferred solely from a token or vault
 name. References to underlying D2 products remain unlinked where no exact
 Trading Strategy chain/address destination was verified; article citations
 support their roles without substituting a native deposit link.
-
-Migrations 045 and 046 are pending local work. Migration 046 freezes all 54
-targets and refreshes only their short and long description fields. Notes and
-warnings, unrelated vaults and historical data remain untouched. Both preview
-and apply follow the production reminder in the migration docstrings; neither
-has been run against production.
 
 ## HyperBERA.USDC (80094)
 

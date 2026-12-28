@@ -1,6 +1,7 @@
 """Verify GlobalMacro's deployment-scoped display copy and metadata repair."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from web3 import Web3
@@ -11,8 +12,8 @@ from eth_defi.erc_4626.vault_protocol.d2.vault import (
     D2_GLOBAL_MACRO_BLOG_URL,
     D2_GLOBAL_MACRO_DESCRIPTION,
     D2_GLOBAL_MACRO_UPDATE_URL,
-    D2_UNDISCLOSED_DESCRIPTION,
     D2_VAULT_DESCRIPTIONS,
+    D2_VAULT_NAMES,
     D2_VAULT_SHORT_DESCRIPTIONS,
     D2Vault,
 )
@@ -49,7 +50,7 @@ def test_globalmacro_description(address: str) -> None:
     assert "5 to 20 November" not in description
     assert D2_GLOBAL_MACRO_BLOG_URL in description
     assert D2_GLOBAL_MACRO_UPDATE_URL in description
-    assert vault.short_description == "The vault strategy trades equity indices, commodities and currencies alongside lending income."
+    assert vault.short_description == "Systematic momentum in equity indices, commodities and currencies through options and Hyperliquid perpetual futures"
     assert "**Deposits and withdrawals are closed during the trading phase.**" in vault.get_notes()
 
 
@@ -163,8 +164,8 @@ def test_globalmacro_target_states(globalmacro_migration: tuple[Path, Path], sta
     assert not list(data_dir.glob("*.bak*"))
 
 
-@pytest.mark.parametrize("chain_id,expected", [(8453, "seven US stocks"), (10, "Korean stock-market")])
-def test_d2_same_address_different_products(chain_id: int, expected: str) -> None:
+@pytest.mark.parametrize("chain_id,expected,name", [(8453, "seven US stocks", "Hot7"), (10, "Korean stock-market", "Kimchi Premium")])
+def test_d2_same_address_different_products(chain_id: int, expected: str, name: str) -> None:
     """Keep Hot7 and Kimchi Premium distinct despite their shared address.
 
     A checksum spelling must resolve the same reviewed strategy, while an
@@ -172,16 +173,20 @@ def test_d2_same_address_different_products(chain_id: int, expected: str) -> Non
 
     :param chain_id: Reviewed deployment chain.
     :param expected: Distinguishing words in the strategy summary.
+    :param name: Public name on this chain.
     :return: ``None`` after checking chain isolation and casing.
     """
     address = "0xafd240a8e564ad34663b6c42475027ed083088a2"
     vault = D2Vault(None, VaultSpec(chain_id, Web3.to_checksum_address(address)), features={ERC4626Feature.d2_like})
     assert expected in vault.short_description
     unknown = D2Vault(None, VaultSpec(1, address), features={ERC4626Feature.d2_like})
-    assert unknown.short_description == "Strategy details are unavailable for this vault."
+    assert unknown.short_description is None
+    unknown.share_token = SimpleNamespace(name="Original token")
+    assert unknown.name == "Original token"
+    assert vault.name == name
 
 
-@pytest.mark.parametrize("key", tuple(D2_VAULT_DESCRIPTIONS))
+@pytest.mark.parametrize("key", tuple(D2_VAULT_NAMES))
 def test_d2_catalogue_descriptions(key: tuple[int, str]) -> None:
     """Resolve the full catalogue by chain and checksum-insensitive address.
 
@@ -193,11 +198,26 @@ def test_d2_catalogue_descriptions(key: tuple[int, str]) -> None:
     """
     chain_id, address = key
     vault = D2Vault(None, VaultSpec(chain_id, Web3.to_checksum_address(address)), features={ERC4626Feature.d2_like})
-    assert vault.description == normalise_vault_description(D2_VAULT_DESCRIPTIONS[key])
-    assert vault.description.startswith("#### Vault's trading strategy\n\n")
-    assert vault.short_description.startswith(("The ", "Strategy details"))
-    assert "\n" not in vault.short_description
-    if key not in D2_VAULT_SHORT_DESCRIPTIONS:
-        assert vault.description == normalise_vault_description(D2_UNDISCLOSED_DESCRIPTION)
+    assert vault.name == D2_VAULT_NAMES[key]
     other_chain = D2Vault(None, VaultSpec(999999, address), features={ERC4626Feature.d2_like})
     assert other_chain.description is None
+    if key not in D2_VAULT_SHORT_DESCRIPTIONS:
+        assert vault.short_description is None
+        assert vault.description is None
+        return
+    assert vault.description == normalise_vault_description(D2_VAULT_DESCRIPTIONS[key])
+    assert vault.description.startswith("#### Vault's trading strategy\n\n")
+    assert not vault.short_description.startswith(("The ", "Strategy details"))
+    assert not vault.short_description.endswith(".")
+    assert "\n" not in vault.short_description
+    assert "https://" in vault.description
+
+
+def test_alpha_shared_mandate() -> None:
+    """Expose the same primary label across chains without relabelling HYPE++ Ethena."""
+    for chain, address in [(42161, "0x75288264fdfea8ce68e6d852696ab1ce2f3e5004"), (999, "0x195eb4d088f222c982282b5dd495e76dba4bc7d1"), (8453, "0x2406aacbdf8463176deb285adaa81768415b6c7e")]:
+        vault = D2Vault(None, VaultSpec(chain, address), features={ERC4626Feature.d2_like})
+        assert vault.name == "Alpha Strategies"
+        assert "Derive" in vault.short_description
+    ethena = D2Vault(None, VaultSpec(1, "0x2406aacbdf8463176deb285adaa81768415b6c7e"), features={ERC4626Feature.d2_like})
+    assert ethena.name == "HYPE++ Ethena"
