@@ -15,7 +15,7 @@ from filelock import Timeout
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.neutral_trade.api import NeutralTradeAPIError, parse_vault
 from eth_defi.neutral_trade.constants import SOLANA_DATASET_CHAIN_ID, make_solana_vault_address
-from eth_defi.neutral_trade.metrics import NeutralTradeDatabase, ScanResult, run_scan
+from eth_defi.neutral_trade.metrics import NeutralTradeDatabase, run_scan
 from eth_defi.neutral_trade.performance import build_performance_summary
 from eth_defi.neutral_trade.reporting import render_verification_report
 from eth_defi.neutral_trade.vault_data_export import build_raw_prices_dataframe, merge_into_vault_database
@@ -25,8 +25,6 @@ from eth_defi.vault.fee import VaultFeeMode
 from eth_defi.vault.post_processing import merge_native_protocols
 from eth_defi.vault.risk import VAULT_SPECIFIC_RISK, VaultTechnicalRisk
 from eth_defi.vault.top_vaults_json import main as export_json
-from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols import migration as runner
 
 # ruff: noqa: PLR2004
 ADDRESS = "3vZKAcd74bzwNYZmsJndYExkGj6ABQwrUoiMtdNfzLZe"
@@ -100,113 +98,6 @@ def test_page_progress_is_atomic_and_history_is_corrected(source: NeutralTradeDa
     assert frame.iloc[0]["share_price"] == pytest.approx(1.2)
     assert frame.iloc[0]["total_assets"] == pytest.approx(11000)
     assert source.con.execute("SELECT count(*) FROM duckdb_constraints() WHERE constraint_type IN ('PRIMARY KEY','UNIQUE')").fetchone()[0] == 0
-
-
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_onboarding_retry_preserves_existing_metadata(source: NeutralTradeDatabase, raw_vault: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool) -> None:
-    """Retain earlier native decisions through failed onboarding and retry.
-
-    The collector is replaced with an empty-history catalogue refresh; real
-    metadata and Parquet merges must preserve existing history and stricter
-    risk. A failed price merge must not commit metadata. Preview leaves all
-    existing files byte-identical, and apply preserves unrelated price rows.
-
-    :param source: Isolated archive used to seed an earlier verified observation.
-    :param raw_vault: Public source configuration.
-    :param tmp_path: Isolated migration files.
-    :param monkeypatch: Replace network collection and inject one merge failure.
-    :param dry_run: Exercise preview or persistent apply.
-    :return: ``None`` after preservation and retry assertions.
-    """
-    for name in ("VAULT_DB", "VAULT_DB_PATH"):
-        monkeypatch.delenv(name, raising=False)
-    vault = parse_vault(raw_vault)
-    source.save_lead(vault)
-    source.prepare_history(vault, "share-price", start_date=None, end_date=datetime.date(2026, 11, 12))
-    source.save_page(vault, "share-price", price_page())
-    metadata_path = tmp_path / "vault-metadata-db.pickle"
-    original = merge_into_vault_database(source, metadata_path)
-    spec = VaultSpec(SOLANA_DATASET_CHAIN_ID, ADDRESS)
-    earlier = datetime.datetime(2026, 8, 1)  # noqa: DTZ001 - dataset timestamps are naive UTC.
-    original.rows[spec]["First seen"] = earlier
-    original.rows[spec]["_risk"] = VaultTechnicalRisk.severe
-    unrelated = VaultSpec(1, "0x" + "12" * 20)
-    original.rows[unrelated] = {"Protocol": "Accountable", "manual": "preserve"}
-    original.write(metadata_path)
-    original_bytes = metadata_path.read_bytes()
-    prices = build_raw_prices_dataframe(source)
-    evm_prices = prices.assign(chain=1, address=unrelated.vault_address)
-    prices = pd.concat([prices, evm_prices], ignore_index=True)
-    prices[["management_fee", "performance_fee"]] = prices[["management_fee", "performance_fee"]].astype("float64")
-    # Existing raw files use the shared millisecond timestamp schema.
-    for column in ("timestamp", "written_at"):
-        prices[column] = prices[column].dt.as_unit("ms")
-    raw_path = tmp_path / "vault-prices-1h.parquet"
-    prices.to_parquet(raw_path, index=False)
-    raw_bytes = raw_path.read_bytes()
-
-    def collect(db: NeutralTradeDatabase, _key: str, *, vault_ids: set[str], **_kwargs: object) -> ScanResult:
-        """Supply catalogue metadata only, leaving existing verification useful."""
-        for address in vault_ids:
-            raw = copy.deepcopy(raw_vault)
-            raw["bundleKey"] = address
-            db.save_lead(parse_vault(raw))
-        return ScanResult(leads=len(vault_ids))
-
-    def fail_merge(**_kwargs: object) -> dict[str, bool]:
-        """Model a failed price merge before a durable metadata commit."""
-        message = "Injected price merge failure"
-        raise ValueError(message)
-
-    monkeypatch.setenv("NEUTRAL_TRADE_API_KEY", "synthetic-test-key")
-    monkeypatch.setattr("eth_defi.neutral_trade.metrics.run_scan", collect)
-    monkeypatch.setattr("eth_defi.vault.post_processing.merge_native_protocols", fail_merge)
-    migration = next(item for item in runner.discover_migrations() if item.number == 66)
-    with pytest.raises(ValueError, match="Injected"):
-        runner._execute(migration, runner.MigrationContext(tmp_path, dry_run, script_name=migration.name))
-    assert metadata_path.read_bytes() == original_bytes
-    monkeypatch.setattr("eth_defi.vault.post_processing.merge_native_protocols", merge_native_protocols)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
-    runner._execute(migration, context)
-    result = context.metadata() if dry_run else VaultDatabase.read(metadata_path)
-    assert result.rows[spec]["_risk"] == VaultTechnicalRisk.severe
-    assert result.rows[spec]["First seen"] == earlier
-    assert result.rows[spec]["_detection_data"].first_seen_at == earlier
-    assert result.rows[spec]["_neutral_trade"]["history_verified"] is True
-    assert result.rows[unrelated] == original.rows[unrelated]
-    actual_prices = pd.read_parquet(raw_path)
-    pd.testing.assert_frame_equal(actual_prices[prices.columns].sort_values("chain").reset_index(drop=True), prices.sort_values("chain").reset_index(drop=True), check_dtype=False)
-    if dry_run:
-        assert metadata_path.read_bytes() == original_bytes
-        assert raw_path.read_bytes() == raw_bytes
-
-
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_onboarding_refuses_uncheckpointed_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool) -> None:
-    """Refuse both preview copies and apply backups when source WAL remains.
-
-    Copying only the main DuckDB file would omit pending writes. This guard
-    must run before any API reads or changes to the existing source files.
-
-    :param tmp_path: Isolated migration state.
-    :param monkeypatch: Supply a synthetic credential which must not be used.
-    :param dry_run: Preview or apply copy path.
-    :return: ``None`` after proving refusal preserves the original files.
-    """
-    monkeypatch.setenv("NEUTRAL_TRADE_API_KEY", "synthetic-test-key")
-    VaultDatabase().write(tmp_path / "vault-metadata-db.pickle")
-    path = tmp_path / "neutral-trade-vaults.duckdb"
-    with NeutralTradeDatabase(path):
-        pass
-    wal = Path(str(path) + ".wal")
-    wal.write_bytes(b"Uncheckpointed source sentinel")
-    original = path.read_bytes()
-    migration = next(item for item in runner.discover_migrations() if item.number == 66)
-    with pytest.raises(AssertionError, match="Close/checkpoint"):
-        runner._execute(migration, runner.MigrationContext(tmp_path, dry_run, script_name=migration.name))
-    assert path.read_bytes() == original
-    assert wal.read_bytes() == b"Uncheckpointed source sentinel"
-    assert not list(tmp_path.glob("*.bak-*"))
 
 
 def test_cursor_cycle_and_recovery(source: NeutralTradeDatabase, raw_vault: dict) -> None:

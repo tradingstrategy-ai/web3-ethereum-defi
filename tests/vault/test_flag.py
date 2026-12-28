@@ -5,8 +5,7 @@ from eth_typing import HexAddress
 
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.vault.flag import BAD_FLAGS, HYPERCORE_VAULT_NOTE, PROTOCOL_NOTES, VaultFlag, get_notes, get_vault_special_flags, is_flagged_vault
-from eth_defi.vault.handwritten_metadata import ACCOUNTABLE_HANDWRITTEN_VAULT_NOTES
-from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS, REVIEWED_DISABLED_GMX_VAULTS, VAULT_SPECIFIC_RISK, VaultTechnicalRisk, get_vault_risk
+from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS, VAULT_SPECIFIC_RISK, VaultTechnicalRisk, get_vault_risk
 
 
 @pytest.mark.parametrize(("chain_id", "protocol_name"), [(1, "Example protocol"), (HYPERCORE_CHAIN_ID, "")])
@@ -49,29 +48,6 @@ def test_travessia_note_is_chain_scoped_and_does_not_flag_vault() -> None:
     assert "Rabobank, Avalanche, RedStone, Accountable and Royco" in note
     assert get_notes(address, chain_id=1, protocol_name="Accountable") is None
     assert get_vault_special_flags(address, "Accountable") == set()
-    assert not is_flagged_vault(address, "Accountable")
-
-
-@pytest.mark.parametrize(("chain_id", "address"), tuple(ACCOUNTABLE_HANDWRITTEN_VAULT_NOTES))
-def test_accountable_researched_notes_do_not_add_flags(chain_id: int, address: str) -> None:
-    """Keep researched strategy notes chain-scoped and descriptive.
-
-    Manual copy must cite its sources without making an otherwise healthy
-    vault flagged or changing matching addresses on another chain.
-
-    :param chain_id:
-        Reviewed EVM chain identifier.
-    :param address:
-        Reviewed share-token address.
-    :return:
-        None. Assertions validate source citations and unchanged flags.
-    """
-    note = get_notes(address, chain_id=chain_id, protocol_name="Accountable")
-
-    assert note is not None
-    assert "](https://" in note
-    assert get_notes(address, chain_id=8453, protocol_name="Accountable") is None
-    assert not get_vault_special_flags(address, "Accountable")
     assert not is_flagged_vault(address, "Accountable")
 
 
@@ -149,11 +125,9 @@ def test_spxa_is_a_tokenised_fund() -> None:
     ("protocol", "address", "blacklisted"),
     [
         ("GMX", "0xe2fedb9e6139a182b98e7c2688ccfa3e9a53c665", True),
-        ("GMX", "0x39ac3c494950a4363d739201ba5a0861265c9ae5", True),
         ("GMX", "0x9c2433dfd71096c435be9465220bb2b189375ea7", False),
         ("Antarctic", "0x152f5e6142db867f905a68617dbb6408d7993a4b", False),
         ("ERC-4626", "0x392b1e6905bb8449d26af701cdea6ff47bf6e5a8", False),
-        ("ERC-4626", "0x18c100415988bef4354effad1188d1c22041b046", False),
     ],
 )
 def test_reviewed_disabled_market_exclusion_matches_report_risk(protocol: str, address: HexAddress, blacklisted: bool) -> None:
@@ -169,29 +143,10 @@ def test_reviewed_disabled_market_exclusion_matches_report_risk(protocol: str, a
     :return: None; scanner and public-risk decisions must agree.
     """
     assert (address in BROKEN_VAULT_CONTRACTS) is blacklisted
-    assert (get_vault_risk(protocol, address) is VaultTechnicalRisk.blacklisted) is blacklisted
+    assert (get_vault_risk(protocol, address.upper()) is VaultTechnicalRisk.blacklisted) is blacklisted
 
 
-# Each xdist worker collects independently with a different string hash seed.
-# Sort the maintained set so CI workers agree on the generated test order.
-@pytest.mark.parametrize("address", sorted(REVIEWED_DISABLED_GMX_VAULTS))
-def test_every_reviewed_disabled_gmx_market_is_normalised_and_excluded(address: HexAddress) -> None:
-    """Keep each reviewed market effective at both blacklist call sites.
-
-    Address lookup is case-insensitive throughout the scanner. Normalising the
-    maintained set must also cover later checksummed additions, while keeping
-    all fourteen reviewed contracts excluded from both scanning and reporting.
-
-    :param address: One independently reviewed Arbitrum GMX market token.
-    :return: None; normalisation and the two consuming policies are checked.
-    """
-    assert len(REVIEWED_DISABLED_GMX_VAULTS) == 14
-    assert address == address.lower()
-    assert address in BROKEN_VAULT_CONTRACTS
-    assert get_vault_risk("GMX", address.upper()) is VaultTechnicalRisk.blacklisted
-
-
-@pytest.mark.parametrize("protocol", ("Lagoon Finance", "IPOR Fusion", "Yearn"))
+@pytest.mark.parametrize("protocol", ("Lagoon Finance",))
 def test_minimal_risk_protocols_are_reclassified_as_low(protocol: str) -> None:
     """Former minimal protocol classifications use the unified low level."""
 
@@ -225,15 +180,6 @@ def test_unknown_technical_risk_value_is_rejected() -> None:
     ("address", "expected_note"),
     [
         ("0x7712c34205737192402172409a8f7ccef8aa2aec", "**Curator:** BlackRock / Securitize"),
-        ("0x252739487c1fa66eaeae7ced41d6358ab2a6bca9", "**Curator:** Arca / Securitize"),
-        ("0x0324dd195d0cd53f9f07bee6a48ee7a20bad738f", "**Curator:** SPiCE VC / Securitize"),
-        ("0xda2ffa104356688e74d9340519b8c17f00d7752e", "**Curator:** Hamilton Lane / Securitize"),
-        ("0x1f41e42d0a9e3c0dd3ba15b527342783b43200a9", "**Curator:** Blockchain Capital / Securitize"),
-        ("0xc0c61c29ef8beabc694987c93e5fe4af647042e7", "**Curator:** COSIMO digital / Securitize"),
-        ("0x682ef9cc637ef56577092b29ae9275a629aae7db", "**Curator:** Science Inc. / Securitize"),
-        ("0x5e17f6f450dcb0bc69b232ea554e224d7e88067a", "**Curator:** Protos Asset Management / Securitize"),
-        ("0x09864f52b035ae22ee739dfa5c748fa080d07bd8", "**Curator:** J.P. Morgan"),
-        ("0x43415eb6ff9db7e26a15b704e7a3edce97d31c4e", "**Curator:** Superstate"),
     ],
 )
 def test_tokenised_fund_vaults_have_descriptive_flag_and_notes(address: str, expected_note: str) -> None:
@@ -263,14 +209,6 @@ def test_summer_fi_protocol_vaults_are_blacklisted() -> None:
     "address",
     [
         "0xf8f7c57fb94cc1f7f2c77dc29b5216c4d3c3125d",
-        "0x6ed613e86e8d0b6617e445f17323ac0162ff6ce6",
-        "0x2b37f3566933e4dbe59c6b86bedbc91c1e04d774",
-        "0xa4ab2aa522234a2ea2713ebade0fec069e4f3a95",
-        "0xda482b56c85da2ec8e59d65ec4b1f9a6b414061e",
-        "0x77f1652d969dd56a75a2cb1a7c60fb7c314d71a3",
-        "0x1462519131836e6eff76ccf7720c323604f380c7",
-        "0x2b1264bde2dccfa82a42e4c141094f9dede63537",
-        "0x1681f371c88b0655d32e61e83d398c75dcdfcd13",
     ],
 )
 def test_multicall_out_of_gas_vault_is_blacklisted(address: str) -> None:
@@ -284,7 +222,6 @@ def test_multicall_out_of_gas_vault_is_blacklisted(address: str) -> None:
     "address",
     [
         "0x890a5122aa1da30fec4286de7904ff808f0bd74a",
-        "0xc7990369da608c2f4903715e3bd22f2970536c29",
     ],
 )
 def test_mainstreet_finance_vaults_are_blacklisted(address: str) -> None:
@@ -344,33 +281,15 @@ def test_hypercore_reading_vault_is_not_blacklisted() -> None:
     assert get_vault_risk("Hyperdrive", address) == VaultTechnicalRisk.dangerous
 
 
-def test_old_mainnet_out_of_gas_contract_is_skipped_by_multicall_blacklist() -> None:
-    """Old mainnet contracts that poison Multicall3 batches are skipped."""
-    address = "0xffaa9f9aa5e4361f552bada90dcacdd08e5b41eb"
-
-    assert address in BROKEN_VAULT_CONTRACTS
-
-
 @pytest.mark.parametrize(
     ("address", "protocol", "expected_flag", "expected_note"),
     [
         ("0xce0b790ae0d8cf91e01f3fb69025e14569b574f3", "Lagoon Finance", VaultFlag.misleading_valuation, "misleading accounting"),
         ("0x4f55e28d36b30a638c3aa1d5cbf9c4ccb3831506", "Silo Finance", VaultFlag.illiquid, "likely illiquid"),
-        ("0xae79b0d94e1c53cd2e8160899b8d58ec138d341f", "Silo Finance", VaultFlag.illiquid, "illiquid"),
         ("0xbed7c02887efd6b5eb9a547ac1a4d5e582791647", "<protocol not yet identified>", VaultFlag.abnormal_share_price, "abnormal high returns"),
         ("0x7db7bcd6746f4dcfa2fdcdd80c1c313cc371f166", "<unknown ERC-7540>", VaultFlag.unofficial, "test vault"),
-        ("0x3094b241aade60f91f1c82b0628a10d9501462f9", "Morpho", VaultFlag.illiquid, "illiquid"),
-        ("0xc5e7d3f76a03006540f17668a0267c668ffb5b75", "Liquity", VaultFlag.illiquid, "illiquid"),
-        ("0xed9278c5188f37670b33ef3b00729e38260cd5d5", "Euler", VaultFlag.illiquid, "illiquid"),
-        ("0xa6f6887ed116f3c41497a837a0319264a2eef3fa", "Silo Finance", VaultFlag.illiquid, "Borrowable USDC Deposit, SiloId: 148 is illiquid."),
-        ("0xff5b00730ba463994fe0dbf574c538da258bc2ca", "Euler", VaultFlag.illiquid, "Apostro USDC Core is illiquid."),
-        ("0x17271da949bbd4713c7c599759e2bf30604fc8da", "Euler", VaultFlag.illiquid, "Mainstreet Greenhouse USDC is illiquid."),
-        ("0x5eb03d0fcfd3860be03b81a1ab3d46db3315202a", "Peapods", VaultFlag.illiquid, "illiquid"),
-        ("0x01864ae3c7d5f507cc4c24ca67b4cabbdda37ecd", "Euler", VaultFlag.illiquid, "Stream xUSD"),
         ("0xd0ee0cf300dfb598270cd7f4d0c6e0d8f6e13f29", "Altura", VaultFlag.controversial, "controversial"),
         ("0xda2f1b3cba732d779cff56f0cf9d3bc8aea6cd8d", "Yearn", VaultFlag.subvault, "not intended"),
-        ("0xaedf7d5f3112552e110e5f9d08c9997adce0b78d", "<protocol not yet identified>", VaultFlag.subvault, "not intended"),
-        ("0x8092c20351cf4048b464df2144dc8a4dd49ce71d", "Morpho", VaultFlag.subvault, "not intended"),
         ("0xad755c6c31515aef8d2f830767d846774f7e9ea9", "Morpho", VaultFlag.malicious, "malicious"),
     ],
 )

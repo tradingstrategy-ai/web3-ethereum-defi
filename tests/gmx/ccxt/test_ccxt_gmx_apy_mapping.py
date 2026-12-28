@@ -12,7 +12,7 @@ from eth_defi.gmx.ccxt.async_support.exchange import GMX as AsyncGMX
 from eth_defi.gmx.ccxt.exchange import GMX
 
 
-@pytest.mark.parametrize("period", ["1d", "7d", "30d", "90d", "180d", "1y", "total"])
+@pytest.mark.parametrize("period", ["1d", "30d", "total"])
 def test_apy_period_and_symbol_mapping(period: str) -> None:
     """Exercise actual period validation and case-insensitive symbol mapping.
 

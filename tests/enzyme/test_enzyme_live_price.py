@@ -7,24 +7,21 @@ Use Polygon live RPC for testing.
 import os
 
 import pytest
-from web3 import Web3, HTTPProvider
+from web3 import Web3
 
-from eth_defi.chain import install_chain_middleware, install_retry_middleware
 from eth_defi.enzyme.deployment import EnzymeDeployment, POLYGON_DEPLOYMENT
 from eth_defi.enzyme.price_feed import EnzymePriceFeed
+from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.token import fetch_erc20_details
 
-JSON_RPC_POLYGON = os.environ.get("JSON_RPC_POLYGON", "https://polygon-rpc.com")
+JSON_RPC_POLYGON = os.environ.get("JSON_RPC_POLYGON")
+pytestmark = pytest.mark.skipif(not JSON_RPC_POLYGON, reason="Set JSON_RPC_POLYGON to run this test")
 
 
 @pytest.fixture()
-def web3():
+def web3() -> Web3:
     """Live Polygon web3 instance."""
-    web3 = Web3(HTTPProvider(JSON_RPC_POLYGON))
-    web3.middleware_onion.clear()
-    install_chain_middleware(web3)
-    install_retry_middleware(web3)
-    return web3
+    return create_multi_provider_web3(JSON_RPC_POLYGON)
 
 
 def test_fetch_onchain_price(

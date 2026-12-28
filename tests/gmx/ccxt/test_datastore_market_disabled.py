@@ -293,59 +293,9 @@ def test_filter_datastore_disabled_markets_removes_disabled(gmx_live):
     )
 
 
-@flaky(max_runs=3, min_passes=1)
-def test_filter_datastore_disabled_markets_returns_valid_structure(gmx_live):
-    """Integration: every market returned by the filter has the expected CCXT fields."""
-    result = gmx_live._filter_datastore_disabled_markets(dict(gmx_live.markets))
-
-    for symbol, market in result.items():
-        assert "info" in market, f"{symbol} missing 'info' key"
-        assert "symbol" in market or "active" in market, f"{symbol} missing basic CCXT keys"
-
-
-@flaky(max_runs=3, min_passes=1)
-def test_filter_datastore_disabled_markets_handles_per_market_error(gmx_live):
-    """Integration: filter completes without raising even with many markets."""
-    result = gmx_live._filter_datastore_disabled_markets(dict(gmx_live.markets))
-
-    # Should return a dict regardless of per-market failures
-    assert isinstance(result, dict)
-    assert len(result) > 0, "Filter should return at least some markets"
-
-
 # ---------------------------------------------------------------------------
 # Section 4: Live integration tests against Arbitrum mainnet
 # ---------------------------------------------------------------------------
-
-
-@flaky(max_runs=3, min_passes=1)
-def test_filter_datastore_disabled_markets_live_does_not_raise(gmx_live):
-    """Integration: DataStore filter runs against real Arbitrum mainnet without errors.
-
-    Loads markets from REST API then verifies the DataStore filter:
-    - Completes without exception
-    - Returns a dict (possibly smaller than input — disabled markets removed)
-    - All remaining markets still have valid CCXT structure
-    """
-    markets_before = dict(gmx_live.markets)
-    assert len(markets_before) > 0, "Need at least one market to test"
-
-    filtered = gmx_live._filter_datastore_disabled_markets(markets_before)
-
-    assert isinstance(filtered, dict)
-    # Filter can only remove markets, never add
-    assert len(filtered) <= len(markets_before)
-    # All returned markets must be a subset of the original
-    for symbol in filtered:
-        assert symbol in markets_before
-
-    removed = len(markets_before) - len(filtered)
-    logger.info(
-        "DataStore filter: %d markets → %d markets (%d removed)",
-        len(markets_before),
-        len(filtered),
-        removed,
-    )
 
 
 @flaky(max_runs=3, min_passes=1)

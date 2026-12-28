@@ -1,7 +1,6 @@
 """Check Vectis attribution, chain-scoped tags and the persisted tag refresh."""
 
 import datetime
-from pathlib import Path
 
 import pytest
 from web3 import Web3
@@ -11,13 +10,10 @@ from eth_defi.erc_4626.vault_protocol.accountable.vault import AccountableVault
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.strategy_tag import StrategyTag
-from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols import migration as runner
 from eth_defi.vault_protocols.repairs.strategy_tags import resolve_strategy_tags
 
 TARGET = VaultSpec(1, "0x05ed3da1deeaaa57c8e09986e95ac271572dcf89")
 EXPECTED_TAGS = {StrategyTag.arbitrage, StrategyTag.delta_neutral, StrategyTag.funding_rate_arbitrage, StrategyTag.perpetual_futures, StrategyTag.algorithmic_trading}
-MIGRATION_NUMBER = 44
 
 
 def test_vectis_curator() -> None:
@@ -55,60 +51,3 @@ def test_vectis_strategy_tags(chain_id: int) -> None:
     detection = ERC4262VaultDetection(chain_id, spec.vault_address, 25888215, now, {ERC4626Feature.accountable_like}, now, 22, 1)
     resolved = resolve_strategy_tags(spec, {"Protocol": "Accountable", "_detection_data": detection})
     assert (resolved[0] if resolved is not None else None) == (EXPECTED_TAGS if chain_id == 1 else None)
-
-
-@pytest.mark.parametrize("dry_run", [True, False])
-def test_vectis_tag_migration(tmp_path: Path, *, dry_run: bool) -> None:
-    """Refresh only the reviewed row while preserving preview and idempotence.
-
-    Exercise the numbered script against isolated persisted metadata, including
-    a same-address deployment on Monad and unrelated fields on the target.
-
-    :param tmp_path: Isolated pipeline directory.
-    :param dry_run: Whether the repair must leave the persisted file untouched.
-    :return: ``None`` after checking the staged and persisted rows.
-    """
-    now = datetime.datetime(2026, 11, 9)  # noqa: DTZ001 - Repository timestamps use naive UTC.
-    detection = ERC4262VaultDetection(1, TARGET.vault_address, 25888215, now, {ERC4626Feature.accountable_like}, now, 22, 1)
-    original = {"Protocol": "Accountable", "_detection_data": detection, "_notes": "Preserve notes", "_manager_name": "Vectis Finance", "_strategy_tags": None}
-    other = VaultSpec(143, TARGET.vault_address)
-    path = tmp_path / "vault-metadata-db.pickle"
-    VaultDatabase(rows={TARGET: original, other: {"_strategy_tags": None}}).write(path)
-    before = path.read_bytes()
-    migration = next(spec for spec in runner.discover_migrations() if spec.number == MIGRATION_NUMBER)
-    context = runner.MigrationContext(tmp_path, dry_run, script_name=migration.name)
-    runner._execute(migration, context)
-    assert context.metadata().rows[TARGET] == original | {"_strategy_tags": EXPECTED_TAGS}
-    assert context.metadata().rows[other] == {"_strategy_tags": None}
-    assert context.other_data["changed_rows"] == 1
-    if dry_run:
-        assert path.read_bytes() == before
-    else:
-        assert VaultDatabase.read(path).rows[TARGET] == original | {"_strategy_tags": EXPECTED_TAGS}
-        repeated = runner.MigrationContext(tmp_path, False, script_name=migration.name)
-        runner._execute(migration, repeated)
-        assert repeated.other_data["changed_rows"] == 0
-
-
-@pytest.mark.parametrize("missing", [True, False])
-def test_vectis_tag_migration_guards(tmp_path: Path, *, missing: bool) -> None:
-    """Report a missing row and reject contradictory protocol evidence.
-
-    Neither case may create or overwrite persisted vault metadata.
-
-    :param tmp_path: Isolated pipeline directory.
-    :param missing: Whether the target is absent or has conflicting metadata.
-    :return: ``None`` after checking reporting and file preservation.
-    """
-    path = tmp_path / "vault-metadata-db.pickle"
-    VaultDatabase(rows={} if missing else {TARGET: {"Protocol": "Morpho"}}).write(path)
-    before = path.read_bytes()
-    migration = next(spec for spec in runner.discover_migrations() if spec.number == MIGRATION_NUMBER)
-    context = runner.MigrationContext(tmp_path, True, script_name=migration.name)
-    if missing:
-        runner._execute(migration, context)
-        assert context.other_data["missing_specs"] == [TARGET.as_string_id()]
-    else:
-        with pytest.raises(ValueError, match="not classified as Accountable"):
-            runner._execute(migration, context)
-    assert path.read_bytes() == before

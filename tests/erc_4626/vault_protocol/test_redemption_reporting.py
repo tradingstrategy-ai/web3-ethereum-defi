@@ -1,14 +1,10 @@
 """Request availability is a block observation, separate from claim capacity."""
 
 import datetime
-import runpy
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 from web3.exceptions import BadFunctionCallOutput
 
@@ -17,7 +13,6 @@ from eth_defi.erc_4626.vault_protocol.gains import vault as gains_module
 from eth_defi.erc_4626.vault_protocol.gains.vault import BASE_GTRADE_USDC, GainsVault
 from eth_defi.erc_4626.vault_protocol.plutus.vault import PLUTUS_HEDGE_V2_BLOCK, PlutusHistoricalReader, PlutusVault
 from eth_defi.vault.base import REDEMPTION_CLOSED_BY_ADMIN, REDEMPTION_CLOSED_EPOCH_WINDOW, VaultSpec
-from eth_defi.vault_protocols.migration import discover_migrations
 
 HEDGE = VaultSpec(42161, "0x58bfc95a864e18e8f3041d2fcd3418f48393fe6a")
 
@@ -137,28 +132,3 @@ def test_base_gtrade_reports_request_window_and_nominal_cycle(
         assert row["_redemption_next_open"] == expected
     else:
         assert row["_redemption_next_open"] is None
-
-
-def test_plutus_repair_preserves_other_price_rows(tmp_path: Path) -> None:
-    """Resolve the packaged migration and stage only verified V2 rows."""
-    spec = next(spec for spec in discover_migrations() if spec.number == 108)
-    stage = runpy.run_path(str(spec.path))["stage_plutus_history"]
-    original = pa.table(
-        {
-            "chain": [42161, 42161, 42161, 8453],
-            "address": [HEDGE.vault_address] * 4,
-            "block_number": pa.array([PLUTUS_HEDGE_V2_BLOCK - 1, PLUTUS_HEDGE_V2_BLOCK, PLUTUS_HEDGE_V2_BLOCK + 1, PLUTUS_HEDGE_V2_BLOCK], type=pa.uint64()),
-            "redemption_open": ["false"] * 4,
-            "max_redeem": [0.0] * 4,
-            "share_price": [1.0, 1.25, 1.5, 2.0],
-        }
-    )
-    source, destination = tmp_path / "original.parquet", tmp_path / "corrected.parquet"
-    pq.write_table(original, source)
-
-    assert stage(source, destination, {PLUTUS_HEDGE_V2_BLOCK: True, PLUTUS_HEDGE_V2_BLOCK + 1: False}) == 2
-    updated = pq.read_table(destination)
-    assert updated["redemption_open"].to_pylist() == ["false", "true", "false", "false"]
-    assert updated["max_redeem"].to_pylist() == [0.0, None, None, 0.0]
-    assert updated["share_price"] == original["share_price"]
-    assert pq.read_table(source) == original

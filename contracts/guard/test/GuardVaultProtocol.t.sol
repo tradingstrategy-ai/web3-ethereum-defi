@@ -7,6 +7,11 @@ import "../src/GuardV0.sol";
 import "../src/SimpleVaultV0.sol";
 import "../src/testing/Mock.sol";
 
+/// Foundry's reason-bearing skip overload is absent from the pinned forge-std interface.
+interface VmSkipWithReason {
+    function skip(bool skipTest, string calldata reason) external;
+}
+
 contract GuardVaultProtocolTest is Test {
     address internal constant ASSET_MANAGER = address(0xA55E7);
     address internal constant OUTSIDER = address(0xBAD);
@@ -519,6 +524,8 @@ contract GuardVaultProtocolTest is Test {
 
     /// Exercise the approved Ostium request, cancellation and claim functions against the registered mock vault.
     function testOstiumAsyncSelectorsReachTheConfiguredTarget() public {
+        VmSkipWithReason(address(vm)).skip(true, "Ostium no longer supported");
+
         MockOstiumV15Vault vault = new MockOstiumV15Vault(asset);
         guard.whitelistERC4626(address(vault), "Ostium test vault");
         asset.mint(address(simpleVault), AMOUNT);

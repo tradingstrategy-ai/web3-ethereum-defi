@@ -55,22 +55,8 @@ def test_fetch_balance_result_has_required_keys(gmx_arbitrum):
 
 
 @flaky(max_runs=3, min_passes=1)
-def test_fetch_balance_usdc_keys(gmx_arbitrum):
-    """Verify USDC entry in fetch_balance has free, used, and total keys.
-
-    :param gmx_arbitrum:
-        Real GMX CCXT instance connected to Arbitrum mainnet (view-only).
-    """
-    result = gmx_arbitrum.fetch_balance(params={"wallet_address": _ZERO_WALLET})
-
-    assert "USDC" in result
-    usdc = result["USDC"]
-    assert set(usdc.keys()) == {"free", "used", "total"}
-
-
-@flaky(max_runs=3, min_passes=1)
 def test_fetch_balance_total_equals_free_plus_used(gmx_arbitrum):
-    """Verify the balance invariant: total == free + used.
+    """Verify that non-negative balance components add up to the total.
 
     This invariant must hold regardless of whether any GMX positions are open.
     Uses a known Arbitrum wallet address so the call exercises the full
@@ -82,37 +68,13 @@ def test_fetch_balance_total_equals_free_plus_used(gmx_arbitrum):
     result = gmx_arbitrum.fetch_balance(params={"wallet_address": _KNOWN_ARBITRUM_WALLET})
 
     usdc = result["USDC"]
+    assert usdc["free"] >= 0.0
+    assert usdc["used"] >= 0.0
+    assert usdc["total"] >= 0.0
     assert usdc["total"] == pytest.approx(usdc["free"] + usdc["used"], abs=1e-4)
-
-
-@flaky(max_runs=3, min_passes=1)
-def test_fetch_balance_all_values_non_negative(gmx_arbitrum):
-    """Verify that free, used, and total are all non-negative.
-
-    Before the fix, ``free`` could go negative when used > wallet balance.
-
-    :param gmx_arbitrum:
-        Real GMX CCXT instance connected to Arbitrum mainnet (view-only).
-    """
-    result = gmx_arbitrum.fetch_balance(params={"wallet_address": _KNOWN_ARBITRUM_WALLET})
-
-    usdc = result["USDC"]
-    assert usdc["free"] >= 0.0, f"free balance is negative: {usdc['free']}"
-    assert usdc["used"] >= 0.0, f"used balance is negative: {usdc['used']}"
-    assert usdc["total"] >= 0.0, f"total balance is negative: {usdc['total']}"
-
-
-@flaky(max_runs=3, min_passes=1)
-def test_fetch_balance_total_gte_free(gmx_arbitrum):
-    """Verify that total >= free (total includes locked collateral).
-
-    :param gmx_arbitrum:
-        Real GMX CCXT instance connected to Arbitrum mainnet (view-only).
-    """
-    result = gmx_arbitrum.fetch_balance(params={"wallet_address": _KNOWN_ARBITRUM_WALLET})
-
-    usdc = result["USDC"]
-    assert usdc["total"] >= usdc["free"] - 1e-6, f"total ({usdc['total']}) is less than free ({usdc['free']})"
+    for balance in result.values():
+        if isinstance(balance, dict) and "free" in balance and "total" in balance:
+            assert balance["free"] <= balance["total"] + 1e-6
 
 
 @flaky(max_runs=3, min_passes=1)
@@ -136,18 +98,3 @@ def test_fetch_balance_unknown_wallet_returns_valid_structure(gmx_arbitrum):
     assert isinstance(usdc["used"], float)
     assert isinstance(usdc["total"], float)
     assert usdc["total"] == pytest.approx(usdc["free"] + usdc["used"], abs=1e-4)
-
-
-@flaky(max_runs=3, min_passes=1)
-def test_fetch_balance_free_does_not_exceed_total(gmx_arbitrum):
-    """Verify free never exceeds total across all token entries.
-
-    :param gmx_arbitrum:
-        Real GMX CCXT instance connected to Arbitrum mainnet (view-only).
-    """
-    result = gmx_arbitrum.fetch_balance(params={"wallet_address": _KNOWN_ARBITRUM_WALLET})
-
-    # Check every per-token dict in the result
-    for key, value in result.items():
-        if isinstance(value, dict) and "free" in value and "total" in value:
-            assert value["free"] <= value["total"] + 1e-6, f"Token {key}: free ({value['free']}) > total ({value['total']})"

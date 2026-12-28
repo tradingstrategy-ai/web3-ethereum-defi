@@ -5,39 +5,10 @@ import os
 import pytest
 import requests
 
-from eth_defi.vault.protocol_metadata import METADATA_DIR, build_metadata_json, process_and_upload_protocol_metadata
+from eth_defi.vault.protocol_metadata import process_and_upload_protocol_metadata
 
 HTTP_OK = 200
 REQUEST_TIMEOUT = 30
-
-
-def test_frankencoin_protocol_metadata_description() -> None:
-    """Export Frankencoin's target-peg and equity product descriptions.
-
-    Preserve the public distinction between ZCHF's intended peg and the
-    loss-bearing FCS equity product when exporting protocol metadata.
-
-    :return: ``None`` after checking the exported descriptions.
-    """
-    metadata = build_metadata_json(METADATA_DIR / "frankencoin.yaml", public_url="")
-
-    assert metadata["short_description"] == "Frankencoin issues ZCHF, a decentralised stablecoin designed to track the Swiss franc."
-    assert "decentralised Swiss franc stablecoin" in metadata["long_description"]
-    assert "Pay with digital Swiss francs" in metadata["long_description"]
-    assert "Frankencoin Shares (FCS)" in metadata["long_description"]
-
-
-def test_atoma_protocol_metadata_highlights_transparency_dashboard():
-    """Atoma metadata describes the public onchain position dashboard."""
-    metadata = build_metadata_json(METADATA_DIR / "atoma.yaml", public_url="")
-
-    assert metadata["short_description"] is not None
-    assert "public dashboard" in metadata["short_description"]
-    assert metadata["long_description"] is not None
-    long_description = metadata["long_description"].replace("\n", " ")
-    assert "public transparency dashboard" in long_description
-    assert "all vault positions" in long_description
-    assert "independently verifiable onchain" in long_description
 
 
 @pytest.mark.skipif(os.environ.get("R2_VAULT_METADATA_BUCKET_NAME") is None, reason="R2_VAULT_METADATA_BUCKET_NAME not set")

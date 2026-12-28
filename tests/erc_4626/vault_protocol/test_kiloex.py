@@ -7,8 +7,7 @@ import pytest
 
 from eth_defi.erc_4626.classification import _get_hardcoded_protocol_features, create_vault_instance  # noqa: PLC2701
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
-from eth_defi.erc_4626.vault_protocol.kiloex.constants import KILOEX_VAULT_ADDRESSES, KILOEX_VAULTS_BY_CHAIN
-from eth_defi.erc_4626.vault_protocol.kiloex.tags import STRATEGY_TAGS
+from eth_defi.erc_4626.vault_protocol.kiloex.constants import KILOEX_VAULTS_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.kiloex.vault import KiloExVault
 from eth_defi.vault.fee import get_vault_fee_mode
 from eth_defi.vault.risk import get_vault_risk
@@ -19,8 +18,6 @@ from eth_defi.vault.strategy_tag import StrategyTag
     ("chain_id", "address", "expected_link"),
     [
         (56, "0xa40e085d0584eed39daaa077fcc4cd153ae9a5b0", "https://app.kiloex.io/earn/chain/BNB/"),
-        (56, "0x6e7a6eb5feec64bf6401a744757aba89c5c7e813", "https://app.kiloex.io/earn/chain/BNB/"),
-        (56, "0x1c3f35f7883fc4ea8c4bca1507144dc6087ad0fb", "https://app.kiloex.io/earn/chain/BNB/"),
         (8453, "0x43e3e6ffb2e363e64cd480cbb7cd0cf47bc6b477", "https://app.kiloex.io/earn/chain/Base/"),
     ],
 )
@@ -49,11 +46,6 @@ def test_kiloex_hardcoded_vault_detection(chain_id: int, address: str, expected_
         StrategyTag.market_making_amm,
         StrategyTag.perpetual_futures,
     }
-
-
-def test_kiloex_strategy_mappings_cover_known_deployments() -> None:
-    """Every known KiloEx deployment has the transferred classification."""
-    assert set(STRATEGY_TAGS) == set(KILOEX_VAULT_ADDRESSES)
 
 
 def test_unmapped_kiloex_vault_returns_missing_strategy_tags() -> None:

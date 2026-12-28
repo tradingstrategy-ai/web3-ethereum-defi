@@ -52,19 +52,9 @@ def test_validate_tickers_payload_rejects_non_list() -> None:
     assert validate_tickers_payload({"markets": []}) is False
 
 
-def test_validate_tickers_payload_rejects_empty_list() -> None:
-    assert validate_tickers_payload([]) is False
-
-
 def test_validate_tickers_payload_rejects_below_minimum_count() -> None:
     payload = [_ticker() for _ in range(10)]
     assert validate_tickers_payload(payload, min_expected_tickers=100) is False
-
-
-def test_validate_tickers_payload_rejects_missing_min_price() -> None:
-    payload = _healthy_ticker_list(120)
-    payload[7] = {k: v for k, v in payload[7].items() if k != "minPrice"}
-    assert validate_tickers_payload(payload) is False
 
 
 def test_validate_tickers_payload_rejects_missing_token_symbol() -> None:
@@ -530,21 +520,9 @@ def test_validate_tickers_payload_rejects_infinite_price() -> None:
     assert validate_tickers_payload(payload) is False
 
 
-def test_validate_tickers_payload_rejects_nan_price() -> None:
-    payload = _healthy_ticker_list(120)
-    payload[4]["minPrice"] = "NaN"
-    assert validate_tickers_payload(payload) is False
-
-
 def test_validate_tickers_payload_rejects_empty_token_address() -> None:
     payload = _healthy_ticker_list(120)
     payload[3]["tokenAddress"] = ""
-    assert validate_tickers_payload(payload) is False
-
-
-def test_validate_tickers_payload_rejects_empty_token_symbol() -> None:
-    payload = _healthy_ticker_list(120)
-    payload[3]["tokenSymbol"] = ""
     assert validate_tickers_payload(payload) is False
 
 

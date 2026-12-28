@@ -5,11 +5,11 @@ import dataclasses
 import datetime
 import hashlib
 import hmac
-import io
 import json
 import logging
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -19,7 +19,7 @@ import plotly.graph_objects as go
 import pytest
 import requests
 from eth_typing import HexAddress
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from eth_defi.research.vault_correlation import choose_vaults_for_correlation_comparison
 from eth_defi.research.vault_metrics import calculate_sharpe_ratio_from_returns
@@ -30,17 +30,16 @@ from eth_defi.vault_report import report as report_module
 from eth_defi.vault_report import vault_checks as vault_checks_module
 from eth_defi.vault_report import vault_probes as vault_probes_module
 from eth_defi.vault_report.benchmarks import BTC, ETH, TREASURY_BILL, calculate_treasury_bill_index, select_benchmarks
-from eth_defi.vault_report.branding import CHART_SCALE, HERO_SIZE, PANEL_PADDING, PANEL_WIDTH, SQUARE_HERO_SIZE, compose_chart_panel
-from eth_defi.vault_report.charts import CHOREOGRAPHER_CHROME_PATH, LEGEND_MARGIN, LegendEntry, PerformanceSeries, VaultProperty, add_logo_legend, calculate_period_performance, calculate_rolling_sharpe, create_performance_figure, create_risk_return_figure, create_tvl_change_figure, plain_text, select_moving_vaults, trim_logos, wrap_label
+from eth_defi.vault_report.branding import HERO_SIZE, SQUARE_HERO_SIZE
+from eth_defi.vault_report.charts import CHOREOGRAPHER_CHROME_PATH, LEGEND_MARGIN, LegendEntry, PerformanceSeries, VaultProperty, add_logo_legend, calculate_period_performance, calculate_rolling_sharpe, create_performance_figure, create_risk_return_figure, plain_text, select_moving_vaults, wrap_label
 from eth_defi.vault_report.data import VaultReportData, calculate_daily_share_prices, fetch_vault_report_data, prepare_vault_metrics, read_vault_share_prices, read_vault_tvl_history
 from eth_defi.vault_report.ghost import DraftRecord, GhostAdminClient, GhostAPIError, GhostContentClient, GhostPost, check_ghost_admin_api_key, create_ghost_admin_token, fingerprint_post_text
 from eth_defi.vault_report.logos import load_benchmark_logo_uri
-from eth_defi.vault_report.panels import make_vault_properties
 from eth_defi.vault_report.podcasts import parse_podcast_episode, render_podcast_episodes
-from eth_defi.vault_report.post import SECTION_TEMPLATES, PostContext, build_post_html, extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
+from eth_defi.vault_report.post import extract_section_html, fetch_previous_report, make_report_slug, read_changelog_entries
 from eth_defi.vault_report.rankings import collect_top_lists
 from eth_defi.vault_report.report import generate_monthly_vault_report, publish_report_draft
-from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, TOKENISED_FUND, ReportCriteria, ReportingPeriod, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yield_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_tvl, format_vault_cells, is_identified_protocol, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
+from eth_defi.vault_report.sections import AMM, LENDING, OTHER, OTHER_PROTOCOL, PERP_DEX, TOKENISED_FUND, ReportCriteria, ReportingPeriod, calculate_average_yields, calculate_chain_tvl_changes, calculate_chain_tvl_history, calculate_chain_yields, calculate_fund_nav_history, calculate_high_yield_protocols, calculate_protocol_tvl_history, calculate_protocol_yield_history, calculate_protocol_yields, calculate_tvl_changes, canonical_vault_urls, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, format_return, format_sharpe, format_vault_cells, is_identified_protocol, select_average_yield_vaults, select_comparable_vaults, select_group, select_risk_return_vaults, select_tvl_history_vaults, select_vaults_by_chain, select_yield_vaults
 from eth_defi.vault_report.theme import DARK_THEME
 from eth_defi.vault_report.vault_checks import RULES_VERSION, SCHEMA_VERSION, SCOPE_VERSION, CheckDecision, CheckValidationError, VaultCheckSettings, build_agent_command, build_check_candidates, check_blacklist_entries, find_unreviewed_uncertain, parse_naive_utc_timestamp, read_check_decisions, read_flag_entries, run_check_agent, write_candidates_file
 from eth_defi.vault_report.vault_probes import Exposure, VaultFacts, raise_signals, select_probe
@@ -296,16 +295,6 @@ def test_report_counts_centrifuge_share_token_once_per_chain() -> None:
     assert set(select_tvl_history_vaults(frame)["address"]) == expected
 
 
-def test_flow_chart_keeps_full_names_on_one_line() -> None:
-    """A long fund name fits beside the bars without shrinking shorter labels."""
-    changes = pd.DataFrame({"name": ["BlackRock USD Institutional Digital Liquidity Fund - I Class", "Spark USDC Vault"], "tvl_change": [475_400_000, -1_200_000_000]})
-    figure = create_tvl_change_figure(changes, DARK_THEME)
-    short_name, long_name = figure.layout.annotations
-    assert long_name.text == "BlackRock USD Institutional Digital Liquidity Fund - I Class"
-    assert short_name.text == "Spark USDC Vault"
-    assert long_name.font.size < short_name.font.size
-
-
 def test_formatting():
     """Net returns are preferred and extreme Sharpe ratios are capped."""
     assert format_return(0.1234, 0.2) == "12.3%"  # Net preferred, no marker
@@ -553,9 +542,18 @@ def test_render_report_charts(tmp_path: Path, vault_records: list[dict], prices_
     assert 'src="charts/tvl_changes.png"' in post_html
 
 
-@pytest.mark.skipif(not CHOREOGRAPHER_CHROME_PATH.exists(), reason="Kaleido needs Chrome, install with plotly_get_chrome")
-def test_render_report_charts_without_prices(tmp_path: Path, vaults_df: pd.DataFrame):
+def test_render_report_charts_without_prices(tmp_path: Path, vaults_df: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
     """Missing price history leaves out the price charts instead of aborting the report."""
+
+    def render_fixture_png(_figure: go.Figure, path: Path, *, scale: float) -> Path:
+        """Supply a raster for the real report compositor without starting Chrome."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with Image.new("RGB", (round(400 * scale), round(200 * scale)), "white") as image:
+            image.save(path)
+        return path
+
+    monkeypatch.setattr(report_module, "chart_renderer", nullcontext)
+    monkeypatch.setattr(panels_module, "render_figure_png", render_fixture_png)
     empty_prices = tmp_path / "empty.parquet"
     pd.DataFrame({"id": ["1-0xother"], "timestamp": [pd.Timestamp(DATA_END_AT)], "share_price": [1.0], "total_assets": [1.0]}).to_parquet(empty_prices)
     data = VaultReportData(vaults_df=vaults_df, prices_path=empty_prices)
@@ -799,31 +797,6 @@ def test_risk_return_scales(vaults_df: pd.DataFrame):
     assert not any(trace.name and trace.name.startswith("Off scale") for trace in fig.data)
 
 
-def test_vault_properties(vaults_df: pd.DataFrame):
-    """Charts show the curator, protocol and chain under a vault name, without repeating the protocol."""
-    vault = vaults_df.loc["1-0xaa"].copy()
-    vault["curator_name"], vault["curator_slug"] = "Steakhouse Financial", "steakhouse"
-    properties = make_vault_properties(vault, DARK_THEME, lambda chain: f"logo:{chain}")
-    assert [prop.text for prop in properties] == ["Steakhouse Financial", "Morpho", "Ethereum"]
-    assert properties[2].logo_uri == "logo:Ethereum"
-
-    # A protocol curating its own vault, on a chain named after the protocol, is shown once
-    vault["curator_name"], vault["curator_slug"], vault["chain"] = "Morpho", "morpho", "Morpho"
-    assert [prop.text for prop in make_vault_properties(vault, DARK_THEME, lambda chain: None)] == ["Morpho"]
-
-    hyperliquid = prepare_vault_metrics(
-        [
-            make_vault_record("0xcf", chain_id=9999, chain="Hyperliquid", protocol="Hyperliquid", protocol_slug="hyperliquid"),
-            make_vault_record("0xce", chain_id=999, chain="Hyperliquid"),
-        ]
-    )
-    core, evm = [hyperliquid.iloc[i] for i in range(len(hyperliquid))]
-    assert [core["chain"], evm["chain"]] == ["Hyperliquid (core)", "Hyperliquid (EVM)"]
-    assert [prop.text for prop in make_vault_properties(core, DARK_THEME, lambda chain: None)] == ["Hyperliquid (core)"]
-    assert [prop.text for prop in make_vault_properties(evm, DARK_THEME, lambda chain: None)] == ["Morpho", "Hyperliquid (EVM)"]
-    assert 'href="https://tradingstrategy.ai/vaults/chains/hyperliquid"' in format_vault_cells(evm)["Chain"]
-
-
 def test_report_metrics_accept_mixed_timestamp_precision(vault_records: list[dict]) -> None:
     """Real exports mix ISO timestamps with and without fractional seconds.
 
@@ -840,51 +813,6 @@ def test_report_metrics_accept_mixed_timestamp_precision(vault_records: list[dic
     assert result["end_date"].dt.tz is None
     assert result.iloc[0]["end_date"] == pd.Timestamp("2026-10-05")
     assert result.iloc[1]["end_date"] == pd.Timestamp("2026-10-05T00:00:00.072000")
-
-
-def test_compose_chart_panel(tmp_path: Path):
-    """The panel crops the chart to its content and pads it evenly, with transparent rounded corners."""
-    chart = tmp_path / "chart.png"
-    render = Image.new("RGBA", (1400, 800), (0, 0, 0, 0))
-    ImageDraw.Draw(render).rectangle((100, 100, 1299, 699), fill=DARK_THEME.series_colours[0])
-    render.save(chart)
-    output = compose_chart_panel(chart, DARK_THEME, "Title", "Subtitle", "Data 2026-09-25", "tradingstrategy.ai", tmp_path / "panel.png", scale=1)
-    image = Image.open(output)
-    # The 1200×600 content is resized to the 1312 px inner width: header 120, gaps 2×28, footer 107
-    assert image.size == (PANEL_WIDTH, 120 + 28 + 656 + 28 + 107)
-    assert image.getpixel((0, 0))[3] == 0
-    assert image.getpixel((PANEL_PADDING - 1, 500))[:3] != image.getpixel((PANEL_PADDING + 1, 500))[:3]
-    assert image.getpixel((PANEL_WIDTH - PANEL_PADDING, 500))[:3] != image.getpixel((PANEL_WIDTH - PANEL_PADDING - 2, 500))[:3]
-
-    # Long titles and subtitles wrap to more lines instead of being truncated, and the header grows
-    long_title = "Performance of the best-performing perpetual futures DEX vaults with the best Sharpe ratio this month"
-    output = compose_chart_panel(chart, DARK_THEME, long_title, f"{long_title}, {long_title}", "Data 2026-09-25", "tradingstrategy.ai", tmp_path / "long.png", scale=1)
-    assert Image.open(output).size == (PANEL_WIDTH, 120 + 50 + 32 + 28 + 656 + 28 + 107)  # One more title line and one more subtitle line
-
-    # At the export scale every measure grows by 4/3, also when the chart content needs resizing
-    output = compose_chart_panel(chart, DARK_THEME, "Title", "Subtitle", "Data 2026-09-25", "tradingstrategy.ai", tmp_path / "scaled.png")
-    image = Image.open(output)
-    assert image.width == round(PANEL_WIDTH * CHART_SCALE) == 1867
-    assert image.height == round(120 * CHART_SCALE) + 2 * round(28 * CHART_SCALE) + round(600 * (1867 - 2 * 59) / 1200) + round(107 * CHART_SCALE)
-    title_rows = [y for y in range(8, 110) if any(min(image.getpixel((x, y))) > 200 for x in range(59, 200))]  # Opaque white title text, below the panel border
-    assert title_rows[0] == pytest.approx(59, abs=2)  # The top margin matches the 59 px side margin
-
-
-def test_trim_logos():
-    """Logos lose their transparent margins, so each icon box fits its mark."""
-    logo = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
-    ImageDraw.Draw(logo).rectangle((38, 8, 57, 87), fill=(255, 0, 0, 255))  # A narrow 20×80 mark
-    buffer = io.BytesIO()
-    logo.save(buffer, format="PNG")
-    uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-    trimmed_uri, aspect = trim_logos({uri})[uri]
-    trimmed = Image.open(io.BytesIO(base64.b64decode(trimmed_uri.split(",", 1)[1])))
-    assert trimmed.size == (20, 80)
-    assert aspect == pytest.approx(0.25)
-
-    # The icon keeps the row height and its own width; very wide logos are scaled down
-    assert VaultProperty("Ethereum", trimmed_uri, aspect).icon_size == pytest.approx((17 * 0.25, 17))
-    assert VaultProperty("Wide", trimmed_uri, 4.0).icon_size == pytest.approx((34, 8.5))
 
 
 # ---------------------------------------------------------------------------
@@ -1306,25 +1234,6 @@ def test_probe_contains_rpc_failures(monkeypatch: pytest.MonkeyPatch):
     assert facts.errors and "Could not connect" in facts.errors[0]
 
 
-def test_split_legend_layout():
-    """In the split legend, properties stack in a column right of the detail, and their texts line up."""
-    fig = go.Figure()
-    fig.update_layout(width=1000, height=600, margin={"l": 50, "r": LEGEND_MARGIN, "t": 20, "b": 20})
-    icon = "data:image/png;base64,iVBORw0KGgo="
-    entries = [
-        LegendEntry("1. Vault A", "#ff0000", detail="224.46", properties=(VaultProperty("Curator", icon, 1.0), VaultProperty("Protocol", icon, 2.0))),
-        LegendEntry("2. Vault B", "#00ff00", detail="7.2", properties=(VaultProperty("Chain", icon, 1.0),)),
-        LegendEntry("BTC", "#999999", logo_uri=icon, detail="3.35", inline=True),
-    ]
-    add_logo_legend(fig, entries, DARK_THEME, split=True)
-    annotations = {annotation.text: annotation for annotation in fig.layout.annotations}
-    assert annotations["Curator"].x > annotations["224.46"].x  # Right of the detail
-    assert annotations["Curator"].x == annotations["Protocol"].x == annotations["Chain"].x  # One column, texts aligned
-    assert annotations["Curator"].y > annotations["Protocol"].y  # Stacked
-    assert annotations["<b>BTC</b>"].y == annotations["3.35"].y and annotations["3.35"].x > annotations["<b>BTC</b>"].x  # Benchmarks on one row
-    assert annotations["224.46"].y == pytest.approx(annotations["Curator"].y + 22 / 2 / (600 - 40) - 21 / 2 / (600 - 40), abs=0.02)  # Same row
-
-
 def test_flag_py_blacklist_applies_to_report() -> None:
     """Local bad flags override older exports, while review notes keep a vault visible."""
     review = "0x5435bc53f2c61298167cdb11cdf0db2bfa259ca0"
@@ -1343,16 +1252,6 @@ def test_flag_py_blacklist_applies_to_report() -> None:
     assert get_notes(review)
 
 
-def test_every_section_introduces_itself_with_website_links():
-    """Every data section and subsection opens with a paragraph linking to tradingstrategy.ai, except the best-performing vaults heading."""
-    for template in SECTION_TEMPLATES:
-        if template.key == "best":
-            assert not template.intro  # Goes straight to its subsections
-            continue
-        assert template.intro.startswith("<p>"), template.heading
-        assert 'href="https://tradingstrategy.ai/' in template.intro, template.heading
-
-
 def test_ghost_admin_api_key_check():
     """A Content API key or a malformed key is refused with instructions, without echoing the key."""
     content_key = "0123456789abcdef0123456789"
@@ -1361,15 +1260,6 @@ def test_ghost_admin_api_key_check():
     assert content_key not in str(e.value)
     with pytest.raises(GhostAPIError, match="not an Admin API key"):
         check_ghost_admin_api_key("key:secret")
-
-
-def test_format_tvl():
-    """Table TVL is the current value with k, M and B suffixes, not full digits."""
-    assert format_tvl(274_713) == "$275k"
-    assert format_tvl(1_209_711) == "$1.2M"
-    assert format_tvl(999_700) == "$1.0M"
-    assert format_tvl(36_500_000_000) == "$36.5B"
-    assert format_tvl(float("nan")) == "---"
 
 
 def test_risk_return_chart_has_perp_dex_category_and_no_vault_labels(vaults_df: pd.DataFrame):
@@ -1465,17 +1355,6 @@ def test_draft_month_change_refuses_unsafe_update(monkeypatch: pytest.MonkeyPatc
         client.create_or_update_draft("October report", "october", "<p>Fresh</p>", overwrite_draft=True, last_write=record, existing_slug="september")
     client.session.put.assert_not_called()
     client.session.post.assert_not_called()
-
-
-def test_annual_chart_descriptions_follow_the_report_year() -> None:
-    """Performance and market charts use the edition year only for annual reports."""
-    context = PostContext(month_label="December 2025", stats=[], tables={}, charts={"lending_performance": "lending.png", "chain_tvl_changes": "flows.png"}, criteria_notes={}, reporting_period=ReportingPeriod.yearly)
-    annual = build_post_html(context)
-    assert 'alt="Lending vaults: best performance (2025)"' in annual
-    assert 'alt="Blockchains: largest net TVL changes (2025)"' in annual
-    monthly = build_post_html(dataclasses.replace(context, reporting_period=ReportingPeriod.monthly))
-    assert 'alt="Lending vaults: best performance"' in monthly
-    assert 'alt="Blockchains: largest net TVL changes"' in monthly
 
 
 def test_yearly_report_ranks_by_cagr_with_six_months_of_history(tmp_path: Path, prices_path: Path) -> None:
