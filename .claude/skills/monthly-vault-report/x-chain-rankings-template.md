@@ -12,6 +12,8 @@ Count listings of the same portfolio once, for example a wrapper and the vault i
 
 Put each vault's short description on the line below its ranked entry. Use a concise, source-backed description if the snapshot has no short description.
 
+Keep the introduction to the TVL and price history minimums. Explain the rules on closed windows and repeated portfolios in the PR, not in the post. The closing line refers to a thread, so post the other charts as replies.
+
 ```text
 BEST VAULTS ON {CHAIN IN UPPERCASE} {YEAR}
 
