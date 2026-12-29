@@ -30,10 +30,10 @@ Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 d
 🥉 {Vault name} by @{curator} on @{protocol} {signed annualised return}
 {Vault short description}
 
-4. {Vault name} by @{curator} on @{protocol} {signed annualised return}
+4️⃣ {Vault name} by @{curator} on @{protocol} {signed annualised return}
 {Vault short description}
 
-{Continue through rank 8 if eligible vaults remain, with one blank line between ranks.}
+{Continue with 5️⃣ to 8️⃣ if eligible vaults remain, with one blank line between ranks.}
 
 👇 More {YEAR} top vaults in the thread below.
 ```

@@ -204,10 +204,10 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
         f"BEST VAULTS ON {edition.name.upper()} 2026",
         f"{scope} ranked by annualised return, with at least $100k TVL and 180 days of observed price history.",
     ]
-    medals = ("🥇", "🥈", "🥉")
+    rank_emojis = ("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣")
     duplicates = leaders["name"].duplicated(keep=False)
     for rank, (vault_id, row) in enumerate(leaders.iterrows(), start=1):
-        prefix = medals[rank - 1] if rank <= len(medals) else f"{rank}."
+        prefix = rank_emojis[rank - 1]
         name = f"{row['name']} ({row['address'][:6]})" if duplicates.loc[vault_id] else row["name"]
         curator = X_HANDLES.get(row.get("curator_slug"), row.get("curator_name"))
         if not isinstance(curator, str):

@@ -11,19 +11,19 @@ USDT0 lending against newer or more volatile collateral, with tighter risk limit
 🥉 Huma USDC Main by @RockawayX on Ethereum +6.1%
 USDC lending against PST, Huma's payment financing token.
 
-4. Felix USDC by @felixprotocol on HyperEVM +5.5%
+4️⃣ Felix USDC by @felixprotocol on HyperEVM +5.5%
 USDC lending against kHYPE, a liquid staking token for HYPE.
 
-5. Gauntlet USDC by @gauntlet_xyz on HyperEVM +5.3%
+5️⃣ Gauntlet USDC by @gauntlet_xyz on HyperEVM +5.3%
 USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.
 
-6. Gauntlet USDC Frontier by @gauntlet_xyz on Base +5.3%
+6️⃣ Gauntlet USDC Frontier by @gauntlet_xyz on Base +5.3%
 USDC lending against more volatile collateral, mainly cbXRP and cbBTC.
 
-7. Keyrock USDC by @keyrock on Ethereum +5.2%
+7️⃣ Keyrock USDC by @keyrock on Ethereum +5.2%
 USDC lending against cbBTC and tokenised credit funds.
 
-8. Steakhouse High Yield Instant by @SteakhouseFi on Base +5.2%
+8️⃣ Steakhouse High Yield Instant by @SteakhouseFi on Base +5.2%
 USDC lending against a wide range of collateral, including cbBTC and tokenised credit.
 
 👇 More 2026 top vaults in the thread below.
