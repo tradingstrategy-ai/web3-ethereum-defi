@@ -20,7 +20,7 @@ USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.
 6. Gauntlet USDC Frontier by @gauntlet_xyz on Base +5.3%
 USDC lending against more volatile collateral, mainly cbXRP and cbBTC.
 
-7. Keyrock USDC by @KeyrockTrading on Ethereum +5.2%
+7. Keyrock USDC by @keyrock on Ethereum +5.2%
 USDC lending against cbBTC and tokenised credit funds.
 
 8. Steakhouse High Yield Instant by @SteakhouseFi on Base +5.2%

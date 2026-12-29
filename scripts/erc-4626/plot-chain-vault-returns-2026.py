@@ -153,7 +153,7 @@ X_HANDLES = {
     "hypurrfi": "@HypurrFi",
     # Anemoy manages the funds, with Janus Henderson as sub-investment manager.
     "janus-henderson-anemoy": "@anemoycapital",
-    "keyrock": "@KeyrockTrading",
+    "keyrock": "@keyrock",
     "lagoon-finance": "@lagoon_finance",
     "morpho": "@Morpho",
     "rockawayx": "@RockawayX",
