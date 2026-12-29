@@ -1,0 +1,9 @@
+rank,name,protocol,chain,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,Felix USDT0,Morpho,Hyperliquid (EVM),1099775.2387,2026-01-01 01:39:24,2026-12-19 11:48:33,6.2185,5.9937,https://tradingstrategy.ai/vaults/felix-usdt0,,
+2,Felix USDT0 (Frontier),Morpho,Hyperliquid (EVM),171305.1993,2026-01-01 01:39:24,2026-12-19 01:57:31,6.1641,5.9342,https://tradingstrategy.ai/vaults/felix-usdt0-frontier,,
+3,Huma USDC Main,Morpho,Ethereum,11814370.7276,2026-06-09 16:15:23,2026-12-23 20:49:35,6.0744,3.2349,https://tradingstrategy.ai/vaults/huma-usdc-main-2,,
+4,Felix USDC,Morpho,Hyperliquid (EVM),2322855.5648,2026-01-01 01:39:24,2026-12-23 13:11:14,5.4781,5.3431,https://tradingstrategy.ai/vaults/felix-usdc,,
+5,Gauntlet USDC,Morpho,Hyperliquid (EVM),648933.9348,2026-01-01 01:39:24,2026-12-23 04:20:05,5.3067,5.1706,https://tradingstrategy.ai/vaults/gauntlet-usdc-2,,
+6,Gauntlet USDC Frontier,Morpho,Base,3432215.0015,2026-01-01 00:36:07,2026-12-24 05:43:02,5.2871,5.1678,https://tradingstrategy.ai/vaults/gauntlet-usdc-frontier-4,,
+7,Keyrock USDC,Morpho,Ethereum,3283107.8347,2026-01-01 01:03:11,2026-12-23 20:49:35,5.2402,5.1163,https://tradingstrategy.ai/vaults/keyrock-usdc-2,,
+8,Steakhouse High Yield Instant,Morpho,Base,11968603.5022,2026-01-01 00:36:07,2026-12-23 22:43:02,5.2051,5.0834,https://tradingstrategy.ai/vaults/0xbeeff7ae5e00aae3db302e4b0d8c883810a58100,,
