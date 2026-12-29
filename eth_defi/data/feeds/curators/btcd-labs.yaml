@@ -3,10 +3,32 @@ name: BTCD Labs
 role: curator
 ipor-atomist: BTCD Labs
 website: https://btcd.fi
-short_description: 'BTCD Labs operates Bitcoin Dollar, a DeFi protocol built around BTCD, sBTCD and FISC.'
+short_description: 'BTCD Labs develops Bitcoin Dollar (BTCD) and curates three IPOR Fusion vaults on Ethereum built on staked BTCD: bdUSD for returns in dollars, and bdBTC and BTCdc for returns in bitcoin.'
 long_description: |
-  BTCD Labs Ltd. presents Bitcoin Dollar as a service for BTCD minting, redemption and staking, with FISC governance. The Bitcoin Dollar documentation describes BTCD as a collateralised token pegged to a continuous 50/50 BTC/USD portfolio, with sBTCD as the yield-bearing staked version and FISC as the governance token. The project's blog covers the USD Vault, sBTCD collateral and integrations with IPOR Fusion, Morpho and Aave.
+  [BTCD Labs](https://btcd.fi) develops Bitcoin Dollar (BTCD), a token backed by a portfolio held about
+  half in bitcoin and half in US dollars, and sBTCD, its staked version, which earns the portfolio's
+  yield, as the [protocol documentation](https://docs.btcd.fi/) describes. The company curates three
+  vaults on [IPOR Fusion](https://app.ipor.io/fusion) on Ethereum that hold sBTCD and borrow against it
+  on Morpho, keeping each loan within a set loan-to-value range, the size of a loan relative to the
+  collateral pledged for it. The vault contracts and their onchain records are listed on
+  [btcd.fi/vaults](https://btcd.fi/vaults) and in [machine-readable form](https://btcd.fi/vaults.json).
+
+  [Bitcoin Dollar USDC](https://app.ipor.io/fusion/ethereum/0xf8f226da66244f89e70c5b5d1a5c5b0d505eb1d8)
+  (bdUSD) takes USDC and holds sBTCD with wBTC borrowed against it. The wBTC debt offsets the bitcoin
+  half of sBTCD, so returns are in dollars: the sBTCD yield minus the cost of borrowing wBTC, as
+  [its strategy page](https://docs.btcd.fi/opportunities/usd-growth) explains.
+  [Bitcoin Dollar wBTC](https://app.ipor.io/fusion/ethereum/0x7667e481da5c6b8906e58a2b0114d7506099885c)
+  (bdBTC) mirrors it for bitcoin holders: it borrows USDC against sBTCD, so the dollar half is offset
+  and [returns are in bitcoin](https://docs.btcd.fi/opportunities/btc-growth).
+
+  [wBTC Dollar Carry](https://app.ipor.io/fusion/ethereum/0x7659fc26bf3a63e8133bbecb7e16acd48ee8e292)
+  (BTCdc) runs a carry trade, borrowing at one rate to invest at a higher one, for wBTC holders. Part
+  of its wBTC is pledged on Morpho to borrow USDC, which is deposited into bdUSD, and the spread between
+  bdUSD's return and the USDC borrowing cost is converted back into wBTC. Another part is lent on Morpho
+  in the market where bdUSD borrows wBTC, and an idle wBTC reserve covers withdrawals. Because the
+  carry is invested in bdUSD, BTCdc's return depends on bdUSD's.
 twitter: BTCDOfficial
+rss: https://btcd.fi/blog/rss.xml
 
 # Evidence and background references.
 other-links:
@@ -16,8 +38,22 @@ other-links:
     url: https://docs.btcd.fi/readme.md
   - title: Bitcoin Dollar blog - official BTCD Team updates on the USD Vault and IPOR Fusion
     url: https://btcd.fi/blog
+  - title: Bitcoin Dollar vault directory - the three IPOR Fusion vaults with contract addresses and onchain records
+    url: https://btcd.fi/vaults
+  - title: Bitcoin Dollar vaults.json - machine-readable vault directory with addresses, withdrawal fees and DefiLlama pool ids
+    url: https://btcd.fi/vaults.json
+  - title: Bitcoin Dollar documentation - USD Growth, the bdUSD strategy
+    url: https://docs.btcd.fi/opportunities/usd-growth
+  - title: Bitcoin Dollar documentation - BTC Growth, the bdBTC strategy
+    url: https://docs.btcd.fi/opportunities/btc-growth
+  - title: Bitcoin Dollar documentation - security reviews and audits
+    url: https://docs.btcd.fi/security-and-audits
   - title: IPOR Fusion app - Bitcoin Dollar USDC vault on Ethereum, showing BTCD Labs curator branding
     url: https://app.ipor.io/fusion/ethereum/0xf8f226da66244f89e70c5b5d1a5c5b0d505eb1d8
+  - title: IPOR Fusion app - Bitcoin Dollar wBTC (bdBTC) vault on Ethereum
+    url: https://app.ipor.io/fusion/ethereum/0x7667e481da5c6b8906e58a2b0114d7506099885c
+  - title: IPOR Fusion app - wBTC Dollar Carry (BTCdc) vault on Ethereum
+    url: https://app.ipor.io/fusion/ethereum/0x7659fc26bf3a63e8133bbecb7e16acd48ee8e292
   - title: IPOR Fusion customisation API - Bitcoin Dollar USDC vault metadata for 0xf8f226dA66244F89e70C5B5D1a5C5b0d505Eb1d8
     url: https://api.ipor.io/fusion/vaults-customization-list
   - title: Vaults.fyi - Bitcoin Dollar USDC vault lists protocol IPOR and curator BTCD Labs
