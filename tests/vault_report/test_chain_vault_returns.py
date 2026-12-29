@@ -10,7 +10,7 @@ SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-chain-vault-ret
 
 
 def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) -> None:
-    """Keep closed windows, and drop a repeated portfolio only when its counterpart qualifies.
+    """Keep closed windows, and drop repeated portfolios and vaults that failed the review.
 
     :param tmp_path: Directory for synthetic hourly price observations.
     """
@@ -21,6 +21,7 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     vaults = pd.DataFrame(
         {
             "id": ids,
+            "name": ids,
             "address": ids,
             "protocol": "Example",
             "protocol_identified": True,
@@ -51,12 +52,12 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     path = tmp_path / "prices.parquet"
     pd.DataFrame(prices, columns=["id", "timestamp", "share_price"]).to_parquet(path)
 
-    edition = script["ChainEdition"]("Example", "Example", "example", {"open": "stale"})
+    edition = script["RankingEdition"]("Example", "example", duplicate_listings={"open": "stale"})
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["open", "deposits-closed", "redemptions-closed"]
     assert ranked["annualised_return_pct"].tolist() == pytest.approx([100 * (1.1 ** (365.25 / 356) - 1)] * 3)
     assert ranked["cumulative_return_pct"].tolist() == pytest.approx([10.0] * 3)
 
-    edition = script["ChainEdition"]("Example", "Example", "example", {"open": "deposits-closed"})
+    edition = script["RankingEdition"]("Example", "example", duplicate_listings={"open": "deposits-closed"}, excluded_vaults={"redemptions-closed": "Withdrawals frozen", "stale": "Unlisted"})
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
-    assert ranked.index.tolist() == ["deposits-closed", "redemptions-closed"]
+    assert ranked.index.tolist() == ["deposits-closed"]
