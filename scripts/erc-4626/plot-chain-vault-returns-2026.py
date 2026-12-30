@@ -8,7 +8,8 @@ Run from the repository root with the matched production snapshot files::
     OUTPUT_DIR=/tmp/base-vault-returns-2026 \
     poetry run python scripts/erc-4626/plot-chain-vault-returns-2026.py
 
-`EDITION` selects one of :py:data:`EDITIONS`: `base`, `hyperevm` or `morpho`.
+`EDITION` selects one of :py:data:`EDITIONS`: `base`, `hyperevm`, `ipor`
+or `morpho`.
 The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
 override the shared report cache for Treasury yields and the chain logo.
 """
@@ -21,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from eth_defi.token import is_stablecoin_like
 from eth_defi.utils import setup_console_logging
@@ -28,7 +31,7 @@ from eth_defi.vault_report.benchmarks import TREASURY_BILL, calculate_treasury_b
 from eth_defi.vault_report.branding import CHART_SCALE, compose_chart_panel
 from eth_defi.vault_report.charts import PerformanceSeries, chart_renderer, create_performance_figure, render_figure_png
 from eth_defi.vault_report.data import calculate_daily_share_prices, load_vault_report_data, read_vault_share_prices
-from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_logo_uri
+from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_logo_uri, load_protocol_logo_path
 from eth_defi.vault_report.panels import make_vault_properties
 from eth_defi.vault_report.sections import ANNUAL_MIN_HISTORY, ReportCriteria, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, select_comparable_vaults
 from eth_defi.vault_report.theme import DARK_THEME
@@ -69,6 +72,19 @@ class RankingEdition:
 
     #: Vault IDs left out by the investability review, mapped to the reason
     excluded_vaults: dict[str, str] = field(default_factory=dict)
+
+    #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations.
+    #: Share prices of an almost empty vault can swing by over 10% within hours.
+    min_opening_tvl: float | None = 50_000
+
+    #: Current TVL in US dollars a vault needs to be ranked
+    min_tvl: float = 50_000
+
+    #: Leave out vaults with an active withdrawal capacity warning, and describe a protocol ranking as screened for exit liquidity
+    screen_exit_liquidity: bool = False
+
+    #: Leave out vaults that only accept deposits from approved addresses
+    hide_private: bool = True
 
 
 # Investability review of the Morpho vaults ranked above the last published
@@ -120,8 +136,11 @@ MORPHO_EXCLUDED_VAULTS = {
     "1-0xa8875aaebc4f830524e35d57f9772ffacbdd6c45": "23% lent against reUSD, whose redemptions were strained in December",
 }
 
+# Rules of the editions published before the current RankingEdition defaults
+PUBLISHED_RULES = {"min_tvl": 100_000, "min_opening_tvl": None, "screen_exit_liquidity": True, "hide_private": False}
+
 EDITIONS = {
-    "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID),
+    "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID, **PUBLISHED_RULES),
     "base": RankingEdition(
         "Base",
         "base-vault-returns-2026",
@@ -133,14 +152,19 @@ EDITIONS = {
             # The wrapper holds shares of the senior tranche. Keep the tranche itself.
             "8453-0xbc10718571fcb3c3f67800e7c0887e450d2ff398": "8453-0xefe32813dba3a783059d50e5358b9e3661218dad",
         },
+        **PUBLISHED_RULES,
     ),
-    "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS),
+    # Bitcoin Dollar USDC held about $400 on its first day, when its share price
+    # swung by over 10% within hours. Counting from launch would show a 21% return.
+    "ipor": RankingEdition("IPOR", "ipor-vault-returns-2026", protocol_slug="ipor-fusion"),
+    "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS, **PUBLISHED_RULES),
 }
 
 # Handles verified for the published editions. New curators or protocols use their names.
 X_HANDLES = {
     "alphagrowth": "@alphagrowth1",
     "arcadia-finance": "@ArcadiaFi",
+    "btcd-labs": "@BTCDOfficial",
     "centrifuge": "@centrifuge",
     "clearstar-labs": "@ClearstarLabs",
     "d2-finance": "@D2_Finance",
@@ -150,14 +174,20 @@ X_HANDLES = {
     "felix": "@felixprotocol",
     "gains-network": "@gains_trade",
     "gauntlet": "@gauntlet_xyz",
+    "harvest": "@harvest_finance",
+    "hyperithm": "@hyperithm",
     "hypurrfi": "@HypurrFi",
+    "ipor": "@ipor_io",
     # Anemoy manages the funds, with Janus Henderson as sub-investment manager.
     "janus-henderson-anemoy": "@anemoycapital",
     "keyrock": "@keyrock",
     "lagoon-finance": "@lagoon_finance",
     "morpho": "@Morpho",
+    "reservoir": "@reservoir_xyz",
     "rockawayx": "@RockawayX",
     "steakhouse-financial": "@SteakhouseFi",
+    # TAU Labs operates through 628 Labs, https://www.628labs.xyz
+    "tau": "@628Labs",
     "veranta": "@verantaxyz",
 }
 
@@ -165,17 +195,23 @@ X_HANDLES = {
 # https://app.rwa.xyz/assets/OALS2T names Opal Capital as the OpalAccess manager.
 CURATOR_FALLBACKS = {"opalaccess-liquidstone-2": "Opal Capital"}
 
-# The 24 December export lacks short descriptions for these vaults. Felix
+# Short descriptions for the post, which take precedence over the snapshot. The
+# 24 December export lacks one for every vault here except Bitcoin Dollar USDC,
+# whose text omits the borrowing described at
+# https://docs.btcd.fi/opportunities/usd-growth. Felix
 # describes its lending markets at https://forum.morpho.org/t/introducing-felix-vaults/2047.
 # The HypurrFi and Clearstar allocations are documented in eth_defi/vault/flag.py
 # and the Clearstar Yield snapshot description. The Base entries come from the
 # AlphaGrowth market description in the snapshot, https://app.rwa.xyz/assets/OALS2T
 # and https://docs.gains.trade/liquidity-farming-pools/gtoken-vaults. The Morpho
-# entries summarise each vault's collateral on 29 December in the Morpho app.
-X_DESCRIPTION_FALLBACKS = {
+# entries summarise each vault's collateral on 29 December in the Morpho app. The
+# IPOR entries summarise onchain allocations on 30 December.
+X_DESCRIPTIONS = {
     # Steakhouse High Yield Instant on Base has its address as the slug
     "0xbeeff7ae5e00aae3db302e4b0d8c883810a58100": "USDC lending against a wide range of collateral, including cbBTC and tokenised credit.",
     "alphagrowth-base-ai-6": "USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.",
+    "autopilot-usdc-base": "USDC lending spread automatically across yield strategies on Base.",
+    "bitcoin-dollar-usdc": "Leveraged position in sBTCD, a yield-bearing token backed by bitcoin and dollars, with bitcoin borrowed to offset its price moves.",
     "clearstar-yield-6": "Lending in isolated markets for HYPE-related assets.",
     "felix-usdc": "USDC lending against kHYPE, a liquid staking token for HYPE.",
     "felix-usdc-frontier": "USDC lending in Frontier markets on Morpho.",
@@ -186,9 +222,16 @@ X_DESCRIPTION_FALLBACKS = {
     "gauntlet-usdc-frontier-4": "USDC lending against more volatile collateral, mainly cbXRP and cbBTC.",
     "gtrade-gains-network-usdc-3": "USDC liquidity backing leveraged trades, with income from trading fees and losses when traders profit.",
     "huma-usdc-main-2": "USDC lending against PST, Huma's payment financing token.",
+    "hyperithm-mhyper-looping": "Leveraged position in mHYPER, a tokenised fund run by the same manager, with USDC borrowed on Morpho.",
     "hypurrfi-earn-usdc": "USDC lending through Euler Earn, with allocation to Clearstar Yield.",
+    "ipor-usdc-ethereum-optimizer": "USDC lending against bitcoin on Morpho.",
+    "ipor-usdc-lending-optimizer-base": "USDC lending against bitcoin and ether on Morpho.",
+    "ipor-usdc-prime": "USDC lending on Aave.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
+    "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
+    "tau-infinifi-pointsmax-2": "Holds siUSD, the yield-bearing dollar token from infiniFi.",
+    "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
 }
 
 
@@ -199,10 +242,12 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
     :param edition: Ranking being published.
     :return: X draft with one description below each entry where available.
     """
-    scope = "Stablecoin vaults across all chains, screened for exit liquidity and" if edition.protocol_slug else "Stablecoin vaults"
+    scope = "Stablecoin vaults"
+    if edition.protocol_slug:
+        scope += " across all chains, screened for exit liquidity and" if edition.screen_exit_liquidity else " across all chains,"
     paragraphs = [
         f"BEST VAULTS ON {edition.name.upper()} 2026",
-        f"{scope} ranked by annualised return, with at least $100k TVL and 180 days of observed price history.",
+        f"{scope} ranked by annualised return, with at least ${edition.min_tvl / 1000:.0f}k TVL and 180 days of observed price history.",
     ]
     rank_emojis = ("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣")
     duplicates = leaders["name"].duplicated(keep=False)
@@ -218,21 +263,39 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
             # The heading names the protocol, so tell the reader which chain the vault is on.
             attribution = f"by {curator if isinstance(curator, str) else protocol} on {'HyperEVM' if row['chain_id'] == HYPEREVM_CHAIN_ID else row['chain']}"
         entry = f"{prefix} {name} {attribution} {row['annualised_return_pct']:+.1f}%"
-        description = row.get("short_description")
-        if not isinstance(description, str) or not description.strip():
-            description = X_DESCRIPTION_FALLBACKS.get(row.get("vault_slug"))
-        if description:
+        description = X_DESCRIPTIONS.get(row.get("vault_slug"), row.get("short_description"))
+        if isinstance(description, str) and description.strip():
             entry += "\n" + " ".join(description.split())
         paragraphs.append(entry)
     paragraphs.append("👇 More 2026 top vaults in the thread below.")
     return "\n\n".join(paragraphs) + "\n"
 
 
+def drop_launch_prices(prices: pd.DataFrame, prices_path: Path, min_tvl: float) -> pd.DataFrame:
+    """Drop each vault's observations before its TVL first reaches a minimum.
+
+    A vault holding a few hundred dollars can report large share-price swings
+    that no meaningful deposit earned. Later falls below the minimum are kept.
+
+    :param prices: Share prices with ``id`` (str) and ``timestamp`` (naive UTC) columns, in time order.
+    :param prices_path: Cleaned hourly price Parquet with a ``total_assets`` column in US dollar stablecoins.
+    :param min_tvl: TVL in US dollars at which a vault's history starts.
+    :return: Remaining rows of ``prices``. Vaults that never reach the minimum are absent.
+    """
+    expression = pc.field("id").isin(prices["id"].unique().tolist()) & (pc.field("timestamp") >= pd.Timestamp(START_AT))
+    # Ignore the stored pandas metadata, which would make timestamp the index
+    assets = pq.read_table(prices_path, columns=["id", "timestamp", "total_assets"], filters=expression).to_pandas(ignore_metadata=True)
+    funded = assets.loc[assets["total_assets"].ge(min_tvl)].groupby("id")["timestamp"].min()
+    # Comparison with a missing start is false, which drops vaults that never reach the minimum.
+    return prices.loc[prices["timestamp"].ge(prices["id"].map(funded))]
+
+
 def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, edition: RankingEdition) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Rank eligible vaults by calendar-year CAGR.
 
     Closed deposit or redemption windows do not disqualify a vault from this
-    historical comparison. The standard withdrawal capacity warning still applies.
+    historical comparison. The standard withdrawal capacity warning still applies,
+    unless the edition does not screen for exit liquidity.
     A duplicate listing is dropped only when the listing it repeats also qualifies.
     Vaults that failed the investability review are dropped and logged.
 
@@ -244,9 +307,14 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
         returns, followed by the usable hourly prices for drawing curves.
     """
     eligible = filter_eligible_vaults(vaults, end_at, CRITERIA)
-    eligible = exclude_chart_risks(exclude_amm_pools(select_comparable_vaults(eligible), CRITERIA), CRITERIA)
+    if edition.hide_private:
+        private = eligible["deposit_permission"].eq("whitelisted")
+        logger.info("Left out private vaults: %s", ", ".join(eligible.loc[private, "name"]))
+        eligible = eligible.loc[~private]
+    comparable = select_comparable_vaults(eligible) if edition.screen_exit_liquidity else eligible.loc[eligible["protocol_identified"]]
+    eligible = exclude_chart_risks(exclude_amm_pools(comparable, CRITERIA), CRITERIA)
     stablecoin = eligible["denomination"].map(lambda symbol: isinstance(symbol, str) and is_stablecoin_like(symbol))
-    eligible = eligible.loc[stablecoin & eligible["current_nav"].ge(CRITERIA.min_tvl)]
+    eligible = eligible.loc[stablecoin & eligible["current_nav"].ge(edition.min_tvl)]
     if eligible.empty:
         message = f"No {edition.name} vaults meet the 2026 snapshot eligibility criteria"
         raise ValueError(message)
@@ -254,6 +322,8 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
     prices = read_vault_share_prices(prices_path, eligible.index.tolist(), START_AT)
     valid = np.isfinite(prices["share_price"]) & prices["share_price"].gt(0) & prices["timestamp"].le(end_at) & prices["timestamp"].lt(STOP_AT)
     prices = prices.loc[valid].sort_values("timestamp", kind="stable")
+    if edition.min_opening_tvl is not None:
+        prices = drop_launch_prices(prices, prices_path, edition.min_opening_tvl)
     observations = prices.groupby("id").agg(
         first_observation_utc=("timestamp", "first"),
         last_observation_utc=("timestamp", "last"),
@@ -327,11 +397,12 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         path,
         DARK_THEME,
         f"{edition.name} vaults with the highest returns (2026)",
-        "Stablecoin vaults by CAGR · $100k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults else ""),
+        f"Stablecoin vaults by CAGR · ${edition.min_tvl / 1000:.0f}k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults and edition.screen_exit_liquidity else ""),
         "",
         "tradingstrategy.ai/vaults",
         path,
         scale=CHART_SCALE,
+        title_logo=load_protocol_logo_path(edition.protocol_slug, DARK_THEME) if edition.protocol_slug else None,
     )
 
 
