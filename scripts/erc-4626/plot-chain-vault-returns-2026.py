@@ -31,7 +31,7 @@ from eth_defi.vault_report.benchmarks import TREASURY_BILL, calculate_treasury_b
 from eth_defi.vault_report.branding import CHART_SCALE, compose_chart_panel
 from eth_defi.vault_report.charts import PerformanceSeries, chart_renderer, create_performance_figure, render_figure_png
 from eth_defi.vault_report.data import calculate_daily_share_prices, load_vault_report_data, read_vault_share_prices
-from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_logo_uri
+from eth_defi.vault_report.logos import fetch_chain_logo_uri, load_benchmark_logo_uri, load_protocol_logo_path
 from eth_defi.vault_report.panels import make_vault_properties
 from eth_defi.vault_report.sections import ANNUAL_MIN_HISTORY, ReportCriteria, exclude_amm_pools, exclude_chart_risks, filter_eligible_vaults, select_comparable_vaults
 from eth_defi.vault_report.theme import DARK_THEME
@@ -410,6 +410,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         "tradingstrategy.ai/vaults",
         path,
         scale=CHART_SCALE,
+        title_logo=load_protocol_logo_path(edition.protocol_slug, DARK_THEME) if edition.protocol_slug else None,
     )
 
 
