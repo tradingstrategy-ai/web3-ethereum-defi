@@ -61,3 +61,28 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     edition = script["RankingEdition"]("Example", "example", duplicate_listings={"open": "deposits-closed"}, excluded_vaults={"redemptions-closed": "Withdrawals frozen", "stale": "Unlisted"})
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["deposits-closed"]
+
+
+def test_opening_tvl_ignores_launch_prices(tmp_path: Path) -> None:
+    """Start returns when a vault first holds the minimum TVL, and keep later dips below it.
+
+    :param tmp_path: Directory for synthetic hourly price observations.
+    """
+    drop_launch_prices = runpy.run_path(str(SCRIPT_PATH))["drop_launch_prices"]
+    rows = [
+        ("launch-swing", "2026-04-02", 1.0, 100.0),
+        ("launch-swing", "2026-04-03", 1.3, 400.0),
+        ("launch-swing", "2026-05-04", 1.1, 100_000.0),
+        ("launch-swing", "2026-08-01", 1.15, 60_000.0),
+        ("launch-swing", "2026-12-20", 1.2, 120_000.0),
+        ("never-funded", "2026-04-02", 1.0, 100.0),
+        ("never-funded", "2026-12-20", 2.0, 99_999.0),
+    ]
+    data = pd.DataFrame(rows, columns=["id", "timestamp", "share_price", "total_assets"]).astype({"timestamp": "datetime64[ns]"})
+    path = tmp_path / "prices.parquet"
+    # Production files store timestamp as the pandas index
+    data.set_index("timestamp").to_parquet(path)
+
+    kept = drop_launch_prices(data[["id", "timestamp", "share_price"]], path, 100_000)
+    assert kept["id"].unique().tolist() == ["launch-swing"]
+    assert kept["share_price"].tolist() == pytest.approx([1.1, 1.15, 1.2])

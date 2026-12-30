@@ -1,0 +1,6 @@
+rank,name,protocol,chain,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,Bitcoin Dollar USDC,IPOR Fusion,Ethereum,961491.2991,2026-05-04 21:04:11,2026-12-24 00:51:59,10.8193,6.7777,https://tradingstrategy.ai/vaults/bitcoin-dollar-usdc,,
+2,Autopilot USDC Base,IPOR Fusion,Base,663057.7837,2026-01-01 00:36:07,2026-12-23 22:43:02,4.9185,4.8037,https://tradingstrategy.ai/vaults/autopilot-usdc-base,,
+3,IPOR USDC Lending Optimizer Base,IPOR Fusion,Base,103365.1162,2026-01-01 00:36:07,2026-12-24 02:07:02,4.1466,4.0518,https://tradingstrategy.ai/vaults/ipor-usdc-lending-optimizer-base,,
+4,IPOR USDC Ethereum Optimizer,IPOR Fusion,Ethereum,167434.9223,2026-01-01 01:03:11,2026-12-23 20:49:35,3.2857,3.2087,https://tradingstrategy.ai/vaults/ipor-usdc-ethereum-optimizer,,
+5,IPOR USDC Prime,IPOR Fusion,Arbitrum,237218.8385,2026-02-26 09:26:12,2026-12-22 15:52:43,2.3263,1.9021,https://tradingstrategy.ai/vaults/ipor-usdc-prime,,

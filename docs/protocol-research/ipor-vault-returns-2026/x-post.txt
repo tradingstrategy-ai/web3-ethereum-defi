@@ -1,0 +1,20 @@
+BEST VAULTS ON IPOR 2026
+
+Stablecoin vaults across all chains, screened for exit liquidity and ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+
+🥇 Bitcoin Dollar USDC by @BTCDOfficial on Ethereum +10.8%
+Leveraged position in sBTCD, a yield-bearing token backed by bitcoin and dollars, with bitcoin borrowed to offset its price moves.
+
+🥈 Autopilot USDC Base by @harvest_finance on Base +4.9%
+USDC lending spread automatically across yield strategies on Base.
+
+🥉 IPOR USDC Lending Optimizer Base by @ipor_io on Base +4.1%
+USDC lending against bitcoin and ether on Morpho.
+
+4️⃣ IPOR USDC Ethereum Optimizer by @ipor_io on Ethereum +3.3%
+USDC lending against bitcoin on Morpho.
+
+5️⃣ IPOR USDC Prime by @ipor_io on Arbitrum +2.3%
+USDC lending on Aave.
+
+👇 More 2026 top vaults in the thread below.
