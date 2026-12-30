@@ -10,9 +10,11 @@ Vaults with closed deposit or redemption windows remain eligible when they meet 
 
 Count listings of the same portfolio once, for example a wrapper and the vault it holds. Record the omitted listing and the reason in the renderer.
 
-For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The introduction then says the vaults are screened for exit liquidity. The IPOR edition ranks public vaults with at least $50k and sets `screen_exit_liquidity=False`, which also removes that wording.
+For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo.
 
-Check the first days of each vault's price history. If share prices swing while the vault holds little money, set `min_opening_tvl` for the edition so returns count from the first observation at that TVL.
+New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. Editions published before these defaults keep their own rules.
+
+Check the first days of each vault's price history. If share prices still swing after a vault holds $50k, raise `min_opening_tvl` for the edition.
 
 Put each vault's short description on the line below its ranked entry. Use a concise, source-backed description if the snapshot has no short description.
 
@@ -21,7 +23,7 @@ Keep the introduction to the TVL and price history minimums. Explain the rules o
 ```text
 BEST VAULTS ON {CHAIN IN UPPERCASE} {YEAR}
 
-Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+Stablecoin vaults ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
 
 🥇 {Vault name} by @{curator} on @{protocol} {signed annualised return}
 {Vault short description}

@@ -73,14 +73,18 @@ class RankingEdition:
     #: Vault IDs left out by the investability review, mapped to the reason
     excluded_vaults: dict[str, str] = field(default_factory=dict)
 
-    #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations
-    min_opening_tvl: float | None = None
+    #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations.
+    #: Share prices of an almost empty vault can swing by over 10% within hours.
+    min_opening_tvl: float | None = 50_000
 
     #: Current TVL in US dollars a vault needs to be ranked
-    min_tvl: float = CRITERIA.min_tvl
+    min_tvl: float = 50_000
 
     #: Leave out vaults with an active withdrawal capacity warning, and describe a protocol ranking as screened for exit liquidity
-    screen_exit_liquidity: bool = True
+    screen_exit_liquidity: bool = False
+
+    #: Leave out vaults that only accept deposits from approved addresses
+    hide_private: bool = True
 
 
 # Investability review of the Morpho vaults ranked above the last published
@@ -132,20 +136,11 @@ MORPHO_EXCLUDED_VAULTS = {
     "1-0xa8875aaebc4f830524e35d57f9772ffacbdd6c45": "23% lent against reUSD, whose redemptions were strained in December",
 }
 
-# IPOR vaults that only accept deposits from approved addresses, as read from
-# each vault's access manager on 30 December 2026. This edition does not screen
-# for exit liquidity, so vaults that cannot be redeemed at once are ranked.
-IPOR_EXCLUDED_VAULTS = {
-    # TESS sUSDe PYUSD (USDC) Loop Vault. https://app.ipor.io/fusion/ethereum/0x32f07401eb177f2c0fc4f95f3928050d88dae7ed
-    "1-0x32f07401eb177f2c0fc4f95f3928050d88dae7ed": "Deposits are restricted to allowlisted participants",
-    # TESS USDC wsrUSD Loop. https://app.ipor.io/fusion/ethereum/0x4c5a611694c426cae9335d53e95b885090cf8c31
-    "1-0x4c5a611694c426cae9335d53e95b885090cf8c31": "Deposits are restricted to allowlisted participants",
-    # TESS USDC Lending Optimiser. https://app.ipor.io/fusion/ethereum/0xc825779c89120eeef746c51130b362478e181d39
-    "1-0xc825779c89120eeef746c51130b362478e181d39": "Deposits are restricted to allowlisted participants",
-}
+# Rules of the editions published before the current RankingEdition defaults
+PUBLISHED_RULES = {"min_tvl": 100_000, "min_opening_tvl": None, "screen_exit_liquidity": True, "hide_private": False}
 
 EDITIONS = {
-    "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID),
+    "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID, **PUBLISHED_RULES),
     "base": RankingEdition(
         "Base",
         "base-vault-returns-2026",
@@ -157,19 +152,12 @@ EDITIONS = {
             # The wrapper holds shares of the senior tranche. Keep the tranche itself.
             "8453-0xbc10718571fcb3c3f67800e7c0887e450d2ff398": "8453-0xefe32813dba3a783059d50e5358b9e3661218dad",
         },
+        **PUBLISHED_RULES,
     ),
     # Bitcoin Dollar USDC held about $400 on its first day, when its share price
     # swung by over 10% within hours. Counting from launch would show a 21% return.
-    "ipor": RankingEdition(
-        "IPOR",
-        "ipor-vault-returns-2026",
-        protocol_slug="ipor-fusion",
-        excluded_vaults=IPOR_EXCLUDED_VAULTS,
-        min_opening_tvl=50_000,
-        min_tvl=50_000,
-        screen_exit_liquidity=False,
-    ),
-    "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS),
+    "ipor": RankingEdition("IPOR", "ipor-vault-returns-2026", protocol_slug="ipor-fusion"),
+    "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS, **PUBLISHED_RULES),
 }
 
 # Handles verified for the published editions. New curators or protocols use their names.
@@ -319,6 +307,10 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
         returns, followed by the usable hourly prices for drawing curves.
     """
     eligible = filter_eligible_vaults(vaults, end_at, CRITERIA)
+    if edition.hide_private:
+        private = eligible["deposit_permission"].eq("whitelisted")
+        logger.info("Left out private vaults: %s", ", ".join(eligible.loc[private, "name"]))
+        eligible = eligible.loc[~private]
     comparable = select_comparable_vaults(eligible) if edition.screen_exit_liquidity else eligible.loc[eligible["protocol_identified"]]
     eligible = exclude_chart_risks(exclude_amm_pools(comparable, CRITERIA), CRITERIA)
     stablecoin = eligible["denomination"].map(lambda symbol: isinstance(symbol, str) and is_stablecoin_like(symbol))
