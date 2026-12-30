@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Chart 2026 Euler stablecoin vault returns across all chains, leaving out vaults that failed an exit liquidity and risk review (2026-12-30).
+
 - feat: Chart 2026 IPOR stablecoin vault returns across all chains, for public vaults with at least $50k, counting returns from the point a vault first holds that amount (2026-12-30).
 
 - feat: Chart 2026 Morpho stablecoin vault returns across all chains, leaving out vaults that failed an exit liquidity and risk review (2026-12-29).

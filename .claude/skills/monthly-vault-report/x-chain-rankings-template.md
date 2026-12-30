@@ -2,15 +2,15 @@
 
 Use the format below for annual chain rankings. Attach the chain's performance chart, with cumulative returns on the axis and annualised returns in the legend. Keep the snapshot date, canonical vault URLs and evidence for the ranking in the PR and CSV.
 
-For HyperEVM, Base, Morpho and IPOR 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `morpho` or `ipor`. For other editions, fill in the chain, year and ranked vaults below.
+For HyperEVM, Base, Morpho, IPOR and Euler 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `morpho`, `ipor` or `euler`. For other editions, fill in the chain, year and ranked vaults below.
 
-Use up to eight eligible vaults in CSV order, even when rounded returns tie. Display signed annualised percentages to one decimal place. Verify each X handle, use the same handle once per row when curator and protocol are the same, and use the organisation name if the handle cannot be verified. For duplicate vault names, add a short contract identifier as shown in the chart.
+Use up to eight eligible vaults in CSV order, even when rounded returns tie. Display signed annualised percentages to one decimal place. Verify each X handle, use the same handle once per row when curator and protocol are the same, and use the organisation name if the handle cannot be verified. For duplicate vault names, add the deposit token in brackets, or a short contract identifier if the token is also the same, as shown in the chart.
 
 Vaults with closed deposit or redemption windows remain eligible when they meet the TVL, freshness, price history and other ranking criteria. Record the snapshot's closure reasons in the CSV where available.
 
 Count listings of the same portfolio once, for example a wrapper and the vault it holds. Record the omitted listing and the reason in the renderer.
 
-For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo.
+For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. For Euler, check the collateral that current borrowers posted, because pools list every asset they accept. The chart heading shows the protocol logo.
 
 New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. Editions published before these defaults keep their own rules.
 

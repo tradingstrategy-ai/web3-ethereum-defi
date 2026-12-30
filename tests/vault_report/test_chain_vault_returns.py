@@ -96,3 +96,13 @@ def test_opening_tvl_ignores_launch_prices(tmp_path: Path) -> None:
     kept = drop_launch_prices(data[["id", "timestamp", "share_price"]], path, 100_000)
     assert kept["id"].unique().tolist() == ["launch-swing"]
     assert kept["share_price"].tolist() == pytest.approx([1.1, 1.15, 1.2])
+
+
+def test_repeated_names_show_token_or_address() -> None:
+    """Tell same-name vaults apart by deposit token, or by address when the token is also the same."""
+    make_display_names = runpy.run_path(str(SCRIPT_PATH))["make_display_names"]
+    leaders = pd.DataFrame(
+        [("Prime", "USDC", "0x797dd8"), ("Prime", "USDT", "0x313603"), ("Core", "USDC", "0xaaaa11"), ("Core", "USDC", "0xbbbb22"), ("Solo", "USDC", "0xcccc33")],
+        columns=["name", "denomination", "address"],
+    )
+    assert make_display_names(leaders).tolist() == ["Prime (USDC)", "Prime (USDT)", "Core (0xaaaa)", "Core (0xbbbb)", "Solo"]

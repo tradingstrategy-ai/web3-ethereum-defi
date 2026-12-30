@@ -1,0 +1,29 @@
+BEST VAULTS ON EULER 2026
+
+Stablecoin vaults across all chains, screened for exit liquidity and ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
+
+🥇 AlphaGrowth Base AI by @alphagrowth1 on Base +7.4%
+USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.
+
+🥈 K3 Capital Prime Market (USDC) by @k3_capital on Ethereum +6.3%
+USDC lending, mainly against staked ether, ether and bitcoin.
+
+🥉 K3 Capital Prime Market (USDT) by @k3_capital on Ethereum +5.8%
+USDT lending, mainly against USDC and tokenised gold.
+
+4️⃣ K3 Capital ASTERLIQUID by @k3_capital on BNB Chain +5.5%
+USDT lending against ASTER, the token of the Aster exchange.
+
+5️⃣ AlphaGrowth Base by @alphagrowth1 on Base +4.0%
+USDC lending against bitcoin, ether and AERO.
+
+6️⃣ K3 Capital RLUSD by @k3_capital on Ethereum +3.6%
+USDC lending against syrupUSDC, sUSDe and RLUSD.
+
+7️⃣ K3 Capital PYUSD (USDC) by @k3_capital on Ethereum +3.5%
+USDC lending, mainly against sUSDe and PYUSD.
+
+8️⃣ K3 Capital PYUSD (PYUSD) by @k3_capital on Ethereum +2.3%
+PYUSD lending, mainly against sUSDe and USDC.
+
+👇 More 2026 top vaults in the thread below.

@@ -8,8 +8,8 @@ Run from the repository root with the matched production snapshot files::
     OUTPUT_DIR=/tmp/base-vault-returns-2026 \
     poetry run python scripts/erc-4626/plot-chain-vault-returns-2026.py
 
-`EDITION` selects one of :py:data:`EDITIONS`: `base`, `hyperevm`, `ipor`
-or `morpho`.
+`EDITION` selects one of :py:data:`EDITIONS`: `base`, `euler`, `hyperevm`,
+`ipor` or `morpho`.
 The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
 override the shared report cache for Treasury yields and the chain logo.
 """
@@ -39,6 +39,10 @@ from eth_defi.vault_report.theme import DARK_THEME
 logger = logging.getLogger(__name__)
 
 HYPEREVM_CHAIN_ID = 999
+
+#: Chain names for the X post where the export uses another name
+X_CHAIN_NAMES = {56: "BNB Chain", HYPEREVM_CHAIN_ID: "HyperEVM"}
+
 START_AT = pd.Timestamp("2026-01-01")
 STOP_AT = pd.Timestamp("2027-01-01")
 # Fix the published edition's thresholds so newsletter defaults do not change
@@ -136,10 +140,40 @@ MORPHO_EXCLUDED_VAULTS = {
     "1-0xa8875aaebc4f830524e35d57f9772ffacbdd6c45": "23% lent against reUSD, whose redemptions were strained in December",
 }
 
+# Investability review of the Euler vaults ranked above the last published place,
+# made on 30 December 2026 with the check-top-list-vaults skill. Euler pools list
+# every asset they accept, so the shares below come from the collateral that
+# current borrowers posted, read with accountLiquidityFull().
+EULER_EXCLUDED_VAULTS = {
+    # InfiniFi Markets. See review_needed in eth_defi/vault/flag.py.
+    "1-0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825": "Marked for review: 70% in a pool lending against the curator's own locked token, which has no DEX market",
+    # YieldNest Max Vaults. See review_needed in eth_defi/vault/flag.py.
+    "1-0x7fab04ff2717d9a6b71a51c56c29697179597d40": "Marked for review: no redeemable liquidity, and no return since September",
+    # Clearstar Yield. See review_needed in eth_defi/vault/flag.py.
+    "999-0xf9bb65e113418292d1a3555515fbd64637a0be18": "Marked for review: exit liquidity was close to zero in September",
+    # HypurrFi Earn USDC. See review_needed in eth_defi/vault/flag.py.
+    "999-0xf868a2b30854fe13e26f7ab7a92609ccb6b9c0e1": "Marked for review: allocates only to Clearstar Yield",
+    # Clearstar Reactor. See review_needed in eth_defi/vault/flag.py.
+    "143-0x1905eddf5943ef6c92ccf1469bd40fc2cb4a77b0": "Marked for review: lends only against FXRP, which has no DEX market on Monad",
+    # Clearstar Earn USDC. See review_needed in eth_defi/vault/flag.py.
+    "143-0xe1bca19baa63894d374578320551633320436523": "Marked for review: allocates only to Clearstar Reactor",
+    # Yuzu Money Cluster. https://app.euler.finance/vault/0x9d86b4fc23d8438fc4aba58642dc35d5f64fe941?network=plasma
+    "9745-0x9d86b4fc23d8438fc4aba58642dc35d5f64fe941": "Lends only against the curator's own syzUSD, which has no DEX market, with 95% owed by one borrower",
+    # K3 Capital USDai Cluster. https://docs.usd.ai/depositor/faq/usdai-and-susdai-101
+    "42161-0x6afb8d3f6d4a34e9cb2f217317f4dc8e05aa673b": "Lends only against USD.AI tokens, mostly sUSDai, which has a 30-day redemption queue",
+    # AlphaGrowth Mainnet RWA. https://cryptonews.net/news/defi/33930881/
+    "1-0x2a356443fee07703266066c6bb1b11b82d8246ad": "About 45% lent against reUSDe, whose issuer's redemptions were strained in December",
+    # RockawayX PT Yield. See review_needed in eth_defi/vault/flag.py.
+    "56-0xb5a30e1fa2cf3c8dea882124b3ab5a47a27c5dd2": "Marked for review: a Lista vault mislabelled as Euler",
+    # Lista USDT Vault. https://bscscan.com/address/0x6d6783c146f2b0b2774c1725297f1845dc502525
+    "56-0x6d6783c146f2b0b2774c1725297f1845dc502525": "A Lista vault mislabelled as Euler",
+}
+
 # Rules of the editions published before the current RankingEdition defaults
 PUBLISHED_RULES = {"min_tvl": 100_000, "min_opening_tvl": None, "screen_exit_liquidity": True, "hide_private": False}
 
 EDITIONS = {
+    "euler": RankingEdition("Euler", "euler-vault-returns-2026", protocol_slug="euler", excluded_vaults=EULER_EXCLUDED_VAULTS, screen_exit_liquidity=True),
     "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID, **PUBLISHED_RULES),
     "base": RankingEdition(
         "Base",
@@ -180,6 +214,8 @@ X_HANDLES = {
     "ipor": "@ipor_io",
     # Anemoy manages the funds, with Janus Henderson as sub-investment manager.
     "janus-henderson-anemoy": "@anemoycapital",
+    # K3 Capital links to this account from https://k3.capital
+    "k3-capital": "@k3_capital",
     "keyrock": "@keyrock",
     "lagoon-finance": "@lagoon_finance",
     "morpho": "@Morpho",
@@ -205,10 +241,11 @@ CURATOR_FALLBACKS = {"opalaccess-liquidstone-2": "Opal Capital"}
 # AlphaGrowth market description in the snapshot, https://app.rwa.xyz/assets/OALS2T
 # and https://docs.gains.trade/liquidity-farming-pools/gtoken-vaults. The Morpho
 # entries summarise each vault's collateral on 29 December in the Morpho app. The
-# IPOR entries summarise onchain allocations on 30 December.
+# IPOR and Euler entries summarise onchain allocations on 30 December.
 X_DESCRIPTIONS = {
     # Steakhouse High Yield Instant on Base has its address as the slug
     "0xbeeff7ae5e00aae3db302e4b0d8c883810a58100": "USDC lending against a wide range of collateral, including cbBTC and tokenised credit.",
+    "alphagrowth-base-2": "USDC lending against bitcoin, ether and AERO.",
     "alphagrowth-base-ai-6": "USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.",
     "autopilot-usdc-base": "USDC lending spread automatically across yield strategies on Base.",
     "bitcoin-dollar-usdc": "Leveraged position in sBTCD, a yield-bearing token backed by bitcoin and dollars, with bitcoin borrowed to offset its price moves.",
@@ -227,12 +264,31 @@ X_DESCRIPTIONS = {
     "ipor-usdc-ethereum-optimizer": "USDC lending against bitcoin on Morpho.",
     "ipor-usdc-lending-optimizer-base": "USDC lending against bitcoin and ether on Morpho.",
     "ipor-usdc-prime": "USDC lending on Aave.",
+    "k3-capital-asterliquid": "USDT lending against ASTER, the token of the Aster exchange.",
+    "k3-capital-prime-market-3": "USDC lending, mainly against staked ether, ether and bitcoin.",
+    "k3-capital-prime-market-4": "USDT lending, mainly against USDC and tokenised gold.",
+    "k3-capital-pyusd": "PYUSD lending, mainly against sUSDe and USDC.",
+    "k3-capital-pyusd-3": "USDC lending, mainly against sUSDe and PYUSD.",
+    "k3-capital-rlusd-2": "USDC lending against syrupUSDC, sUSDe and RLUSD.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
     "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
     "tau-infinifi-pointsmax-2": "Holds siUSD, the yield-bearing dollar token from infiniFi.",
     "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
 }
+
+
+def make_display_names(leaders: pd.DataFrame) -> pd.Series:
+    """Tell vaults with the same name apart.
+
+    :param leaders: Ranked metrics with ``name``, ``denomination`` and ``address`` (str) columns.
+    :return: Names (str) with the same index. Repeated names get their deposit token
+        in brackets, or the start of the contract address if the token is also the same.
+    """
+    repeated = leaders["name"].duplicated(keep=False)
+    same_token = leaders.duplicated(["name", "denomination"], keep=False)
+    suffix = leaders["denomination"].where(~same_token, leaders["address"].str[:6])
+    return leaders["name"].where(~repeated, leaders["name"] + " (" + suffix + ")")
 
 
 def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
@@ -250,10 +306,10 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
         f"{scope} ranked by annualised return, with at least ${edition.min_tvl / 1000:.0f}k TVL and 180 days of observed price history.",
     ]
     rank_emojis = ("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣")
-    duplicates = leaders["name"].duplicated(keep=False)
+    names = make_display_names(leaders)
     for rank, (vault_id, row) in enumerate(leaders.iterrows(), start=1):
         prefix = rank_emojis[rank - 1]
-        name = f"{row['name']} ({row['address'][:6]})" if duplicates.loc[vault_id] else row["name"]
+        name = names.loc[vault_id]
         curator = X_HANDLES.get(row.get("curator_slug"), row.get("curator_name"))
         if not isinstance(curator, str):
             curator = CURATOR_FALLBACKS.get(row.get("vault_slug"))
@@ -261,7 +317,7 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
         attribution = f"by {curator} on {protocol}" if isinstance(curator, str) and curator and curator != protocol else f"by {protocol}"
         if edition.protocol_slug:
             # The heading names the protocol, so tell the reader which chain the vault is on.
-            attribution = f"by {curator if isinstance(curator, str) else protocol} on {'HyperEVM' if row['chain_id'] == HYPEREVM_CHAIN_ID else row['chain']}"
+            attribution = f"by {curator if isinstance(curator, str) else protocol} on {X_CHAIN_NAMES.get(row['chain_id'], row['chain'])}"
         entry = f"{prefix} {name} {attribution} {row['annualised_return_pct']:+.1f}%"
         description = X_DESCRIPTIONS.get(row.get("vault_slug"), row.get("short_description"))
         if isinstance(description, str) and description.strip():
@@ -365,8 +421,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         raise ValueError(f"Treasury yields do not cover the ranking window through {chart_end.date()}")
     treasury_bills = calculate_treasury_bill_index(yields, chart_end)
 
-    duplicates = leaders["name"].duplicated(keep=False)
-    display_names = leaders["name"].where(~duplicates, leaders["name"] + " (" + leaders["address"].str[:6] + ")")
+    display_names = make_display_names(leaders)
     series = [
         PerformanceSeries(
             vault_id,

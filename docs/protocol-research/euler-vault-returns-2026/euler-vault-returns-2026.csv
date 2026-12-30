@@ -1,0 +1,9 @@
+rank,name,protocol,chain,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,AlphaGrowth Base AI,Euler,Base,148153.9054,2026-06-11 00:36:07,2026-12-24 05:43:02,7.4152,3.9175,https://tradingstrategy.ai/vaults/alphagrowth-base-ai-6,,
+2,K3 Capital Prime Market,Euler,Ethereum,631079.2859,2026-01-01 01:03:11,2026-12-17 10:10:23,6.2973,6.0333,https://tradingstrategy.ai/vaults/k3-capital-prime-market-3,,
+3,K3 Capital Prime Market,Euler,Ethereum,194284.6714,2026-01-07 12:41:35,2026-12-22 17:35:47,5.8471,5.5832,https://tradingstrategy.ai/vaults/k3-capital-prime-market-4,,
+4,K3 Capital ASTERLIQUID,Euler,Binance,107923.4242,2026-01-01 01:48:49,2026-12-21 12:54:08,5.5027,5.3359,https://tradingstrategy.ai/vaults/k3-capital-asterliquid,,
+5,AlphaGrowth Base,Euler,Base,201605.9725,2026-01-06 23:36:07,2026-12-19 07:06:59,4.0281,3.8153,https://tradingstrategy.ai/vaults/alphagrowth-base-2,,
+6,K3 Capital RLUSD,Euler,Ethereum,243272.3954,2026-01-01 01:03:11,2026-12-19 15:21:23,3.6408,3.5125,https://tradingstrategy.ai/vaults/k3-capital-rlusd-2,,
+7,K3 Capital PYUSD,Euler,Ethereum,136752.9925,2026-01-01 01:03:11,2026-12-19 15:21:23,3.4650,3.3429,https://tradingstrategy.ai/vaults/k3-capital-pyusd-3,,
+8,K3 Capital PYUSD,Euler,Ethereum,210428.0060,2026-01-01 01:03:11,2026-12-19 15:21:23,2.3442,2.2621,https://tradingstrategy.ai/vaults/k3-capital-pyusd,,
