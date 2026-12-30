@@ -8,8 +8,8 @@ Run from the repository root with the matched production snapshot files::
     OUTPUT_DIR=/tmp/base-vault-returns-2026 \
     poetry run python scripts/erc-4626/plot-chain-vault-returns-2026.py
 
-`EDITION` selects one of :py:data:`EDITIONS`: `base`, `euler`, `hyperevm`,
-`ipor` or `morpho`.
+`EDITION` selects one of :py:data:`EDITIONS`: `base`, `bnb`, `euler`,
+`hyperevm`, `ipor` or `morpho`.
 The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
 override the shared report cache for Treasury yields and the chain logo.
 """
@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cairosvg
 import numpy as np
 import pandas as pd
 import pyarrow.compute as pc
@@ -76,6 +77,9 @@ class RankingEdition:
 
     #: Vault IDs left out by the investability review, mapped to the reason
     excluded_vaults: dict[str, str] = field(default_factory=dict)
+
+    #: Vault IDs that the snapshot lists under the wrong protocol, mapped to the slug and name of the right one
+    protocol_corrections: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations.
     #: Share prices of an almost empty vault can swing by over 10% within hours.
@@ -169,10 +173,38 @@ EULER_EXCLUDED_VAULTS = {
     "56-0x6d6783c146f2b0b2774c1725297f1845dc502525": "A Lista vault mislabelled as Euler",
 }
 
+# Investability review of the BNB Chain vaults ranked above the last published
+# place, made on 30 December 2026 with the check-top-list-vaults skill.
+BNB_EXCLUDED_VAULTS = {
+    # RockawayX PT Yield. See review_needed in eth_defi/vault/flag.py.
+    "56-0xb5a30e1fa2cf3c8dea882124b3ab5a47a27c5dd2": "Marked for review, and no return since October",
+    # kUSDT. https://bscscan.com/address/0x1c3f35f7883fc4ea8c4bca1507144dc6087ad0fb
+    # collateralizationP() returned 97.75%. Withdraw events cover 30 days.
+    "56-0x1c3f35f7883fc4ea8c4bca1507144dc6087ad0fb": "Reports 98% collateralisation, with about $600 withdrawn in 30 days from a $327k vault",
+}
+
+# These vaults lend through Lista's Moolah contract, returned by their MOOLAH() or
+# MORPHO() getter, but the scanner classifies them as Euler Earn.
+# https://bscscan.com/address/0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C
+BNB_PROTOCOL_CORRECTIONS = {
+    # Lista USDT Vault
+    "56-0x6d6783c146f2b0b2774c1725297f1845dc502525": ("lista-dao", "Lista DAO"),
+    # Pangolins USDT Vault
+    "56-0xeb4f6ffb1038e1cca701e7d53083b37ec5b6ba33": ("lista-dao", "Lista DAO"),
+}
+
 # Rules of the editions published before the current RankingEdition defaults
 PUBLISHED_RULES = {"min_tvl": 100_000, "min_opening_tvl": None, "screen_exit_liquidity": True, "hide_private": False}
 
 EDITIONS = {
+    "bnb": RankingEdition(
+        "BNB Chain",
+        "bnb-vault-returns-2026",
+        chain_id=56,
+        excluded_vaults=BNB_EXCLUDED_VAULTS,
+        protocol_corrections=BNB_PROTOCOL_CORRECTIONS,
+        screen_exit_liquidity=True,
+    ),
     "euler": RankingEdition("Euler", "euler-vault-returns-2026", protocol_slug="euler", excluded_vaults=EULER_EXCLUDED_VAULTS, screen_exit_liquidity=True),
     "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID, **PUBLISHED_RULES),
     "base": RankingEdition(
@@ -202,10 +234,12 @@ X_HANDLES = {
     "centrifuge": "@centrifuge",
     "clearstar-labs": "@ClearstarLabs",
     "d2-finance": "@D2_Finance",
+    "decentralized-usd": "@usddio",
     "detrade": "@DeTradeFund",
     "enzyme": "@enzymefinance",
     "euler": "@eulerfinance",
     "felix": "@felixprotocol",
+    "fluid": "@0xfluid",
     "gains-network": "@gains_trade",
     "gauntlet": "@gauntlet_xyz",
     "harvest": "@harvest_finance",
@@ -217,13 +251,16 @@ X_HANDLES = {
     # K3 Capital links to this account from https://k3.capital
     "k3-capital": "@k3_capital",
     "keyrock": "@keyrock",
+    "kiln": "@Kiln_finance",
     "lagoon-finance": "@lagoon_finance",
+    "lista-dao": "@lista_dao",
     "morpho": "@Morpho",
     "reservoir": "@reservoir_xyz",
     "rockawayx": "@RockawayX",
     "steakhouse-financial": "@SteakhouseFi",
     # TAU Labs operates through 628 Labs, https://www.628labs.xyz
     "tau": "@628Labs",
+    "trust-wallet": "@TrustWallet",
     "veranta": "@verantaxyz",
 }
 
@@ -241,7 +278,7 @@ CURATOR_FALLBACKS = {"opalaccess-liquidstone-2": "Opal Capital"}
 # AlphaGrowth market description in the snapshot, https://app.rwa.xyz/assets/OALS2T
 # and https://docs.gains.trade/liquidity-farming-pools/gtoken-vaults. The Morpho
 # entries summarise each vault's collateral on 29 December in the Morpho app. The
-# IPOR and Euler entries summarise onchain allocations on 30 December.
+# IPOR, Euler and BNB Chain entries summarise onchain allocations on 30 December.
 X_DESCRIPTIONS = {
     # Steakhouse High Yield Instant on Base has its address as the slug
     "0xbeeff7ae5e00aae3db302e4b0d8c883810a58100": "USDC lending against a wide range of collateral, including cbBTC and tokenised credit.",
@@ -255,6 +292,8 @@ X_DESCRIPTIONS = {
     "felix-usde": "USDe lending against established crypto collateral.",
     "felix-usdt0": "USDT0 lending in established markets with liquid collateral.",
     "felix-usdt0-frontier": "USDT0 lending against newer or more volatile collateral, with tighter risk limits.",
+    "fluid-tether-usd-3": "USDT lending on Fluid, with interest paid by borrowers.",
+    "fluid-usd-coin-6": "USDC lending on Fluid, with interest paid by borrowers.",
     "gauntlet-usdc-2": "USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.",
     "gauntlet-usdc-frontier-4": "USDC lending against more volatile collateral, mainly cbXRP and cbBTC.",
     "gtrade-gains-network-usdc-3": "USDC liquidity backing leveraged trades, with income from trading fees and losses when traders profit.",
@@ -271,10 +310,15 @@ X_DESCRIPTIONS = {
     "k3-capital-pyusd-3": "USDC lending, mainly against sUSDe and PYUSD.",
     "k3-capital-rlusd-2": "USDC lending against syrupUSDC, sUSDe and RLUSD.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
+    "lista-usdt-vault": "USDT lending, mainly against staked BNB and bitcoin.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
+    "pangolins-usdt-vault": "USDT lending against bitcoin.",
     "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
+    "savings-usdd-4": "Savings vault that pays interest on USDD, a dollar stablecoin.",
     "tau-infinifi-pointsmax-2": "Holds siUSD, the yield-bearing dollar token from infiniFi.",
     "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
+    "trust-wallet-venus-usdc": "USDC lending on Venus.",
+    "trust-wallet-venus-usdt": "USDT lending on Venus.",
 }
 
 
@@ -403,6 +447,21 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
     return ranked.drop(index=list(edition.excluded_vaults), errors="ignore"), prices
 
 
+def render_chain_logo(chain: str, logo_dir: Path) -> Path | None:
+    """Convert the website's SVG chain logo to the PNG that the chart heading needs.
+
+    :param chain: Chain name from the vault metadata.
+    :param logo_dir: Logo cache, where the PNG is written.
+    :return: PNG path, or ``None`` if the website has no logo for the chain.
+    """
+    uri = fetch_chain_logo_uri(chain, logo_dir)
+    if uri is None:
+        return None
+    path = logo_dir / f"heading-{chain.lower().replace(' ', '-')}.png"
+    cairosvg.svg2png(url=uri, write_to=str(path), output_height=256)
+    return path
+
+
 def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timestamp, cache_dir: Path, path: Path, edition: RankingEdition) -> None:
     """Render the cumulative returns of the ranked vaults and Treasury bills.
 
@@ -422,15 +481,18 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
     treasury_bills = calculate_treasury_bill_index(yields, chart_end)
 
     display_names = make_display_names(leaders)
+    # The export calls BNB Chain "Binance", the name of the exchange. Logos are still looked up by the export's name.
+    labelled = leaders if edition.chain_id is None else leaders.assign(chain=edition.name)
+    source_names = dict(zip(labelled["chain"], leaders["chain"], strict=True))
     series = [
         PerformanceSeries(
             vault_id,
             display_names.loc[vault_id],
-            make_vault_properties(row, DARK_THEME, lambda chain: fetch_chain_logo_uri(chain, cache_dir / "logos")),
+            make_vault_properties(row, DARK_THEME, lambda chain: fetch_chain_logo_uri(source_names.get(chain, chain), cache_dir / "logos")),
             (TREASURY_BILL,),
             ranking_cagr=row["annualised_return_pct"] / 100,
         )
-        for vault_id, row in leaders.iterrows()
+        for vault_id, row in labelled.iterrows()
     ]
 
     with chart_renderer():
@@ -448,6 +510,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         ticks = pd.date_range(START_AT, chart_end, freq="2MS").union([chart_end])
         figure.update_xaxes(tickvals=ticks, tickformat="%b %Y", tickfont_size=19)
         render_figure_png(figure, path, scale=CHART_SCALE)
+    title_logo = load_protocol_logo_path(edition.protocol_slug, DARK_THEME) if edition.protocol_slug else render_chain_logo(leaders["chain"].iloc[0], cache_dir / "logos")
     compose_chart_panel(
         path,
         DARK_THEME,
@@ -457,7 +520,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         "tradingstrategy.ai/vaults",
         path,
         scale=CHART_SCALE,
-        title_logo=load_protocol_logo_path(edition.protocol_slug, DARK_THEME) if edition.protocol_slug else None,
+        title_logo=title_logo,
     )
 
 
@@ -477,6 +540,9 @@ def main() -> None:
         vaults = vaults.loc[vaults["chain_id"].eq(edition.chain_id)]
     if edition.protocol_slug is not None:
         vaults = vaults.loc[vaults["protocol_slug"].eq(edition.protocol_slug)]
+    vaults = vaults.copy()
+    for vault_id, (slug, name) in edition.protocol_corrections.items():
+        vaults.loc[vaults.index == vault_id, ["protocol_slug", "protocol", "protocol_label"]] = [slug, name, name]
     end_at = vaults["end_date"].max()
     if pd.isna(end_at) or not START_AT < end_at < STOP_AT:
         message = f"Expected a {edition.name} snapshot with a 2026 cutoff"
