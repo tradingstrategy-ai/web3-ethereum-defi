@@ -76,6 +76,12 @@ class RankingEdition:
     #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations
     min_opening_tvl: float | None = None
 
+    #: Current TVL in US dollars a vault needs to be ranked
+    min_tvl: float = CRITERIA.min_tvl
+
+    #: Leave out vaults with an active withdrawal capacity warning, and describe a protocol ranking as screened for exit liquidity
+    screen_exit_liquidity: bool = True
+
 
 # Investability review of the Morpho vaults ranked above the last published
 # place, made on 29 December 2026 with the check-top-list-vaults skill. Morpho
@@ -126,14 +132,14 @@ MORPHO_EXCLUDED_VAULTS = {
     "1-0xa8875aaebc4f830524e35d57f9772ffacbdd6c45": "23% lent against reUSD, whose redemptions were strained in December",
 }
 
-# Investability review of all eight qualifying IPOR vaults, made on 30 December
-# 2026. Redemptions by the largest holders were simulated over the previous 14
-# days, and deposit access was read from each vault's access manager.
+# IPOR vaults that only accept deposits from approved addresses, as read from
+# each vault's access manager on 30 December 2026. This edition does not screen
+# for exit liquidity, so vaults that cannot be redeemed at once are ranked.
 IPOR_EXCLUDED_VAULTS = {
-    # Hyperithm mHYPER Looping. https://app.ipor.io/fusion/ethereum/0x0b45a1e71a8a09f5d382fed27202d50ed983aaf3
-    "1-0x0b45a1e71a8a09f5d382fed27202d50ed983aaf3": "Loops the curator's own mHYPER fund token, and the largest holders could not redeem on demand",
     # TESS sUSDe PYUSD (USDC) Loop Vault. https://app.ipor.io/fusion/ethereum/0x32f07401eb177f2c0fc4f95f3928050d88dae7ed
     "1-0x32f07401eb177f2c0fc4f95f3928050d88dae7ed": "Deposits are restricted to allowlisted participants",
+    # TESS USDC wsrUSD Loop. https://app.ipor.io/fusion/ethereum/0x4c5a611694c426cae9335d53e95b885090cf8c31
+    "1-0x4c5a611694c426cae9335d53e95b885090cf8c31": "Deposits are restricted to allowlisted participants",
     # TESS USDC Lending Optimiser. https://app.ipor.io/fusion/ethereum/0xc825779c89120eeef746c51130b362478e181d39
     "1-0xc825779c89120eeef746c51130b362478e181d39": "Deposits are restricted to allowlisted participants",
 }
@@ -154,7 +160,15 @@ EDITIONS = {
     ),
     # Bitcoin Dollar USDC held about $400 on its first day, when its share price
     # swung by over 10% within hours. Counting from launch would show a 21% return.
-    "ipor": RankingEdition("IPOR", "ipor-vault-returns-2026", protocol_slug="ipor-fusion", excluded_vaults=IPOR_EXCLUDED_VAULTS, min_opening_tvl=CRITERIA.min_tvl),
+    "ipor": RankingEdition(
+        "IPOR",
+        "ipor-vault-returns-2026",
+        protocol_slug="ipor-fusion",
+        excluded_vaults=IPOR_EXCLUDED_VAULTS,
+        min_opening_tvl=50_000,
+        min_tvl=50_000,
+        screen_exit_liquidity=False,
+    ),
     "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS),
 }
 
@@ -173,6 +187,7 @@ X_HANDLES = {
     "gains-network": "@gains_trade",
     "gauntlet": "@gauntlet_xyz",
     "harvest": "@harvest_finance",
+    "hyperithm": "@hyperithm",
     "hypurrfi": "@HypurrFi",
     "ipor": "@ipor_io",
     # Anemoy manages the funds, with Janus Henderson as sub-investment manager.
@@ -180,8 +195,11 @@ X_HANDLES = {
     "keyrock": "@keyrock",
     "lagoon-finance": "@lagoon_finance",
     "morpho": "@Morpho",
+    "reservoir": "@reservoir_xyz",
     "rockawayx": "@RockawayX",
     "steakhouse-financial": "@SteakhouseFi",
+    # TAU Labs operates through 628 Labs, https://www.628labs.xyz
+    "tau": "@628Labs",
     "veranta": "@verantaxyz",
 }
 
@@ -216,12 +234,16 @@ X_DESCRIPTIONS = {
     "gauntlet-usdc-frontier-4": "USDC lending against more volatile collateral, mainly cbXRP and cbBTC.",
     "gtrade-gains-network-usdc-3": "USDC liquidity backing leveraged trades, with income from trading fees and losses when traders profit.",
     "huma-usdc-main-2": "USDC lending against PST, Huma's payment financing token.",
+    "hyperithm-mhyper-looping": "Leveraged position in mHYPER, a tokenised fund run by the same manager, with USDC borrowed on Morpho.",
     "hypurrfi-earn-usdc": "USDC lending through Euler Earn, with allocation to Clearstar Yield.",
     "ipor-usdc-ethereum-optimizer": "USDC lending against bitcoin on Morpho.",
     "ipor-usdc-lending-optimizer-base": "USDC lending against bitcoin and ether on Morpho.",
     "ipor-usdc-prime": "USDC lending on Aave.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
+    "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
+    "tau-infinifi-pointsmax-2": "Holds siUSD, the yield-bearing dollar token from infiniFi.",
+    "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
 }
 
 
@@ -232,10 +254,12 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
     :param edition: Ranking being published.
     :return: X draft with one description below each entry where available.
     """
-    scope = "Stablecoin vaults across all chains, screened for exit liquidity and" if edition.protocol_slug else "Stablecoin vaults"
+    scope = "Stablecoin vaults"
+    if edition.protocol_slug:
+        scope += " across all chains, screened for exit liquidity and" if edition.screen_exit_liquidity else " across all chains,"
     paragraphs = [
         f"BEST VAULTS ON {edition.name.upper()} 2026",
-        f"{scope} ranked by annualised return, with at least $100k TVL and 180 days of observed price history.",
+        f"{scope} ranked by annualised return, with at least ${edition.min_tvl / 1000:.0f}k TVL and 180 days of observed price history.",
     ]
     rank_emojis = ("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣")
     duplicates = leaders["name"].duplicated(keep=False)
@@ -282,7 +306,8 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
     """Rank eligible vaults by calendar-year CAGR.
 
     Closed deposit or redemption windows do not disqualify a vault from this
-    historical comparison. The standard withdrawal capacity warning still applies.
+    historical comparison. The standard withdrawal capacity warning still applies,
+    unless the edition does not screen for exit liquidity.
     A duplicate listing is dropped only when the listing it repeats also qualifies.
     Vaults that failed the investability review are dropped and logged.
 
@@ -294,9 +319,10 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
         returns, followed by the usable hourly prices for drawing curves.
     """
     eligible = filter_eligible_vaults(vaults, end_at, CRITERIA)
-    eligible = exclude_chart_risks(exclude_amm_pools(select_comparable_vaults(eligible), CRITERIA), CRITERIA)
+    comparable = select_comparable_vaults(eligible) if edition.screen_exit_liquidity else eligible.loc[eligible["protocol_identified"]]
+    eligible = exclude_chart_risks(exclude_amm_pools(comparable, CRITERIA), CRITERIA)
     stablecoin = eligible["denomination"].map(lambda symbol: isinstance(symbol, str) and is_stablecoin_like(symbol))
-    eligible = eligible.loc[stablecoin & eligible["current_nav"].ge(CRITERIA.min_tvl)]
+    eligible = eligible.loc[stablecoin & eligible["current_nav"].ge(edition.min_tvl)]
     if eligible.empty:
         message = f"No {edition.name} vaults meet the 2026 snapshot eligibility criteria"
         raise ValueError(message)
@@ -379,7 +405,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         path,
         DARK_THEME,
         f"{edition.name} vaults with the highest returns (2026)",
-        "Stablecoin vaults by CAGR · $100k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults else ""),
+        f"Stablecoin vaults by CAGR · ${edition.min_tvl / 1000:.0f}k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults and edition.screen_exit_liquidity else ""),
         "",
         "tradingstrategy.ai/vaults",
         path,

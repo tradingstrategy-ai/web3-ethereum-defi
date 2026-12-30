@@ -62,6 +62,10 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["deposits-closed"]
 
+    edition = script["RankingEdition"]("Example", "example", min_tvl=150_000, screen_exit_liquidity=False)
+    ranked, _ = rank_vaults(vaults.assign(current_nav=vaults["current_nav"].where(vaults["id"] != "illiquid", 150_000)), path, end_at, edition)
+    assert ranked.index.tolist() == ["illiquid", "open"]
+
 
 def test_opening_tvl_ignores_launch_prices(tmp_path: Path) -> None:
     """Start returns when a vault first holds the minimum TVL, and keep later dips below it.

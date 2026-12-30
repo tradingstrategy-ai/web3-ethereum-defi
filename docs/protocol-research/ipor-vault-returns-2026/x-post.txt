@@ -1,20 +1,29 @@
 BEST VAULTS ON IPOR 2026
 
-Stablecoin vaults across all chains, screened for exit liquidity and ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+Stablecoin vaults across all chains, ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
 
-🥇 Bitcoin Dollar USDC by @BTCDOfficial on Ethereum +10.8%
+🥇 Bitcoin Dollar USDC by @BTCDOfficial on Ethereum +11.7%
 Leveraged position in sBTCD, a yield-bearing token backed by bitcoin and dollars, with bitcoin borrowed to offset its price moves.
 
-🥈 Autopilot USDC Base by @harvest_finance on Base +4.9%
+🥈 Hyperithm mHYPER Looping by @hyperithm on Ethereum +10.3%
+Leveraged position in mHYPER, a tokenised fund run by the same manager, with USDC borrowed on Morpho.
+
+🥉 Reservoir srUSD Looping Ethereum by @reservoir_xyz on Ethereum +5.8%
+Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.
+
+4️⃣ TAU Yield Bond ETF by @628Labs on Ethereum +5.0%
+USDC yield strategy, with almost all funds now waiting in a redemption queue.
+
+5️⃣ Autopilot USDC Base by @harvest_finance on Base +4.9%
 USDC lending spread automatically across yield strategies on Base.
 
-🥉 IPOR USDC Lending Optimizer Base by @ipor_io on Base +4.1%
+6️⃣ IPOR USDC Lending Optimizer Base by @ipor_io on Base +4.1%
 USDC lending against bitcoin and ether on Morpho.
 
-4️⃣ IPOR USDC Ethereum Optimizer by @ipor_io on Ethereum +3.3%
-USDC lending against bitcoin on Morpho.
+7️⃣ TAU InfiniFi Pointsmax by @628Labs on Ethereum +3.4%
+Holds siUSD, the yield-bearing dollar token from infiniFi.
 
-5️⃣ IPOR USDC Prime by @ipor_io on Arbitrum +2.3%
-USDC lending on Aave.
+8️⃣ IPOR USDC Ethereum Optimizer by @ipor_io on Ethereum +3.3%
+USDC lending against bitcoin on Morpho.
 
 👇 More 2026 top vaults in the thread below.

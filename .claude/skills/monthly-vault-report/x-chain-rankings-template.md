@@ -10,7 +10,7 @@ Vaults with closed deposit or redemption windows remain eligible when they meet 
 
 Count listings of the same portfolio once, for example a wrapper and the vault it holds. Record the omitted listing and the reason in the renderer.
 
-For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The introduction then says the vaults are screened for exit liquidity.
+For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The introduction then says the vaults are screened for exit liquidity. The IPOR edition ranks public vaults with at least $50k and sets `screen_exit_liquidity=False`, which also removes that wording.
 
 Check the first days of each vault's price history. If share prices swing while the vault holds little money, set `min_opening_tvl` for the edition so returns count from the first observation at that TVL.
 
