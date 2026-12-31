@@ -177,8 +177,9 @@ def collect_hyperliquid_vault_observations(
     :param timeout:
         Per-request timeout in seconds.
     :param time_budget:
-        Stop starting new reads after this time. No observation is written for
-        the vaults left unread. ``None`` reads every vault.
+        Stop reading after this time, including retries under way. No
+        observation is written for vaults that were not started. ``None`` reads
+        every vault.
     :return:
         Number of attempted vault observations.
     """
@@ -209,6 +210,8 @@ def collect_hyperliquid_vault_observations(
     session_pool = list(worker_sessions)
     session_lock = threading.Lock()
     deadline = time.monotonic() + time_budget.total_seconds() if time_budget is not None else None
+    for worker_session in worker_sessions:
+        worker_session.request_deadline = deadline
 
     def _worker(summary: VaultSummary) -> tuple[PerpVaultObservationBundle, dict[str, Any]] | None:
         if deadline is not None and time.monotonic() >= deadline:

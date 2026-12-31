@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from eth_defi.event_reader.webshare import ProxyRotator, WebshareProxy
 from eth_defi.hyperliquid.vault_metrics_db import HyperliquidScanCoverage
 from eth_defi.vault import scan_all_chains, scan_manifest
 from eth_defi.vault.scan_all_chains import ChainConfig, ChainResult, run_scan_tick, save_cycle_state
@@ -214,8 +215,9 @@ def test_hypercore_scan_coverage_gates_schedule_and_provenance(tmp_path: Path, m
     database = SimpleNamespace(scan_coverage=HyperliquidScanCoverage(attempted=attempted, successful=successful), get_vault_count=lambda: attempted, close=lambda: None)
     merged: list[object] = []
     monkeypatch.delenv("GS_SHEET_URL", raising=False)
-    monkeypatch.setattr("eth_defi.event_reader.webshare.load_proxy_rotator", lambda: None)
-    monkeypatch.setattr("eth_defi.hyperliquid.high_freq_metrics.run_high_freq_scan", lambda **kwargs: database)
+    monkeypatch.setattr("eth_defi.event_reader.webshare.load_proxy_rotator", lambda: ProxyRotator(proxies=[WebshareProxy(None, 80, "user", "password", "FI", None)]))
+    scans: list[dict] = []
+    monkeypatch.setattr("eth_defi.hyperliquid.high_freq_metrics.run_high_freq_scan", lambda **kwargs: scans.append(kwargs) or database)
     monkeypatch.setattr("eth_defi.hyperliquid.vault_data_export.merge_into_vault_database", lambda db, *args, **kwargs: merged.append(db))
     monkeypatch.setattr(scan_all_chains, "print_dashboard", lambda *args, **kwargs: None)
     scheduled: list[str] = []
@@ -261,6 +263,8 @@ def test_hypercore_scan_coverage_gates_schedule_and_provenance(tmp_path: Path, m
         on_price_scan_success=provenance.append,
     )
 
+    assert scans[0]["session"]._direct_session is not None, "The scanner must be able to continue without proxies"
+    assert scans[0]["details_time_budget"] + scans[0]["positions_time_budget"] < datetime.timedelta(hours=1)
     assert merged == [database], "What the scan did read must still be merged"
     assert results["Hypercore"].status == ("success" if accepted else "failed")
     assert scheduled == (["Hypercore"] if accepted else [])

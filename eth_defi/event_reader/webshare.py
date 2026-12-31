@@ -179,12 +179,13 @@ class ProxyStateManager:
                 logger.warning("Unknown proxy state file version %d, ignoring", version)
                 return
 
-            for proxy_id, entry_data in data.get("failed_proxies", {}).items():
-                self._failed_proxies[proxy_id] = FailedProxyEntry(
-                    failed_at=datetime.datetime.fromisoformat(entry_data["failed_at"]),
-                    reason=entry_data["reason"],
-                    failure_count=entry_data.get("failure_count", 1),
-                )
+            with self._lock:
+                for proxy_id, entry_data in data.get("failed_proxies", {}).items():
+                    self._failed_proxies[proxy_id] = FailedProxyEntry(
+                        failed_at=datetime.datetime.fromisoformat(entry_data["failed_at"]),
+                        reason=entry_data["reason"],
+                        failure_count=entry_data.get("failure_count", 1),
+                    )
 
             logger.debug(
                 "Loaded %d failed proxy entries from %s",
@@ -246,7 +247,9 @@ class ProxyStateManager:
     def record_failure(self, proxy: WebshareProxy, reason: str) -> None:
         """Record a proxy failure.
 
-        Updates the failure timestamp and increments the failure count.
+        Updates the failure timestamp and increments the failure count. A file
+        that cannot be written only loses the record for later runs, so it must
+        not fail the request being handled.
         """
         proxy_id = self.get_proxy_id(proxy)
         now = native_datetime_utc_now()
@@ -259,7 +262,10 @@ class ProxyStateManager:
                 failure_count=existing.failure_count + 1 if existing is not None else 1,
             )
             self._failed_proxies[proxy_id] = entry
-            self.save()
+            try:
+                self.save()
+            except OSError as e:
+                logger.warning("Could not save proxy failures to %s: %s", self.state_path, e)
 
         logger.log(
             self.log_level,
@@ -276,21 +282,23 @@ class ProxyStateManager:
         """
         grace_cutoff = native_datetime_utc_now() - datetime.timedelta(days=GRACE_PERIOD_DAYS)
 
-        expired = [proxy_id for proxy_id, entry in self._failed_proxies.items() if entry.failed_at <= grace_cutoff]
+        with self._lock:
+            expired = [proxy_id for proxy_id, entry in self._failed_proxies.items() if entry.failed_at <= grace_cutoff]
 
-        for proxy_id in expired:
-            del self._failed_proxies[proxy_id]
+            for proxy_id in expired:
+                del self._failed_proxies[proxy_id]
 
-        if expired:
-            logger.debug("Cleaned up %d expired proxy failure entries", len(expired))
-            self.save()
+            if expired:
+                logger.debug("Cleaned up %d expired proxy failure entries", len(expired))
+                self.save()
 
         return len(expired)
 
     def get_blocked_count(self) -> int:
         """Return the number of currently blocked proxies."""
         grace_cutoff = native_datetime_utc_now() - datetime.timedelta(days=GRACE_PERIOD_DAYS)
-        return sum(1 for e in self._failed_proxies.values() if e.failed_at > grace_cutoff)
+        with self._lock:
+            return sum(1 for e in self._failed_proxies.values() if e.failed_at > grace_cutoff)
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,11 +384,15 @@ class ProxyPoolHealth:
         """Whether requests must avoid the pool."""
         return self.disabled_reason is not None
 
-    def record_success(self) -> None:
-        """Note that a proxy delivered a response.
+    def record_success(self, proxy: WebshareProxy) -> None:
+        """Note that a proxy delivered a good response.
 
         A working pool shows that earlier connection failures were the fault of
-        the single proxies, so they are stored now.
+        the single proxies, so they are stored now. Earlier failures of the
+        proxy that just worked are dropped.
+
+        :param proxy:
+            Proxy used for the request.
         """
         with self._lock:
             if self.disabled:
@@ -388,8 +400,9 @@ class ProxyPoolHealth:
             self._failures_in_row = 0
             confirmed, self._unconfirmed = self._unconfirmed, []
         if self.state_manager is not None:
-            for proxy, reason in confirmed:
-                self.state_manager.record_failure(proxy, reason)
+            for failed_proxy, reason in confirmed:
+                if failed_proxy != proxy:
+                    self.state_manager.record_failure(failed_proxy, reason)
 
     def record_failure(self, proxy: WebshareProxy, reason: str, *, tunnel_status: int | None = None, connection_failed: bool = True) -> None:
         """Note a failed request and disable the pool when it looks unusable.

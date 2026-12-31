@@ -1983,11 +1983,14 @@ HYPERCORE_DETAILS_TIME_BUDGET = datetime.timedelta(minutes=40)
 #: Time for reading HyperCore perp positions after the vault details.
 HYPERCORE_POSITIONS_TIME_BUDGET = datetime.timedelta(minutes=10)
 
-#: Retries for one HyperCore scan request, both in the HTTP adapter and outside it.
+#: Retries for one HyperCore scan request, after 2, 4, 8 and 16 seconds.
 #:
 #: The session defaults let a live executor wait out an API outage of more than
-#: ten minutes. Repeated for every vault, that would take days.
-HYPERCORE_SCAN_RETRIES = 2
+#: ten minutes. Repeated for every vault, that would use up the time budget.
+HYPERCORE_SCAN_RETRIES = 4
+
+#: First wait of :py:data:`HYPERCORE_SCAN_RETRIES`, in seconds.
+HYPERCORE_SCAN_RETRY_BACKOFF = 2.0
 
 
 def _run_hypercore_scan(
@@ -2263,8 +2266,11 @@ def scan_hypercore_hf_fn(
     session = create_hyperliquid_session(
         requests_per_second=1.0,
         rotator=rotator,
-        retries=HYPERCORE_SCAN_RETRIES,
+        # Retries inside the HTTP adapter bypass its rate limiter and obey any
+        # Retry-After header, however long. post_info() retries instead.
+        retries=0,
         post_info_retry_attempts=HYPERCORE_SCAN_RETRIES,
+        post_info_retry_backoff_factor=HYPERCORE_SCAN_RETRY_BACKOFF,
         direct_fallback=True,
     )
 

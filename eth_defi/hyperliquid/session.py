@@ -106,6 +106,12 @@ DEFAULT_REQUESTS_PER_SECOND = 1.0
 #: before falling back to direct connection
 MAX_PROXY_ROTATIONS = 3
 
+#: Client error statuses that a proxy exit can cause while a direct request works.
+#:
+#: Used only with direct fallback, together with every 5xx status. Other client
+#: errors describe the request itself and are the same on any connection.
+PROXY_RELATED_CLIENT_ERRORS = frozenset({403, 407, 408, 429})
+
 #: Curl's documented total-transfer timeout exit code, distinct from HTTP errors.
 CURL_OPERATION_TIMED_OUT = 28
 
@@ -181,6 +187,10 @@ class HyperliquidSession(Session):
         self._pool_health: ProxyPoolHealth | None = None
         #: Sends direct fallback requests, whose adapter is shared with worker clones.
         self._direct_session: Session | None = None
+        #: Absolute ``time.monotonic()`` limit for :py:meth:`post_info`, including
+        #: its retries and sleeps. A scan sets this on its worker clones. Live
+        #: executors leave it unset, because they must wait out API outages.
+        self.request_deadline: float | None = None
         # Store adapter config so clone_for_worker can create independent rate limiters
         self._adapter_config: dict | None = None
         #: Maximum proxy rotations per post_info() call before giving up
@@ -462,6 +472,10 @@ class HyperliquidSession(Session):
         :py:class:`~eth_defi.event_reader.webshare.ProxyPoolHealth` has
         disabled the pool.
 
+        With :py:attr:`request_deadline` set, no attempt or sleep starts after
+        it, and failed direct connections are retried like HTTP errors. The
+        limit is approximate: an attempt under way ends by its socket timeout.
+
         :param payload:
             JSON request body for the ``/info`` endpoint.
         :param timeout:
@@ -490,37 +504,34 @@ class HyperliquidSession(Session):
         outer_retries = 0
         rotations_used = False
         while True:
+            attempt_timeout = timeout
+            if self.request_deadline is not None:
+                remaining = self.request_deadline - time.monotonic()
+                if remaining <= 0:
+                    msg = f"Time limit reached before Hyperliquid /info request type {payload.get('type')}"
+                    raise requests_lib.Timeout(msg)
+                attempt_timeout = min(timeout, remaining)
+
             # Read the pool state once: another worker may disable it at any time.
             proxy = self._rotator.current() if self.proxy_enabled and not rotations_used else None
             proxy_url = proxy.to_proxy_url() if proxy is not None else None
+            transport = self
             if proxy is None and self._direct_session is not None:
                 transport = self._direct_session
-            else:
-                transport = self
-                if proxy is None:
-                    # Without direct fallback the current proxy stays in use.
-                    proxy_url = self.active_proxy_url
+            elif proxy is None:
+                # Without direct fallback the current proxy stays in use.
+                proxy_url = self.active_proxy_url
             self._request_count += 1
+            # Only the transport call belongs in this block: bookkeeping errors
+            # must not look like a failed connection.
             try:
                 response = transport.post(
                     f"{self.api_url}/info",
                     json=payload,
                     headers={"Content-Type": "application/json"},
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     proxies={"http": proxy_url, "https": proxy_url} if proxy_url else None,
                 )
-                if proxy is not None and response.status_code in throttle_statuses:
-                    # The proxy is only throttled and recovers within minutes,
-                    # so it must not be blocked.
-                    if self._rotate_after_failure(proxy, f"HTTP {response.status_code} throttled (proxy not marked dead)", rotations, connection_failed=False):
-                        rotations += 1
-                        continue
-                    if self._direct_session is not None:
-                        rotations_used = True
-                        continue
-                elif proxy is not None and self._pool_health is not None:
-                    self._pool_health.record_success()
-                return response
             except requests_lib.exceptions.RetryError as exc:
                 if proxy is not None:
                     if self._rotate_after_failure(proxy, "HTTP 429 or 5xx (proxy not marked dead)", rotations, connection_failed=False):
@@ -529,25 +540,10 @@ class HyperliquidSession(Session):
                     rotations_used = True
                     if self._direct_session is not None:
                         continue
-                if outer_retries < self.post_info_retry_attempts:
-                    outer_retries += 1
-                    # Production incident, 2026-07-04: Hyperliquid returned
-                    # repeated 502 Bad Gateway responses for ``userVaultEquities``.
-                    # Sleep outside the adapter retry loop so live trading can
-                    # ride through short upstream outages instead of crashing
-                    # after a single urllib3 retry budget is exhausted.
-                    sleep_seconds = self.post_info_retry_backoff_factor * (2 ** (outer_retries - 1))
-                    logger.warning(
-                        "Hyperliquid /info request type %s exhausted adapter retries: %s. Sleeping %.1f seconds before outer retry %d/%d",
-                        payload.get("type"),
-                        exc,
-                        sleep_seconds,
-                        outer_retries,
-                        self.post_info_retry_attempts,
-                    )
-                    time.sleep(sleep_seconds)
-                    continue
-                raise
+                if not self._sleep_before_outer_retry(payload, exc, outer_retries):
+                    raise
+                outer_retries += 1
+                continue
             except (requests_lib.ConnectionError, requests_lib.Timeout, OSError) as exc:
                 if proxy is not None:
                     tunnel_status = get_proxy_tunnel_status(exc)
@@ -558,7 +554,64 @@ class HyperliquidSession(Session):
                     if self._direct_session is not None:
                         rotations_used = True
                         continue
+                elif self.request_deadline is not None and self._sleep_before_outer_retry(payload, exc, outer_retries):
+                    outer_retries += 1
+                    continue
                 raise
+
+            if proxy is None:
+                return response
+
+            status = response.status_code
+            proxy_failed = status in throttle_statuses
+            if self._pool_health is not None:
+                proxy_failed = proxy_failed or status in PROXY_RELATED_CLIENT_ERRORS or status >= 500
+                if status < 400:
+                    self._pool_health.record_success(proxy)
+            if not proxy_failed:
+                return response
+            # The proxy is throttled or refused by the target, which can pass,
+            # so it must not be blocked.
+            if self._rotate_after_failure(proxy, f"HTTP {status} (proxy not marked dead)", rotations, connection_failed=False):
+                rotations += 1
+            elif self._direct_session is not None:
+                rotations_used = True
+            else:
+                return response
+
+    def _sleep_before_outer_retry(self, payload: dict, exc: Exception, outer_retries: int) -> bool:
+        """Wait before repeating a request that failed on its final connection.
+
+        Production incident, 2026-07-04: Hyperliquid returned repeated 502 Bad
+        Gateway responses for ``userVaultEquities``. Sleeping outside the
+        adapter retry loop lets live trading ride through short upstream
+        outages instead of crashing after one urllib3 retry budget.
+
+        :param payload:
+            Request body, for the log message.
+        :param exc:
+            Failure of the last attempt.
+        :param outer_retries:
+            Outer retries already made for this request.
+        :return:
+            ``False`` without sleeping if no retry is left, or if the wait
+            would pass :py:attr:`request_deadline`.
+        """
+        if outer_retries >= self.post_info_retry_attempts:
+            return False
+        sleep_seconds = self.post_info_retry_backoff_factor * (2**outer_retries)
+        if self.request_deadline is not None and time.monotonic() + sleep_seconds >= self.request_deadline:
+            return False
+        logger.warning(
+            "Hyperliquid /info request type %s failed: %s. Sleeping %.1f seconds before outer retry %d/%d",
+            payload.get("type"),
+            exc,
+            sleep_seconds,
+            outer_retries + 1,
+            self.post_info_retry_attempts,
+        )
+        time.sleep(sleep_seconds)
+        return True
 
     def clone_for_worker(
         self,

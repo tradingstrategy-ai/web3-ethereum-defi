@@ -405,6 +405,9 @@ def fetch_and_store_vault_high_freq(
                 vault_address,
                 e,
             )
+            # Do not claim any date as covered. The loop below would otherwise
+            # store zero flows over values measured by an earlier scan.
+            flow_start_date = None
 
     # Store metadata
     follower_count = len(info.followers)
@@ -648,8 +651,8 @@ def run_high_freq_scan(
     :param full_scan:
         Bypass min_tvl and process all tracked + API vaults.
     :param details_time_budget:
-        Stop starting new vault reads after this time. Requests under way
-        finish. Vaults left unread count as failed in the scan coverage.
+        Stop reading vaults after this time, including retries of a vault under
+        way. Vaults left unread count as failed in the scan coverage.
         ``None`` reads every vault however long it takes.
     :param positions_time_budget:
         The same limit for the position reads that follow.
@@ -680,7 +683,8 @@ def run_high_freq_scan(
                 attempt + 1,
                 e,
             )
-            continue
+            if attempt < 2:
+                time.sleep(5)
 
     if vault_summaries is None:
         raise RuntimeError("Failed to fetch vault summaries after 3 attempts")
@@ -736,6 +740,8 @@ def run_high_freq_scan(
 
         # Pre-create bounded pool of cloned sessions
         session_pool = [session.clone_for_worker(proxy_start_index=i) for i in range(n_workers)]
+        for worker_session in session_pool:
+            worker_session.request_deadline = details_deadline
         session_lock = threading.Lock()
 
         def _hf_worker(summary: VaultSummary) -> bool:
@@ -762,12 +768,14 @@ def run_high_freq_scan(
 
         success_count = sum(results)
         fail_count = len(results) - success_count
+        read_addresses = {summary.vault_address.lower() for summary, success in zip(filtered, results, strict=True) if success}
         if details_deadline is not None and time.monotonic() >= details_deadline:
             logger.warning("HF vault details used the time budget of %s: %d of %d vaults read", details_time_budget, success_count, len(results))
     else:
         logger.info("No vaults matched filters, skipping parallel fetch")
         success_count = 0
         fail_count = 0
+        read_addresses = set()
 
     position_attempts = collect_hyperliquid_vault_observations(
         session,
@@ -780,13 +788,13 @@ def run_high_freq_scan(
 
     # Lifecycle maintenance (runs unconditionally)
     if vault_addresses is None:
-        processed_addresses = {s.vault_address.lower() for s in filtered}
         all_api_addresses = {s.vault_address.lower() for s in vault_summaries}
 
         stale_updates = []
         for summary in vault_summaries:
             addr = summary.vault_address.lower()
-            if addr not in processed_addresses:
+            # Includes selected vaults whose details could not be read
+            if addr not in read_addresses:
                 stale_updates.append(
                     (
                         float(summary.tvl),
@@ -799,7 +807,7 @@ def run_high_freq_scan(
         if stale_updates:
             db.update_vault_tvl_bulk(stale_updates)
             logger.info(
-                "Updated TVL for %d unprocessed vaults from bulk API data",
+                "Updated TVL for %d vaults without new details from bulk API data",
                 len(stale_updates),
             )
 

@@ -16,10 +16,11 @@ concurrency regression test is offline and uses synthetic rows only.
 import datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 import pytest
+import requests
 from joblib import Parallel, delayed
 
 from eth_defi.compat import native_datetime_utc_now
@@ -30,7 +31,7 @@ from eth_defi.hyperliquid.high_freq_metrics import (
     fetch_and_store_vault_high_freq,
     run_high_freq_scan,
 )
-from eth_defi.hyperliquid.session import create_hyperliquid_session
+from eth_defi.hyperliquid.session import HyperliquidSession, create_hyperliquid_session
 from eth_defi.hyperliquid.vault import HyperliquidVault, PortfolioHistory, VaultSummary, fetch_all_vaults
 from eth_defi.hyperliquid.vault_metrics_db import HyperliquidScanCoverage
 
@@ -112,7 +113,7 @@ def test_high_freq_scan_stops_at_time_budget(tmp_path) -> None:
 
     with (
         patch("eth_defi.hyperliquid.high_freq_metrics.fetch_all_vaults", return_value=summaries),
-        patch.object(session, "post_info") as post_info,
+        patch.object(HyperliquidSession, "post_info") as post_info,
     ):
         db = run_high_freq_scan(
             session,
@@ -129,6 +130,74 @@ def test_high_freq_scan_stops_at_time_budget(tmp_path) -> None:
         assert db.con.execute("SELECT count(*) FROM perp_vault_account_observations").fetchone()[0] == 0
     finally:
         db.close()
+
+
+def test_deposit_pagination_stops_when_api_repeats_a_page() -> None:
+    """An API that ignores the end time must not keep the reader looping."""
+    page = [{"time": 1_700_000_000_000 + i, "hash": "0x00", "delta": {"type": "deposit", "usdc": "1"}} for i in range(2000)]
+    session = SimpleNamespace(post_info=Mock(return_value=SimpleNamespace(raise_for_status=lambda: None, json=lambda: page)))
+
+    with pytest.raises(ValueError, match="do not advance"):
+        list(fetch_vault_deposits(session, "0x0000000000000000000000000000000000000001", start_time=datetime.datetime(2023, 11, 1), end_time=datetime.datetime(2023, 12, 1)))
+
+    assert session.post_info.call_count == 2
+
+
+def test_failed_reads_keep_stored_flows_and_refresh_tvl(tmp_path) -> None:
+    """A failed request must not replace good data with zeroes or old values.
+
+    1. Scan a vault with a deposit and store its daily flow
+    2. Scan again while the deposit history fails, and check the stored flow
+    3. Scan again while the vault details fail, and check that TVL still follows the bulk listing
+    """
+    address = "0x0000000000000000000000000000000000000001"
+    now = native_datetime_utc_now()
+    yesterday = datetime.datetime.combine(now.date() - datetime.timedelta(days=1), datetime.time(12))
+    points = [(yesterday - datetime.timedelta(days=1), Decimal(10_000)), (yesterday, Decimal(10_100))]
+    history = PortfolioHistory(period="allTime", account_value_history=points, pnl_history=[(points[0][0], Decimal(0)), (points[1][0], Decimal(100))], volume=Decimal(0))
+    info = SimpleNamespace(
+        name="Test vault",
+        leader="0x00000000000000000000000000000000000000ff",
+        description="",
+        is_closed=False,
+        allow_deposits=True,
+        relationship_type="normal",
+        create_time=None,
+        commission_rate=None,
+        leader_fraction=None,
+        leader_commission=None,
+        max_distributable=None,
+        max_withdrawable=None,
+        followers=[],
+        portfolio={"allTime": history},
+    )
+
+    def scan(tvl: int, *, details: object = info, deposits: object = None) -> HyperliquidHighFreqMetricsDatabase:
+        """Run one scan with the given API results."""
+        summary = VaultSummary(name="Test vault", vault_address=address, leader=info.leader, tvl=Decimal(tvl), is_closed=False, relationship_type="normal")
+        with (
+            patch("eth_defi.hyperliquid.high_freq_metrics.fetch_all_vaults", return_value=[summary]),
+            patch("eth_defi.hyperliquid.high_freq_metrics.fetch_vault_deposits", side_effect=deposits, return_value=[]),
+            patch("eth_defi.hyperliquid.high_freq_metrics.aggregate_daily_flows", return_value={yesterday.date(): (1, 0, 500.0, 0.0)}),
+            patch("eth_defi.hyperliquid.high_freq_metrics.collect_hyperliquid_vault_observations", return_value=0),
+            patch.object(HyperliquidHighFreqMetricsDatabase, "fetch_vault_metadata", return_value=details),
+        ):
+            return run_high_freq_scan(SimpleNamespace(proxy_enabled=False, clone_for_worker=lambda **_: SimpleNamespace()), db_path=tmp_path / "hf.duckdb", max_workers=1, min_tvl=0)
+
+    def read(db: HyperliquidHighFreqMetricsDatabase) -> tuple[float, float]:
+        """Return the latest stored daily deposits and the vault TVL, then close the database."""
+        try:
+            deposit = db.con.execute("SELECT deposit_usd FROM vault_high_freq_prices ORDER BY timestamp DESC LIMIT 1").fetchone()[0]
+            return deposit, db.con.execute("SELECT tvl FROM vault_metadata").fetchone()[0]
+        finally:
+            db.close()
+
+    # 1. Scan a vault with a deposit and store its daily flow
+    assert read(scan(10_100)) == pytest.approx((500, 10_100))
+    # 2. Scan again while the deposit history fails, and check the stored flow
+    assert read(scan(10_100, deposits=requests.Timeout("slow"))) == pytest.approx((500, 10_100))
+    # 3. Scan again while the vault details fail, and check that TVL still follows the bulk listing
+    assert read(scan(12_000, details=None)) == pytest.approx((500, 12_000))
 
 
 @pytest.mark.timeout(180)

@@ -33,7 +33,7 @@ The published manifest then held a HyperCore scan time of 31 December 03:14 with
 
 ### Direct fallback is opt-in (`eth_defi/hyperliquid/session.py`)
 
-Add `direct_fallback: bool = False` to `create_hyperliquid_session()`. Only `scan_hypercore_hf_fn()` enables it. The trade history sync uses a higher request rate that has not been checked against a single IP, so it keeps its current behaviour. Sessions without a rotator, including live executors, do not change.
+Add `direct_fallback: bool = False` to `create_hyperliquid_session()`. Only `scan_hypercore_hf_fn()` enables it. The trade history sync uses a higher request rate that has not been checked against a single IP, so it does not get the fallback. It does get the two corrections below that apply to every proxied session: it rotates on `RetryError`, and it no longer blocks a proxy for a 402. Sessions without a rotator, including live executors, do not change.
 
 With the option enabled:
 
@@ -51,18 +51,19 @@ Add `ProxyPoolHealth`, a lock-protected record shared by a session and its clone
 The pool is disabled by either of:
 
 - one HTTP 402 from the proxy tunnel, which refuses the whole account
-- 10 failed proxied attempts in a row across all workers, of any kind, with no success between them
+- 10 failed proxied attempts in a row across all workers, with no success between them: connection errors, and HTTP 403, 407, 408, 429 and 5xx responses. Only a response below 400 counts as a success
 
 Ten allows for a group of dead proxies at the start of a scan. Disabling a pool wrongly only makes the scan slower. A pool that fails often but not always is covered by the fallback of each call and by the time budget.
 
-A connection failure is written to `ProxyStateManager` only after another proxied request succeeds. That success shows that the pool works and the single proxy was at fault. When the pool is disabled, the waiting failures are dropped. An outage therefore no longer blocks healthy proxies for 14 days.
+A connection failure is written to `ProxyStateManager` only after a request through a different proxy succeeds. That success shows that the pool works and the single proxy was at fault. When the pool is disabled, the waiting failures are dropped. An outage therefore no longer blocks healthy proxies for 14 days.
 
-`ProxyStateManager` gets a lock and replaces its file atomically.
+`ProxyStateManager` gets a lock and replaces its file atomically. A file that cannot be written is logged and does not fail the request. Two processes can still overwrite each other's records, as before.
 
 ### Bounded duration (`high_freq_metrics.py`, `perp_metrics.py`)
 
-- `run_high_freq_scan()` stops starting vaults after 40 minutes and the perp phase stops after 10. Unread vaults count as failed. Lifecycle updates and saving still run.
-- The scanner session uses 2 adapter retries and 2 outer retries. The defaults tolerate an outage of more than ten minutes per request, which suits a live executor but not 548 vaults.
+- `run_high_freq_scan()` stops reading vault details after 40 minutes and the perp phase stops after 10. Workers carry the limit in `request_deadline`, so it also ends the retries, sleeps and pagination of a vault under way. Unread vaults count as failed. Lifecycle updates and saving still run.
+- The limit is approximate. Socket timeouts do not bound a response that arrives very slowly, and the wait for the rate limiter is not cut short. The catalogue request before the first phase is limited to three attempts instead.
+- The scanner session uses no adapter retries and 4 outer retries. Adapter retries bypass the rate limiter and obey any `Retry-After` header. The session defaults tolerate an outage of more than ten minutes per request, which suits a live executor but not 548 vaults.
 - Limit vault detail workers to the number of usable proxies.
 
 Direct scans in production took about 18 minutes for the details of 548 vaults and 3 minutes for perp accounts.
@@ -81,10 +82,11 @@ The 90% limit reduces a risk and does not remove it. The executor checks the new
 - The daily HyperCore scanner, which has the same status defect but uses no proxies and is not used in production.
 - Changing the executor's readiness check.
 
+A failed deposit history read stored zero flows over measured values. The time limit would have made that common, so it is fixed here.
+
 These existing defects were found in review and need their own issues:
 
 - A truncated vault catalogue from the bulk endpoint would mark missing vaults as disappeared.
-- A failed deposit history read stores zero flows over measured values.
 - A vault counts as read even when the API returned no new candle.
 
 ## Tests
@@ -101,19 +103,25 @@ Use local HTTP servers for the transport cases, because mocks hid defect 4.
 8. An expired time budget ends both phases and counts unread vaults as failed.
 9. `_run_hypercore_scan()` returns `failed` for 0 of 0, 0 of 10 and 8 of 10 vaults, and `success` for 9 of 10. A failed scan still merges metadata.
 10. Through `run_scan_tick()`, a failed scan calls neither success callback, and a recovered scan calls both.
+11. HTTP 403 from every proxy exit falls back and disables the pool.
+12. A proxy that recovers does not block itself, and an unwritable state file does not discard a good response.
+13. A deadline ends a request that is already retrying, and a repeated ledger page ends pagination.
+14. A failed deposit read keeps stored flows, and a vault without new details still gets the TVL of the bulk listing.
 
 ## Review
 
 Codex CLI with `gpt-6.3-astra` reviewed the first version on 31 December 2026 and asked for changes. Accepted: the time budget, the opt-in fallback, thread-safe failure records, the rule for which limiter applies, separate handling of pool and proxy faults, zero attempts as a failure, and the scheduler test. It also corrected the worker count.
 
-Not accepted: one weighted budget covering every retry and both phases. Direct scans already run with these limiters, and a brief excess at the change of phase returns 429, which is retried. The three data defects listed above are deferred because they do not depend on the proxies.
+Not accepted: one weighted budget covering every retry and both phases. Direct scans already run with these limiters, and a brief excess at the change of phase returns 429, which is retried. The three data defects found in that review were deferred because they do not depend on the proxies.
+
+Codex CLI then reviewed the implementation and answered "fix first" with seven findings. All were accepted, apart from three limits stated above: no total bound on a slowly arriving response, none on the limiter wait, and no merge of state files between processes.
 
 ## Steps
 
 1. Done: plan, and plan review with Codex CLI.
 2. Done: branch `fix/scanner-webshare-fallback` in its own worktree, from current `master`.
 3. Done: implementation and tests. A scan of four vaults with the real Webshare account met the 402, continued directly and read all four.
-4. Review the implementation with Codex CLI and `gpt-6.3-astra`. Fix or answer every finding.
+4. Done: implementation review with Codex CLI and `gpt-6.3-astra`, and fixes for its findings.
 5. Open the pull request and merge it once the required checks pass.
 6. Deploy to vitalik7 as described below.
 

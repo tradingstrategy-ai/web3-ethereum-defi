@@ -71,7 +71,7 @@ def server() -> Iterator[LocalServer]:
     thread.join()
 
 
-def _create_session(tmp_path: Path, port: int, api_url: str, *, direct_fallback: bool = True, proxies: int = 3, requests_per_second: float = 50) -> HyperliquidSession:
+def _create_session(tmp_path: Path, port: int, api_url: str, *, direct_fallback: bool = True, proxies: int = 3, requests_per_second: float = 50, **kwargs: float) -> HyperliquidSession:
     """Create a session whose proxies all listen on one local port.
 
     :param tmp_path: Directory for the proxy failure file and rate limit database.
@@ -80,6 +80,7 @@ def _create_session(tmp_path: Path, port: int, api_url: str, *, direct_fallback:
     :param direct_fallback: Whether the session may continue without proxies.
     :param proxies: Pool size.
     :param requests_per_second: Rate limit of each connection.
+    :param kwargs: Retry settings of the session.
     :return: Session with a real failure file.
     """
     # Backbone proxies share a host and are told apart by username.
@@ -91,6 +92,7 @@ def _create_session(tmp_path: Path, port: int, api_url: str, *, direct_fallback:
         requests_per_second=requests_per_second,
         rate_limit_db_path=tmp_path / "rate-limit.sqlite",
         direct_fallback=direct_fallback,
+        **kwargs,
     )
 
 
@@ -175,7 +177,7 @@ def test_pool_blames_single_proxies_only_when_others_work(tmp_path: Path) -> Non
     for proxy in proxies[:-1]:
         recovered.record_failure(proxy, "refused")
     assert manager.get_blocked_count() == 0
-    recovered.record_success()
+    recovered.record_success(proxies[-1])
     assert manager.get_blocked_count() == PROXY_POOL_FAILURE_LIMIT - 1
     recovered.record_failure(proxies[-1], "refused")
     assert not recovered.disabled, "The success must restart the count"
@@ -184,22 +186,112 @@ def test_pool_blames_single_proxies_only_when_others_work(tmp_path: Path) -> Non
     for proxy in proxies:
         broken.record_failure(proxy, "refused")
     assert broken.disabled
-    broken.record_success()
+    broken.record_success(proxies[0])
     assert broken.disabled, "A late response must not return workers to the pool"
     assert broken.state_manager.get_blocked_count() == 0
 
 
+def test_recovered_proxy_does_not_block_itself(tmp_path: Path) -> None:
+    """With one usable proxy, a timeout and a success come from the same proxy."""
+    manager = ProxyStateManager(state_path=tmp_path / "proxy-state.json")
+    proxy = WebshareProxy(None, 80, "user", "password", "FI", None)
+    health = ProxyPoolHealth(state_manager=manager)
+
+    health.record_failure(proxy, "timeout")
+    health.record_success(proxy)
+
+    assert manager.get_blocked_count() == 0
+
+
+def test_unwritable_state_file_keeps_successful_response(server: LocalServer, tmp_path: Path) -> None:
+    """A full disk loses the failure record, not the response."""
+    session = _create_session(tmp_path, server.port, f"http://{UNREACHABLE_HOST}")
+    failed = WebshareProxy(None, server.port, "other", "password", "FI", None)
+    session._pool_health.record_failure(failed, "refused")
+
+    with patch.object(ProxyStateManager, "save", side_effect=OSError("No space left on device")) as save:
+        assert session.post_info({"type": "meta"}).status_code == 200
+
+    save.assert_called_once()
+    assert len(server.arrivals) == 1
+
+
+def test_refused_proxy_exits_fall_back_and_disable_pool(server: LocalServer, tmp_path: Path) -> None:
+    """HTTP 403 for every proxy exit must not count as a working pool."""
+    session = _create_session(tmp_path, server.port, f"http://{UNREACHABLE_HOST}")
+    server.status = 403
+    response = MagicMock(status_code=200)
+
+    with patch.object(session._direct_session, "post", return_value=response):
+        for _ in range(3):
+            assert session.post_info({"type": "meta"}) is response
+
+    assert len(server.arrivals) == PROXY_POOL_FAILURE_LIMIT
+    assert not session.proxy_enabled
+    assert session.rotator.state_manager.get_blocked_count() == 0
+
+
+def test_throttling_without_fallback_ends_in_outer_retries(server: LocalServer, tmp_path: Path) -> None:
+    """A caller without fallback rotates first, then waits for the API to recover."""
+    session = _create_session(tmp_path, server.port, f"http://{UNREACHABLE_HOST}", direct_fallback=False)
+    server.status = 429
+
+    def recover(_seconds: float) -> None:
+        """End the outage during the first sleep."""
+        server.status = 200
+
+    with patch("eth_defi.hyperliquid.session.time.sleep", side_effect=recover) as sleep:
+        assert session.post_info({"type": "meta"}).status_code == 200
+
+    sleep.assert_called_once()
+    assert len(server.arrivals) == 5, "One attempt, three rotations and one outer retry"
+
+
+def test_request_deadline_ends_retries(server: LocalServer, tmp_path: Path) -> None:
+    """A scan deadline cuts off a request that is already retrying."""
+    session = create_hyperliquid_session(
+        api_url=f"http://127.0.0.1:{server.port}",
+        retries=0,
+        requests_per_second=50,
+        rate_limit_db_path=tmp_path / "rate-limit.sqlite",
+        post_info_retry_attempts=100,
+        post_info_retry_backoff_factor=0.05,
+    )
+    server.status = 503
+    started = time.monotonic()
+    session.request_deadline = started + 0.5
+
+    with pytest.raises(requests.exceptions.RetryError):
+        session.post_info({"type": "meta"})
+    assert 1 < len(server.arrivals) < 10
+    assert time.monotonic() < session.request_deadline
+
+    session.request_deadline = time.monotonic()
+    requests_before = len(server.arrivals)
+    with pytest.raises(requests.Timeout):
+        session.post_info({"type": "meta"})
+    assert len(server.arrivals) == requests_before
+
+
 def test_direct_workers_share_one_rate_limit(server: LocalServer, tmp_path: Path) -> None:
-    """Workers that lose their proxies together stay within the allowance of one IP."""
+    """Workers that lose their proxies together stay within the allowance of one IP.
+
+    The API throttles the first requests, because their retries count too.
+    """
     rate = 4
-    session = _create_session(tmp_path, server.port, f"http://127.0.0.1:{server.port}", requests_per_second=rate)
+    session = _create_session(tmp_path, server.port, f"http://127.0.0.1:{server.port}", requests_per_second=rate, retries=0, post_info_retry_backoff_factor=0.1)
     workers = [session.clone_for_worker(proxy_start_index=index) for index in range(4)]
     session._pool_health.record_failure(session.rotator.current(), "unpaid", tunnel_status=402)
 
+    server.status = 503
+    recovery = threading.Timer(0.3, setattr, (server, "status", 200))
+    recovery.start()
     with ThreadPoolExecutor(max_workers=len(workers)) as executor:
-        responses = list(executor.map(lambda index: workers[index % len(workers)].post_info({"type": "meta"}), range(3 * rate)))
+        responses = list(executor.map(lambda index: workers[index % len(workers)].post_info({"type": "meta"}), range(2 * rate)))
+    recovery.join()
 
     assert all(response.status_code == 200 for response in responses)
+    assert len(server.arrivals) > 2 * rate, "Some requests must have been retried"
     arrivals = sorted(server.arrivals)
     # Compare requests one full allowance apart. The margin covers thread scheduling.
     assert all(later - earlier > 0.8 for earlier, later in zip(arrivals, arrivals[rate:], strict=False))
@@ -217,6 +309,7 @@ def test_clone_after_fallback_can_use_its_own_rate(tmp_path: Path) -> None:
     own = after._direct_session.get_adapter(session.api_url)
     assert own is not shared
     assert own.max_retries.total == shared.max_retries.total > 0
+    assert after._adapter_config["requests_per_second"] == 9
 
 
 def test_concurrent_proxy_failures_keep_state_file_complete(tmp_path: Path) -> None:
@@ -226,9 +319,11 @@ def test_concurrent_proxy_failures_keep_state_file_complete(tmp_path: Path) -> N
     proxies = [WebshareProxy(None, 80, f"user-{index}", "password", "FI", None) for index in range(80)]
 
     with ThreadPoolExecutor(max_workers=16) as executor:
-        list(executor.map(lambda proxy: manager.record_failure(proxy, "refused"), proxies))
+        # Count while others write: both walk the same dictionary.
+        list(executor.map(lambda proxy: (manager.record_failure(proxy, "refused"), manager.get_blocked_count(), manager.record_failure(proxy, "refused")), proxies))
 
     reloaded = ProxyStateManager(state_path=path)
     reloaded.load()
     assert reloaded.get_blocked_count() == len(proxies)
+    assert {entry.failure_count for entry in reloaded._failed_proxies.values()} == {2}
     assert [item.name for item in tmp_path.iterdir()] == [path.name], "No temporary files may remain"
