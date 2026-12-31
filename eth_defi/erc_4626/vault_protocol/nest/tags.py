@@ -126,4 +126,8 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
     #: Decision: Same reviewed invoice-financing strategy on the current entrypoint.
     #: Source: https://api.nest.credit/v1/vaults?status=all
     "0x722a80991e575142394bcb72935199fdc8d6632d": {StrategyTag.rwa, StrategyTag.rwa_credit},
+    #: Vault: FACTOR, BNB Chain USDT route. Added: 2026-12-31.
+    #: Decision: Same reviewed invoice-financing strategy on a separate entrypoint.
+    #: Source: https://api.nest.credit/v1/vaults?status=all
+    "0xca88124cb2b872889c7e335c1a6d4bd9b5d70825": {StrategyTag.rwa, StrategyTag.rwa_credit},
 }
