@@ -5,7 +5,7 @@ Purpose: Exclude the reviewed Euler Earn vault from investable rankings and expo
 Scope: Only _flags and _notes on the Sonic vault below.
 Branch: notes/tyko-test-vault-illiquid
 PR title: notes: mark tyko test vault 3 as illiquid
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/compare/master...notes/tyko-test-vault-illiquid
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1949
 Preserves: Independent flags, other metadata, prices and reader state.
 Expected: Up to two fields updated on one row. Safe to retry.
 
