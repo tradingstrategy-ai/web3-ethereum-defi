@@ -808,6 +808,9 @@ ABRC_ILLIQUID = "Only **589 USDC** of 41,542 USDC was available to withdraw on 1
 #: Euler Earn on Avalanche. Neither underlying Silo position could be redeemed.
 ASY_ILLIQUID = "**No USDC was available to withdraw** on 13 December 2026. Almost all 30,891 USDC was tied up in [Silo market 138](https://snowtrace.io/address/0x20abecf84ce707c3650b4e8afcf7ea1e22bbcd0c)."
 
+#: Manual illiquidity classification of the Sonic Euler Earn test vault.
+TYKO_TEST_VAULT_3_ILLIQUID = "This vault has been flagged as illiquid."
+
 BORROWABLE_USDC_SILOID_111_ILLIQUID = "Borrowable USDC Deposit, SiloId: 111 is illiquid"
 
 BORROWABLE_USDC_SILOID_142_ILLIQUID = "Borrowable USDC Deposit, SiloId: 142 is illiquid"
@@ -1294,6 +1297,14 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # - https://app.euler.finance/earn/0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9?network=43114
     # - https://www.theblock.co/news/ecosystems/2025-11-04-stream-finance-halts-withdrawals-93-million-loss-377400
     "0xddee006f6f0b2eab40531b82be9e5c7cf7ec4ca9": (VaultFlag.illiquid, ASY_ILLIQUID),
+    # tyko test vault 3 (Euler Earn, Sonic).
+    # Added 2026-12-31 at the user's request to mark this vault illiquid and
+    # exclude it from investable rankings. The request supplied no withdrawal
+    # liquidity figure or incident report. These links identify the deployment.
+    # - https://tradingstrategy.ai/vaults/tyko-test-vault-3
+    # - https://sonicscan.org/address/0xac9aeaf6626da8715fde0c82a55b5a40c19c6a01
+    # - https://app.euler.finance/earn/0xac9aeAf6626Da8715fdE0C82a55b5A40C19C6a01?network=146
+    "0xac9aeaf6626da8715fde0c82a55b5a40c19c6a01": (VaultFlag.illiquid, TYKO_TEST_VAULT_3_ILLIQUID),
     # Borrowable USDC Deposit, SiloId: 111 (Sonic)
     "0xae79b0d94e1c53cd2e8160899b8d58ec138d341f": (VaultFlag.illiquid, BORROWABLE_USDC_SILOID_111_ILLIQUID),
     # Borrowable USDC Deposit, SiloId: 148 (Silo Finance on Ethereum).
