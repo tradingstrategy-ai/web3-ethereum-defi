@@ -268,6 +268,23 @@ def test_deadline_timeout_is_not_a_proxy_failure(server: LocalServer, tmp_path: 
     assert session.rotator.state_manager.get_blocked_count() == 0
 
 
+def test_payment_refusal_after_deadline_still_disables_pool(server: LocalServer, tmp_path: Path) -> None:
+    """The next scan phase must not try an unpaid pool again."""
+    session = _create_session(tmp_path, server.port, f"http://{UNREACHABLE_HOST}")
+    session.request_deadline = time.monotonic() + 0.05
+
+    def refuse(*_args: object, timeout: float, **_kwargs: object) -> None:
+        """Refuse the tunnel just after the deadline."""
+        time.sleep(timeout)
+        raise requests.exceptions.ProxyError("Tunnel connection failed: 402 Payment Required")
+
+    with patch.object(session, "post", side_effect=refuse) as post, pytest.raises(requests.Timeout):
+        session.post_info({"type": "meta"})
+
+    post.assert_called_once()
+    assert not session.proxy_enabled
+
+
 def test_request_deadline_ends_retries(server: LocalServer, tmp_path: Path) -> None:
     """A scan deadline cuts off a request that is already retrying."""
     session = create_hyperliquid_session(
