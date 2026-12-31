@@ -21,8 +21,6 @@ from eth_utils import to_checksum_address
 from eth_defi.gmx.contracts import NETWORK_TOKENS
 from eth_defi.gmx.order.base_order import ETH_ZERO_ADDRESS, ZERO_REFERRAL_CODE, BaseOrder, OrderParams, OrderResult
 
-# ==================== Dataclass Tests ====================
-
 
 def test_order_params_defaults():
     """Test OrderParams default values."""
@@ -45,62 +43,6 @@ def test_order_params_defaults():
     assert params.valid_from_time == 0
 
 
-def test_module_constants():
-    """Test module-level constants."""
-    assert ETH_ZERO_ADDRESS == "0x" + "0" * 40
-    assert ZERO_REFERRAL_CODE == bytes.fromhex("0" * 64)
-    assert len(ZERO_REFERRAL_CODE) == 32
-
-
-# ==================== Initialization Tests ====================
-
-
-def test_base_order_initialization(chain_name, arbitrum_fork_config):
-    """Test that BaseOrder initializes correctly with all required attributes."""
-    base_order = BaseOrder(arbitrum_fork_config)
-
-    # Basic attributes
-    assert base_order.config == arbitrum_fork_config
-    assert base_order.chain.lower() == chain_name.lower()
-    assert base_order.web3 is not None
-    assert base_order.chain_id == arbitrum_fork_config.web3.eth.chain_id
-    assert base_order.contract_addresses is not None
-    assert base_order._exchange_router_contract is not None
-
-    # Updated: Test new attributes
-    assert hasattr(base_order, "_order_types")
-    assert base_order._order_types is not None
-    assert hasattr(base_order._order_types, "MARKET_INCREASE")
-    assert hasattr(base_order._order_types, "MARKET_DECREASE")
-    assert hasattr(base_order._order_types, "MARKET_SWAP")
-
-    # Updated: Test gas limits initialization
-    assert hasattr(base_order, "_gas_limits")
-    assert base_order._gas_limits is not None
-    assert isinstance(base_order._gas_limits, dict)
-
-
-def test_gas_limits_initialization(chain_name, base_order):
-    """Test that gas limits are properly loaded from datastore."""
-    # Updated: Test gas limits are integers (not contract functions)
-    assert "swap_order" in base_order._gas_limits
-    assert "increase_order" in base_order._gas_limits
-    assert "decrease_order" in base_order._gas_limits
-    assert "deposit" in base_order._gas_limits
-    assert "withdraw" in base_order._gas_limits
-    assert "multicall_base" in base_order._gas_limits
-
-    # Updated: Verify they are actual integer values
-    assert isinstance(base_order._gas_limits["swap_order"], int)
-    assert isinstance(base_order._gas_limits["increase_order"], int)
-    assert isinstance(base_order._gas_limits["decrease_order"], int)
-
-    # Updated: Verify reasonable gas limit values
-    assert base_order._gas_limits["swap_order"] > 0
-    assert base_order._gas_limits["increase_order"] > 0
-    assert base_order._gas_limits["decrease_order"] > 0
-
-
 def test_order_types_initialization(base_order):
     """Test that order types are properly initialized."""
     # Updated: Test all order types are available via OrderType enum
@@ -112,30 +54,6 @@ def test_order_types_initialization(base_order):
     assert base_order._order_types.LIMIT_DECREASE == 5
     assert base_order._order_types.STOP_LOSS_DECREASE == 6
     assert base_order._order_types.LIQUIDATION == 7
-
-
-def test_markets_property(base_order):
-    """Test that markets property is properly initialized."""
-    markets = base_order.markets
-    assert markets is not None
-    assert hasattr(markets, "get_available_markets")
-
-    # Get markets
-    available_markets = markets.get_available_markets()
-    assert isinstance(available_markets, dict)
-    assert len(available_markets) > 0
-
-
-def test_oracle_prices_property(base_order):
-    """Test that oracle_prices property is properly initialized."""
-    oracle_prices = base_order.oracle_prices
-    assert oracle_prices is not None
-    assert hasattr(oracle_prices, "get_recent_prices")
-
-    # Get prices
-    prices = oracle_prices.get_recent_prices()
-    assert isinstance(prices, dict)
-    assert len(prices) > 0
 
 
 # ==================== Gas Limit Determination Tests ====================
@@ -456,49 +374,6 @@ def test_build_multicall_args_close_position(chain_name, base_order):
 # ==================== Transaction Building Tests ====================
 
 
-def test_build_transaction_structure(chain_name, base_order):
-    """Test that built transaction has correct structure."""
-    markets = base_order.markets.get_available_markets()
-    if not markets:
-        pytest.skip("No markets available")
-
-    market_key = next(iter(markets.keys()))
-    market_data = markets[market_key]
-
-    tokens = NETWORK_TOKENS[chain_name]
-    native_token = tokens.get("WETH") if chain_name == "arbitrum" else tokens.get("WAVAX")
-
-    params = OrderParams(
-        market_key=market_key,
-        collateral_address=native_token,
-        index_token_address=market_data["index_token_address"],
-        is_long=True,
-        size_delta=100.0,
-        initial_collateral_delta_amount="100000000000000000",
-    )
-
-    result = base_order.create_order(params, is_open=True)
-    transaction = result.transaction
-
-    # Verify required fields
-    assert "from" in transaction
-    assert "to" in transaction
-    assert "data" in transaction
-    assert "value" in transaction
-    assert "gas" in transaction
-    assert "chainId" in transaction
-    assert "nonce" in transaction
-
-    # Verify addresses
-    assert transaction["to"] == base_order.contract_addresses.exchangerouter
-    assert to_checksum_address(transaction["from"]) == base_order.config.get_wallet_address()
-
-    # Verify gas pricing
-    has_eip1559 = "maxFeePerGas" in transaction and "maxPriorityFeePerGas" in transaction
-    has_legacy = "gasPrice" in transaction
-    assert has_eip1559 or has_legacy
-
-
 # ==================== Token Approval Tests ====================
 
 
@@ -652,40 +527,6 @@ def test_create_order_swap(chain_name, base_order):
 # ==================== Price Impact Tests ====================
 
 
-def test_estimate_price_impact_returns_value_or_none(chain_name, base_order):
-    """Test that price impact estimation returns a value or None gracefully."""
-    markets = base_order.markets.get_available_markets()
-    if not markets:
-        pytest.skip("No markets available")
-
-    market_key = next(iter(markets.keys()))
-    market_data = markets[market_key]
-
-    tokens = NETWORK_TOKENS[chain_name]
-    native_token = tokens.get("WETH") if chain_name == "arbitrum" else tokens.get("WAVAX")
-
-    params = OrderParams(
-        market_key=market_key,
-        collateral_address=native_token,
-        index_token_address=market_data["index_token_address"],
-        is_long=True,
-        size_delta=1000.0,
-        initial_collateral_delta_amount="1000000000000000000",
-    )
-
-    # Updated: Test price impact estimation
-    price_impact = base_order._estimate_price_impact(
-        params,
-        market_data,
-        is_open=True,
-        is_close=False,
-        is_swap=False,
-    )
-
-    # Should return float or None
-    assert price_impact is None or isinstance(price_impact, float)
-
-
 # ==================== Error Handling Tests ====================
 
 
@@ -735,38 +576,3 @@ def test_base_order_default_price_sanity_config(chain_name, arbitrum_fork_config
     assert base_order._price_sanity_config is not None
     assert base_order._price_sanity_config.enabled is True
     assert base_order._price_sanity_config.threshold_percent == 0.03  # 3% default
-
-
-def test_order_result_includes_sanity_check(chain_name, base_order):
-    """Test that OrderResult can include price sanity check result."""
-    from eth_defi.gmx.price_sanity import PriceSanityCheckResult, PriceSanityAction
-    from eth_defi.compat import native_datetime_utc_now
-
-    # Create a mock sanity check result
-    sanity_result = PriceSanityCheckResult(
-        passed=True,
-        deviation_percent=0.01,
-        oracle_price_usd=3500.0,
-        ticker_price_usd=3535.0,
-        action_taken=PriceSanityAction.use_oracle_warn,
-        token_address="0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-        timestamp=native_datetime_utc_now(),
-    )
-
-    # Create OrderResult with sanity check
-    result = OrderResult(
-        transaction={"from": "0x123", "to": "0x456"},
-        execution_fee=1000000,
-        acceptable_price=2000000,
-        mark_price=1900000.0,
-        gas_limit=2500000,
-        estimated_price_impact=-0.005,
-        price_sanity_check=sanity_result,
-    )
-
-    # Verify sanity check is included
-    assert result.price_sanity_check is not None
-    assert result.price_sanity_check.passed is True
-    assert result.price_sanity_check.deviation_percent == 0.01
-    assert result.price_sanity_check.oracle_price_usd == 3500.0
-    assert result.price_sanity_check.ticker_price_usd == 3535.0

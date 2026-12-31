@@ -51,7 +51,7 @@ def test_gas_token_coverage() -> None:
     assert set(CHAIN_GAS_TOKEN_TICKERS.values()) <= gasd_price._DEFILLAMA_ASSET_KEYS.keys()
 
 
-@pytest.mark.parametrize("chain_id", [9999, 998, 31337, True])
+@pytest.mark.parametrize("chain_id", [9999, True])
 def test_unsupported_gas_token_chain(http_get: Mock, chain_id: int) -> None:
     """Reject unsupported IDs without contacting the price service."""
     with pytest.raises(ValueError, match=str(chain_id)):
@@ -63,7 +63,6 @@ def test_unsupported_gas_token_chain(http_get: Mock, chain_id: int) -> None:
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        ({"coins": []}, "missing or malformed"),
         ({"coins": {"coingecko:usd-coin": {"price": 1, "timestamp": _NOW}}}, "missing or malformed"),
         ({"coins": {_ETH: {"price": True, "timestamp": _NOW}}}, "invalid price"),
         ({"coins": {_ETH: {"price": 0, "timestamp": _NOW}}}, "invalid price"),

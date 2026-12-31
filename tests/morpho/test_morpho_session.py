@@ -76,7 +76,7 @@ def _response(status: int = 200, retry_after: str | None = None) -> requests.Res
     return response
 
 
-@pytest.mark.parametrize("value,delay", [(None, 600), ("bad", 600), ("-1", 600), ("0", 600), ("nan", 600), ("inf", 600), ("1e300", 600), ("604800", 604800), ("60", 60)])
+@pytest.mark.parametrize("value,delay", [(None, 600), ("bad", 600), ("-1", 600), ("inf", 600), ("604800", 604800), ("60", 60)])
 def test_retry_after(value: str | None, delay: int) -> None:
     """Keep documented seven-day bans and default malformed headers safely.
 

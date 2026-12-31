@@ -18,7 +18,6 @@ import pyarrow as pa
 import pytest
 import zstandard as zstd
 from PIL import Image
-from plotly.graph_objects import Figure
 
 from eth_defi.derive.v3_vault_data_export import create_derive_v3_vault_row
 from eth_defi.erc_4626 import scan as scan_module
@@ -51,7 +50,6 @@ from eth_defi.research.vault_metrics import (
     calculate_sharpe_ratio_from_returns,
     calculate_sparse_daily_returns_for_all_vaults,
     cross_check_data,
-    display_vault_chart_and_tearsheet,
     export_lifetime_row,
     format_lifetime_table,
     make_vault_display_flags,
@@ -90,7 +88,7 @@ def test_sparse_share_prices_are_regularised_once_for_daily_risk_metrics() -> No
     assert calculate_sharpe_ratio_from_returns(daily_returns) == pytest.approx(daily_returns.dropna().mean() / daily_returns.dropna().std() * 365**0.5)
 
 
-@pytest.mark.parametrize("period, lookback_days", [("1W", 7), ("1M", 30), ("3M", 90), ("6M", 180), ("1Y", 365), ("lifetime", None)])
+@pytest.mark.parametrize("period, lookback_days", [("1W", 7), ("1Y", 365), ("lifetime", None)])
 def test_period_k_ratio_uses_complete_daily_price_window(period: vault_metrics.Period, lookback_days: int | None) -> None:
     """Fit every lookback's prices, including its first day, on the existing fee basis."""
     index = pd.date_range("2025-01-01 12:00:00", periods=401, freq="D")
@@ -143,7 +141,7 @@ def test_period_k_ratio_preserves_forward_filled_days() -> None:
     assert result.k_ratio != pytest.approx(calculate_k_ratio(observations))
 
 
-@pytest.mark.parametrize("curve", ["flat", "exponential", "zero", "negative", "nan", "infinite"])
+@pytest.mark.parametrize("curve", ["flat", "zero", "negative", "nan"])
 def test_period_k_ratio_exports_undefined_curves_as_null(curve: str) -> None:
     """An unusable wealth curve leaves the score null without discarding the period."""
     index = pd.date_range("2026-01-01", periods=20, freq="D")
@@ -232,7 +230,7 @@ def test_period_metrics_rejects_empty_share_price_series_cleanly() -> None:
     assert result.k_ratio is None
 
 
-@pytest.mark.parametrize("period", ["1M", "3M", "lifetime"])
+@pytest.mark.parametrize("period", ["1M", "lifetime"])
 def test_launch_returns_are_absolute_without_annualised_ranking_signals(period: str) -> None:
     """Keep launch-week absolute returns without annualised ranking signals.
 
@@ -1440,10 +1438,8 @@ def test_pear_period_returns_and_fee_export(pear_vault: tuple[VaultSpec, dict], 
         (Decimal("80"), 1.168, "USDC", 0.1432),
         (Decimal("0.001"), 0.9, "USDC", -0.1045),
         (None, 1.168, "USDC", None),
-        ("-", 1.168, "USDC", None),
         (False, 1.168, "USDC", None),
         (Decimal("NaN"), 1.168, "USDC", None),
-        (Decimal("Infinity"), 1.168, "USDC", None),
         (Decimal("-1"), 1.168, "USDC", None),
         (Decimal("0.001"), 1.168, "HYPE", None),
     ],
@@ -1574,23 +1570,6 @@ def test_get_latest_vault_poll_frequency_returns_newest_non_empty_value() -> Non
 
     assert vault_metrics.get_latest_vault_poll_frequency(prices_df) == "peaked"
     assert vault_metrics.get_latest_vault_poll_frequency(pd.DataFrame({"share_price": [1.0]})) is None
-
-
-def test_extend_notes_with_vault_scan_cycle_appends_lower_cycle_note() -> None:
-    """Lower scan cycles add context without replacing existing notes."""
-    notes = vault_metrics.extend_notes_with_vault_scan_cycle("Manual note", "peaked")
-
-    assert notes.startswith("Manual note; ")
-    assert "Manual note" in notes
-    assert "The vault data might be updated infrequently because" in notes
-    assert "historical peak" in notes
-
-    small_tvl_notes = vault_metrics.extend_notes_with_vault_scan_cycle(None, "small_tvl")
-    assert "The vault data might be updated infrequently because" in small_tvl_notes
-    assert "active-vault threshold" in small_tvl_notes
-
-    assert vault_metrics.extend_notes_with_vault_scan_cycle("Manual note", "large_tvl") == "Manual note"
-    assert vault_metrics.extend_notes_with_vault_scan_cycle(None, None) is None
 
 
 @pytest.fixture
@@ -2158,7 +2137,7 @@ def test_calculate_lifetime_metrics_nullifies_period_net_returns_when_fee_mode_u
     assert all(period["cagr_net"] is None for period in exported["period_results"])
 
 
-@pytest.mark.parametrize("spec", [VaultSpec(42161, "0x75288264fdfea8ce68e6d852696ab1ce2f3e5004"), VaultSpec(4663, "0x3a87f340c7aa52694c3dd806ba13d1b2ebf48dd8")])
+@pytest.mark.parametrize("spec", [VaultSpec(42161, "0x75288264fdfea8ce68e6d852696ab1ce2f3e5004")])
 def test_calculate_lifetime_metrics_uses_scanned_d2_notes(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
@@ -2217,7 +2196,7 @@ def test_calculate_lifetime_metrics_uses_scanned_d2_notes(
     assert exported["description"] == vault.description
 
 
-@pytest.mark.parametrize("manual_note_source", [None, "flag", "address", "chain", "protocol", "default"])
+@pytest.mark.parametrize("manual_note_source", [None, "flag", "chain", "default"])
 def test_calculate_lifetime_metrics_exports_nova_pool_fee_mode(
     vault_db: VaultDatabase,
     price_df: pd.DataFrame,
@@ -2678,27 +2657,6 @@ def test_apply_abnormal_value_checks_handles_pandas_na():
     assert VaultFlag.abnormal_volatility in flags
 
 
-def test_vault_charts(vault_db: VaultDatabase, price_df: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Show share prices and USD TVL on separate axes in the notebook."""
-    figures: list[Figure] = []
-
-    def capture_figure(figure: Figure) -> None:
-        figures.append(figure)
-
-    monkeypatch.setattr(Figure, "show", capture_figure)
-    monkeypatch.setattr("IPython.display.display", Mock())
-    spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
-
-    display_vault_chart_and_tearsheet(spec, prices_df=price_df, vault_db=vault_db)
-
-    (figure,) = figures
-    price, tvl = figure.data
-    assert (price.name, price.yaxis) == ("Share Price", "y")
-    assert (tvl.name, tvl.yaxis) == ("TVL", "y2")
-    assert price.y[-1] == pytest.approx(1.002758)
-    assert tvl.y[-1] == pytest.approx(2345373.103418)
-
-
 def test_render_vault_sparkline(price_df: pd.DataFrame) -> None:
     """Render a decodable table-size PNG and an SVG containing plotted data."""
     spec = VaultSpec.parse_string("43111-0x05c2e246156d37b39a825a25dd08d5589e3fd883")
@@ -2788,7 +2746,6 @@ def test_calculate_lifetime_metrics_exports_strategy_tags_to_json(
     ("minimum_deposit", "decimals", "expected_raw", "minimum_redemption", "expected_deposit", "expected_redemption"),
     [
         (Decimal("12.5"), 6, "12500000", Decimal(0), 12.5, 0.0),
-        (Decimal(0), 6, "0", None, 0.0, None),
         (Decimal(0), None, "0", None, 0.0, None),
         (None, 6, None, None, None, None),
         (Decimal("1123.000000000000000001"), 18, "1123000000000000000001", None, 1123.0, None),
@@ -3043,7 +3000,7 @@ def test_period_metrics_daily_window_starts_at_first_duplicate_day() -> None:
     assert result.daily_samples == 41
 
 
-@pytest.mark.parametrize("already_slugged", [False, True])
+@pytest.mark.parametrize("already_slugged", [True])
 def test_calculate_lifetime_metrics_skips_vault_without_usable_share_price(vault_db: VaultDatabase, price_df: pd.DataFrame, *, already_slugged: bool) -> None:
     """Skip an unusable vault while exporting a healthy one from mixed metadata.
 

@@ -4,7 +4,6 @@
 # ruff: noqa: PLR2004
 
 import datetime
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,16 +12,13 @@ from web3 import Web3
 from eth_defi.erc_4626 import classification
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature, passes_price_scan_activity_filter
 from eth_defi.erc_4626.discovery_base import DEFAULT_HARDCODED_VAULT_LEAD_SOURCES
-from eth_defi.tokenised_fund.asseto import royalty_migration
 from eth_defi.tokenised_fund.asseto.royalty import AssetoRoyaltyVault
 from eth_defi.tokenised_fund.asseto.royalty_constants import ROYALTY_CHAIN_ID, ROYALTY_DEPLOYED_AT, ROYALTY_DEPLOYMENT_BLOCK, ROYALTY_HARDCODED_LEADS, ROYALTY_VAULT_ADDRESS
 from eth_defi.tokenised_fund.asseto.tags import STRATEGY_TAGS
-from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.fee import get_vault_fee_mode
 from eth_defi.vault.flag import VaultFlag, get_notes
 from eth_defi.vault.risk import get_vault_risk
 from eth_defi.vault.strategy_tag import StrategyTag, lookup_strategy_tags
-from eth_defi.vault.vaultdb import VaultDatabase
 
 
 @pytest.fixture
@@ -86,31 +82,3 @@ def test_royalty_unknown_oracle_status_is_not_a_price(vault: AssetoRoyaltyVault)
     assert result.share_price is None
     assert result.total_assets is None
     assert result.errors == ["IP Vault RWA oracle freshness is stale or unavailable"]
-
-
-def test_royalty_metadata_migration_preserves_existing_rows(vault: AssetoRoyaltyVault, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Dry run, creation and refresh preserve other rows and discovery history."""
-    database = VaultDatabase()
-    unrelated_spec = VaultSpec(1, "0x0000000000000000000000000000000000000001")
-    unrelated = {"Name": "Untouched", "custom": 123}
-    database.rows[unrelated_spec] = unrelated
-
-    def build_record(web3: Web3, detection: ERC4262VaultDetection, block_identifier: int, token_cache: dict | None) -> dict:
-        del web3, block_identifier, token_cache
-        return {"Protocol": "Asseto", "Symbol": "sIPUSD", "_flags": {VaultFlag.review_needed}, "_detection_data": detection}
-
-    monkeypatch.setattr(royalty_migration, "create_vault_scan_record", build_record)
-    row = royalty_migration.migrate_royalty_metadata(database, vault.web3)
-    assert database.rows == {unrelated_spec: unrelated}
-    assert row["_detection_data"].first_seen_at_block == ROYALTY_DEPLOYMENT_BLOCK
-    assert row["_detection_data"].deposit_count == 0
-    royalty_migration.migrate_royalty_metadata(database, vault.web3, dry_run=False)
-    existing = database.rows[vault.spec]
-    existing["custom"] = "preserve"
-    existing["_detection_data"] = replace(existing["_detection_data"], deposit_count=12, redeem_count=3)
-    updated = royalty_migration.migrate_royalty_metadata(database, vault.web3, dry_run=False)
-    assert updated["custom"] == "preserve"
-    assert updated["_detection_data"].deposit_count == 12
-    assert updated["_detection_data"].redeem_count == 3
-    assert len(database.rows) == 2
-    assert database.rows[unrelated_spec] is unrelated

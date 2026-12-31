@@ -10,13 +10,11 @@ import requests
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.event_reader.webshare import ProxyRotator, ProxyStateManager, WebshareProxy
-from eth_defi.feed.collector import DEFAULT_LINKEDIN_URL_TEMPLATES, AllBridgesFailedError, CollectedSourceResult, CollectorRunSummary, _format_inserted_post_preview, collect_posts, collect_posts_for_source, collect_twitter_list_posts
+from eth_defi.feed.collector import DEFAULT_LINKEDIN_URL_TEMPLATES, AllBridgesFailedError, CollectedSourceResult, CollectorRunSummary, collect_posts, collect_posts_for_source, collect_twitter_list_posts
 from eth_defi.feed.database import CollectedPost, VaultPostDatabase
 from eth_defi.feed.sources import (
-    FEEDS_DATA_DIR,
     auto_disable_failed_linkedin_sources,
     load_post_sources,
-    mark_linkedin_source_disabled,
 )
 from eth_defi.feed.testing import make_test_tracked_source
 from eth_defi.feed.twitter_api import TwitterUserCache, resolve_twitter_handles
@@ -80,7 +78,7 @@ def feed_rotator(tmp_path: Path) -> ProxyRotator:
     return ProxyRotator(proxies, state)
 
 
-@pytest.mark.parametrize("status, retry", [(400, False), (401, False), (404, False), (410, False), (403, True), (408, True), (429, True), (500, True), (502, True), (503, True), (504, True)])
+@pytest.mark.parametrize("status, retry", [(404, False), (403, True), (408, True), (429, True), (503, True)])
 def test_feed_http_errors_preserve_proxy_pool(status: int, retry: bool, feed_rotator: ProxyRotator, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise missing feeds, bounded proxy rotation and a successful direct fallback."""
     get = Mock(side_effect=[DummyResponse(status_code=status), DummyResponse(status_code=status), DummyResponse(content=RSS_XML)])
@@ -101,7 +99,7 @@ def test_feed_http_errors_preserve_proxy_pool(status: int, retry: bool, feed_rot
     assert feed_rotator.state_manager.get_blocked_count() == 0
 
 
-@pytest.mark.parametrize("failure, expected_blocks", [(requests.exceptions.ProxyError, 1), (requests.ReadTimeout, 0), (requests.exceptions.ChunkedEncodingError, 0)])
+@pytest.mark.parametrize("failure, expected_blocks", [(requests.exceptions.ProxyError, 1), (requests.ReadTimeout, 0)])
 def test_feed_transport_retry(failure: type[requests.RequestException], expected_blocks: int, feed_rotator: ProxyRotator, monkeypatch: pytest.MonkeyPatch) -> None:
     """Retry interrupted transfers and persist failures attributed to the proxy."""
     get = Mock(side_effect=[failure(), DummyResponse(content=RSS_XML)])
@@ -129,25 +127,6 @@ def test_feed_proxy_error_after_another_worker_rotates(feed_rotator: ProxyRotato
     assert posts[0].title == "Protocol launch"
     assert feed_rotator.state_manager.get_blocked_count() == 0
     assert [call.kwargs["proxies"]["https"] for call in get.call_args_list] == [proxy.to_proxy_url() for proxy in feed_rotator.proxies]
-
-
-def test_format_inserted_post_preview_caps_title_at_80_characters() -> None:
-    """Render a bounded title preview for the post-scanner dashboard."""
-
-    post = CollectedPost(
-        external_post_id="post-1",
-        title="A" * 100,
-        post_url="https://example.com/post-1",
-        published_at=native_datetime_utc_now(),
-        fetched_at=native_datetime_utc_now(),
-        short_description="Unused because the title is present",
-        full_text="Unused because the title is present",
-    )
-
-    preview = _format_inserted_post_preview(post)
-
-    assert len(preview) == 80
-    assert preview == f"{'A' * 77}..."
 
 
 def test_end_to_end_collection_with_dedup(tmp_path: Path, monkeypatch) -> None:

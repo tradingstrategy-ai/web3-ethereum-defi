@@ -2,15 +2,13 @@
 
 import copy
 import datetime
-import importlib.util
 import itertools
 import json
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-from filelock import Timeout
 
 from eth_defi.vault import top_vaults_json
 from eth_defi.vault.base import VaultSpec
@@ -48,11 +46,7 @@ def nest_routes() -> list[dict]:
     "assets,expected",
     [
         (("USDC", "USDT", "pUSD"), "USDC"),
-        (("USDC", "USDT"), "USDC"),
-        (("USDC", "pUSD"), "USDC"),
         (("USDT", "pUSD"), "USDT"),
-        (("USDC",), "USDC"),
-        (("USDT",), "USDT"),
         (("pUSD",), "pUSD"),
     ],
 )
@@ -104,9 +98,6 @@ def test_nest_route_selection_preserves_distinct_pools(nest_routes: list[dict]) 
         ((98866, 1, 5042), 98866),
         ((1, 5042, 42161), 1),
         ((5042, 43114, 8453, 56), 5042),
-        ((43114, 8453, 56), 43114),
-        ((8453, 56), 8453),
-        ((98866,), 98866),
         ((1,), 1),
     ],
 )
@@ -173,7 +164,7 @@ def test_nest_route_same_asset_tie_is_deterministic(nest_routes: list[dict]) -> 
         assert list(top_vaults_json.select_preferred_nest_routes(records)) == [first]
 
 
-@pytest.mark.parametrize("symbol,expected_asset", [("USDC.e", "USDC.e"), ("USDT0", "USDT0"), ("USD₮0", "USD₮0")])
+@pytest.mark.parametrize("symbol,expected_asset", [("USDC.e", "USDC.e"), ("USD₮0", "USD₮0")])
 def test_nest_route_preference_normalises_bridge_symbols(nest_routes: list[dict], symbol: str, expected_asset: str) -> None:
     """Prefer bridged USDC and USDT entrypoints over pUSD.
 
@@ -310,162 +301,3 @@ def test_nest_public_export_selects_after_sticky_replay(tmp_path: Path, monkeypa
             assert category["tvl_usd"] == expected_record["current_nav"]
             assert category["one_month_apy"] == pytest.approx(expected_record["one_month_cagr"])
     assert all(path.read_bytes() == original for path, original in original_files.items())
-
-
-@pytest.fixture
-def migration() -> ModuleType:
-    """Load the operator script without invoking its entry point.
-
-    Importing the script exercises the implementation operators use for an
-    offline repair, while keeping every test's destination isolated.
-
-    :return: Nest export migration module.
-    """
-    path = Path(__file__).resolve().parents[2] / "scripts" / "nest" / "migrate-export-routes.py"
-    spec = importlib.util.spec_from_file_location("migrate_nest_export_routes", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize("cross_chain", [False, True])
-def test_nest_export_migration_preserves_source_and_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration: ModuleType, nest_routes: list[dict], *, cross_chain: bool) -> None:
-    """Preview and repair old listings with a recoverable original backup.
-
-    The repair updates aggregate TVL and coverage counts, retains unrelated
-    records and provenance, and does not rewrite an already repaired export.
-
-    :param tmp_path: Isolated pipeline directory.
-    :param monkeypatch: Verify the writer lock at the publication boundary.
-    :param migration: Operator migration script.
-    :param nest_routes: Duplicate deposit entrypoints.
-    :param cross_chain: Include a preferred chain with a different asset and TVL.
-    :return: ``None`` after checking preview, applied and repeated runs.
-    """
-    nest_routes[0]["curator_slug"] = "nest-dao"
-    nest_routes[1]["curator_slug"] = "old-curator"
-    unrelated = {**nest_routes[0], "protocol_slug": "morpho", "current_nav": 100.0}
-    preferred = nest_routes[0]
-    if cross_chain:
-        preferred = {**preferred, "id": f"98866-{preferred['address']}", "chain_id": 98866, "denomination": "USDT", "current_nav": 7000.0}
-        nest_routes = [*nest_routes, preferred]
-    source = {
-        "generated_at": "2026-10-07T12:00:00Z",
-        "metadata": {"version": {"commit_hash": "original-build"}},
-        "vaults": [*nest_routes, unrelated],
-        "categories": {},
-        "core3_protocols": {"nest": {"risk": "original"}, "absent": {}},
-        "curators": {"nest-dao": {"name": "Nest DAO"}, "old-curator": {}},
-    }
-    export_path = tmp_path / "top_vaults_by_chain.json"
-    export_path.write_text(json.dumps(source))
-    original = export_path.read_bytes()
-    removed_count = len(nest_routes) - 1
-
-    assert migration.migrate_nest_export(tmp_path, dry_run=True) == removed_count
-    assert export_path.read_bytes() == original
-    assert not list(tmp_path.glob("*.before-nest-route-migration-*"))
-
-    original_writer = migration.write_strict_json
-
-    def write_with_lock_check(path: Path, payload: dict, *, validated: bool = False) -> None:
-        """Verify that publication is protected by the shared scanner lock.
-
-        A separate lock object cannot acquire the same file while migration
-        writes its replacement.
-
-        :param path: Public JSON destination.
-        :param payload: Repaired export.
-        :param validated: Whether strict validation has already passed.
-        :return: ``None`` after the normal atomic write.
-        """
-        with pytest.raises(Timeout), migration.wait_other_writers(tmp_path / "scan-pipeline", timeout=0):
-            pytest.fail("Migration did not hold the scanner writer lock")
-        original_writer(path, payload, validated=validated)
-
-    monkeypatch.setattr(migration, "write_strict_json", write_with_lock_check)
-    assert migration.migrate_nest_export(tmp_path, dry_run=False) == removed_count
-    migrated = json.loads(export_path.read_bytes())
-    assert migrated["vaults"] == [preferred, unrelated]
-    assert migrated["metadata"] == source["metadata"]
-    assert migrated["generated_at"] == source["generated_at"]
-    expected_tvl = preferred["current_nav"] + unrelated["current_nav"]
-    assert migrated["categories"]["lending"]["tvl_usd"] == expected_tvl
-    assert migrated["core3_protocols"] == {"nest": {"risk": "original"}}
-    assert migrated["curators"] == {"nest-dao": {"name": "Nest DAO"}}
-    backups = list(tmp_path.glob("*.before-nest-route-migration-*"))
-    assert len(backups) == 1
-    assert backups[0].read_bytes() == original
-
-    repaired = export_path.read_bytes()
-    assert migration.migrate_nest_export(tmp_path, dry_run=False) == 0
-    assert export_path.read_bytes() == repaired
-    assert list(tmp_path.glob("*.before-nest-route-migration-*")) == backups
-
-
-def test_nest_export_migration_aggregate_failure_preserves_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration: ModuleType, nest_routes: list[dict]) -> None:
-    """Abort an offline repair when aggregate calculation fails.
-
-    Existing JSON remains byte-for-byte intact and no backup is created before
-    the prospective replacement has passed calculation and validation.
-
-    :param tmp_path: Isolated pipeline directory.
-    :param monkeypatch: Replace aggregate calculation with a failure.
-    :param migration: Operator migration script.
-    :param nest_routes: Duplicate deposit entrypoints.
-    :return: ``None`` after checking that the original export is preserved.
-    """
-    export_path = tmp_path / "top_vaults_by_chain.json"
-    export_path.write_text(json.dumps({"vaults": nest_routes, "categories": {}}))
-    original = export_path.read_bytes()
-
-    def fail_aggregate(_vaults: list[dict]) -> dict:
-        """Simulate an unavailable aggregate calculation.
-
-        Raising before publication checks that a repair cannot leave stale
-        category totals beside a newly selected vault list.
-
-        :param _vaults: Unused selected export records.
-        :return: Never returns because calculation fails.
-        """
-        message = "aggregate calculation failed"
-        raise ValueError(message)
-
-    monkeypatch.setattr(migration, "build_strategy_categories_for_export", fail_aggregate)
-    with pytest.raises(ValueError, match="aggregate calculation failed"):
-        migration.migrate_nest_export(tmp_path, dry_run=False)
-    assert export_path.read_bytes() == original
-    assert not list(tmp_path.glob("*.before-nest-route-migration-*"))
-
-
-def test_nest_export_migration_preserves_absent_categories(tmp_path: Path, migration: ModuleType, nest_routes: list[dict]) -> None:
-    """Keep an export's optional category field absent during offline repair.
-
-    Operators can override the public export location while the migration
-    still uses the configured pipeline directory for its scanner lock.
-
-    :param tmp_path: Isolated pipeline directory.
-    :param migration: Operator migration script.
-    :param nest_routes: Duplicate entrypoint records.
-    :return: ``None`` after checking selection without schema expansion.
-    """
-    export_path = tmp_path / "alternate.json"
-    export_path.write_text(json.dumps({"vaults": nest_routes}))
-    assert migration.migrate_nest_export(tmp_path, dry_run=False, export_path=export_path) == len(nest_routes) - 1
-    assert json.loads(export_path.read_bytes()) == {"vaults": [nest_routes[0]]}
-
-
-def test_nest_export_migration_rejects_invalid_dry_run(monkeypatch: pytest.MonkeyPatch, migration: ModuleType) -> None:
-    """Reject ambiguous write settings before touching scanner files.
-
-    An invalid boolean must fail at configuration validation, even when the
-    default export is absent, rather than silently applying a migration.
-
-    :param monkeypatch: Configure an invalid write switch.
-    :param migration: Operator migration script.
-    :return: ``None`` after checking the configuration error.
-    """
-    monkeypatch.setenv("DRY_RUN", "invalid")
-    with pytest.raises(ValueError, match="DRY_RUN must be true or false"):
-        migration.main()

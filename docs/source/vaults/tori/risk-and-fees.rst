@@ -128,12 +128,3 @@ merge. Migration 012 is the prerequisite native classification repair;
 Review the complete pending batch and expect 17 inspected rows when all
 reviewed products are present. Check missing targets before declaring the
 rollout complete. Repeated unchanged transformations produce no updates.
-
-Run the optional read-only provider check with the supplied private environment
-and a local catalogue containing the reviewed products::
-
-    source .local-test.env && PYTHONPATH="$PWD" RUN_TORI_EXPOSURE_LIVE_TEST=1 timeout 180s poetry run pytest tests/vault/test_tori_exposure_live.py -q --log-cli-level=info
-
-It reads Ethereum and recent Monad state and stages changes in memory. It
-asserts the saved catalogue remains byte-identical. The runner, rather than
-this test, owns production preview, apply, locks and persistence.

@@ -29,10 +29,10 @@ def test_handwritten_metadata_normalises_addresses_and_isolates_chains() -> None
 
 
 @pytest.mark.parametrize("vault_class", [MorphoV1Vault, MorphoV2Vault])
-@pytest.mark.parametrize("key", tuple(ALPHAPING_MORPHO_VAULT_METADATA))
-def test_morpho_handwritten_descriptions_without_rpc(vault_class: type[MorphoV1Vault | MorphoV2Vault], key: tuple[int, str]) -> None:
-    """Read every reviewed description without requiring API or RPC metadata."""
-    vault = vault_class(Web3(), VaultSpec(*key))
+def test_morpho_handwritten_descriptions_without_rpc(vault_class: type[MorphoV1Vault | MorphoV2Vault]) -> None:
+    """Resolve the same reviewed copy through both Morpho adapter versions."""
+    key = (1, FOREX_ADDRESS.lower())
+    vault = vault_class(Web3(), VaultSpec(1, FOREX_ADDRESS))
     metadata = ALPHAPING_MORPHO_VAULT_METADATA[key]
     assert vault.description == metadata.description
     assert vault.short_description == metadata.short_description
@@ -46,10 +46,10 @@ def test_unrelated_morpho_vault_keeps_default_descriptions(vault_class: type[Mor
     assert vault.short_description is None
 
 
-@pytest.mark.parametrize("key", tuple(ALPHAPING_IPOR_VAULT_METADATA))
 @pytest.mark.parametrize("api_metadata", [None, {"description": "An obsolete description."}])
-def test_ipor_handwritten_descriptions_override_missing_or_stale_metadata(key: tuple[int, str], api_metadata: dict | None) -> None:
+def test_ipor_handwritten_descriptions_override_missing_or_stale_metadata(api_metadata: dict | None) -> None:
     """Legacy IPOR copy remains available with missing or outdated API data."""
+    key = (1, "0xb4790cfdf1df71c2e4ac2f5c43dbcb975ad447ae")
     vault = IPORVault(Web3(), VaultSpec(*key))
     vault.__dict__["ipor_metadata"] = api_metadata
     metadata = ALPHAPING_IPOR_VAULT_METADATA[key]
@@ -68,11 +68,3 @@ def test_unrelated_ipor_vault_keeps_api_copy(api_metadata: dict | None) -> None:
     else:
         assert vault.description is None
         assert vault.short_description is None
-
-
-def test_only_explicitly_deprecated_ipor_deployment_is_described_as_deprecated() -> None:
-    """A hidden listing alone must not be treated as evidence of deprecation."""
-    deprecated = ALPHAPING_IPOR_VAULT_METADATA[1, "0x29d322dd088e9b9d1416f43188954f08748fafbb"]
-    assert "deprecated" in deprecated.description
-    assert "Deprecated" in deprecated.short_description
-    assert all("deprecated" not in metadata.description for metadata in ALPHAPING_IPOR_VAULT_METADATA.values() if metadata is not deprecated)

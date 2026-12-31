@@ -1,0 +1,9 @@
+rank,name,protocol,chain,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,Bitcoin Dollar USDC,IPOR Fusion,Ethereum,961491.2991,2026-04-18 13:57:35,2026-12-24 00:51:59,11.6553,7.8202,https://tradingstrategy.ai/vaults/bitcoin-dollar-usdc,,
+2,Hyperithm mHYPER Looping,IPOR Fusion,Ethereum,127533.2007,2026-04-14 15:42:47,2026-12-23 20:49:35,10.3147,7.0424,https://tradingstrategy.ai/vaults/hyperithm-mhyper-looping,,
+3,Reservoir srUSD Looping Ethereum,IPOR Fusion,Ethereum,619930.4713,2026-01-01 01:03:11,2026-12-23 20:49:35,5.8459,5.7072,https://tradingstrategy.ai/vaults/reservoir-srusd-looping-ethereum,,
+4,TAU Yield Bond ETF,IPOR Fusion,Ethereum,63354.1572,2026-01-01 01:03:11,2026-12-24 01:52:23,5.0215,4.9059,https://tradingstrategy.ai/vaults/tau-yield-bond-etf-3,,
+5,Autopilot USDC Base,IPOR Fusion,Base,663057.7837,2026-01-01 00:36:07,2026-12-23 22:43:02,4.9185,4.8037,https://tradingstrategy.ai/vaults/autopilot-usdc-base,,
+6,IPOR USDC Lending Optimizer Base,IPOR Fusion,Base,103365.1162,2026-01-01 00:36:07,2026-12-24 02:07:02,4.1466,4.0518,https://tradingstrategy.ai/vaults/ipor-usdc-lending-optimizer-base,,
+7,TAU InfiniFi Pointsmax,IPOR Fusion,Ethereum,965214.6495,2026-01-01 01:03:11,2026-12-23 20:49:35,3.3536,3.2750,https://tradingstrategy.ai/vaults/tau-infinifi-pointsmax-2,,
+8,IPOR USDC Ethereum Optimizer,IPOR Fusion,Ethereum,167434.9223,2026-01-01 01:03:11,2026-12-23 20:49:35,3.2857,3.2087,https://tradingstrategy.ai/vaults/ipor-usdc-ethereum-optimizer,,

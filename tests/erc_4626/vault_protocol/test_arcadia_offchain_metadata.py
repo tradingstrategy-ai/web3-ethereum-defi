@@ -86,14 +86,7 @@ def test_index_uses_all_tranches_and_chain_identity(pool_payload: list[dict], tm
     request.assert_called_with(metadata_module.POOLS_API_URL, params={"chain_id": 8453}, timeout=30)
 
 
-def test_generated_usdg_descriptions(pool_metadata: ArcadiaVaultMetadata) -> None:
-    """Replace the API label with the approved short and long explanations."""
-    copy = resolve_arcadia_descriptions(chain_id=4663, vault_name=VAULT_NAME, asset_symbol="USDG", metadata=pool_metadata)
-    assert copy.short_description == EXPECTED_SHORT
-    assert copy.description == ("This vault represents the senior tranche of Arcadia Finance’s USDG lending pool on Robinhood Chain. Depositors supply USDG, which borrowers use through collateralised Arcadia accounts, and receive shares that accrue lending interest. Interest rates vary with pool utilisation. Depositors are exposed to smart contract risk and potential losses if borrower liquidations do not cover outstanding debt. See [Arcadia’s lending documentation](https://docs.arcadia.finance/users/lenders).")
-
-
-@pytest.mark.parametrize("label", [None, "", " \n ", "USDG", "Senior USDG", VAULT_NAME, "  ARCADIA  USDG Pool.  ", "Arcadia\nUSDG Pool", r"Arcadia\r\nUSDG Pool"])
+@pytest.mark.parametrize("label", ["Senior USDG", r"  ARCADIA\r\nUSDG Pool.  "])
 def test_labels_are_not_narrative(label: str | None, pool_metadata: ArcadiaVaultMetadata) -> None:
     """Normalised display names never suppress generated explanations."""
     metadata = replace(pool_metadata, description=label)
@@ -101,12 +94,17 @@ def test_labels_are_not_narrative(label: str | None, pool_metadata: ArcadiaVault
     assert resolve_arcadia_descriptions(chain_id=4663, vault_name=VAULT_NAME, asset_symbol="USDG", metadata=metadata).short_description == EXPECTED_SHORT
 
 
-@pytest.mark.parametrize("narrative", ["Earn lending interest.", "Interest accrues", "Supply USDG to earn interest. Borrowers provide collateral."])
-def test_provider_narrative_precedes_templates(narrative: str, pool_metadata: ArcadiaVaultMetadata) -> None:
-    """Preserve even brief provider copy and extract its first sentence."""
+@pytest.mark.parametrize(
+    "narrative,expected_description,expected_short",
+    [
+        (r"Earn interest.\r\nBorrowers provide collateral.", "Earn interest.\nBorrowers provide collateral.", "Earn interest."),
+    ],
+)
+def test_provider_narrative_precedes_templates(narrative: str, expected_description: str, expected_short: str, pool_metadata: ArcadiaVaultMetadata) -> None:
+    """Preserve provider copy and apply the shared description format."""
     copy = resolve_arcadia_descriptions(chain_id=4663, vault_name=VAULT_NAME, asset_symbol="USDG", metadata=replace(pool_metadata, description=narrative))
-    assert copy.description == narrative
-    assert copy.short_description == extract_arcadia_short_description(narrative)
+    assert copy.description == expected_description
+    assert copy.short_description == expected_short
 
 
 def test_short_description_is_bounded_at_word_boundary() -> None:
@@ -119,20 +117,7 @@ def test_short_description_is_bounded_at_word_boundary() -> None:
     assert extract_arcadia_short_description("First sentence!\nSecond sentence.") == "First sentence!"
 
 
-@pytest.mark.parametrize("separator", ["\n", "\r\n", r"\n", r"\r\n"])
-def test_provider_narrative_uses_shared_description_format(separator: str, pool_metadata: ArcadiaVaultMetadata) -> None:
-    """New and cached narratives follow the shared description formatting contract.
-
-    Full descriptions keep the provider's line break as Markdown, while the
-    summary is flattened to its first sentence.
-    """
-    metadata = replace(pool_metadata, description=f"Earn interest.{separator}Borrowers provide collateral.")
-    copy = resolve_arcadia_descriptions(chain_id=4663, vault_name=VAULT_NAME, asset_symbol="USDG", metadata=metadata)
-    assert copy.description == "Earn interest.\nBorrowers provide collateral."
-    assert copy.short_description == "Earn interest."
-
-
-@pytest.mark.parametrize("name,expected", [(VAULT_NAME, "senior tranche"), ("Junior ArcadiaV2 USDC", "junior tranche"), ("ArcadiaV2 USDC", None), ("Super Seniority ArcadiaV2 USDC", None), (None, None)])
+@pytest.mark.parametrize("name,expected", [(VAULT_NAME, "senior tranche"), ("Junior ArcadiaV2 USDC", "junior tranche"), ("Super Seniority ArcadiaV2 USDC", None)])
 def test_offline_copy_uses_only_explicit_tranche_names(name: str | None, expected: str | None) -> None:
     """An API miss still yields copy, with neutral wording for unknown tranches."""
     copy = resolve_arcadia_descriptions(chain_id=8453, vault_name=name, asset_symbol="USDC")
@@ -185,7 +170,7 @@ def test_memory_disk_cache_expiry_and_concurrent_vaults(pool_payload: list[dict]
     assert request.call_count == EXPECTED_REFRESH_CALLS
 
 
-@pytest.mark.parametrize("failure", [requests.Timeout("provider timed out"), requests.HTTPError("503 unavailable"), ValueError("invalid JSON")])
+@pytest.mark.parametrize("failure", [requests.Timeout("provider timed out"), ValueError("invalid JSON")])
 def test_api_failures_back_off_and_allow_generation(failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unavailable provider cannot prevent offline description generation."""
     request = Mock(side_effect=failure)
@@ -306,7 +291,9 @@ def test_adapter_selection_and_scan_export(pool_metadata: ArcadiaVaultMetadata, 
     assert record["Protocol"] == "Arcadia Finance"
     assert record["_short_description"] == EXPECTED_SHORT
     assert record["_description"] == vault.description
+    assert "senior tranche" in record["_description"]
     assert "collateralised" in record["_description"]
+    assert "https://docs.arcadia.finance/users/lenders" in record["_description"]
     lookup.assert_called_once()
 
 

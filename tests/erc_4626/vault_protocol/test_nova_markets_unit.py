@@ -9,6 +9,7 @@ from web3 import Web3
 from eth_defi.erc_4626.classification import _get_hardcoded_protocol_features, create_vault_instance, identify_vault_features  # noqa: PLC2701 - classification regression
 from eth_defi.erc_4626.core import ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.vault_protocol.gains.tags import get_strategy_tags as get_gains_tags
+from eth_defi.erc_4626.vault_protocol.gains.vault import GainsHistoricalReader
 from eth_defi.erc_4626.vault_protocol.nova_markets.constants import NOVA_MARKETS_CHAIN_ID, NOVA_POOL_ADDRESS, NOVA_POOL_APP
 from eth_defi.erc_4626.vault_protocol.nova_markets.vault import NovaMarketsVault
 from eth_defi.feed.sources import load_feeder_metadata
@@ -18,6 +19,18 @@ from eth_defi.vault.flag import VAULT_FLAGS_AND_NOTES, VaultFlag
 from eth_defi.vault.protocol_metadata import build_metadata_json
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
+
+
+def test_nova_reader_retains_existing_cursor() -> None:
+    """Resume a saved Gains reader cursor after Nova is reclassified."""
+    spec = VaultSpec(NOVA_MARKETS_CHAIN_ID, NOVA_POOL_ADDRESS)
+    adapter = NovaMarketsVault(web3=Web3(), spec=spec, features={ERC4626Feature.nova_markets_like})
+    reader = adapter.get_historical_reader(stateful=True)
+    assert isinstance(reader, GainsHistoricalReader)
+    saved = reader.reader_state.save()
+    saved["last_block"] = 518876926
+    reader.reader_state.load(saved)
+    assert reader.reader_state.last_block == 518876926
 
 
 def test_hardcoded_nova_identity_precedes_generic_gains_probes() -> None:

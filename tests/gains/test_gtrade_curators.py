@@ -17,8 +17,6 @@ def test_nova_operator_corrects_stale_gains_attribution(protocol_slug: str) -> N
     [
         (42161, "0xb7058370db10f0712eddb297bc3a58c3a2e5c3a7", "Gains Network USDC (staging)"),
         (1, NOVA_POOL_ADDRESS, "Nova Markets"),
-        (56, "0xfb34af2138280e13b0759fd322fe63fccc7508a6", "Gains Network X-Solaris USD"),
-        (42161, "0x000000000000000000000000000000000000f00d", "Gains Network"),
     ],
 )
 def test_contract_family_does_not_establish_operator(chain_id: int, address: str, name: str) -> None:

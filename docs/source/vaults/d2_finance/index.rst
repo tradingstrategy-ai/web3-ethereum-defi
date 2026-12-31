@@ -3,12 +3,23 @@ D2 Finance API
 
 `D2 Finance <https://d2.finance/>`__ vault integration.
 
-D2 Finance delivers real yield at scale — combining DeFi-native alpha with TradFi expertise to
-provide institutional-grade stablecoin, RWA and BTC-backed structured strategies. Powered by
-Hyperliquid and other EVM chains.
+Vault names and descriptions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The protocol offers high-yield strategies on stablecoins, Bitcoin, and real-world assets,
-designed for both retail and institutional investors seeking managed yield products.
+``D2Vault.name`` returns the primary name from the reviewed
+`D2 catalogue <https://d2.finance/api/vaults?page=1&per_page=100&sort=recently_added&direction=desc>`__.
+The lookup uses the chain ID and contract address because different strategies
+can share an address across chains. The scanner uses a local copy of the
+catalogue and does not contact D2 during a scan.
+
+``share_token.name`` retains the onchain name used for existing public URLs.
+It also supplies the display name for deployments outside the catalogue.
+For example, the Arbitrum vault named ``Alpha Strategies`` has the share
+token name ``HYPE++``. Both descriptions are empty when there is no
+verified strategy information.
+
+Withdrawals
+~~~~~~~~~~~
 
 D2 withdrawals are epoch-based rather than cooldown-based. Public lifetime
 metrics therefore export ``withdrawal_delay_type: "epoch"``, with a zero

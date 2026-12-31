@@ -1436,6 +1436,11 @@ def slugify_vaults(vaults: dict[VaultSpec, VaultRow]) -> list[VaultRow] | None:
             return vault_metadata
 
         name = vault_metadata.get("Name")
+        # Existing D2 URLs were allocated in share-token name order before
+        # the catalogue supplied display names. Keep the same slug input,
+        # including the suffix allocation for deployments with equal names.
+        if vault_metadata["Protocol"] == "D2 Finance":
+            name = (vault_metadata.get("_share_token") or {}).get("name") or name
         # The onchain receipt token retains its former brand. Use the current
         # protocol brand for the public vault URL without changing token data.
         if vault_metadata["Protocol"] == "Veranta" and name == "Avantis USDC Vault":

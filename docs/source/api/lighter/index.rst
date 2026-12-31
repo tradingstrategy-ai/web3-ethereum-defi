@@ -131,6 +131,10 @@ Gnosis Safe governed by ``GuardV0`` / ``TradingStrategyModuleV0``, see
 `README-lighter-guard.md <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/eth_defi/lighter/README-lighter-guard.md>`__
 architecture and security notes.
 
+Ethereum withdrawal requests use L1CoreMessaging from block 26,370,475.
+For a guard deployed before the routing update, see the
+`Safe migration instructions <https://github.com/tradingstrategy-ai/web3-ethereum-defi/blob/master/docs/README-lighter-core-execution.md#ethereum-priority-request-contract-upgrade>`__.
+
 .. toctree::
    :maxdepth: 1
 

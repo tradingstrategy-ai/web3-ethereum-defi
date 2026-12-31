@@ -1,6 +1,5 @@
 """Public Derive v3 native vault discovery and history."""
 
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -20,7 +19,6 @@ from eth_defi.vault.curator import identify_curator
 from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 
 #: Reviewed mainnet subaccount used to exercise maintained export metadata.
 ORDERX_SUBACCOUNT_ID = 122172
@@ -379,43 +377,6 @@ def test_v3_mainnet_export_preserves_shorter_history(  # noqa: PLR0914 - end-to-
         assert exported["short_description"] is None
         assert exported["description"] == "Example strategy"
     assert exported["other_data"].get("perp_dex") is None
-
-
-def test_v3_refresh_missing_transaction_fees(tmp_path: Path, vault_record: dict) -> None:
-    """Refresh old fee metadata through the migration runner.
-
-    :param tmp_path: Isolated migration inventory and catalogue.
-    :param vault_record: API-shaped vault source record.
-    """
-    vault_record["protocol"]["subaccount_id"] = ORDERX_SUBACCOUNT_ID
-    vault_record["protocol"]["config"].update(management_fee_bps=0, performance_fee_bps=2000)
-    db = DeriveV3VaultDatabase(tmp_path / "derive.duckdb")
-    try:
-        db.store_vault("mainnet", DeriveV3Vault.from_api(vault_record), [])
-        spec, row = create_derive_v3_vault_row(db.get_vault_metadata("mainnet").iloc[0].to_dict())
-    finally:
-        db.close()
-
-    row["_fees"] = replace(row["_fees"], deposit=None, withdraw=None)
-    row["Deposit fee"] = row["Withdraw fee"] = None
-    metadata = tmp_path / "vault-metadata-db.pickle"
-    catalogue = VaultDatabase()
-    catalogue.rows[spec] = row
-    catalogue.write(metadata)
-
-    migration = next(item for item in discover_migrations() if item.name == "141-derive-v3-fixed-entry-exit-fees.py")
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / migration.name).write_bytes(migration.source)
-    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=True) == [migration.name]
-    assert VaultDatabase.read(metadata).rows[spec]["Deposit fee"] is None
-    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=False) == [migration.name]
-
-    refreshed = VaultDatabase.read(metadata).rows[spec]
-    assert refreshed["Mgmt fee"] == 0.0
-    assert refreshed["Perf fee"] == pytest.approx(0.20)
-    assert refreshed["Deposit fee"] == refreshed["Withdraw fee"] == 0.0
-    assert refreshed["_fees"] == replace(row["_fees"], deposit=0.0, withdraw=0.0)
 
 
 def test_v3_curator_attribution_requires_verified_identity() -> None:

@@ -76,8 +76,8 @@ comparison charts. The annual review requires at least 180 days of observed
 prices. It ranks by CAGR over the available history in the one-year window,
 net of fees when known. Sharpe, volatility and vault TVL changes use that same
 history. Equity curves show cumulative returns and their legends show the
-ranking CAGR. Table sparklines use the same window and are generated from the
-cleaned prices. The annual edition omits the monthly New vaults section. Use
+ranking CAGR and the annualised benchmark return. Table sparklines use the same
+window and are generated from the cleaned prices. The annual edition omits the monthly New vaults section. Use
 the same period when running the standalone investability check.
 
 ### Where to change the report
@@ -274,9 +274,11 @@ All listings exclude blacklisted vaults, rated Blacklisted in the export or
 given a bad flag in `eth_defi/vault/flag.py` since, and vaults whose data is
 more than a week older than the report date. Performance charts draw the 90-day equity
 curves, in percent, of the top vaults of each group by three-month return in one
-chart with a shared axis, so they can be compared directly. The legend and the
-benchmark line ends show annualised returns over each line's span, computed
-from the chart's daily prices and capped at >9,999% like the tables. The vaults
+chart with a shared axis labelled `Cumulative return`. Always annualise
+headline return percentages in rankings, tables, chart legends, benchmark
+end labels and social copy. For a legend based on the chart data, compound
+daily prices over each line's span and apply the same >9,999% display cap
+as the tables. The vaults
 are chosen and ranked by the export's three-month return instead, so a legend
 number can be lower than the one below it, e.g. for a vault younger than 90
 days or one whose export metrics lag the price data. The legend

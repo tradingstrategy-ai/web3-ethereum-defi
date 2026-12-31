@@ -14,29 +14,39 @@ on:
         type: boolean
         default: false
 
+# Cancel superseded runs at workflow level so both shards from the same
+# pull request revision can run together. The PR ref also distinguishes
+# branches with the same name in different forks.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-python:
-    # Reserved multicore instance for running tests
-    runs-on:
-      group: Beefy runners
+    # Standard Ubuntu runners are free for this public repository.
+    # Keep one full run on Beefy for pushes to master and manual dispatch,
+    # including manually enabled Hypersync scans.
+    # Previous all-Beefy configuration. To restore it, use this runner block
+    # and set the shard matrix below to [0].
+    # runs-on:
+    #   group: Beefy runners
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '{"labels":["ubuntu-latest"]}' || '{"group":"Beefy runners"}') }}
     # Hard 15-minute cap — do NOT raise it. If a run exceeds 15 min, fix the
     # test runs (warm the fork RPC cache, isolate/repair flaky tests, speed up
     # fixtures), not the timeout. Growing a CI timeout hides the real slowdown
     # instead of surfacing it.
     timeout-minutes: 15
 
-    # Only run the action for the latest push
-    # See https://docs.github.com/en/actions/using-jobs/using-concurrency#example-only-cancel-in-progress-jobs-or-runs-for-the-current-workflow
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-      cancel-in-progress: true
-
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.14"]
+        # Shard 0 runs the full selection. The two PR shards run disjoint parts
+        # of that selection. tests/conftest.py keeps each xdist group together.
+        # shard: [0]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[0]') }}
 
-    name: Python ${{ matrix.python-version }}
+    name: ${{ matrix.shard == 0 && format('Python {0}', matrix.python-version) || format('Python {0} (shard {1}/2)', matrix.python-version, matrix.shard) }}
 
     # env:
     #   # Aave is unsupported until a reintegration with Aave v4 in the future.
@@ -183,9 +193,7 @@ jobs:
 
       - name: Run tests (parallel)
         run: |
-          # NOTE: GMX tests are excluded here and run separately in test-gmx.yml workflow
-          # GMX tests cannot run in parallel due to mainnet fork state conflicts
-          # See .github/workflows/test-gmx.yml for details on why parallel execution fails
+          # GMX tests run separately in test-gmx.yml with their own fork groups.
           #
           # Always use verbose pytest output so stalled CI runs show the latest
           # test names in the Actions log.
@@ -204,9 +212,15 @@ jobs:
           timeout --signal=TERM --kill-after=30s 10m bash -c '
             set -o pipefail
             # Dump Python stacks when a test phase stalls for 60 seconds.
-            poetry run pytest --junitxml=test-results.xml --timeout-method=thread -o faulthandler_timeout=60 --tb=native -n auto --dist loadgroup -v -s --capture=no --ignore=tests/gmx --ignore=tests/erc_4626/vault_protocol -m "not slow" 2>&1 | tee pytest-log.txt
+            poetry run pytest --main-ci-shard="$PYTEST_MAIN_SHARD" --junitxml=test-results.xml --timeout-method=thread -o faulthandler_timeout=60 --tb=native -n "$PYTEST_WORKERS" --dist loadgroup -v -s --capture=no --ignore=tests/gmx --ignore=tests/erc_4626/vault_protocol -m "not slow" 2>&1 | tee pytest-log.txt
           '
         env:
+          # Pass the shard as a pytest option so test subprocesses can collect
+          # their own fixtures without inheriting the parent invocation's shard.
+          PYTEST_MAIN_SHARD: ${{ matrix.shard }}
+          # Two four-worker PR jobs match the eight pytest workers observed
+          # on Beefy. Full runs keep the previous automatic worker count.
+          PYTEST_WORKERS: ${{ matrix.shard == 0 && 'auto' || '4' }}
           # Parallel fork workers share one provider key; cap each Anvil's upstream
           # request rate (default 330) so cold reads queue locally instead of
           # drawing HTTP 429 replies that stall the fork mid-request.
@@ -264,6 +278,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          # Each shard uploads independently. The matrix job index keeps the
+          # artefact names unique even when both shards finish together.
           name: test-results-${{ github.job }}-${{ strategy.job-index }}
           path: |
             pytest-log.txt

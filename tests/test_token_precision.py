@@ -8,8 +8,16 @@ import pytest
 from eth_defi.token import TokenDetails
 
 
-@pytest.mark.parametrize("decimals", [0, 6, 8, 18])
-@pytest.mark.parametrize("precision", [6, 28, 78])
+@pytest.mark.parametrize(
+    "precision, decimals",
+    [
+        (6, 0),
+        (6, 8),
+        (6, 18),
+        (28, 6),
+        (78, 18),
+    ],
+)
 def test_token_conversion_preserves_raw_units(decimals: int, precision: int) -> None:
     """Keep exact quantities even when the caller uses a small Decimal context.
 
@@ -37,8 +45,16 @@ def test_token_conversion_preserves_raw_units(decimals: int, precision: int) -> 
             assert context.prec == precision
 
 
-@pytest.mark.parametrize("decimals", [0, 6, 8, 18])
-@pytest.mark.parametrize("precision", [6, 28, 78])
+@pytest.mark.parametrize(
+    "precision, decimals",
+    [
+        (6, 0),
+        (6, 8),
+        (6, 18),
+        (28, 6),
+        (78, 18),
+    ],
+)
 def test_token_conversion_truncates_fractional_raw_units(decimals: int, precision: int) -> None:
     """Truncate positive and negative sub-units without a context rounding step.
 

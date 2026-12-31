@@ -54,6 +54,12 @@ The vault dataset enumerates GM and GLV tokens from the GMX V2 Reader
 contracts on Arbitrum and Avalanche. Historical USD performance comes from
 deposit-context ``MarketPoolValueUpdated`` and ``GlvValueUpdated`` events:
 
+On Arbitrum, the catalogue batches GM availability and GM/GLV share supply
+at the same L2 block used for enumeration. An invalid subcall uses the
+corresponding direct read at that block. A malformed aggregate or transport
+failure aborts the catalogue update so the scanner can retry without
+publishing incomplete results. Historical event collection is separate.
+
 .. code-block:: text
 
    share price equivalent = event USD value / corresponding event token supply
