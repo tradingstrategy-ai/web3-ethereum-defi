@@ -10,7 +10,7 @@ SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-chain-vault-ret
 
 
 def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) -> None:
-    """Keep closed windows, and drop repeated portfolios and vaults that failed the review.
+    """Keep closed windows and accepted warnings, and drop repeated portfolios and vaults that failed the review.
 
     :param tmp_path: Directory for synthetic hourly price observations.
     """
@@ -62,6 +62,10 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     edition = script["RankingEdition"]("Example", "example", duplicate_listings={"open": "deposits-closed"}, excluded_vaults={"redemptions-closed": "Withdrawals frozen", "stale": "Unlisted"}, **script["PUBLISHED_RULES"])
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["deposits-closed"]
+
+    edition = script["RankingEdition"]("Example", "example", accepted_warnings={"illiquid": "Withdrawals are paid"}, **script["PUBLISHED_RULES"])
+    ranked, _ = rank_vaults(vaults, path, end_at, edition)
+    assert ranked.index.tolist() == ["illiquid", "open", "deposits-closed", "redemptions-closed"]
 
     edition = script["RankingEdition"]("Example", "example", min_tvl=150_000, min_opening_tvl=None)
     ranked, _ = rank_vaults(vaults.assign(current_nav=vaults["current_nav"].where(vaults["id"] != "illiquid", 150_000)), path, end_at, edition)

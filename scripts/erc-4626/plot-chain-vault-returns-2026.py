@@ -78,6 +78,10 @@ class RankingEdition:
     #: Vault IDs left out by the investability review, mapped to the reason
     excluded_vaults: dict[str, str] = field(default_factory=dict)
 
+    #: Vault IDs kept despite a withdrawal capacity warning, mapped to the evidence that depositors can leave.
+    #: The warning marks any vault with less than 15% withdrawable at once, which includes working lending pools.
+    accepted_warnings: dict[str, str] = field(default_factory=dict)
+
     #: Vault IDs that the snapshot lists under the wrong protocol, mapped to the slug and name of the right one
     protocol_corrections: dict[str, tuple[str, str]] = field(default_factory=dict)
 
@@ -88,7 +92,7 @@ class RankingEdition:
     #: Current TVL in US dollars a vault needs to be ranked
     min_tvl: float = 50_000
 
-    #: Leave out vaults with an active withdrawal capacity warning, and describe a protocol ranking as screened for exit liquidity
+    #: Leave out vaults with an active withdrawal capacity warning, except ``accepted_warnings``, and describe a protocol ranking as screened for exit liquidity
     screen_exit_liquidity: bool = False
 
     #: Leave out vaults that only accept deposits from approved addresses
@@ -145,26 +149,45 @@ MORPHO_EXCLUDED_VAULTS = {
 }
 
 # Investability review of the Euler vaults ranked above the last published place,
-# made on 30 December 2026 with the check-top-list-vaults skill. Euler pools list
-# every asset they accept, so the shares below come from the collateral that
-# current borrowers posted, read with accountLiquidityFull().
+# made on 30 and 31 December 2026 with the collateral and exit rules in
+# .claude/skills/monthly-vault-report/x-chain-rankings-template.md. Euler pools
+# list every asset they accept, so the shares below come from the collateral that
+# current borrowers posted, read with accountLiquidityFull(). Loan-to-value is the
+# liquidation LTV divided by the borrower's health.
+#
+# Three accepted vaults lend against tokens with little or no market on their
+# chain. Each token pays out through redemption or a market elsewhere:
+# - InfiniFi Markets: liUSD-4w, loan at 59% of collateral value. In 150 days, 229
+#   unlocks paid about $14M, and the three largest converted to USDC one for one.
+#   https://etherscan.io/address/0x7092A43aE5407666C78dBEA657a1891f42b3dFcc
+# - Clearstar Reactor: FXRP, loan at 54%. It is priced at the XRP market price,
+#   redeems for XRP on Flare and has a $1.8M pool on Ethereum.
+#   https://dev.flare.network/fassets/overview
+# - Valos vUSD/AUSD Market: vUSD, largest loans at 57% and 77%. All five redemption
+#   requests, about $15M, were paid in 1 to 23 days.
+#   https://monadscan.com/address/0x8d3F9f9Eb2f5E8B48EFBB4074440D1E2A34Bc365
+EULER_ACCEPTED_WARNINGS = {
+    # Clearstar Prime. https://hyperevmscan.io/address/0xc200aab602cd7046389b5c8fb088884323f8dd0f
+    "999-0xc200aab602cd7046389b5c8fb088884323f8dd0f": "44% of the vault was withdrawn in 30 days, and the main loan is at 49% of its HYPE collateral",
+    # Valos vUSD/AUSD Market. https://monadscan.com/address/0x9e3500649e16ebe295277ec030e42fabacfa870e
+    "143-0x9e3500649e16ebe295277ec030e42fabacfa870e": "$3.8M, as much as the vault holds, was withdrawn in 30 days",
+    # K3 Capital USDai Market, USDai. https://plasmascan.to/address/0xaadea03f6d6f198bdc9229bd8113aced19031773
+    "9745-0xaadea03f6d6f198bdc9229bd8113aced19031773": "15% withdrawable, with 91% of loans backed by USDT0",
+    # K3 Capital RLUSD, RLUSD. https://etherscan.io/address/0xaf5372792a29dc6b296d6ffd4aa3386aff8f9bb2
+    "1-0xaf5372792a29dc6b296d6ffd4aa3386aff8f9bb2": "70% of the vault was withdrawn in 30 days, and loans are backed by USDC",
+}
+
 EULER_EXCLUDED_VAULTS = {
-    # InfiniFi Markets. See review_needed in eth_defi/vault/flag.py.
-    "1-0xb4a2fc3adaf3bfa8fcba2a6fdaa200de106b8825": "Marked for review: 70% in a pool lending against the curator's own locked token, which has no DEX market",
     # YieldNest Max Vaults. See review_needed in eth_defi/vault/flag.py.
-    "1-0x7fab04ff2717d9a6b71a51c56c29697179597d40": "Marked for review: no redeemable liquidity, and no return since September",
-    # Clearstar Yield. See review_needed in eth_defi/vault/flag.py.
-    "999-0xf9bb65e113418292d1a3555515fbd64637a0be18": "Marked for review: exit liquidity was close to zero in September",
-    # HypurrFi Earn USDC. See review_needed in eth_defi/vault/flag.py.
-    "999-0xf868a2b30854fe13e26f7ab7a92609ccb6b9c0e1": "Marked for review: allocates only to Clearstar Yield",
-    # Clearstar Reactor. See review_needed in eth_defi/vault/flag.py.
-    "143-0x1905eddf5943ef6c92ccf1469bd40fc2cb4a77b0": "Marked for review: lends only against FXRP, which has no DEX market on Monad",
-    # Clearstar Earn USDC. See review_needed in eth_defi/vault/flag.py.
-    "143-0xe1bca19baa63894d374578320551633320436523": "Marked for review: allocates only to Clearstar Reactor",
+    "1-0x7fab04ff2717d9a6b71a51c56c29697179597d40": "No redeemable liquidity, and no return since September",
+    # Clearstar Yield. https://hyperevmscan.io/address/0xf9bb65e113418292d1a3555515fbd64637a0be18
+    "999-0xf9bb65e113418292d1a3555515fbd64637a0be18": "No loans outstanding, so depositors can leave but earn almost nothing",
+    # HypurrFi Earn USDC. https://hyperevmscan.io/address/0xf868a2b30854fe13e26f7ab7a92609ccb6b9c0e1
+    "999-0xf868a2b30854fe13e26f7ab7a92609ccb6b9c0e1": "Allocates only to Clearstar Yield, which has no loans outstanding",
     # Yuzu Money Cluster. https://app.euler.finance/vault/0x9d86b4fc23d8438fc4aba58642dc35d5f64fe941?network=plasma
-    "9745-0x9d86b4fc23d8438fc4aba58642dc35d5f64fe941": "Lends only against the curator's own syzUSD, which has no DEX market, with 95% owed by one borrower",
+    "9745-0x9d86b4fc23d8438fc4aba58642dc35d5f64fe941": "95% of loans are one loan at 86% of the value of syzUSD, which has no DEX market",
     # K3 Capital USDai Cluster. https://docs.usd.ai/depositor/faq/usdai-and-susdai-101
-    "42161-0x6afb8d3f6d4a34e9cb2f217317f4dc8e05aa673b": "Lends only against USD.AI tokens, mostly sUSDai, which has a 30-day redemption queue",
+    "42161-0x6afb8d3f6d4a34e9cb2f217317f4dc8e05aa673b": "Loans average 79% of the value of sUSDai, which has 30-day redemption rounds and little trading",
     # AlphaGrowth Mainnet RWA. https://cryptonews.net/news/defi/33930881/
     "1-0x2a356443fee07703266066c6bb1b11b82d8246ad": "About 45% lent against reUSDe, whose issuer's redemptions were strained in December",
     # RockawayX PT Yield. See review_needed in eth_defi/vault/flag.py.
@@ -205,7 +228,16 @@ EDITIONS = {
         protocol_corrections=BNB_PROTOCOL_CORRECTIONS,
         screen_exit_liquidity=True,
     ),
-    "euler": RankingEdition("Euler", "euler-vault-returns-2026", protocol_slug="euler", excluded_vaults=EULER_EXCLUDED_VAULTS, screen_exit_liquidity=True),
+    "euler": RankingEdition(
+        "Euler",
+        "euler-vault-returns-2026",
+        protocol_slug="euler",
+        # Clearstar Earn USDC allocates only to Clearstar Reactor. Keep the pool that makes the loans.
+        duplicate_listings={"143-0xe1bca19baa63894d374578320551633320436523": "143-0x1905eddf5943ef6c92ccf1469bd40fc2cb4a77b0"},
+        excluded_vaults=EULER_EXCLUDED_VAULTS,
+        accepted_warnings=EULER_ACCEPTED_WARNINGS,
+        screen_exit_liquidity=True,
+    ),
     "hyperevm": RankingEdition("HyperEVM", "hyperevm-vault-returns-2026", chain_id=HYPEREVM_CHAIN_ID, **PUBLISHED_RULES),
     "base": RankingEdition(
         "Base",
@@ -245,6 +277,8 @@ X_HANDLES = {
     "harvest": "@harvest_finance",
     "hyperithm": "@hyperithm",
     "hypurrfi": "@HypurrFi",
+    # https://docs.infinifi.xyz links to this account
+    "infinifi": "@infinifi",
     "ipor": "@ipor_io",
     # Anemoy manages the funds, with Janus Henderson as sub-investment manager.
     "janus-henderson-anemoy": "@anemoycapital",
@@ -261,6 +295,8 @@ X_HANDLES = {
     # TAU Labs operates through 628 Labs, https://www.628labs.xyz
     "tau": "@628Labs",
     "trust-wallet": "@TrustWallet",
+    # https://valos.io links to this account
+    "valos": "@Valos_io",
     "veranta": "@verantaxyz",
 }
 
@@ -286,6 +322,8 @@ X_DESCRIPTIONS = {
     "alphagrowth-base-ai-6": "USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.",
     "autopilot-usdc-base": "USDC lending spread automatically across yield strategies on Base.",
     "bitcoin-dollar-usdc": "Leveraged position in sBTCD, a yield-bearing token backed by bitcoin and dollars, with bitcoin borrowed to offset its price moves.",
+    "clearstar-prime-4": "USDC lending against HYPE.",
+    "clearstar-reactor": "USDC lending against FXRP, a token backed by XRP.",
     "clearstar-yield-6": "Lending in isolated markets for HYPE-related assets.",
     "felix-usdc": "USDC lending against kHYPE, a liquid staking token for HYPE.",
     "felix-usdc-frontier": "USDC lending in Frontier markets on Morpho.",
@@ -300,6 +338,7 @@ X_DESCRIPTIONS = {
     "huma-usdc-main-2": "USDC lending against PST, Huma's payment financing token.",
     "hyperithm-mhyper-looping": "Leveraged position in mHYPER, a tokenised fund run by the same manager, with USDC borrowed on Morpho.",
     "hypurrfi-earn-usdc": "USDC lending through Euler Earn, with allocation to Clearstar Yield.",
+    "infinifi-markets": "USDC lending, mainly against infiniFi's own four-week locked token.",
     "ipor-usdc-ethereum-optimizer": "USDC lending against bitcoin on Morpho.",
     "ipor-usdc-lending-optimizer-base": "USDC lending against bitcoin and ether on Morpho.",
     "ipor-usdc-prime": "USDC lending on Aave.",
@@ -309,6 +348,7 @@ X_DESCRIPTIONS = {
     "k3-capital-pyusd": "PYUSD lending, mainly against sUSDe and USDC.",
     "k3-capital-pyusd-3": "USDC lending, mainly against sUSDe and PYUSD.",
     "k3-capital-rlusd-2": "USDC lending against syrupUSDC, sUSDe and RLUSD.",
+    "k3-capital-usdai-market-2": "USDai lending, mainly against USDT0.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
     "lista-usdt-vault": "USDT lending, mainly against staked BNB and bitcoin.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
@@ -319,6 +359,7 @@ X_DESCRIPTIONS = {
     "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
     "trust-wallet-venus-usdc": "USDC lending on Venus.",
     "trust-wallet-venus-usdt": "USDT lending on Venus.",
+    "valos-vusd-ausd-market": "AUSD lending against vUSD, a share in Valos's own private credit fund.",
 }
 
 
@@ -395,7 +436,8 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
 
     Closed deposit or redemption windows do not disqualify a vault from this
     historical comparison. The standard withdrawal capacity warning still applies,
-    unless the edition does not screen for exit liquidity.
+    unless the edition does not screen for exit liquidity or the review accepted
+    the vault in :py:attr:`RankingEdition.accepted_warnings`.
     A duplicate listing is dropped only when the listing it repeats also qualifies.
     Vaults that failed the investability review are dropped and logged.
 
@@ -411,7 +453,10 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
         private = eligible["deposit_permission"].eq("whitelisted")
         logger.info("Left out private vaults: %s", ", ".join(eligible.loc[private, "name"]))
         eligible = eligible.loc[~private]
-    comparable = select_comparable_vaults(eligible) if edition.screen_exit_liquidity else eligible.loc[eligible["protocol_identified"]]
+    comparable = eligible.loc[eligible["protocol_identified"]]
+    if edition.screen_exit_liquidity:
+        unwarned = select_comparable_vaults(eligible).index
+        comparable = comparable.loc[comparable.index.isin(unwarned) | comparable.index.isin(edition.accepted_warnings)]
     eligible = exclude_chart_risks(exclude_amm_pools(comparable, CRITERIA), CRITERIA)
     stablecoin = eligible["denomination"].map(lambda symbol: isinstance(symbol, str) and is_stablecoin_like(symbol))
     eligible = eligible.loc[stablecoin & eligible["current_nav"].ge(edition.min_tvl)]
