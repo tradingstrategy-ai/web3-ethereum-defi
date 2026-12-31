@@ -264,3 +264,29 @@ Source code
 
 .. literalinclude:: ../../../scripts/lagoon/deploy-lagoon-multichain.py
    :language: python
+
+Manual three-chain Core round trip
+----------------------------------
+
+The manual round-trip script subscribes to Lagoon on Arbitrum, bridges USDC
+to the HyperEVM and Ethereum satellite Safes through CCTP, and invests through
+Hypercore and Lighter. It records the transactions needed to resume the
+unwind and redeem the Lagoon shares. Use a sole-owner test deployment.
+
+Set JSON_RPC_ARBITRUM, JSON_RPC_ETHEREUM and JSON_RPC_HYPERLIQUID.
+The fork simulation uses local test funds and simulated Core settlement.
+
+.. code-block:: shell
+
+   SIMULATE=true poetry run python scripts/lagoon/lagoon-multichain-core-roundtrip.py
+
+The live command requires a protected LAGOON_MULTICHAIN_TEST_PRIVATE_KEY,
+the optional Lighter SDK, gas on every chain and an activated Hypercore
+deployer. The defaults need 25 USDC on Arbitrum and 1 USDC of deployer reserves
+on each satellite. Consult the script's module documentation before sending
+transactions. Wait for the Hypercore withdrawal window before running the
+ACTION=unwind command. ACTION=status reads the saved deployment.
+
+Store the state and the API-key backup privately and retain both across
+restarts. An uncertain submission requires reconciliation of the original
+transaction evidence before sending anything else.

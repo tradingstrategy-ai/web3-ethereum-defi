@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, Callable, Protocol
 
+from requests import Session
 
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.lighter.api import LIGHTER_COLLATERAL_TOLERANCE, LIGHTER_MIN_MAINNET_USDC
@@ -437,16 +438,18 @@ class LighterPoolExecutor:
     Persistence is injected so downstream callers can use their existing state.
     """
 
-    def __init__(self, session: LighterSession, identity: LighterAccountIdentity, signer: LighterSyncSigner, persist: Callable[[LighterOperation], None]) -> None:
+    def __init__(self, session: LighterSession, identity: LighterAccountIdentity, signer: LighterSyncSigner, persist: Callable[[LighterOperation], None], *, submission_session_factory: Callable[[], Session] | None = None) -> None:
         """Bind a signer and mandatory durable recorder without submitting.
 
         :param session: Original Ethereum Lighter session.
         :param identity: Deployment and key identity.
         :param signer: Official signer's synchronous methods or a compatible adapter.
         :param persist: Must durably record the operation before returning.
+        :param submission_session_factory: Optional isolated transport for simulations.
         """
         _assert_ethereum(session)
         self.session, self.identity, self.signer, self.persist = session, identity, signer, persist
+        self._submission_session_factory = submission_session_factory or (lambda: create_lighter_submission_session(session.api_url, session.deployment))
         self._lock = threading.RLock()
         self._pending: LighterOperation | None = None
         self._next_nonce: int | None = None
@@ -508,7 +511,7 @@ class LighterPoolExecutor:
             assert operation is self._pending and operation.stage == LighterOperationStage.prepared
             operation.stage = LighterOperationStage.unknown
             self.persist(operation)
-            with create_lighter_submission_session(self.session.api_url, self.session.deployment) as submission:
+            with self._submission_session_factory() as submission:
                 response = submission.post(f"{self.session.api_url}/api/v1/sendTx", data={"tx_type": operation.tx_type, "tx_info": operation.tx_info}, allow_redirects=False)
             # The API uses HTTP 400 for explicit transaction rejections.
             # Other HTTP failures leave the outcome uncertain.
