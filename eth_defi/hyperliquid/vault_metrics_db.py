@@ -17,6 +17,7 @@ import logging
 import threading
 import uuid
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
@@ -32,6 +33,25 @@ from eth_defi.perp_dex.storage import initialise_perp_vault_observation_schema
 from eth_defi.types import Percent
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True, frozen=True)
+class HyperliquidScanCoverage:
+    """How much of a vault scan was read.
+
+    A scan saves what it could read even when most requests failed, so the
+    caller needs this to decide whether the scan counts as successful.
+    """
+
+    #: Vaults selected for the scan
+    attempted: int
+    #: Vaults whose details were read and stored
+    successful: int
+
+    @property
+    def share(self) -> Percent:
+        """Share of selected vaults that were read, zero if none were selected."""
+        return self.successful / self.attempted if self.attempted else 0.0
 
 
 class HyperliquidMetricsDatabaseBase:
@@ -65,6 +85,9 @@ class HyperliquidMetricsDatabaseBase:
 
     #: Name of the time column in the price table (``"date"`` or ``"timestamp"``).
     time_column: str = ""
+
+    #: Result of the scan that returned this instance, or ``None`` if the scanner does not report it.
+    scan_coverage: HyperliquidScanCoverage | None = None
 
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
         assert isinstance(path, Path), f"Expected Path, got {type(path)}"

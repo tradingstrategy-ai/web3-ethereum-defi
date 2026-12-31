@@ -20,6 +20,8 @@ import json
 import logging
 import os
 import random
+import re
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +47,34 @@ DEFAULT_PROXY_STATE_PATH = Path("~/.tradingstrategy/webshare-proxy-state.json").
 
 #: Grace period in days before retrying failed proxies
 GRACE_PERIOD_DAYS = 14
+
+#: Webshare refuses the whole account with this tunnel status, whichever proxy is used.
+PAYMENT_REQUIRED_STATUS = 402
+
+#: Failed proxied requests in a row, across all workers, that disable a pool.
+#:
+#: Leaves room for a group of dead proxies at the start of a scan. Disabling a
+#: usable pool only slows the scan down to the allowance of a direct connection.
+PROXY_POOL_FAILURE_LIMIT = 10
+
+#: ``http.client`` reports a refused CONNECT request only as exception text.
+_TUNNEL_STATUS_PATTERN = re.compile(r"Tunnel connection failed: (\d{3})")
+
+
+def get_proxy_tunnel_status(exc: BaseException) -> int | None:
+    """Read the HTTP status a proxy used to refuse a tunnel.
+
+    Separates a refusal by the proxy provider from a failure of the target
+    service. Requests wraps the original error in several layers, and each
+    keeps its text.
+
+    :param exc:
+        Exception raised by a proxied HTTPS request.
+    :return:
+        HTTP status code, or ``None`` if the proxy did not refuse a tunnel.
+    """
+    match = _TUNNEL_STATUS_PATTERN.search(str(exc))
+    return int(match.group(1)) if match else None
 
 
 def refresh_stale_proxy_state(state_path: Path | None = None) -> bool:
@@ -120,6 +150,8 @@ class ProxyStateManager:
     log_level: int = logging.WARNING
     #: Failed proxies indexed by proxy identifier
     _failed_proxies: dict[str, FailedProxyEntry] = field(default_factory=dict, init=False)
+    #: Worker threads share one manager: guards the dictionary and its file
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     @staticmethod
     def get_proxy_id(proxy: WebshareProxy) -> str:
@@ -163,29 +195,40 @@ class ProxyStateManager:
             logger.warning("Failed to load proxy state file: %s", e)
 
     def save(self) -> None:
-        """Save failed proxy state to JSON file."""
+        """Save failed proxy state to JSON file.
+
+        Replaces the file in one step, because the vault and post scanners
+        read it from separate processes.
+        """
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
 
-        data = {
-            "version": 1,
-            "failed_proxies": {
-                proxy_id: {
-                    "failed_at": entry.failed_at.isoformat(),
-                    "reason": entry.reason,
-                    "failure_count": entry.failure_count,
-                }
-                for proxy_id, entry in self._failed_proxies.items()
-            },
-        }
+        with self._lock:
+            data = {
+                "version": 1,
+                "failed_proxies": {
+                    proxy_id: {
+                        "failed_at": entry.failed_at.isoformat(),
+                        "reason": entry.reason,
+                        "failure_count": entry.failure_count,
+                    }
+                    for proxy_id, entry in self._failed_proxies.items()
+                },
+            }
 
-        with open(self.state_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+            fd, temporary_path = tempfile.mkstemp(dir=self.state_path.parent, prefix=f"{self.state_path.name}.")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                Path(temporary_path).replace(self.state_path)
+            except BaseException:
+                Path(temporary_path).unlink(missing_ok=True)
+                raise
 
-        logger.debug(
-            "Saved %d failed proxy entries to %s",
-            len(self._failed_proxies),
-            self.state_path,
-        )
+            logger.debug(
+                "Saved %d failed proxy entries to %s",
+                len(self._failed_proxies),
+                self.state_path,
+            )
 
     def is_blocked(self, proxy: WebshareProxy) -> bool:
         """Check if a proxy is blocked due to recent failure.
@@ -206,30 +249,25 @@ class ProxyStateManager:
         Updates the failure timestamp and increments the failure count.
         """
         proxy_id = self.get_proxy_id(proxy)
-        existing = self._failed_proxies.get(proxy_id)
         now = native_datetime_utc_now()
 
-        if existing is not None:
-            self._failed_proxies[proxy_id] = FailedProxyEntry(
+        with self._lock:
+            existing = self._failed_proxies.get(proxy_id)
+            entry = FailedProxyEntry(
                 failed_at=now,
                 reason=reason,
-                failure_count=existing.failure_count + 1,
+                failure_count=existing.failure_count + 1 if existing is not None else 1,
             )
-        else:
-            self._failed_proxies[proxy_id] = FailedProxyEntry(
-                failed_at=now,
-                reason=reason,
-                failure_count=1,
-            )
+            self._failed_proxies[proxy_id] = entry
+            self.save()
 
         logger.log(
             self.log_level,
             "Recorded failure for proxy %s: %s (count: %d)",
             proxy_id,
             reason,
-            self._failed_proxies[proxy_id].failure_count,
+            entry.failure_count,
         )
-        self.save()
 
     def cleanup_expired(self) -> int:
         """Remove entries older than the grace period.
@@ -305,6 +343,82 @@ class WebshareProxy:
         user = quote(self.username, safe="")
         pwd = quote(self.password, safe="")
         return f"http://{user}:{pwd}@{host}:{self.port}"
+
+
+@dataclass(slots=True)
+class ProxyPoolHealth:
+    """Decide whether a proxy pool works, for all workers of one scan.
+
+    :class:`ProxyStateManager` remembers single bad proxies for days. It is the
+    wrong place for a fault of the whole pool, such as an unpaid account or an
+    unreachable gateway: on 31 December 2026 it blocked 99 of 100 proxies that
+    had nothing wrong with them.
+
+    :py:class:`~eth_defi.hyperliquid.session.HyperliquidSession` shares one
+    instance between its worker clones. A disabled pool stays disabled, so that
+    a late response cannot send workers back to it. The next scan starts with a
+    new instance and tries the proxies again.
+    """
+
+    #: Where confirmed failures of single proxies are stored, if anywhere
+    state_manager: ProxyStateManager | None = None
+    #: Why the pool was disabled, or ``None`` while it is in use
+    disabled_reason: str | None = field(default=None, init=False)
+    #: Failed requests since the last success
+    _failures_in_row: int = field(default=0, init=False, repr=False)
+    #: Connection failures since the last success, as proxy and reason
+    _unconfirmed: list[tuple[WebshareProxy, str]] = field(default_factory=list, init=False, repr=False)
+    #: Guards all fields: every worker thread reports here
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    @property
+    def disabled(self) -> bool:
+        """Whether requests must avoid the pool."""
+        return self.disabled_reason is not None
+
+    def record_success(self) -> None:
+        """Note that a proxy delivered a response.
+
+        A working pool shows that earlier connection failures were the fault of
+        the single proxies, so they are stored now.
+        """
+        with self._lock:
+            if self.disabled:
+                return
+            self._failures_in_row = 0
+            confirmed, self._unconfirmed = self._unconfirmed, []
+        if self.state_manager is not None:
+            for proxy, reason in confirmed:
+                self.state_manager.record_failure(proxy, reason)
+
+    def record_failure(self, proxy: WebshareProxy, reason: str, *, tunnel_status: int | None = None, connection_failed: bool = True) -> None:
+        """Note a failed request and disable the pool when it looks unusable.
+
+        :param proxy:
+            Proxy used for the request. Another worker cannot have changed it,
+            because each worker has its own rotator.
+        :param reason:
+            Short description for logs and the failure file.
+        :param tunnel_status:
+            Status from :func:`get_proxy_tunnel_status`.
+        :param connection_failed:
+            ``False`` if the proxy delivered a throttling or server error
+            response. The proxy is then not at fault.
+        """
+        with self._lock:
+            if self.disabled:
+                return
+            self._failures_in_row += 1
+            if tunnel_status == PAYMENT_REQUIRED_STATUS:
+                self.disabled_reason = "HTTP 402 Payment Required from the proxy provider"
+            elif self._failures_in_row >= PROXY_POOL_FAILURE_LIMIT:
+                self.disabled_reason = f"{self._failures_in_row} failed requests in a row, last: {reason}"
+            elif connection_failed:
+                self._unconfirmed.append((proxy, reason))
+            if not self.disabled:
+                return
+            self._unconfirmed.clear()
+        logger.warning("Webshare proxy pool disabled for this session: %s. Continuing with a direct connection. Check the Webshare subscription and bandwidth.", self.disabled_reason)
 
 
 @dataclass(slots=True)

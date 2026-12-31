@@ -154,6 +154,7 @@ def collect_hyperliquid_vault_observations(
     summaries: Iterable[VaultSummary],
     max_workers: int,
     timeout: float,
+    time_budget: datetime.timedelta | None = None,
 ) -> int:
     """Collect public vault positions with threaded reads and serial writes.
 
@@ -175,6 +176,9 @@ def collect_hyperliquid_vault_observations(
         Threaded HTTP worker count.
     :param timeout:
         Per-request timeout in seconds.
+    :param time_budget:
+        Stop starting new reads after this time. No observation is written for
+        the vaults left unread. ``None`` reads every vault.
     :return:
         Number of attempted vault observations.
     """
@@ -204,8 +208,11 @@ def collect_hyperliquid_vault_observations(
     ]
     session_pool = list(worker_sessions)
     session_lock = threading.Lock()
+    deadline = time.monotonic() + time_budget.total_seconds() if time_budget is not None else None
 
-    def _worker(summary: VaultSummary) -> tuple[PerpVaultObservationBundle, dict[str, Any]]:
+    def _worker(summary: VaultSummary) -> tuple[PerpVaultObservationBundle, dict[str, Any]] | None:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         with session_lock:
             worker_session = session_pool.pop()
         try:
@@ -215,6 +222,9 @@ def collect_hyperliquid_vault_observations(
                 session_pool.append(worker_session)
 
     results = Parallel(n_jobs=worker_count, backend="threading")(delayed(_worker)(summary) for summary in selected)
+    results = [result for result in results if result is not None]
+    if len(results) < len(selected):
+        logger.warning("Hyperliquid perp account scan used the time budget of %s: %d of %d vaults attempted", time_budget, len(results), len(selected))
     for bundle, payload in results:
         write_perp_vault_observation_bundle(connection, bundle, payload)
     logger.info(

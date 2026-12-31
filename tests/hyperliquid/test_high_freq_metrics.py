@@ -32,6 +32,7 @@ from eth_defi.hyperliquid.high_freq_metrics import (
 )
 from eth_defi.hyperliquid.session import create_hyperliquid_session
 from eth_defi.hyperliquid.vault import HyperliquidVault, PortfolioHistory, VaultSummary, fetch_all_vaults
+from eth_defi.hyperliquid.vault_metrics_db import HyperliquidScanCoverage
 
 
 def test_high_freq_scan_collects_perp_vault_observations(tmp_path) -> None:
@@ -51,7 +52,7 @@ def test_high_freq_scan_collects_perp_vault_observations(tmp_path) -> None:
         is_closed=False,
         relationship_type="normal",
     )
-    session = SimpleNamespace()
+    session = SimpleNamespace(proxy_enabled=False)
 
     def clone_for_worker(proxy_start_index: int) -> SimpleNamespace:
         """Return the single fake session used by this one-worker test."""
@@ -81,7 +82,51 @@ def test_high_freq_scan_collects_perp_vault_observations(tmp_path) -> None:
             [summary],
             max_workers=1,
             timeout=30.0,
+            time_budget=None,
         )
+        assert db.scan_coverage == HyperliquidScanCoverage(attempted=1, successful=1)
+    finally:
+        db.close()
+
+
+def test_high_freq_scan_stops_at_time_budget(tmp_path) -> None:
+    """An expired time budget ends both phases and reports unread vaults.
+
+    The scan shares its hourly tick with all other chains, so an API outage
+    must not hold it up. Saving still runs, and the caller sees from the
+    coverage that the scan failed.
+    """
+    summaries = [
+        VaultSummary(
+            name=f"Test vault {index}",
+            vault_address=f"0x{index:040x}",
+            leader="0x00000000000000000000000000000000000000ff",
+            tvl=Decimal("10000"),
+            is_closed=False,
+            relationship_type="normal",
+        )
+        for index in range(1, 4)
+    ]
+    session = create_hyperliquid_session(rate_limit_db_path=tmp_path / "rate-limit.sqlite")
+    expired = datetime.timedelta(0)
+
+    with (
+        patch("eth_defi.hyperliquid.high_freq_metrics.fetch_all_vaults", return_value=summaries),
+        patch.object(session, "post_info") as post_info,
+    ):
+        db = run_high_freq_scan(
+            session,
+            db_path=tmp_path / "hf.duckdb",
+            max_workers=2,
+            min_tvl=0,
+            details_time_budget=expired,
+            positions_time_budget=expired,
+        )
+
+    try:
+        post_info.assert_not_called()
+        assert db.scan_coverage == HyperliquidScanCoverage(attempted=3, successful=0)
+        assert db.con.execute("SELECT count(*) FROM perp_vault_account_observations").fetchone()[0] == 0
     finally:
         db.close()
 

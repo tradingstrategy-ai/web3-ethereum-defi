@@ -25,6 +25,10 @@ records failures via the rotator's
 :py:class:`~eth_defi.event_reader.webshare.ProxyStateManager` so that
 persistently bad proxies are skipped in future runs.
 
+A session created with ``direct_fallback=True`` continues without proxies when
+the pool stops working, see :py:class:`~eth_defi.event_reader.webshare.ProxyPoolHealth`.
+All worker clones then share one direct connection limiter.
+
 Rate limiting with proxies
 --------------------------
 
@@ -49,7 +53,7 @@ from requests import Session
 from requests.utils import select_proxy
 from requests_ratelimiter import LimiterAdapter
 
-from eth_defi.event_reader.webshare import ProxyRotator
+from eth_defi.event_reader.webshare import PAYMENT_REQUIRED_STATUS, ProxyPoolHealth, ProxyRotator, WebshareProxy, get_proxy_tunnel_status
 from eth_defi.logging_retry import LoggingRetry
 
 logger = logging.getLogger(__name__)
@@ -173,6 +177,10 @@ class HyperliquidSession(Session):
         super().__init__()
         self.api_url = api_url
         self._rotator: ProxyRotator | None = None
+        #: Proxy pool state shared with worker clones. ``None`` without direct fallback.
+        self._pool_health: ProxyPoolHealth | None = None
+        #: Sends direct fallback requests, whose adapter is shared with worker clones.
+        self._direct_session: Session | None = None
         # Store adapter config so clone_for_worker can create independent rate limiters
         self._adapter_config: dict | None = None
         #: Maximum proxy rotations per post_info() call before giving up
@@ -207,6 +215,22 @@ class HyperliquidSession(Session):
         """
         self._rotator = rotator
 
+    def _configure_direct_fallback(self, pool_health: ProxyPoolHealth, adapter: LimiterAdapter) -> None:
+        """Allow requests to continue without proxies.
+
+        A separate session is needed because the adapters mounted on this one
+        belong to a proxy IP and have their own rate limiter.
+
+        :param pool_health:
+            State shared by all clones of one parent session.
+        :param adapter:
+            Adapter holding the rate limiter for the direct connection.
+        """
+        self._pool_health = pool_health
+        self._direct_session = Session()
+        self._direct_session.mount("http://", adapter)
+        self._direct_session.mount("https://", adapter)
+
     @property
     def rotator(self) -> ProxyRotator | None:
         """The configured :class:`ProxyRotator`, or None if proxies are disabled."""
@@ -228,7 +252,13 @@ class HyperliquidSession(Session):
 
     @property
     def proxy_enabled(self) -> bool:
-        """Whether proxy support is enabled (at least one proxy configured)."""
+        """Whether requests currently go through a proxy.
+
+        ``False`` without configured proxies, and after direct fallback has
+        disabled the pool.
+        """
+        if self._pool_health is not None and self._pool_health.disabled:
+            return False
         return self._rotator is not None and len(self._rotator) > 0
 
     @property
@@ -278,6 +308,38 @@ class HyperliquidSession(Session):
             return None
         self._rotator.rotate(failure_reason=reason)
         return self.active_proxy_url
+
+    def _rotate_after_failure(self, proxy: WebshareProxy, reason: str, rotations: int, *, tunnel_status: int | None = None, connection_failed: bool) -> bool:
+        """Report a failed proxied request and move to the next proxy.
+
+        :param proxy:
+            Proxy that was used for the request.
+        :param reason:
+            Short failure description.
+        :param rotations:
+            Rotations already made for this :py:meth:`post_info` call.
+        :param tunnel_status:
+            HTTP status if the proxy refused the tunnel.
+        :param connection_failed:
+            Whether the proxy itself may be at fault, rather than only throttled.
+        :return:
+            ``False`` if the call has used its rotations.
+        """
+        if self._pool_health is not None:
+            self._pool_health.record_failure(proxy, reason, tunnel_status=tunnel_status, connection_failed=connection_failed)
+            if self._pool_health.disabled:
+                # The next attempt is direct, so there is nothing to rotate to.
+                return True
+        if rotations >= self.max_proxy_rotations:
+            return False
+        self._rotation_count += 1
+        # With direct fallback the pool state decides later whether to block
+        # the proxy. An unpaid account is never the fault of a single proxy.
+        if connection_failed and self._pool_health is None and tunnel_status != PAYMENT_REQUIRED_STATUS:
+            self._rotate_proxy(reason=reason)
+        else:
+            self._rotator.rotate(reason=reason)
+        return True
 
     # ──────────────────────────────────────────────
     # API helpers
@@ -377,9 +439,12 @@ class HyperliquidSession(Session):
         - **Connection errors** (``requests.ConnectionError``,
           ``requests.Timeout``, ``OSError``): rotate AND record the
           current proxy as dead via the state manager, because the
-          proxy itself is unreachable.
-        - **Adapter retry exhaustion** (``requests.RetryError``): sleep
-          and retry the whole ``/info`` request with a longer outage
+          proxy itself is unreachable. An HTTP 402 tunnel refusal
+          concerns the whole Webshare account and blocks no proxy.
+        - **Adapter retry exhaustion** (``requests.RetryError``): with
+          proxies the adapter has no retries, so this is how a real HTTP
+          429 or 5xx arrives. Rotate as above. Without proxies, or after
+          the rotations are used, sleep and retry the whole ``/info`` request with a longer outage
           tolerance than the urllib3 adapter alone can provide. This
           handles CI/public-IP bursts where the Hyperliquid API keeps
           returning HTTP 429 longer than the urllib3 retry budget covers.
@@ -391,6 +456,11 @@ class HyperliquidSession(Session):
         After :data:`MAX_PROXY_ROTATIONS` consecutive rotations in a
         single call, returns whatever response comes back (or re-raises
         the last exception) rather than continuing to rotate.
+
+        With direct fallback enabled, the call instead continues on the
+        direct connection. The same happens for all calls once
+        :py:class:`~eth_defi.event_reader.webshare.ProxyPoolHealth` has
+        disabled the pool.
 
         :param payload:
             JSON request body for the ``/info`` endpoint.
@@ -418,30 +488,47 @@ class HyperliquidSession(Session):
 
         rotations = 0
         outer_retries = 0
+        rotations_used = False
         while True:
-            req_proxies = self._build_proxy_dict()
+            # Read the pool state once: another worker may disable it at any time.
+            proxy = self._rotator.current() if self.proxy_enabled and not rotations_used else None
+            proxy_url = proxy.to_proxy_url() if proxy is not None else None
+            if proxy is None and self._direct_session is not None:
+                transport = self._direct_session
+            else:
+                transport = self
+                if proxy is None:
+                    # Without direct fallback the current proxy stays in use.
+                    proxy_url = self.active_proxy_url
             self._request_count += 1
             try:
-                response = self.post(
+                response = transport.post(
                     f"{self.api_url}/info",
                     json=payload,
                     headers={"Content-Type": "application/json"},
                     timeout=timeout,
-                    proxies=req_proxies,
+                    proxies={"http": proxy_url, "https": proxy_url} if proxy_url else None,
                 )
-                if response.status_code in throttle_statuses and self.proxy_enabled and rotations < self.max_proxy_rotations:
-                    rotations += 1
-                    self._rotation_count += 1
-                    # Rotate without failure_reason — the ProxyStateManager
-                    # must NOT mark this proxy as dead. It is only throttled
-                    # and will recover within minutes. The reason is logged by
-                    # rotate() itself.
-                    self._rotator.rotate(
-                        reason=f"HTTP {response.status_code} throttled (proxy not marked dead)",
-                    )
-                    continue
+                if proxy is not None and response.status_code in throttle_statuses:
+                    # The proxy is only throttled and recovers within minutes,
+                    # so it must not be blocked.
+                    if self._rotate_after_failure(proxy, f"HTTP {response.status_code} throttled (proxy not marked dead)", rotations, connection_failed=False):
+                        rotations += 1
+                        continue
+                    if self._direct_session is not None:
+                        rotations_used = True
+                        continue
+                elif proxy is not None and self._pool_health is not None:
+                    self._pool_health.record_success()
                 return response
             except requests_lib.exceptions.RetryError as exc:
+                if proxy is not None:
+                    if self._rotate_after_failure(proxy, "HTTP 429 or 5xx (proxy not marked dead)", rotations, connection_failed=False):
+                        rotations += 1
+                        continue
+                    rotations_used = True
+                    if self._direct_session is not None:
+                        continue
                 if outer_retries < self.post_info_retry_attempts:
                     outer_retries += 1
                     # Production incident, 2026-07-04: Hyperliquid returned
@@ -462,13 +549,15 @@ class HyperliquidSession(Session):
                     continue
                 raise
             except (requests_lib.ConnectionError, requests_lib.Timeout, OSError) as exc:
-                if self.proxy_enabled and rotations < self.max_proxy_rotations:
-                    rotations += 1
-                    self._rotation_count += 1
-                    # Genuine connection failure — record via state manager
-                    # so the proxy is blocked for the grace period.
-                    self._rotate_proxy(reason=str(exc)[:80])
-                    continue
+                if proxy is not None:
+                    tunnel_status = get_proxy_tunnel_status(exc)
+                    reason = f"proxy tunnel HTTP {tunnel_status}" if tunnel_status else f"{type(exc).__name__}: {exc}"[:80]
+                    if self._rotate_after_failure(proxy, reason, rotations, tunnel_status=tunnel_status, connection_failed=True):
+                        rotations += 1
+                        continue
+                    if self._direct_session is not None:
+                        rotations_used = True
+                        continue
                 raise
 
     def clone_for_worker(
@@ -509,6 +598,7 @@ class HyperliquidSession(Session):
             is enabled or an override rate is supplied.
         """
         clone = HyperliquidSession(api_url=self.api_url)
+        pool_disabled = self._pool_health is not None and self._pool_health.disabled
 
         # With proxies, each worker should have an independent limiter for its
         # proxy IP. Without proxies, every worker shares the same public IP, so
@@ -516,7 +606,9 @@ class HyperliquidSession(Session):
         # the direct-IP request budget.
         if self._adapter_config is not None and (self.proxy_enabled or requests_per_second is not None):
             # Create a fresh adapter with a unique SQLite database for this
-            # worker/proxy.
+            # worker/proxy. A clone made after the pool was disabled sends its
+            # requests directly, so it needs the retries that proxy rotation
+            # otherwise replaces.
             fd, tmp_path = tempfile.mkstemp(
                 suffix=".sqlite",
                 prefix=f"hl-rate-limit-worker-{proxy_start_index}-",
@@ -526,7 +618,7 @@ class HyperliquidSession(Session):
             worker_db = Path(tmp_path)
             adapter = _create_adapter(
                 requests_per_second=requests_per_second or self._adapter_config["requests_per_second"],
-                retries=self._adapter_config["retries"],
+                retries=self._adapter_config["direct_retries"] if pool_disabled else self._adapter_config["retries"],
                 backoff_factor=self._adapter_config["backoff_factor"],
                 pool_maxsize=self._adapter_config["pool_maxsize"],
                 rate_limit_db_path=worker_db,
@@ -539,6 +631,14 @@ class HyperliquidSession(Session):
             # Direct-IP mode, or no adapter config stored: share the parent's
             # adapters so all clones coordinate through one limiter.
             clone.adapters = self.adapters.copy()
+
+        if self._pool_health is not None:
+            # An override rate applies to a direct connection only if the pool
+            # was already disabled, when the caller uses a single worker.
+            # Clones that lose their proxies later share the parent's limiter.
+            own_direct_limiter = pool_disabled and requests_per_second is not None
+            source = clone if own_direct_limiter else self._direct_session
+            clone._configure_direct_fallback(self._pool_health, source.get_adapter(self.api_url))
 
         # Propagate proxy rotation budget
         clone.max_proxy_rotations = self.max_proxy_rotations
@@ -565,6 +665,7 @@ def create_hyperliquid_session(
     proxy_failure_log_level: int | None = None,
     post_info_retry_attempts: int = DEFAULT_POST_INFO_RETRY_ATTEMPTS,
     post_info_retry_backoff_factor: float = DEFAULT_POST_INFO_RETRY_BACKOFF_FACTOR,
+    direct_fallback: bool = False,
 ) -> HyperliquidSession:
     """Create a :py:class:`HyperliquidSession` configured for Hyperliquid API.
 
@@ -648,6 +749,11 @@ def create_hyperliquid_session(
         adapter has exhausted its own retry budget.
     :param post_info_retry_backoff_factor:
         Exponential backoff factor, in seconds, for extra outer retries.
+    :param direct_fallback:
+        Continue without proxies when the pool stops working or a call has used
+        its rotations. All clones then share *requests_per_second* on one IP
+        address, so enable this only if that rate suits a direct connection.
+        No effect without a *rotator*.
     :return:
         Configured :py:class:`HyperliquidSession` with rate limiting and retry logic
     """
@@ -679,6 +785,7 @@ def create_hyperliquid_session(
     session._adapter_config = {
         "requests_per_second": requests_per_second,
         "retries": effective_retries,
+        "direct_retries": retries,
         "backoff_factor": backoff_factor,
         "pool_maxsize": pool_maxsize,
         "rate_limit_db_path": rate_limit_db_path,
@@ -695,6 +802,15 @@ def create_hyperliquid_session(
         rotator.log_level = proxy_failure_log_level
         if rotator.state_manager is not None:
             rotator.state_manager.log_level = proxy_failure_log_level
+        if direct_fallback:
+            direct_adapter = _create_adapter(
+                requests_per_second=requests_per_second,
+                retries=retries,
+                backoff_factor=backoff_factor,
+                pool_maxsize=pool_maxsize,
+                rate_limit_db_path=rate_limit_db_path,
+            )
+            session._configure_direct_fallback(ProxyPoolHealth(state_manager=rotator.state_manager), direct_adapter)
 
     # Resolve verbose_throttling: None → off with proxies, on without
     if verbose_throttling is None:
