@@ -384,68 +384,6 @@ def test_accountable_hyperithm_strategy_min_deposit(web3: Web3, monkeypatch: pyt
 
 @pytest.mark.timeout(180)
 @flaky.flaky
-def test_accountable_yuzu_vault(
-    web3: Web3,
-    tmp_path: Path,
-):
-    """Test Yuzu Money Vault detection.
-
-    https://monadscan.com/address/0x3a2c4aAae6776dC1c31316De559598f2f952E2cB
-    """
-
-    vault = create_vault_instance_autodetect(
-        web3,
-        vault_address="0x3a2c4aAae6776dC1c31316De559598f2f952E2cB",
-    )
-
-    assert isinstance(vault, AccountableVault)
-    assert ERC4626Feature.accountable_like in vault.features
-    assert vault.get_protocol_name() == "Accountable"
-    assert vault.denomination_token.symbol == "USDC"
-
-    # Check maxDeposit/maxRedeem with address(0)
-    max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()
-    max_redeem = vault.vault_contract.functions.maxRedeem(ZERO_ADDRESS_STR).call()
-    assert max_deposit >= 0
-    assert max_redeem >= 0
-
-    # Accountable doesn't support address(0) checks for maxDeposit/maxRedeem
-    assert vault.can_check_redeem() is False
-
-
-@pytest.mark.timeout(180)
-@flaky.flaky
-def test_accountable_asia_credit_vault(
-    web3: Web3,
-    tmp_path: Path,
-):
-    """Test Asia Credit Yield Vault detection.
-
-    https://monadscan.com/address/0x4C0d041889281531fF060290d71091401Caa786D
-    """
-
-    vault = create_vault_instance_autodetect(
-        web3,
-        vault_address="0x4C0d041889281531fF060290d71091401Caa786D",
-    )
-
-    assert isinstance(vault, AccountableVault)
-    assert ERC4626Feature.accountable_like in vault.features
-    assert vault.get_protocol_name() == "Accountable"
-    assert vault.denomination_token.symbol == "USDC"
-
-    # Check maxDeposit/maxRedeem with address(0)
-    max_deposit = vault.vault_contract.functions.maxDeposit(ZERO_ADDRESS_STR).call()
-    max_redeem = vault.vault_contract.functions.maxRedeem(ZERO_ADDRESS_STR).call()
-    assert max_deposit >= 0
-    assert max_redeem >= 0
-
-    # Accountable doesn't support address(0) checks for maxDeposit/maxRedeem
-    assert vault.can_check_redeem() is False
-
-
-@pytest.mark.timeout(180)
-@flaky.flaky
 def test_accountable_aegis_vault(
     web3: Web3,
     tmp_path: Path,

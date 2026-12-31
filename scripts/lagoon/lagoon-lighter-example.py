@@ -14,7 +14,7 @@ Environment variables
     Ethereum mainnet RPC endpoint. Required.
 ``LIGHTER_TEST_PRIVATE_KEY``
     Funded deployer, Safe owner, depositor and asset-manager key. Required. It
-    needs ETH for deployment gas and at least 20 native Ethereum USDC for the
+    needs ETH for deployment gas and at least 1 native Ethereum USDC for the
     Lighter bootstrap subscription.
 ``LIGHTER_API_KEY_INDEX``
     Optional Lighter API-key slot. Defaults to 4.
@@ -56,7 +56,8 @@ def require_env(name: str) -> str:
     """
     value = os.environ.get(name)
     if not value:
-        raise ValueError(f"{name} is required")
+        msg = f"{name} is required"
+        raise ValueError(msg)
     return value
 
 

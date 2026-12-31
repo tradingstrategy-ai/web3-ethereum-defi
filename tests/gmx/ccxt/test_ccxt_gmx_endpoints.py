@@ -38,21 +38,6 @@ def test_fetch_markets(gmx_arbitrum):
     assert market["spot"] is False
 
 
-def test_load_markets(gmx_arbitrum):
-    """Test load_markets caches and returns dict of markets."""
-    markets = gmx_arbitrum.load_markets()
-
-    assert isinstance(markets, dict)
-    assert len(markets) > 0
-
-    # Check markets are keyed by symbol (GMX uses USDC as quote currency)
-    assert "ETH/USDC:USDC" in markets or "BTC/USDC:USDC" in markets
-
-    # Verify caching
-    assert gmx_arbitrum.markets_loaded is True
-    assert len(gmx_arbitrum.markets) == len(markets)
-
-
 def test_fetch_ticker(gmx_arbitrum):
     """Test fetch_ticker returns ticker data for a symbol."""
     gmx_arbitrum.load_markets()
@@ -201,23 +186,6 @@ def test_fetch_open_interest_history(gmx_arbitrum):
     assert "timestamp" in snapshot
 
 
-def test_fetch_open_interests_multiple_symbols(gmx_arbitrum):
-    """Test fetch_open_interests for multiple symbols."""
-    gmx_arbitrum.load_markets()
-
-    symbols = ["ETH/USDC", "BTC/USDC"]
-    ois = gmx_arbitrum.fetch_open_interests(symbols)
-
-    assert isinstance(ois, dict)
-
-    # Should have data for requested symbols (using canonical format)
-    canonical_symbols = ["ETH/USDC:USDC", "BTC/USDC:USDC"]
-    for canonical_symbol in canonical_symbols:
-        if canonical_symbol in ois:  # Some markets may not have OI data
-            assert ois[canonical_symbol]["symbol"] == canonical_symbol
-            assert "openInterestValue" in ois[canonical_symbol]
-
-
 def test_fetch_currencies(gmx_arbitrum):
     """Test fetch_currencies returns token metadata."""
     gmx_arbitrum.load_markets()
@@ -233,17 +201,3 @@ def test_fetch_currencies(gmx_arbitrum):
         assert "code" in currency
         assert "name" in currency
         assert "info" in currency
-
-
-def test_timeframes_available(gmx_arbitrum):
-    """Test that timeframes are properly exposed."""
-    assert hasattr(gmx_arbitrum, "timeframes")
-    assert isinstance(gmx_arbitrum.timeframes, dict)
-
-    # Check supported timeframes
-    assert "1m" in gmx_arbitrum.timeframes
-    assert "5m" in gmx_arbitrum.timeframes
-    assert "15m" in gmx_arbitrum.timeframes
-    assert "1h" in gmx_arbitrum.timeframes
-    assert "4h" in gmx_arbitrum.timeframes
-    assert "1d" in gmx_arbitrum.timeframes

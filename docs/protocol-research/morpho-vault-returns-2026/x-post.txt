@@ -1,0 +1,29 @@
+BEST VAULTS ON MORPHO 2026
+
+Stablecoin vaults across all chains, screened for exit liquidity and ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+
+🥇 Felix USDT0 by @felixprotocol on HyperEVM +6.2%
+USDT0 lending in established markets with liquid collateral.
+
+🥈 Felix USDT0 (Frontier) by @felixprotocol on HyperEVM +6.2%
+USDT0 lending against newer or more volatile collateral, with tighter risk limits.
+
+🥉 Huma USDC Main by @RockawayX on Ethereum +6.1%
+USDC lending against PST, Huma's payment financing token.
+
+4️⃣ Felix USDC by @felixprotocol on HyperEVM +5.5%
+USDC lending against kHYPE, a liquid staking token for HYPE.
+
+5️⃣ Gauntlet USDC by @gauntlet_xyz on HyperEVM +5.3%
+USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.
+
+6️⃣ Gauntlet USDC Frontier by @gauntlet_xyz on Base +5.3%
+USDC lending against more volatile collateral, mainly cbXRP and cbBTC.
+
+7️⃣ Keyrock USDC by @keyrock on Ethereum +5.2%
+USDC lending against cbBTC and tokenised credit funds.
+
+8️⃣ Steakhouse High Yield Instant by @SteakhouseFi on Base +5.2%
+USDC lending against a wide range of collateral, including cbBTC and tokenised credit.
+
+👇 More 2026 top vaults in the thread below.

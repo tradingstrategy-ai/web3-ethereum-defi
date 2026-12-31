@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -25,6 +26,7 @@ from eth_defi.research.wrangle_vault_prices import (
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.crypto_vaults import calculate_crypto_native_admission
 from eth_defi.vault.denomination import DenominationFamily, classify_denomination
+from eth_defi.vault.monad_native import MONAD_NATIVE_RELEASE_FILE, monad_native_price_holds
 from eth_defi.vault.publication_state import duckdb_revision, file_revision
 from eth_defi.vault.settlement_data import load_vault_settlements
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -39,7 +41,7 @@ STABLECOIN_FAMILY = frozenset({DenominationFamily.stablecoin})
 PUBLISHED_FAMILIES = NATIVE_FAMILIES | STABLECOIN_FAMILY
 
 
-def _cleaning_policy() -> list[int | str]:
+def cleaning_policy() -> list[int | str]:
     """Identify policy and hash-engine changes that invalidate every history."""
     return [CLEANER_VERSION, duckdb.__version__, os.environ.get("CRYPTO_VAULTS_MIN_TVL_USD", "5000")]
 
@@ -50,12 +52,27 @@ def cleaning_inputs(raw_path: Path, vault_db_path: Path, settlement_path: Path) 
     :param raw_path: Combined raw Parquet.
     :param vault_db_path: Catalogue pickle.
     :param settlement_path: Settlement DuckDB.
-    :return: Input generations, including an in-place DuckDB update.
+    :return: Committed input generations, including settlement changes
+        and release of the reviewed Monad histories.
     """
-    return [*_cleaning_policy(), file_revision(raw_path), file_revision(vault_db_path), duckdb_revision(settlement_path)]
+    # Migration 149 can change the release policy independently of the raw
+    # or catalogue revisions. Include its receipt so #1915 can invalidate
+    # a cached clean even when the previous scan reported no changed rows.
+    return [*cleaning_policy(), file_revision(raw_path), file_revision(vault_db_path), duckdb_revision(settlement_path), file_revision(vault_db_path.parent / MONAD_NATIVE_RELEASE_FILE)]
 
 
-def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path) -> dict[str, Any]:
+def cleaning_contract(raw_path: Path) -> list:
+    """Read the fields and rules required for a comparable cleaning snapshot.
+
+    :param raw_path: Combined input prices.
+    :return: Policy, Arrow fields and the embedded perp capability registry.
+    """
+    schema = pq.read_schema(raw_path)
+    registry = sorted((key.decode(), value.decode()) for key, value in (schema.metadata or {}).items() if key.startswith(b"perp_dex."))
+    return [*cleaning_policy(), str(schema.remove_metadata()), [list(item) for item in registry]]
+
+
+def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path, *, contract: list | None = None) -> dict[str, Any]:
     """Fingerprint committed history and cleaner metadata by canonical vault ID.
 
     A grouped DuckDB scan avoids loading the combined dataset into Pandas.
@@ -66,18 +83,22 @@ def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path
     :param raw_path: Combined input prices.
     :param vault_db_path: Metadata pickle.
     :param settlement_path: Settlement database.
+    :param contract: Policy and schema already read from the same raw generation.
     :return: Schema and per-vault fingerprints for the publication checkpoint.
     """
     started_at = time.perf_counter()
-    schema = pq.read_schema(raw_path)
-    registry = sorted((key.decode(), value.decode()) for key, value in (schema.metadata or {}).items() if key.startswith(b"perp_dex."))
-    contract = [*_cleaning_policy(), str(schema.remove_metadata()), [list(item) for item in registry]]
+    if contract is None:
+        contract = cleaning_contract(raw_path)
 
     catalogue = VaultDatabase.read(vault_db_path)
     policy = {}
+    # A missing held ID is a removal in the checkpoint comparison. This
+    # lets the incremental cleaner withdraw a previously published history
+    # while the original raw data stays available to the repair.
+    held_ids = {spec.as_string_id() for spec in monad_native_price_holds(vault_db_path.parent)}
     for vault_id, row in disambiguate_vault_names(catalogue.rows, logger.debug).items():
         family = classify_denomination(row.get("Denomination"))
-        if family not in PUBLISHED_FAMILIES or not is_public_metadata(row):
+        if vault_id in held_ids or family not in PUBLISHED_FAMILIES or not is_public_metadata(row):
             continue
         detection = row["_detection_data"]
         policy[vault_id] = [family.value, row["Name"], row["Protocol"], detection.deposit_count + detection.redeem_count, ERC4626Feature.buoy_like in detection.features]
@@ -118,19 +139,56 @@ def cleaning_snapshot(raw_path: Path, vault_db_path: Path, settlement_path: Path
     return {"contract": contract, "vaults": vaults}
 
 
-def changed_histories(previous: dict, current: dict) -> tuple[set[str], set[str]] | None:
-    """Select dirty stablecoin and ETH/BTC histories for each product.
+@dataclass(slots=True)
+class CleaningChanges:
+    """Targeted replacements and workload in a comparable snapshot pair."""
 
-    Removed histories stay in the work set. A denomination move updates both
-    products. Large changes use the established full cleaner.
+    #: Dirty stablecoin vault IDs, including removals and denomination moves.
+    stable_ids: set[str]
+
+    #: Dirty ETH/BTC vault IDs, including removals and denomination moves.
+    native_ids: set[str]
+
+    #: Raw rows charged to the change, counting the larger side per vault.
+    dirty_rows: int
+
+    #: Raw rows in all current published-family histories.
+    total_rows: int
+
+    @property
+    def over_half(self) -> bool:
+        """Check whether dirty rows exceed half of current published-family raw rows."""
+        return self.dirty_rows * 2 > self.total_rows
+
+
+def changed_histories(previous: dict, current: dict) -> tuple[set[str], set[str]] | None:
+    """Select dirty stablecoin and ETH/BTC histories for targeted replacement.
 
     :param previous: Snapshot from the last successful publication.
     :param current: Snapshot for the committed source files.
-    :return: Two sets of vault IDs, or `None` when full cleaning is required.
+    :return: Two sets of vault IDs, or ``None`` when full cleaning is required.
     """
-    if current["contract"] != previous.get("contract"):
+    changes = compare_cleaning_histories(previous, current)
+    if changes is None or changes.over_half:
         return None
-    old = previous["vaults"]
+    return changes.stable_ids, changes.native_ids
+
+
+def compare_cleaning_histories(previous: dict, current: dict) -> CleaningChanges | None:
+    """Compare stablecoin and ETH/BTC histories for each product.
+
+    Removed histories stay in the work set. A denomination move updates both
+    products. The comparison also measures how much work a targeted rebuild
+    would need, including rows that must be removed from the output.
+
+    :param previous: Snapshot from the last successful publication.
+    :param current: Snapshot for the committed source files.
+    :return: Dirty IDs and raw row counts, or ``None`` for an unusable
+        checkpoint or mismatched contract.
+    """
+    old = previous.get("vaults")
+    if current["contract"] != previous.get("contract") or not isinstance(old, dict):
+        return None
     new = current["vaults"]
     stable = set()
     native = set()
@@ -138,8 +196,16 @@ def changed_histories(previous: dict, current: dict) -> tuple[set[str], set[str]
     for vault_id in old.keys() | new.keys():
         before = old.get(vault_id)
         after = new.get(vault_id)
-        if before == after:
+        if after is not None and before == after:
             continue
+        if vault_id in old:
+            # JSON entries are [denomination family, raw row count, fingerprint].
+            # A malformed removal must trigger a full clean rather than vanish.
+            match before:
+                case [str(family), int(count), str()] if family in PUBLISHED_FAMILIES and type(count) is int and count >= 0:
+                    pass
+                case _:
+                    return None
         sides = [side for side in (before, after) if side is not None]
         dirty_rows += max(side[1] for side in sides)
         families = {side[0] for side in sides}
@@ -148,10 +214,7 @@ def changed_histories(previous: dict, current: dict) -> tuple[set[str], set[str]
         if NATIVE_FAMILIES & families:
             native.add(vault_id)
     total_rows = sum(entry[1] for entry in new.values())
-    logger.info("Cleaning input changes: %d stablecoin vaults, %d ETH/BTC vaults, %d dirty raw rows of %d", len(stable), len(native), dirty_rows, total_rows)
-    if dirty_rows * 2 > total_rows:
-        return None
-    return stable, native
+    return CleaningChanges(stable, native, dirty_rows, total_rows)
 
 
 def _clean_selected(
@@ -216,7 +279,6 @@ def replace_changed_histories(
     :return: Whether the daily derivatives completed after the public prices.
     """
     if not stable_ids and not native_ids:
-        logger.info("Vault price cleaning skipped: committed histories unchanged")
         return True
     by_id = current["vaults"]
     stable_inputs = {vault_id for vault_id in stable_ids if vault_id in by_id and by_id[vault_id][0] in STABLECOIN_FAMILY}

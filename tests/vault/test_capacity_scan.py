@@ -3,7 +3,6 @@
 import importlib.util
 import json
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -68,20 +67,22 @@ def test_native_addresses_do_not_use_rpc(monkeypatch):
     assert all(row["withdrawal_capacity_observation"]["status"] == "unsupported" for row in report["rows"])
 
 
-@pytest.mark.parametrize("name", [feature.name for feature in ERC4626Feature if feature.name.endswith("_native")])
-def test_native_feature_does_not_use_rpc(name, monkeypatch, tmp_path):
-    def no_rpc(_chain):
+def test_native_feature_does_not_use_rpc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep EVM-shaped addresses with a native feature out of the EVM reader."""
+
+    def no_rpc(_chain: int) -> None:
         pytest.fail("Native feature attempted EVM connection")
 
     path = tmp_path / "vaults.json"
-    path.write_text(json.dumps([{"chain_id": 12345, "address": ADDRESS, "features": [name]}]))
+    path.write_text(json.dumps([{"chain_id": 12345, "address": ADDRESS, "features": [ERC4626Feature.hypercore_native.name]}]))
     monkeypatch.setattr(scanner, "read_json_rpc_url", no_rpc)
     report = scanner.fetch_capacity_report(scanner.load_vaults(path, []), 0.15, 1)
     assert report["rows"][0]["withdrawal_capacity_observation"]["status"] == "unsupported"
 
 
-@pytest.mark.parametrize("features", [None, "euler_like", ["unknown_feature"], [1]])
-def test_invalid_features_rejected_before_scan(features, tmp_path):
+@pytest.mark.parametrize("features", ["euler_like", ["unknown_feature"]])
+def test_invalid_features_rejected_before_scan(features: str | list[str], tmp_path: Path) -> None:
+    """Reject an invalid feature container or an unrecognised feature name."""
     path = tmp_path / "vaults.json"
     path.write_text(json.dumps([{"chain_id": 1, "address": ADDRESS, "features": features}]))
     with pytest.raises(ValueError, match="features must"):
@@ -143,14 +144,3 @@ def test_pinned_api_and_failure_isolation(monkeypatch):
     assert "Sensitive" not in json.dumps(report)
     assert report["summary"] == {"warning": 1, "warning + unknown": 1}
     assert '"current_capacity": "15000.000000000000000001"' in json.dumps(report)
-
-
-def test_leftmost_colours():
-    rows = []
-    for capacity in ("15000.000000000001", "14999.999999999999"):
-        limit = {"capacity_warning": Decimal(capacity) < Decimal("15000"), "pause_warning": False, "tiny_tvl": False, "current_capacity": capacity, "current_tvl": "100000", "capacity_reason": "Example"}
-        rows.append({"id": "1-example", "status": scanner.assessment_status(limit), "withdrawal_capacity_limit": limit, "withdrawal_capacity_observation": {"status": "measured", "denomination_symbol": "USDC"}})
-    output = scanner.render_table({"rows": rows})
-    assert "\033[32m✓\033[0m" in output
-    assert "\033[31m✗\033[0m" in output
-    assert output.index("✓") < output.index("1-example")

@@ -611,7 +611,7 @@ class PerformanceSeries:
     #: Rank shown in the legend and the line end badge. Defaults to the position in the chart.
     rank: int | None = None
 
-    #: Annual edition's ranking CAGR, as a fraction. The curve shows cumulative growth.
+    #: Ranking CAGR shown in the legend, as a fraction. The curve shows cumulative growth.
     ranking_cagr: Percent | None = None
 
 
@@ -699,7 +699,6 @@ def create_performance_figure(
     *,
     sharpe_min_periods: int = 30,
     show_negative_sharpe: bool = False,
-    annualise_returns: bool = True,
     data_end_at: pd.Timestamp | None = None,
 ) -> Figure:
     """Draw the equity curves of vaults and their benchmarks in one chart.
@@ -708,9 +707,10 @@ def create_performance_figure(
     All vaults share the time axis and the equity axis, so their equity curves
     can be compared directly. Vault colours
     follow the ranking order, and the legend numbers are the ranks. The
-    legend and line end labels show annualised returns over each line's span, as
-    bare percentages; the chart subtitle says they are annualised. A vault
-    younger than the window starts from 0% at its first data point.
+    legend and benchmark end labels always show annualised returns. Use the
+    supplied ranking CAGR when available and otherwise compound over the
+    line's own span. The curve itself shows cumulative return. A vault younger
+    than the window starts from 0% at its first data point.
 
     Benchmarks used by at least half of the vaults, see
     :py:func:`eth_defi.vault_report.benchmarks.select_benchmarks`, are drawn
@@ -779,10 +779,6 @@ def create_performance_figure(
 
     :param data_end_at:
         Report date for a common window. When omitted, use the last price day.
-
-    :param annualise_returns:
-        Annualise the equity returns in the legend. When false, label the
-        cumulative return of the plotted series.
 
     :param sharpe_min_periods:
         Minimum daily returns required for each rolling Sharpe value.
@@ -875,16 +871,14 @@ def create_performance_figure(
         return (axis_value - y_range[0]) / (y_range[1] - y_range[0])
 
     def describe(performance: pd.Series) -> str:
-        # Latest Sharpe ratio, or the annualised return over the line's own span, capped like the tables
+        # Annualise over each line's observed span, including for newer vaults.
         if sharpe:
             return f"{performance.iloc[-1]:,.2f}"
-        if not annualise_returns:
-            return f"{performance.iloc[-1]:+,.1f}%"
         # Compound the line's cumulative return to a year, so vaults younger than the window compare fairly
         days = (performance.index[-1] - performance.index[0]) / pd.Timedelta(days=1)
         if days < 1:
             return "---"
-        annualised = ((1 + performance.iloc[-1] / 100) ** (365 / days) - 1) * 100
+        annualised = ((1 + performance.iloc[-1] / 100) ** (365.25 / days) - 1) * 100
         return CAPPED_RETURN_LABEL if annualised >= CAPPED_ANNUALISED_RETURN * 100 else f"{annualised:+,.1f}%"
 
     fig = go.Figure()
@@ -961,7 +955,7 @@ def create_performance_figure(
     tick_spacing = pd.Timedelta(days=window.days // 6 if window.days > 90 else 14)
     ticks = pd.date_range(end=end_at, periods=7, freq=tick_spacing)
     fig.update_xaxes(range=[start_at, x_end], tickvals=ticks[ticks >= start_at], tickformat="%b %Y" if window.days > 90 else "%b %d", showgrid=False)
-    return_axis = "Cumulative return" if data_end_at is not None else "Returns"
+    return_axis = "Cumulative return"
     if log_scale:
         ticks = [tick for tick in LOG_SCALE_TICKS if 10 ** y_range[0] <= tick <= 10 ** y_range[1]]
         fig.update_yaxes(type="log", title=f"{return_axis} (log scale)")

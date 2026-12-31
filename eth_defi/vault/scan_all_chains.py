@@ -154,12 +154,14 @@ from eth_defi.tokenised_fund.scan import (
     run_tokenised_fund_price_scan,
     select_tokenised_fund_price_scanners,
 )
+from eth_defi.types import Percent
 from eth_defi.utils import setup_console_logging, wait_other_writers
 from eth_defi.vault.base import VaultBase, VaultSpec, is_meaningful_usd_tvl
 from eth_defi.vault.cost_worker import record_refresh, simulate_published_vault_costs, summarise_cost_coverage
 from eth_defi.vault.crypto_vaults import CRYPTO_VAULTS_BUNDLE_NAME, resolve_crypto_vault_paths
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.historical import fetch_monad_historical_state_start_block, scan_historical_prices_to_parquet
+from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.post_processing import run_post_processing, validate_top_vaults_config
 from eth_defi.vault.publication_state import read_publication_state, write_publication_state
 from eth_defi.vault.risk import BROKEN_VAULT_CONTRACTS
@@ -1099,6 +1101,21 @@ def scan_prices_for_chain(
         # writer's bounded replacement window; batching remains enabled there.
         use_admission_probe_cache = live_freshness and vault_addresses is None
 
+        # Recover the healthy Monad batch before touching the three histories
+        # from #1915. Exclude them before adapter construction and admission
+        # so they cannot issue RPCs, affect this batch's cursor, or enter the
+        # writer's address-scoped replacement set.
+        if chain_id == 143:
+            native_holds = monad_native_price_holds(vault_db_path.parent)
+            # A bounded repair expects every requested reader to participate.
+            # Surface the hold to the operator rather than report an empty
+            # pass. Migration 146 owns the staged read of the held vaults.
+            if vault_addresses is not None and (requested_holds := vault_addresses & {spec.vault_address for spec in native_holds}):
+                raise ValueError(f"Selected vaults are on hold for the Monad native price repair: {sorted(requested_holds)}")
+            excluded_specs = excluded_specs | native_holds
+            metrics["native_price_holds"] = sorted(spec.vault_address for spec in native_holds)
+            logger.info("Monad native price holds %s", ", ".join(metrics["native_price_holds"]))
+
         for row in tqdm(chain_vaults, desc=f"Selecting vaults on chain {chain_id}"):
             detection = row["_detection_data"]
 
@@ -1600,6 +1617,8 @@ def scan_prices_for_chain(
         # degraded coverage. Keep the token and role with this attempt's
         # block range so a recovered contract can be repaired by address.
         unavailable_tokens = result.get("unavailable_price_tokens", {})
+        if reasons := result.get("unavailable_price_token_reasons"):
+            metrics["unavailable_price_token_reasons"] = reasons
         if unavailable_tokens:
             warning = f"Deferred {len(unavailable_tokens)} vaults with unusable token scales in blocks [{result['start_block']}, {result['end_block']})"
             metrics["warning"] = f"{metrics['warning']}. {warning}" if metrics.get("warning") else warning
@@ -1946,6 +1965,34 @@ def scan_chain_vault_settlements(
         )
 
 
+#: Smallest share of HyperCore vaults a successful scan must have read.
+#:
+#: Trade executors accept HyperCore data when the newest candle on the chain and
+#: the last successful scan are both recent enough. One fresh vault satisfies the
+#: candle check, so a mostly failed scan must not advance the scan time. Healthy
+#: scans read every vault.
+HYPERCORE_MIN_SCAN_COVERAGE: Percent = 0.90
+
+#: Time for reading HyperCore vault details.
+#:
+#: A direct connection needs about 18 minutes for 550 vaults: two requests each,
+#: at one request per second. The limit keeps an API outage from holding up all
+#: other chains in the tick.
+HYPERCORE_DETAILS_TIME_BUDGET = datetime.timedelta(minutes=40)
+
+#: Time for reading HyperCore perp positions after the vault details.
+HYPERCORE_POSITIONS_TIME_BUDGET = datetime.timedelta(minutes=10)
+
+#: Retries for one HyperCore scan request, after 2, 4, 8 and 16 seconds.
+#:
+#: The session defaults let a live executor wait out an API outage of more than
+#: ten minutes. Repeated for every vault, that would use up the time budget.
+HYPERCORE_SCAN_RETRIES = 4
+
+#: First wait of :py:data:`HYPERCORE_SCAN_RETRIES`, in seconds.
+HYPERCORE_SCAN_RETRY_BACKOFF = 2.0
+
+
 def _run_hypercore_scan(
     name: str,
     scan_fn,
@@ -1989,7 +2036,10 @@ def _run_hypercore_scan(
     :param vault_db_path:
         Path to the VaultDatabase pickle.
     :return:
-        Scan result with vault count and duration.
+        Scan result with vault count and duration. The status is ``failed``
+        when the scan reports coverage below
+        :py:data:`HYPERCORE_MIN_SCAN_COVERAGE`. What it did read is still
+        merged, and the caller scans again on the next tick.
     """
     from eth_defi.hyperliquid.vault_data_export import merge_into_vault_database
 
@@ -2042,7 +2092,8 @@ def _run_hypercore_scan(
             # Step 3: merge metadata + reviews into the pickle.
             merge_into_vault_database(db, vault_db_path, review_statuses=review_statuses)
             # Price merge happens in post-processing
-            result.price_scan_ok = True
+            coverage = db.scan_coverage
+            result.price_scan_ok = coverage is None or coverage.share >= HYPERCORE_MIN_SCAN_COVERAGE
 
             # Step 4: push the refreshed metadata back to the sheet so
             # the reviewer sees fresh TVL/APR/follower numbers.
@@ -2062,7 +2113,11 @@ def _run_hypercore_scan(
                     )
         finally:
             db.close()
-        result.status = "success"
+        if result.price_scan_ok:
+            result.status = "success"
+        else:
+            result.status = "failed"
+            result.error = f"Read {coverage.successful} of {coverage.attempted} vaults, need {HYPERCORE_MIN_SCAN_COVERAGE:.0%}"
     except Exception as e:
         logger.exception("%s scan failed", name)
         result.status = "failed"
@@ -2186,6 +2241,9 @@ def scan_hypercore_hf_fn(
 ) -> ChainResult:
     """Scan Hyperliquid native vaults at high frequency with proxy support.
 
+    Proxies only make the scan faster. It continues on a direct connection when
+    they stop working, and within a time limit.
+
     :param max_workers:
         Number of parallel workers.
     :param db_path:
@@ -2202,18 +2260,26 @@ def scan_hypercore_hf_fn(
     rotator = None
     try:
         rotator = load_proxy_rotator()
-    except Exception:
-        logger.debug("Proxy rotator not available, proceeding without proxies")
+    except Exception as e:
+        logger.warning("Could not load Webshare proxies, scanning HyperCore directly: %s", e)
 
     session = create_hyperliquid_session(
         requests_per_second=1.0,
         rotator=rotator,
+        # Retries inside the HTTP adapter bypass its rate limiter and obey any
+        # Retry-After header, however long. post_info() retries instead.
+        retries=0,
+        post_info_retry_attempts=HYPERCORE_SCAN_RETRIES,
+        post_info_retry_backoff_factor=HYPERCORE_SCAN_RETRY_BACKOFF,
+        direct_fallback=True,
     )
 
     kwargs = dict(
         session=session,
         db_path=db_path or HYPERLIQUID_HIGH_FREQ_METRICS_DATABASE,
         max_workers=max_workers,
+        details_time_budget=HYPERCORE_DETAILS_TIME_BUDGET,
+        positions_time_budget=HYPERCORE_POSITIONS_TIME_BUDGET,
     )
     if scan_interval is not None:
         kwargs["scan_interval"] = scan_interval

@@ -39,33 +39,23 @@ def find_tokenised_fund_vault_classes() -> tuple[type[VaultBase], ...]:
 TOKENISED_FUND_VAULT_CLASSES = find_tokenised_fund_vault_classes()
 
 
-@pytest.mark.parametrize(
-    "vault_class",
-    TOKENISED_FUND_VAULT_CLASSES,
-)
-def test_all_tokenised_fund_adapters_use_shared_classification(vault_class: type[VaultBase]) -> None:
-    """Require every protocol adapter to inherit tokenised fund flags.
-
-    :param vault_class:
-        Protocol adapter exported from :mod:`eth_defi.tokenised_fund`.
-    """
-
-    assert issubclass(vault_class, TokenisedFundVault)
-
-
 @pytest.mark.parametrize("vault_class", TOKENISED_FUND_VAULT_CLASSES)
-def test_all_tokenised_fund_adapters_report_permissioned_deposits(vault_class: type[VaultBase]) -> None:
-    """Classify every tokenised-fund subscription as permissioned."""
-    assert vault_class.is_whitelisted_deposit(object()) is True
-
-
-@pytest.mark.parametrize("vault_class", TOKENISED_FUND_VAULT_CLASSES)
-def test_all_tokenised_fund_adapters_refuse_public_actions(vault_class: type[VaultBase]) -> None:
-    """Expose an explicit manager that refuses unsupported public dealing."""
+def test_tokenised_fund_adapter_wires_permissioned_dealing(vault_class: type[VaultBase]) -> None:
+    """Keep each adapter's listing and dealing capabilities permissioned."""
     vault = object.__new__(vault_class)
-    manager = vault.get_deposit_manager()
+    assert isinstance(vault, TokenisedFundVault)
+    assert vault.is_whitelisted_deposit() is True
+    assert isinstance(vault.get_deposit_manager(), TokenisedFundDepositManager)
+    assert vault.get_deposit_manager_capability().as_initial_public_schema() == {
+        "can_deposit": False,
+        "can_redeem": False,
+    }
 
-    assert isinstance(manager, TokenisedFundDepositManager)
+
+def test_shared_tokenised_fund_manager_refuses_public_actions() -> None:
+    """Reject subscriptions, redemptions and settlement through the shared manager."""
+    manager = object.__new__(TheoITokenVault).get_deposit_manager()
+
     assert manager.can_create_deposit_request("0x0000000000000000000000000000000000000001") is False
     assert manager.can_create_redemption_request("0x0000000000000000000000000000000000000001") is False
     with pytest.raises(VaultFlowUnavailable, match="issuer-specific permission"):
@@ -80,11 +70,6 @@ def test_all_tokenised_fund_adapters_refuse_public_actions(vault_class: type[Vau
         )
     with pytest.raises(VaultFlowUnavailable, match="issuer-specific permission"):
         manager.force_settle(None)
-
-    assert vault.get_deposit_manager_capability().as_initial_public_schema() == {
-        "can_deposit": False,
-        "can_redeem": False,
-    }
 
 
 def test_tokenised_fund_adapter_always_adds_descriptive_flag() -> None:

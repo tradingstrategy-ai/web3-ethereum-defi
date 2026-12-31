@@ -1,8 +1,11 @@
 """Tests for batched native-protocol Parquet price merging."""
 
 import datetime
+import json
 import logging
 from collections import Counter
+from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +27,8 @@ from eth_defi.lighter.constants import LIGHTER_CHAIN_ID, LIGHTER_LEGACY_ROBINHOO
 from eth_defi.solana import SOLANA_CHAIN_ID, make_solana_vault_address
 from eth_defi.vault import base, post_processing
 from eth_defi.vault.base import ParquetVerificationError, VaultHistoricalRead, VaultSpec
+from eth_defi.vault.historical import VaultHistoricalReadMulticaller, scan_historical_prices_to_parquet
+from eth_defi.vault.publication_state import NATIVE_REVISIONS_KEY
 from eth_defi.vault.vaultdb import VaultDatabase
 
 
@@ -430,7 +435,7 @@ def test_native_arrow_merge_preserves_original_parquet_when_verification_fails(
     assert parquet_path.read_bytes() == original_bytes
 
 
-def test_incremental_hypercore_merge_retries_failed_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_incremental_hypercore_merge_retries_failed_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """Skip unchanged histories and retry an unacknowledged source correction."""
     raw = tmp_path / "raw.parquet"
     source = tmp_path / "hf.duckdb"
@@ -444,18 +449,24 @@ def test_incremental_hypercore_merge_retries_failed_rename(tmp_path: Path, monke
     finally:
         database.close()
     options = dict(merge_hypercore=True, incremental=True, uncleaned_parquet_path=raw, hyperliquid_db_path=tmp_path / "missing.duckdb", hyperliquid_hf_db_path=source)
-    assert post_processing.merge_native_protocols(**options) == {"hypercore-price-merge": True}
+    with caplog.at_level(logging.INFO):
+        assert post_processing.merge_native_protocols(**options) == {"hypercore-price-merge": True}
+    assert "scope=hypercore action=merge reason=no_previous_revision" in caplog.text
 
     original_raw = raw.read_bytes()
     with monkeypatch.context() as patch:
         patch.setattr(post_processing, "build_hypercore_prices_dataframe", lambda **_kwargs: pytest.fail("Unchanged source rebuilt"))
-        assert post_processing.merge_native_protocols(**options) == {"hypercore-price-merge": True}
+        with caplog.at_level(logging.INFO):
+            assert post_processing.merge_native_protocols(**options) == {"hypercore-price-merge": True}
+    assert "scope=hypercore action=reuse reason=revision_unchanged" in caplog.text
     assert raw.read_bytes() == original_raw
 
     # A restored catalogue can exist yet omit all HyperCore vaults.
     catalogue_path = tmp_path / "vault-metadata-db.pickle"
     VaultDatabase().write(catalogue_path)
-    assert post_processing.merge_native_protocols(**options)["hypercore-price-merge"]
+    with caplog.at_level(logging.INFO):
+        assert post_processing.merge_native_protocols(**options)["hypercore-price-merge"]
+    assert "scope=hypercore action=merge reason=hypercore_catalogue_changed" in caplog.text
     assert VaultSpec(HYPERCORE_CHAIN_ID, address) in VaultDatabase.read(catalogue_path).rows
     original_raw = raw.read_bytes()
 
@@ -483,7 +494,7 @@ def test_incremental_hypercore_merge_retries_failed_rename(tmp_path: Path, monke
     assert len(prices) == 2
 
 
-def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A same-count Ethereum correction leaves the Robinhood scope intact."""
     raw = tmp_path / "raw.parquet"
     source = tmp_path / "lighter.duckdb"
@@ -496,7 +507,10 @@ def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, mo
     finally:
         database.close()
     options = dict(merge_lighter=True, incremental=True, uncleaned_parquet_path=raw, lighter_db_path=source)
-    assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+    with caplog.at_level(logging.INFO):
+        assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+    assert "scope=lighter/ethereum action=merge reason=no_previous_revision" in caplog.text
+    assert "scope=lighter/robinhood action=merge reason=no_previous_revision" in caplog.text
 
     before = pd.read_parquet(raw)
     database = post_processing.LighterDailyMetricsDatabase(source)
@@ -512,7 +526,11 @@ def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, mo
         return original_builder(db, deployment=deployment)
 
     monkeypatch.setattr(post_processing, "build_lighter_prices_dataframe", record_build)
-    assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+    assert "scope=lighter/ethereum action=merge reason=source_changed" in caplog.text
+    assert "scope=lighter/robinhood action=reuse reason=revision_unchanged" in caplog.text
     assert builds == ["ethereum"]
     after = pd.read_parquet(raw)
     pd.testing.assert_frame_equal(after.loc[after.address != "lighter-pool-100"], before.loc[before.address != "lighter-pool-100"])
@@ -528,6 +546,82 @@ def test_incremental_lighter_rebuilds_only_changed_deployment(tmp_path: Path, mo
     committed = raw.read_bytes()
     assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": False}
     assert raw.read_bytes() == committed
+
+
+@pytest.mark.parametrize("rewrite", ["unrelated_chain", "schema_migration", "native_partition", "invalid_json", "unknown_scope"])
+def test_evm_writer_preserves_only_reusable_native_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, rewrite: str) -> None:
+    """An atomic EVM rewrite retains the native receipt only for untouched data."""
+    raw = tmp_path / "raw.parquet"
+    source = tmp_path / "lighter.duckdb"
+    timestamp = datetime.datetime.fromisoformat("2026-09-21T00:00:00")
+    evm_address = "0x" + "b" * 40
+    initial = _prices(8453, evm_address, str(timestamp)).assign(block_number=1)
+    VaultHistoricalRead.write_uncleaned_parquet(initial, raw)
+    database = post_processing.LighterDailyMetricsDatabase(source)
+    try:
+        database.con.execute("INSERT INTO pool_daily_prices (deployment, account_index, date, share_price, tvl) VALUES ('ethereum', 100, ?, 1.0, 10000)", [timestamp.date()])
+    finally:
+        database.close()
+    options = {"merge_lighter": True, "incremental": True, "uncleaned_parquet_path": raw, "lighter_db_path": source}
+    assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+
+    committed = pq.read_table(raw)
+    original_receipt = committed.schema.metadata[NATIVE_REVISIONS_KEY]
+    if rewrite == "schema_migration":
+        # An older file can have this receipt while missing a new canonical field.
+        VaultHistoricalRead.write_uncleaned_arrow_table(committed.drop_columns(["nav_timestamp"]), raw)
+    if rewrite in {"invalid_json", "unknown_scope"}:
+        metadata = dict(committed.schema.metadata)
+        metadata[NATIVE_REVISIONS_KEY] = b"{" if rewrite == "invalid_json" else b'{"unknown":[]}'
+        VaultHistoricalRead.write_uncleaned_arrow_table(committed.replace_schema_metadata(metadata), raw)
+
+    native_partition = rewrite == "native_partition"
+    chain_id = LIGHTER_CHAIN_ID if native_partition else 8453
+    address = "lighter-pool-100" if native_partition else evm_address
+    block_number = 0 if native_partition else 1
+    vault = SimpleNamespace(chain_id=chain_id, address=address, vault_address=address, first_seen_at_block=1)
+
+    def read_sample(_reader: VaultHistoricalReadMulticaller, **_kwargs: object) -> Iterator[VaultHistoricalRead]:
+        """Supply one observation to the real atomic Parquet writer."""
+        yield VaultHistoricalRead(vault, block_number, timestamp, Decimal("1.25"), Decimal(10000), Decimal(8000), None, None, None)
+
+    monkeypatch.setattr(VaultHistoricalReadMulticaller, "read_historical", read_sample)
+    with caplog.at_level(logging.INFO):
+        result = scan_historical_prices_to_parquet(
+            output_fname=raw,
+            web3=SimpleNamespace(eth=SimpleNamespace(chain_id=chain_id)),
+            web3factory=None,
+            vaults=[vault],
+            token_cache=SimpleNamespace(filename=tmp_path / "tokens.sqlite"),
+            start_block=block_number,
+            end_block=block_number + 1,
+            step=1,
+        )
+    status = {
+        "unrelated_chain": "preserved",
+        "schema_migration": "schema_changed",
+        "native_partition": "native_partition_written",
+        "invalid_json": "invalid_receipt",
+        "unknown_scope": "invalid_receipt",
+    }[rewrite]
+    scopes_preserved = len(json.loads(original_receipt)) if status == "preserved" else 0
+    assert f"native_receipt={status} native_scopes_preserved={scopes_preserved}" in caplog.text
+    assert result["rows_written"] == result["rows_deleted"] == 1
+    rewritten = pq.read_table(raw)
+    assert rewritten.filter(pa.compute.equal(rewritten["chain"], chain_id))["share_price"].to_pylist() == [1.25]
+    preserves = rewrite == "unrelated_chain"
+    assert rewritten.schema.metadata.get(NATIVE_REVISIONS_KEY) == (original_receipt if preserves else None)
+    assert "nav_timestamp" in rewritten.schema.names
+    if preserves:
+        native_rows = pa.compute.equal(rewritten["chain"], LIGHTER_CHAIN_ID)
+        committed_rows = pa.compute.equal(committed["chain"], LIGHTER_CHAIN_ID)
+        assert rewritten.filter(native_rows).equals(committed.filter(committed_rows))
+
+    with caplog.at_level(logging.INFO):
+        assert post_processing.merge_native_protocols(**options) == {"lighter-price-merge": True}
+    expected = "action=reuse reason=revision_unchanged" if preserves else "action=merge reason=no_previous_revision"
+    assert f"scope=lighter/ethereum {expected}" in caplog.text
+    assert pd.read_parquet(raw).set_index("chain").loc[LIGHTER_CHAIN_ID, "share_price"] == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(

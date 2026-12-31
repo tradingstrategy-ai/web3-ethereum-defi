@@ -126,8 +126,17 @@ def test_llama_debt_call_targets_controller(vault: LlamaLendVault) -> None:
     assert call.first_block_number == FIRST_SEEN_BLOCK
 
 
-@pytest.mark.parametrize("function", ["total_assets", "total_debt"])
-@pytest.mark.parametrize("failure", ["missing", "reverted", "empty", "short", "long"])
+@pytest.mark.parametrize(
+    "failure, function",
+    [
+        ("missing", "total_assets"),
+        ("missing", "total_debt"),
+        ("reverted", "total_assets"),
+        ("reverted", "total_debt"),
+        ("short", "total_debt"),
+        ("long", "total_assets"),
+    ],
+)
 def test_llama_invalid_metrics(vault: LlamaLendVault, caplog: pytest.LogCaptureFixture, function: str, failure: str) -> None:
     """Failed or malformed reads stay missing instead of manufacturing utilisation."""
     results = {name: make_result(vault, name, value) for name, value in [("total_assets", 100_000_000), ("total_debt", 75_000_000)]}

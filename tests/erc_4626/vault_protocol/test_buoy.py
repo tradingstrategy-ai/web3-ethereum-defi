@@ -11,7 +11,6 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 import requests
 from eth_typing import HexAddress
@@ -225,28 +224,6 @@ def test_buoy_real_public_metadata(tmp_path: Path) -> None:
     assert ADDRESS in metadata
     assert metadata[ADDRESS]["description"]
     assert "\n" not in metadata[ADDRESS]["short_description"]
-
-
-@pytest.mark.skipif(not os.environ.get("BUOY_PRODUCTION_PARQUET"), reason="BUOY_PRODUCTION_PARQUET must name a downloaded production copy")
-def test_buoy_schema_migration_production_copy() -> None:
-    """Validate every production row while adding nullable NAV provenance.
-
-    This manual full-data check streams a downloaded copy, never opens the
-    production writer, and treats NaN values as equal. It verifies all original
-    columns, not just the count of synthetic rows.
-    """
-    path = Path(os.environ["BUOY_PRODUCTION_PARQUET"])
-    parquet = pq.ParquetFile(path)
-    count = 0
-    for batch in parquet.iter_batches(batch_size=250_000):
-        original = pa.Table.from_batches([batch])
-        migrated = VaultHistoricalRead.migrate_parquet_schema(original)
-        assert len(migrated) == len(original)
-        assert migrated["nav_timestamp"].null_count == len(migrated)
-        for name in original.schema.names:
-            assert original[name].to_pandas().equals(migrated[name].to_pandas()), name
-        count += len(migrated)
-    assert count == parquet.metadata.num_rows
 
 
 @pytest.mark.parametrize(

@@ -317,6 +317,13 @@ scan at block 1, or delete rows in an attempt to rebuild unavailable state.
 Run Monad backfills soon after a gap is found, while the state is still
 readable.
 
+For the [native MON unit repair and release](../../docs/claude-plans/2026-12-24-monad-native-vault-denomination.md#implementation-and-rollout),
+first let the stamped scanner image advance healthy Monad prices with the
+reviewed native vaults held. Then stop the writers and preview and apply
+migrations 148 and 149 under the [production runbook](#production-runbook).
+If a previous scan published prices before saving its reader state, let the
+live scanner recover that progress before replacing the raw Parquet.
+
 #### Writing a backfill migration
 
 Use `run_price_backfill()` from
@@ -417,9 +424,8 @@ timestamps are missing from the local cache, and the scan backs off until it
 fails. If a preview is killed, delete the leftover `price-backfill-*` scratch
 directory from the snapshot directory.
 
-Unit-test the migration's fixed scope with the helper replaced, as
-`tests/vault/test_numbered_migrations.py` does. The helper itself is covered by
-`tests/vault/test_price_backfill.py`.
+Verify the migration's fixed scope with a focused preview on isolated data.
+The shared helper is covered by `tests/vault/test_price_backfill.py`.
 
 #### Legacy backfill examples
 
@@ -613,14 +619,12 @@ would instead mention a GitHub account.
 Focused local checks:
 
 ```shell
-source .local-test.env && PYTHONPATH="$PWD" timeout 180s poetry run pytest tests/vault/test_migration_runner.py tests/vault/test_numbered_migrations.py tests/vault/test_migration_launcher.py
-source .local-test.env && PYTHONPATH="$PWD" RUN_MIGRATION_LIVE_TEST=1 timeout 180s poetry run pytest tests/vault/test_numbered_migrations.py::test_live_flying_tulip_and_arcadia_preview
+source .local-test.env && PYTHONPATH="$PWD" timeout 180s poetry run pytest tests/vault/test_migration_runner.py tests/vault/test_migration_launcher.py tests/vault/test_price_backfill.py
 source .local-test.env && PYTHONPATH="$PWD" RUN_MIGRATION_DOCKER_TEST=1 timeout 180s poetry run pytest tests/vault/test_migration_launcher.py::test_guard_contends_across_docker_bind_mounts
 ```
 
-The live check uses supplied `JSON_RPC_ETHEREUM` and the public Arcadia API;
-all state is temporary. Record command, UTC date, result and redacted provider
-in the implementation PR comment. Docker tests mount only temporary test data.
+Record the command, UTC date and result in the implementation PR comment.
+Docker tests mount only temporary test data.
 
 ## Timestamp storage compaction
 

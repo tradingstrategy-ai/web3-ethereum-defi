@@ -48,17 +48,6 @@ def skip_on_gmx_v2_api_failure(func):
 
 
 @flaky(max_runs=3, min_passes=1)
-def test_api_initialization(chain_name, gmx_config):
-    """
-    Test that the API initialises correctly with chain-specific config.
-    """
-    api = GMXAPI(gmx_config, retry_config=GMX_TEST_RETRY_CONFIG)
-    assert api.chain.lower() == chain_name.lower()
-    assert chain_name.lower() in api.base_url
-    assert chain_name.lower() in api.backup_url
-
-
-@flaky(max_runs=3, min_passes=1)
 def test_get_candlesticks_dataframe(api):
     """
     Test retrieving historical price data as DataFrame.

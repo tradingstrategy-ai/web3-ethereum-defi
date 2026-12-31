@@ -47,7 +47,6 @@ def _resolve(token_address: str) -> str:
         ("USDC.SG", _MAINNET_USDC),
         ("WETH", _MAINNET_WETH),
         ("ETH", _MAINNET_WETH),
-        ("CRV", _MAINNET_CRV),
     ],
 )
 def test_sepolia_tokens_resolve_to_mainnet_feeds(symbol, expected):

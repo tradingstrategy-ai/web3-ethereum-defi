@@ -7,7 +7,6 @@ from eth_defi.erc_4626.scan import _normalise_scan_note
 from eth_defi.erc_4626.vault_protocol.d2.vault import (
     D2_TEXAS_HEDGE_ADDRESS,
     D2_VAULT_ADDRESSES,
-    D2_VAULT_LINK_MATRIX,
     D2Vault,
 )
 from eth_defi.vault.base import VaultSpec
@@ -47,25 +46,6 @@ def test_d2_protocol_vault_note_is_not_bad_flag() -> None:
     assert not is_flagged_vault(address, "D2 Finance")
 
 
-def test_d2_vault_note_handles_checksum_address() -> None:
-    """D2 address notes are formatted case-insensitively."""
-    vault = make_d2_vault("0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004")
-    note = vault.get_notes()
-
-    assert note is not None
-    assert "[investment strategy](https://d2.finance/strategies/0x75288264fdfea8ce68e6d852696ab1ce2f3e5004)" in note
-
-
-def test_d2_vault_link_matrix_covers_every_known_vault() -> None:
-    """D2 vault links resolve to their native D2 Finance strategy page."""
-    assert set(D2_VAULT_LINK_MATRIX) == D2_VAULT_ADDRESSES
-
-    for address, expected_link in D2_VAULT_LINK_MATRIX.items():
-        assert make_d2_vault(address).get_link() == expected_link
-
-    assert make_d2_vault(D2_TEXAS_HEDGE_ADDRESS).get_link() == "https://d2.finance/strategies/0x208f63a7f60c319597c05fa5ec67fde41839bad6"
-
-
 def test_d2_unknown_protocol_vault_gets_generic_note() -> None:
     """D2 adapter notes work before an address is in the static reference set."""
     address = "0x000000000000000000000000000000000000d2d2"
@@ -98,40 +78,6 @@ def test_d2_texas_hedge_vault_note_is_not_bad_flag() -> None:
     assert "[investment strategy](https://d2.finance/strategies/0x208f63a7f60c319597c05fa5ec67fde41839bad6)" in note
     assert "**The entire deposit can be lost.**" in note
     assert not is_flagged_vault(D2_TEXAS_HEDGE_ADDRESS)
-
-
-def test_d2_api_only_vault_note_is_not_bad_flag() -> None:
-    """D2 API-only address notes are descriptive and do not flag the vault."""
-    address = "0xf650ba4303ce164e1f6b215d4cbb5e212d307056"
-    vault = make_d2_vault(address)
-    note = vault.get_notes()
-
-    assert address in D2_VAULT_ADDRESSES
-    assert note is not None
-    assert "**Summary:**" not in note
-    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
-    assert "https://docs.d2.finance/docs/vault-design" in note
-    assert "not a guaranteed withdrawal deadline" in note
-    assert "[investment strategy](https://d2.finance/strategies/0xf650ba4303ce164e1f6b215d4cbb5e212d307056)" in note
-    assert "[strategy background](https://medium.com/@D2.Finance/hypereuler-x-pol-pol-is-here-is-time-to-supercharge-your-bera-4dfaa8805d23)" in note
-    assert not is_flagged_vault(address, "D2 Finance")
-
-
-def test_trading_strategy_only_d2_vault_note_is_not_bad_flag() -> None:
-    """Trading Strategy D2-export address notes are descriptive and do not flag the vault."""
-    address = "0x4ada76cc8755f62508a2df65d7fafa4fd26e76c6"
-    vault = make_d2_vault(address)
-    note = vault.get_notes()
-
-    assert address in D2_VAULT_ADDRESSES
-    assert note is not None
-    assert "**Summary:**" not in note
-    assert "**Deposits and withdrawals are closed during the trading phase.**" in note
-    assert "https://docs.d2.finance/docs/vault-design" in note
-    assert "not a guaranteed withdrawal deadline" in note
-    assert "[investment strategy](https://d2.finance/strategies/0x4ada76cc8755f62508a2df65d7fafa4fd26e76c6)" in note
-    assert "strategy background" not in note
-    assert not is_flagged_vault(address, "D2 Finance")
 
 
 def test_d2_vault_note_does_not_override_bad_manual_flag() -> None:

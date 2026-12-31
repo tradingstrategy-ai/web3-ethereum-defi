@@ -30,40 +30,40 @@ from eth_defi.utils import get_url_domain
 
 logger = logging.getLogger(__name__)
 
-#: The legacy Blue V4 deployment suite is retained for reference. Focused
-#: Dispatcher discovery and direct VaultBase reader tests are active.
-ENZYME_SKIP_REASON = "Legacy Enzyme Blue V4 deployment suite is no longer maintained"
+#: Enzyme support is limited to reading existing vaults.
+ENZYME_SKIP_REASON = "Enzyme no longer supported"
 
 _ENZYME_TEST_DIR = Path(__file__).parent
-_ACTIVE_ENZYME_TEST_FILES = {
-    "test_backfill_history.py",
-    "test_blue_vault.py",
-    "test_enzyme_lifetime_metrics.py",
-    "test_enzyme_offchain_metadata.py",
-    "test_migrate_blue_fees.py",
-    "test_migrate_enzyme_fees.py",
-    "test_migrate_current_metadata.py",
-    "test_onyx_vault.py",
-    "test_repair_zero_gav_history.py",
-    "test_report_whitelist.py",
+#: These modules exercise a write path or deploy and mutate Enzyme during
+#: setup, including tests whose final assertions only read the resulting state.
+_ENZYME_WRITE_TEST_FILES = {
+    "test_arbitrum_trade.py",
+    "test_enzyme_deploy.py",
+    "test_enzyme_policy.py",
+    "test_enzyme_usdc_payment_forwarder.py",
+    "test_events.py",
+    "test_generic_adapter.py",
+    "test_guard_enzyme_uniswap_v2.py",
+    "test_guard_enzyme_uniswap_v3.py",
+    "test_price_feed.py",
+    "test_vault_controlled_wallet.py",
 }
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip retired Blue V4 deployment tests while retaining scanner coverage.
+    """Disable Enzyme transaction tests and retain read-only coverage.
 
-    The existing suite targets Enzyme Blue V4, a different contract
-    architecture that this repository no longer maintains. The scanner now
-    supports both protocol families, so its focused unit tests must run.
+    An unconditional skipif placed first also gives the support reason when a
+    legacy CI or RPC skip condition applies to the same test.
 
     :param items:
         Collected test items for the whole session; only those living under the
         Enzyme test directory are marked.
     """
-    skip_marker = pytest.mark.skip(reason=ENZYME_SKIP_REASON)
+    skip_marker = pytest.mark.skipif(True, reason=ENZYME_SKIP_REASON)
     for item in items:
-        if _ENZYME_TEST_DIR in Path(item.fspath).parents and Path(item.fspath).name not in _ACTIVE_ENZYME_TEST_FILES:
-            item.add_marker(skip_marker)
+        if item.path.parent == _ENZYME_TEST_DIR and item.path.name in _ENZYME_WRITE_TEST_FILES:
+            item.add_marker(skip_marker, append=False)
 
 
 @pytest.fixture()

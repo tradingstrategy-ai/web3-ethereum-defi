@@ -15,7 +15,6 @@ from eth_defi.erc_4626.classification import create_vault_classifier_signature, 
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.discovery_base import LeadScanReport, PotentialVaultMatch
 from eth_defi.erc_4626.lead_discovery_state import (
-    LEGACY_VAULT_CLASSIFIER_SIGNATURE,
     VAULT_METADATA_REFRESH_VERSION,
     LeadDiscoveryState,
     create_lead_discovery_signature,
@@ -31,10 +30,9 @@ from eth_defi.erc_4626.vault_protocol.pallas.constants import PALLAS_BASIS_FUNDI
 from eth_defi.gmx.vault_sync import GMXVaultCatalogueSyncResult
 from eth_defi.vault import scan_all_chains
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.rpc_scan_state import load_rpc_scan_state, save_rpc_scan_state
+from eth_defi.vault.rpc_scan_state import save_rpc_scan_state
 from eth_defi.vault.scan_all_chains import ChainConfig
 from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.yield_basis.vault_catalog import YieldBasisScanPreparation
 
 LAST_CACHED_BLOCK = 456
@@ -182,67 +180,6 @@ def test_scoped_deployment_change_keeps_polygon_receipt_valid(monkeypatch: pytes
         assert reason is None
         assert validate_lead_discovery_state(state, 137, next_key, now + datetime.timedelta(hours=hours), datetime.timedelta(days=7), has_metadata_cursor=True, signature_configuration=next_config) is None
         assert state.completed_at == now
-
-
-@pytest.mark.parametrize("installed_classifier", [LEGACY_VAULT_CLASSIFIER_SIGNATURE, "later-adapter-mapping"])
-def test_metadata_provenance_migration_preserves_freshness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, installed_classifier: str) -> None:
-    """Preview and apply the numbered upgrade on a copied scheduling sidecar."""
-    data = tmp_path / "data"
-    scripts = tmp_path / "scripts"
-    data.mkdir()
-    scripts.mkdir()
-    spec = next(spec for spec in discover_migrations() if spec.name == "144-vault-metadata-rpc-provenance.py")
-    (scripts / spec.name).write_bytes(spec.source)
-    now = datetime.datetime.fromisoformat("2026-12-21")
-    monkeypatch.setattr(lead_discovery_state, "create_chain_classifier_signature", lambda _chain_id: LEGACY_VAULT_CLASSIFIER_SIGNATURE)
-    monkeypatch.setattr(lead_discovery_state, "VAULT_METADATA_REFRESH_VERSION", 7)
-    signature, configuration = create_lead_discovery_signature([("Polygon", "JSON_RPC_POLYGON")], chain_id=137)
-    save_lead_discovery_state(LeadDiscoveryState(137, signature, configuration, now, LAST_CACHED_BLOCK), get_lead_discovery_state_path(data, 137))
-    # Success observations carry a source block. Failures are identified
-    # by the shared start time or the time of a subsequent pending retry.
-    # Each tuple gives hours from completion, source block and eligibility.
-    cases = [
-        (-1, LAST_CACHED_BLOCK, True),
-        (-2, LAST_CACHED_BLOCK - 1, False),
-        (-1, None, True),
-        (-2, None, False),
-        (1, LAST_CACHED_BLOCK + 1, True),
-        (1, None, True),
-    ]
-    rows = {}
-    entries = {}
-    expected = {}
-    for number, (hours, source_block, eligible) in enumerate(cases, 1):
-        checked_at = now + datetime.timedelta(hours=hours)
-        address = HexAddress(f"0x{number:040x}")
-        detection = ERC4262VaultDetection(chain=137, address=address, features=set(), first_seen_at_block=1, first_seen_at=now - datetime.timedelta(days=1), updated_at=checked_at, deposit_count=1, redeem_count=0)
-        rows[detection.get_spec()] = {"_detection_data": detection}
-        entry = {
-            "status": "ok" if source_block is not None else "unavailable",
-            "features": [],
-            "classifier_version": LEGACY_VAULT_CLASSIFIER_SIGNATURE,
-            "checked_at": checked_at.isoformat(),
-            "next_attempt_at": (checked_at + datetime.timedelta(days=7)).isoformat(),
-        }
-        if source_block is not None:
-            entry["source_block"] = source_block
-        entries[address] = entry
-        expected[address] = entry | {"metadata_version": 7, "adapter": "eth_defi.erc_4626.vault.ERC4626Vault"} if eligible else entry
-    VaultDatabase(last_scanned_block={137: LAST_CACHED_BLOCK}, rows=rows).write(data / "vault-metadata-db.pickle")
-    path = data / "rpc-metadata-137.json"
-    save_rpc_scan_state(path, entries)
-    # Keep the on-disk receipt fixed while simulating a host that upgrades
-    # directly to a later scanner with a different adapter mapping.
-    monkeypatch.setattr(lead_discovery_state, "create_chain_classifier_signature", lambda _chain_id: installed_classifier)
-    run_pending_migrations(dry_run=True, data_dir=data, scripts_dir=scripts)
-    assert load_rpc_scan_state(path) == entries
-    run_pending_migrations(dry_run=False, data_dir=data, scripts_dir=scripts)
-    if installed_classifier == LEGACY_VAULT_CLASSIFIER_SIGNATURE:
-        assert load_rpc_scan_state(path) == expected
-        assert load_rpc_scan_state(path.with_suffix(".before-144.json")) == entries
-    else:
-        assert load_rpc_scan_state(path) == entries
-        assert not path.with_suffix(".before-144.json").exists()
 
 
 @pytest.mark.parametrize("invalidate", ["metadata_version", "legacy_pending"])

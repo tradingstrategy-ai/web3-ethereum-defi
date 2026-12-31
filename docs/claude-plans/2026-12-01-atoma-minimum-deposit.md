@@ -19,11 +19,11 @@
 
 ## Verification
 
-1. Add a read-only `test_atoma_manager_min_deposit` integration case parametrised over the two registered Atoma Arbitrum vaults. Reuse the session `anvil_fork_pool` at `ARBITRUM_MIDNIGHT_BLOCK` and the `fork:arbitrum:midnight` xdist group. Call `vault.get_deposit_manager().get_min_deposit()` and assert a `Decimal` result equal to `Decimal("100")`. The existing historical reader test records the raw value of `100_000_000` for both deployments at that block. The test only reads state and requires no funded account. [Atoma integration tests](../../tests/erc_4626/vault_protocol/test_atoma_integration.py) · [Shared fork guidance](../../eth_defi/testing/anvil_fork_pool.py)
+1. Use `test_atoma_legacy_readers` for the two registered Atoma Arbitrum vaults. It reuses the session `anvil_fork_pool` at `ARBITRUM_MIDNIGHT_BLOCK` and the `fork:arbitrum:midnight` xdist group. It checks that the raw minimum is `100_000_000` and that the manager returns `Decimal("100")` for both deployments. The test requires no funded account. [Atoma integration tests](../../tests/erc_4626/vault_protocol/test_atoma_integration.py) · [Shared fork guidance](../../eth_defi/testing/anvil_fork_pool.py)
 2. Extend the lifetime metrics regression to check the nested field after strict JSON serialisation with a known fractional minimum, a confirmed zero and a missing legacy minimum. Also verify the legacy top-level minimum, a null manager and that the stored capability mapping is unchanged. Update existing manager-mapping assertions for the new field. [Vault metrics tests](../../tests/research/test_vault_metrics.py)
 3. Format the changed Python files and run the focused integration and metrics tests under the worktree's configured test environment. Allow at least 180 seconds for the fork test.
 
    ```bash
-   source .local-test.env && poetry run pytest tests/erc_4626/vault_protocol/test_atoma_integration.py::test_atoma_manager_min_deposit
+   source .local-test.env && poetry run pytest tests/erc_4626/vault_protocol/test_atoma_integration.py::test_atoma_legacy_readers
    source .local-test.env && poetry run pytest tests/research/test_vault_metrics.py
    ```

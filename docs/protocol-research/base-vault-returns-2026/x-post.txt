@@ -1,0 +1,29 @@
+BEST VAULTS ON BASE 2026
+
+Stablecoin vaults ranked by annualised return, with at least $100k TVL and 180 days of observed price history.
+
+🥇 DeFi Janus Henderson Anemoy S&P500® Fund Token by @anemoycapital on @centrifuge +17.8%
+Freely transferable DeFi token with NAV-linked S&P 500 fund exposure.
+
+🥈 OpalAccess - LiquidStone 2 by Opal Capital on @enzymefinance +11.0%
+Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.
+
+🥉 Avantis USDC Vault by @verantaxyz +9.8%
+USDC supplied to back trading positions and earn a share of trading fees.
+
+4. HYPE++ Base by @D2_Finance +8.3%
+The strategy trades cryptoasset contracts to profit from price differences and payments between traders.
+
+5. Senior ArcadiaV2 USD Coin by @ArcadiaFi +7.8%
+Earn interest by supplying USDC to the senior tranche of Arcadia Finance’s lending pool on Base.
+
+6. AlphaGrowth Base AI by @alphagrowth1 on @eulerfinance +7.4%
+USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.
+
+7. gTrade (Gains Network USDC) by @gains_trade +7.2%
+USDC liquidity backing leveraged trades, with income from trading fees and losses when traders profit.
+
+8. DeTrade Core USDC by @DeTradeFund on @lagoon_finance +6.8%
+The vault earns stablecoin lending income and rewards, with optional borrowing to increase investments.
+
+👇 More 2026 top vaults in the thread below.

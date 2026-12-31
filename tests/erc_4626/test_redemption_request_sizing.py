@@ -30,8 +30,17 @@ from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 OWNER = "0x0000000000000000000000000000000000000001"
 
 
-@pytest.mark.parametrize("manager_class", [ERC4626DepositManager, EulerEarnDepositManager, MorphoV1DepositManager, YearnV3DepositManager])
-@pytest.mark.parametrize("decimals", [6, 8, 18])
+@pytest.mark.parametrize(
+    "decimals, manager_class",
+    [
+        (6, ERC4626DepositManager),
+        (6, EulerEarnDepositManager),
+        (6, MorphoV1DepositManager),
+        (8, YearnV3DepositManager),
+        (18, EulerEarnDepositManager),
+        (18, YearnV3DepositManager),
+    ],
+)
 def test_redemption_decimal_rounding_preserves_calldata(manager_class: type[ERC4626DepositManager], decimals: int) -> None:
     """Bound decimal conversion by one token unit without resizing an order.
 

@@ -1,0 +1,9 @@
+rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,K3 Capital ASTERLIQUID,Euler,107923.4242,2026-01-01 01:48:49,2026-12-21 12:54:08,5.5027,5.3359,https://tradingstrategy.ai/vaults/k3-capital-asterliquid,,
+2,Savings Usdd,Decentralized USD,17079408.7281,2026-01-01 00:03:49,2026-12-23 17:43:34,4.5810,4.4719,https://tradingstrategy.ai/vaults/savings-usdd-4,,
+3,Fluid USD Coin,Fluid,210142.5843,2026-02-12 23:43:35,2026-12-18 11:49:09,3.6408,3.0666,https://tradingstrategy.ai/vaults/fluid-usd-coin-6,,
+4,Fluid Tether USD,Fluid,415226.1584,2026-02-11 16:31:00,2026-12-20 04:20:14,3.6185,3.0778,https://tradingstrategy.ai/vaults/fluid-tether-usd-3,,
+5,Lista USDT Vault,Lista DAO,1634317.6862,2026-01-01 01:48:49,2026-12-22 15:09:52,2.6507,2.5795,https://tradingstrategy.ai/vaults/lista-usdt-vault,Max deposit cap reached (maxDeposit=0),
+6,Trust Wallet Venus USDC,Kiln,396702.5188,2026-01-03 00:49:23,2026-12-23 08:52:09,2.4592,2.3849,https://tradingstrategy.ai/vaults/trust-wallet-venus-usdc,Max deposit cap reached (maxDeposit=0),
+7,Pangolins USDT Vault,Lista DAO,1209061.0970,2026-01-01 01:48:49,2026-12-22 04:30:34,2.1760,2.1150,https://tradingstrategy.ai/vaults/pangolins-usdt-vault,,
+8,Trust Wallet Venus USDT,Kiln,5349840.3640,2026-01-03 00:49:23,2026-12-22 15:09:52,2.0865,2.0192,https://tradingstrategy.ai/vaults/trust-wallet-venus-usdt,Max deposit cap reached (maxDeposit=0),

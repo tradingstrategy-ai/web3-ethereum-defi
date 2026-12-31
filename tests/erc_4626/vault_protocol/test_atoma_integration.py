@@ -15,10 +15,11 @@ from decimal import Decimal
 
 import pytest
 from eth_typing import HexAddress
+from web3 import Web3
 
 from eth_defi.abi import get_topic_signature_from_event
 from eth_defi.erc_4626.vault_protocol.atoma.deposit_redeem import AtomaFlowAnalysis
-from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, ATOMA_VAULT_ADDRESSES, AtomaVault
+from eth_defi.erc_4626.vault_protocol.atoma.vault import ATOMA_FEE_SPLIT_IMPLEMENTATION, ATOMA_IMPLEMENTATION, ATOMA_LEGACY_IMPLEMENTATION, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, ATOMA_VAULT_2_ADDRESS, ATOMA_VAULT_ADDRESS, AtomaVault
 from eth_defi.hypersync.utils import configure_hypersync_from_env
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
@@ -32,7 +33,7 @@ pytestmark = pytest.mark.skipif(JSON_RPC_ARBITRUM is None, reason="JSON_RPC_ARBI
 
 
 @pytest.mark.xdist_group("fork:arbitrum:midnight")
-@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
+@pytest.mark.parametrize("address", [ATOMA_VAULT_2_ADDRESS])
 def test_atoma_legacy_readers(anvil_fork_pool: AnvilForkPool, address: HexAddress) -> None:
     """The canonical historical fork binds the legacy ABI but refuses execution."""
     w = anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ARBITRUM_MIDNIGHT_BLOCK)
@@ -41,30 +42,35 @@ def test_atoma_legacy_readers(anvil_fork_pool: AnvilForkPool, address: HexAddres
     assert implementation == ATOMA_LEGACY_IMPLEMENTATION
     assert contract.functions.MIN_DEPOSIT().call() == 100_000_000
     assert vault.share_token.decimals == 12
-    with pytest.raises(VaultFlowUnavailable, match="Unreviewed"):
-        vault.get_deposit_manager().create_deposit_request(w.eth.accounts[1], amount=Decimal(100))
-
-
-@pytest.mark.xdist_group("fork:arbitrum:midnight")
-@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
-def test_atoma_manager_min_deposit(anvil_fork_pool: AnvilForkPool, address: HexAddress) -> None:
-    """Read the minimum in USDC through the public deposit manager."""
-    web3 = anvil_fork_pool.get_web3(JSON_RPC_ARBITRUM, ARBITRUM_MIDNIGHT_BLOCK)
-    vault = AtomaVault(web3, VaultSpec(42161, address))
-
-    minimum = vault.get_deposit_manager().get_min_deposit()
-
+    manager = vault.get_deposit_manager()
+    minimum = manager.get_min_deposit()
     assert isinstance(minimum, Decimal)
     assert minimum == Decimal("100")
+    with pytest.raises(VaultFlowUnavailable, match="Unreviewed"):
+        manager.create_deposit_request(w.eth.accounts[1], amount=Decimal(100))
 
 
-@pytest.mark.parametrize("address", sorted(ATOMA_VAULT_ADDRESSES))
-@pytest.mark.parametrize("block,implementation", [(519_150_162, ATOMA_IMPLEMENTATION), (519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION), (520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION), (ATOMA_LIFECYCLE_FORK_BLOCK, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION)])
-def test_atoma_live_rpc(address: HexAddress, block: int, implementation: str) -> None:
-    """Real authenticated archive RPC validates reviewed implementations and the ambiguous upgrade block."""
+@pytest.fixture(scope="module")
+def archive_web3() -> Web3:
+    """Share one read-only Arbitrum archive connection across version checks."""
     w = create_multi_provider_web3(JSON_RPC_ARBITRUM)
-    vault = AtomaVault(w, VaultSpec(42161, address))
     assert w.eth.chain_id == 42161
+    return w
+
+
+@pytest.mark.parametrize(
+    "address,block,implementation",
+    [
+        pytest.param(ATOMA_VAULT_ADDRESS, 519_150_162, ATOMA_IMPLEMENTATION, id="initial"),
+        pytest.param(ATOMA_VAULT_ADDRESS, 519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION, id="index-upgrade-block"),
+        pytest.param(ATOMA_VAULT_2_ADDRESS, 519_510_080, ATOMA_FEE_SPLIT_IMPLEMENTATION, id="rwa-upgrade-block"),
+        pytest.param(ATOMA_VAULT_ADDRESS, 520_900_000, ATOMA_FEE_SPLIT_IMPLEMENTATION, id="fee-split"),
+        pytest.param(ATOMA_VAULT_ADDRESS, ATOMA_LIFECYCLE_FORK_BLOCK, ATOMA_OPERATOR_CAPITAL_IMPLEMENTATION, id="operator-capital"),
+    ],
+)
+def test_atoma_live_rpc(archive_web3: Web3, address: HexAddress, block: int, implementation: str) -> None:
+    """Read each reviewed version and check the ambiguous block on both proxies."""
+    vault = AtomaVault(archive_web3, VaultSpec(42161, address))
     assert vault.fetch_implementation(block) == implementation
     assert vault.check_execution_version(block) == implementation
     assert vault.fetch_minimum_deposit(block) == Decimal(100)

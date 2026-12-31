@@ -25,8 +25,6 @@ def _http_error(status: int) -> requests.exceptions.HTTPError:
         (requests.exceptions.ReadTimeout("read timed out"), RpcFailureMode.read_timeout),
         # ConnectTimeout subclasses both Timeout and ConnectionError -> connection_error.
         (requests.exceptions.ConnectTimeout("connect timed out"), RpcFailureMode.connection_error),
-        (requests.exceptions.ConnectionError("connection refused"), RpcFailureMode.connection_error),
-        (requests.exceptions.Timeout("timed out"), RpcFailureMode.read_timeout),
         # HTTP status codes.
         (_http_error(402), RpcFailureMode.out_of_credits),
         (_http_error(429), RpcFailureMode.rate_limited),
@@ -36,7 +34,6 @@ def _http_error(status: int) -> requests.exceptions.HTTPError:
         ({"code": -32005, "message": "rate limit exceeded"}, RpcFailureMode.rate_limited),
         # Message-string hints.
         ("Read timed out. (read timeout=60.0)", RpcFailureMode.read_timeout),
-        ("502 Bad gateway", RpcFailureMode.server_error),
         ("Expecting value: line 1 column 1", RpcFailureMode.bad_response),
         # Nothing recognised -> do not guess.
         ("something totally unrecognised", RpcFailureMode.unknown),

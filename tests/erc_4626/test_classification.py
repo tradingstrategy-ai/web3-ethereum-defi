@@ -392,12 +392,16 @@ def test_probe_vaults_groups_checksummed_probe_with_its_vault(monkeypatch: pytes
     assert ERC4626Feature.broken not in probes[0].features
 
 
-#: Chains with their own probe selection, plus chains without restrictions.
-PROBE_ADDRESS_CHAINS = sorted({ETHEREUM_MAINNET, ARBITRUM, BASE, POLYGON, ARCUS_CHAIN_ID} | {chain for chains in CHAIN_RESTRICTED_PROBES.values() for chain in chains})
-
-
-@pytest.mark.parametrize("chain_id", PROBE_ADDRESS_CHAINS)
-@pytest.mark.parametrize("address", ["0x6b13c060f13af1fdb319f52315bbbf3fb1d88844", "0x6b13c060F13Af1fdB319F52315BbbF3fb1D88844"])
+# Ethereum covers the shared ABI-backed probes. HyperEVM and Robinhood
+# exercise chain-specific Pear and Arcus probes respectively.
+@pytest.mark.parametrize(
+    "address, chain_id",
+    [
+        ("0x6b13c060f13af1fdb319f52315bbbf3fb1d88844", ETHEREUM_MAINNET),
+        ("0x6b13c060f13af1fdb319f52315bbbf3fb1d88844", ARCUS_CHAIN_ID),
+        ("0x6b13c060F13Af1fdB319F52315BbbF3fb1D88844", HYPEREVM),
+    ],
+)
 def test_probe_calls_share_the_callers_address_string(chain_id: int, address: str) -> None:
     """Every probe for one vault carries exactly the caller's address string.
 

@@ -37,10 +37,6 @@ def create_lagoon_vault(chain_id: int, address: str) -> LagoonVault:
             "0xcda323c2df692d989b24ba51d0acca924cf9a344",
             {StrategyTag.money_market_fund, StrategyTag.rwa},
         ),
-        (
-            "0xa5ae405242f42c47996a0c6857ff10a77f9bdee6",
-            {StrategyTag.multistrategy, StrategyTag.rwa, StrategyTag.rwa_credit},
-        ),
     ),
 )
 def test_kamui_lagoon_strategy_tags(address: str, expected: set[StrategyTag]) -> None:

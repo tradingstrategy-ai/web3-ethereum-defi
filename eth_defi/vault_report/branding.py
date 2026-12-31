@@ -299,7 +299,7 @@ def crop_to_content(image: Image.Image, background: str, threshold: int = CONTEN
     return image.crop((columns.min(), rows.min(), columns.max() + 1, rows.max() + 1))
 
 
-def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle: str, footer_note: str, link: str, output_path: Path, scale: float = CHART_SCALE) -> Path:
+def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle: str, footer_note: str, link: str, output_path: Path, scale: float = CHART_SCALE, title_logo: Path | None = None) -> Path:
     """Frame a chart image in a branded panel.
 
     The chart is cropped to its content, resized to the inner width of a
@@ -351,6 +351,10 @@ def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle
         Resolution multiplier: the chart must be rendered at the same scale,
         see :py:func:`eth_defi.vault_report.charts.render_figure_png`.
 
+    :param title_logo:
+        Logo PNG drawn 46 px tall to the left of the title, for charts about one
+        project. See :py:func:`eth_defi.vault_report.logos.load_protocol_logo_path`.
+
     :return:
         ``output_path``.
     """
@@ -378,7 +382,14 @@ def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle
     # Long titles and subtitles wrap to more lines, and the header grows to fit them.
     # Any drawing context can measure text; the content image's is at hand.
     measure = ImageDraw.Draw(content)
-    title_lines = _wrap_text(measure, title, title_font, width - 2 * pad)
+    title_left = pad
+    if title_logo is not None:
+        logo = Image.open(title_logo).convert("RGBA")
+        # Trim transparent margins so logos from different sources look the same size
+        logo = logo.crop(logo.getbbox())
+        logo = logo.resize((round(logo.width * px(46) / logo.height), px(46)), Image.Resampling.LANCZOS)
+        title_left += logo.width + px(16)
+    title_lines = _wrap_text(measure, title, title_font, width - pad - title_left)
     subtitle_lines = _wrap_text(measure, subtitle, subtitle_font, width - 2 * pad)
     subtitle_top = px(36 + 50 * len(title_lines) + 2)
     header_height = subtitle_top + px(32) * len(subtitle_lines)
@@ -389,7 +400,11 @@ def compose_chart_panel(chart_png: Path, theme: ChartTheme, title: str, subtitle
 
     draw = ImageDraw.Draw(panel)
     for i, line in enumerate(title_lines):
-        draw.text((pad, px(36 + 50 * i)), line, font=title_font, fill=theme.text)
+        draw.text((title_left, px(36 + 50 * i)), line, font=title_font, fill=theme.text)
+    if title_logo is not None:
+        # Centre the logo on the capital letters of the first title line
+        _, top, _, bottom = draw.textbbox((title_left, px(36)), "H", font=title_font)
+        panel.alpha_composite(logo, (pad, round((top + bottom - logo.height) / 2)))
     for i, line in enumerate(subtitle_lines):
         draw.text((pad, subtitle_top + px(32) * i), line, font=subtitle_font, fill=theme.muted_text)
 

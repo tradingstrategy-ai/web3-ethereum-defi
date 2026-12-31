@@ -218,12 +218,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     (_resource_path / f"{worker}.json").write_text(json.dumps(output, indent=2) + "\n")
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register the main CI shard for this pytest invocation."""
+    parser.addoption("--main-ci-shard", type=int, choices=(0, 1, 2), default=0, help="Main CI shard (0 runs the full selection)")
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
-    """Prevent narrowed slow-workflow collection from silently losing coverage.
+    """Validate slow-test discovery and partition the main CI selection.
 
-    Main CI still collects the broader suite. Any slow-marked item absent from
-    discovery fails with an actionable error, including indirectly added marks.
+    Check slow markers on the full collection, including indirectly added
+    marks. Apply PR sharding after pytest has deselected slow tests.
 
     :param config:
         Pytest configuration with the repository root.
@@ -239,3 +244,42 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if missing:
         message = "Slow workflow cannot discover these modules; add an explicit pytest.mark.slow: " + ", ".join(sorted(missing))
         raise pytest.UsageError(message)
+
+    shard = config.getoption("--main-ci-shard")
+    if shard:
+        _select_main_shard(config, items, shard)
+
+
+def _select_main_shard(config: pytest.Config, items: list[pytest.Item], shard: int) -> None:
+    """Keep one half of the main CI selection and report deselected tests.
+
+    Balance by case count using whole xdist groups and whole ungrouped
+    modules. This keeps shared forks and ungrouped module fixtures on one runner.
+    Both runners use the same ordering and tie-break, so every selected test
+    belongs to exactly one shard.
+
+    :param config:
+        Pytest configuration used to notify the deselection hooks.
+    :param items:
+        Selected items, filtered in place without changing their order.
+    :param shard:
+        One-based shard number, either 1 or 2.
+    """
+    groups: dict[tuple[str, str], list[pytest.Item]] = {}
+    for item in items:
+        # Match xdist's loadgroup naming for tests with multiple group markers.
+        names = {str(mark.args[0] if mark.args else mark.kwargs.get("name", "default")) for mark in item.iter_markers("xdist_group")}
+        key = ("group", "_".join(sorted(names))) if names else ("module", item.path.relative_to(config.rootpath).as_posix())
+        groups.setdefault(key, []).append(item)
+
+    loads = [0, 0]
+    keep: set[pytest.Item] = set()
+    for key in sorted(groups, key=lambda key: (-len(groups[key]), key)):
+        group = groups[key]
+        index = 0 if loads[0] <= loads[1] else 1
+        loads[index] += len(group)
+        if index + 1 == shard:
+            keep.update(group)
+
+    config.hook.pytest_deselected(items=[item for item in items if item not in keep])
+    items[:] = [item for item in items if item in keep]
