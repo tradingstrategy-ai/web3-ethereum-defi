@@ -9,6 +9,7 @@ performance history. See `Derive's vault documentation
 
 import datetime
 import logging
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -35,6 +36,22 @@ _MAX_PERFORMANCE_PAGE_SIZE = 10_000
 #: for its feeds to catch up. The HTTP response itself is successful, so the
 #: Requests HTTP adapter cannot retry it.
 _TRANSIENT_API_ERROR_CODES = frozenset({9002})
+
+#: Derive reports its rate limit with the generic JSON-RPC server error code.
+#: The message tells it apart from permanent errors that share the code.
+_RATE_LIMIT_API_ERROR_CODE = -32000
+
+#: Wait requested in the rate limit error, for example ``Retry after 2983 ms``.
+_RETRY_AFTER_PATTERN = re.compile(r"Retry after (\d+) ms", re.IGNORECASE)
+
+
+def _is_rate_limited(error: dict) -> bool:
+    """Check whether a Derive error envelope reports the request rate limit.
+
+    :param error: The ``error`` object of an otherwise successful HTTP response.
+    :return: ``True`` when the same request can succeed later.
+    """
+    return error.get("code") == _RATE_LIMIT_API_ERROR_CODE and "rate limit" in str(error.get("message")).lower()
 
 
 @dataclass(slots=True)
@@ -225,7 +242,8 @@ class DeriveV3VaultClient:
         :return: The unwrapped ``result`` object or list.
         Retryable Derive application errors use a bounded exponential backoff.
         In particular, error code 9002 means the backend is temporarily
-        unavailable while its feeds catch up. HTTP status retries remain the
+        unavailable while its feeds catch up. A rate limit error is retried no
+        earlier than the wait Derive asks for. HTTP status retries remain the
         responsibility of the configured Requests adapter.
 
         :raises ValueError:
@@ -242,11 +260,14 @@ class DeriveV3VaultClient:
             error = body.get("error")
             if error is not None:
                 error_code = error.get("code") if isinstance(error, dict) else None
-                retryable = error_code in _TRANSIENT_API_ERROR_CODES
+                rate_limited = isinstance(error, dict) and _is_rate_limited(error)
+                retryable = rate_limited or error_code in _TRANSIENT_API_ERROR_CODES
                 if not retryable or attempt >= self.api_error_retry_attempts:
                     raise ValueError(f"Derive v3 {method} failed: {error}")
 
                 retry_delay = self.api_error_retry_backoff * 2 ** (attempt - 1)
+                if rate_limited and (match := _RETRY_AFTER_PATTERN.search(str(error.get("data")))):
+                    retry_delay = max(retry_delay, int(match.group(1)) / 1000)
                 logger.warning(
                     "Derive v3 %s returned retryable API error %s on attempt %d/%d; retrying in %.1f seconds",
                     method,

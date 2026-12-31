@@ -163,15 +163,35 @@ def test_v3_client_retries_temporary_backend_error(monkeypatch: pytest.MonkeyPat
     assert retry_delays == [retry_backoff]
 
 
-def test_v3_client_does_not_retry_permanent_api_error() -> None:
+def test_v3_client_waits_for_the_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wait as long as Derive asks when the rate limit arrives in an HTTP 200 response."""
+    retry_delays: list[float] = []
+    monkeypatch.setattr("eth_defi.derive.v3_vaults.time.sleep", retry_delays.append)
+    rate_limited = MagicMock()
+    rate_limited.json.return_value = {"error": {"code": -32000, "message": "Rate limit exceeded 192.0.2.1", "data": "Retry after 2983 ms"}}
+    success = MagicMock()
+    success.json.return_value = {"result": []}
+    session = MagicMock()
+    session.post.side_effect = [rate_limited, success]
+    client = DeriveV3VaultClient(network="testnet", session=session, api_error_retry_backoff=0.25)
+
+    assert client._post("public/get_vault_performance_history", {}) == []
+    assert retry_delays == [2.983]
+
+
+@pytest.mark.parametrize("code", [1001, -32000])
+def test_v3_client_does_not_retry_permanent_api_error(code: int) -> None:
     """Raise permanent Derive application errors without delaying the caller.
+
+    :param code:
+        Permanent error code, including the one shared with the rate limit.
 
     :return:
         ``None``. Assertions validate fail-fast application-error handling.
     """
 
     permanent_error = MagicMock()
-    permanent_error.json.return_value = {"error": {"code": 1001, "message": "Invalid request"}}
+    permanent_error.json.return_value = {"error": {"code": code, "message": "Invalid request"}}
     session = MagicMock()
     session.post.return_value = permanent_error
     client = DeriveV3VaultClient(network="mainnet", session=session, api_error_retry_backoff=0)
