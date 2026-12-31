@@ -82,7 +82,7 @@ The 90% limit reduces a risk and does not remove it. The executor checks the new
 - The daily HyperCore scanner, which has the same status defect but uses no proxies and is not used in production.
 - Changing the executor's readiness check.
 
-A failed deposit history read stored zero flows over measured values. The time limit would have made that common, so it is fixed here.
+A failed deposit history read stored zero flows over measured values. The time limit would have made that common, so it is fixed here, in both HyperCore scanners.
 
 These existing defects were found in review and need their own issues:
 
@@ -114,7 +114,7 @@ Codex CLI with `gpt-6.3-astra` reviewed the first version on 31 December 2026 an
 
 Not accepted: one weighted budget covering every retry and both phases. Direct scans already run with these limiters, and a brief excess at the change of phase returns 429, which is retried. The three data defects found in that review were deferred because they do not depend on the proxies.
 
-Codex CLI then reviewed the implementation and answered "fix first" with seven findings. All were accepted, apart from three limits stated above: no total bound on a slowly arriving response, none on the limiter wait, and no merge of state files between processes.
+Codex CLI then reviewed the implementation and answered "fix first" with seven findings. All were accepted, apart from three limits stated above: no total bound on a slowly arriving response, none on the limiter wait, and no merge of state files between processes. A second pass confirmed the fixes and found two follow-on faults, which are fixed: the daily scanner could also store zero flows after a failed deposit read, and a timeout shortened by the deadline could block a healthy proxy.
 
 ## Steps
 

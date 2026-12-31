@@ -247,6 +247,27 @@ def test_throttling_without_fallback_ends_in_outer_retries(server: LocalServer, 
     assert len(server.arrivals) == 5, "One attempt, three rotations and one outer retry"
 
 
+def test_deadline_timeout_is_not_a_proxy_failure(server: LocalServer, tmp_path: Path) -> None:
+    """A timeout shortened by the scan deadline must not block a healthy proxy."""
+    session = _create_session(tmp_path, server.port, f"http://{UNREACHABLE_HOST}")
+    session.request_deadline = time.monotonic() + 0.05
+
+    def time_out(*_args: object, timeout: float, **_kwargs: object) -> None:
+        """Use up the whole timeout, as a slow proxy does."""
+        assert timeout <= 0.05
+        time.sleep(timeout)
+        raise requests.Timeout("slow")
+
+    with patch.object(session, "post", side_effect=time_out) as post, pytest.raises(requests.Timeout):
+        session.post_info({"type": "meta"})
+    post.assert_called_once()
+
+    session.request_deadline = None
+    session.rotator.rotate()
+    assert session.post_info({"type": "meta"}).status_code == 200
+    assert session.rotator.state_manager.get_blocked_count() == 0
+
+
 def test_request_deadline_ends_retries(server: LocalServer, tmp_path: Path) -> None:
     """A scan deadline cuts off a request that is already retrying."""
     session = create_hyperliquid_session(

@@ -11,7 +11,7 @@ import pytest
 from eth_defi.event_reader.webshare import ProxyRotator, WebshareProxy
 from eth_defi.hyperliquid.vault_metrics_db import HyperliquidScanCoverage
 from eth_defi.vault import scan_all_chains, scan_manifest
-from eth_defi.vault.scan_all_chains import ChainConfig, ChainResult, run_scan_tick, save_cycle_state
+from eth_defi.vault.scan_all_chains import HYPERCORE_SCAN_RETRIES, ChainConfig, ChainResult, run_scan_tick, save_cycle_state
 from eth_defi.vault.scan_manifest import _format_utc, _load_price_scan_state, build_vault_scan_manifest
 
 
@@ -263,7 +263,10 @@ def test_hypercore_scan_coverage_gates_schedule_and_provenance(tmp_path: Path, m
         on_price_scan_success=provenance.append,
     )
 
-    assert scans[0]["session"]._direct_session is not None, "The scanner must be able to continue without proxies"
+    session = scans[0]["session"]
+    assert session._direct_session is not None, "The scanner must be able to continue without proxies"
+    assert session._direct_session.get_adapter("https://api.hyperliquid.xyz").max_retries.total == 0, "Adapter retries bypass the rate limiter"
+    assert session.post_info_retry_attempts == HYPERCORE_SCAN_RETRIES
     assert scans[0]["details_time_budget"] + scans[0]["positions_time_budget"] < datetime.timedelta(hours=1)
     assert merged == [database], "What the scan did read must still be merged"
     assert results["Hypercore"].status == ("success" if accepted else "failed")

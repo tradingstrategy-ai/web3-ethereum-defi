@@ -545,6 +545,10 @@ class HyperliquidSession(Session):
                 outer_retries += 1
                 continue
             except (requests_lib.ConnectionError, requests_lib.Timeout, OSError) as exc:
+                if self.request_deadline is not None and time.monotonic() >= self.request_deadline:
+                    # The deadline shortened the timeout, so this says nothing
+                    # about the health of the proxy.
+                    raise
                 if proxy is not None:
                     tunnel_status = get_proxy_tunnel_status(exc)
                     reason = f"proxy tunnel HTTP {tunnel_status}" if tunnel_status else f"{type(exc).__name__}: {exc}"[:80]

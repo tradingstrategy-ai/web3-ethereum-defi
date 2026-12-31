@@ -187,11 +187,9 @@ class ProxyStateManager:
                         failure_count=entry_data.get("failure_count", 1),
                     )
 
-            logger.debug(
-                "Loaded %d failed proxy entries from %s",
-                len(self._failed_proxies),
-                self.state_path,
-            )
+                loaded = len(self._failed_proxies)
+
+            logger.debug("Loaded %d failed proxy entries from %s", loaded, self.state_path)
         except (json.JSONDecodeError, KeyError, ValueError) as e:
             logger.warning("Failed to load proxy state file: %s", e)
 
@@ -237,7 +235,8 @@ class ProxyStateManager:
         :returns: True if proxy failed within the grace period
         """
         proxy_id = self.get_proxy_id(proxy)
-        entry = self._failed_proxies.get(proxy_id)
+        with self._lock:
+            entry = self._failed_proxies.get(proxy_id)
         if entry is None:
             return False
 
