@@ -20,6 +20,8 @@
 
 - feat: Rank eligible Arbitrum stablecoin vaults by annualised 2026 returns and chart their cumulative returns against US Treasury bills (2026-12-24).
 
+- fix: Fetch GMX leverage tiers for all markets with one Subsquid query and keep the last known tiers when it fails, so a slow indexer no longer blocks Freqtrade for one timeout per market (2026-12-22).
+
 - feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
 
 - feat: Export verified creator profit shares and known subscription fees from ApeX vault profiles (2026-12-24, [#1626](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1626)).

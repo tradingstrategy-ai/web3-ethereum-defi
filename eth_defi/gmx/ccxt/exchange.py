@@ -1862,7 +1862,7 @@ class GMX(ExchangeCompatible):
         #: Drained by gmx_exchange.py after super().create_order() returns so they
         #: can be forwarded to Telegram without breaking the CCXT layer's separation of concerns.
         self._order_warnings: list[str] = []
-        #: Bulk market-infos cache shared by fetch_open_interest / fetch_funding_rate.
+        #: Bulk market-infos cache shared by fetch_open_interest / fetch_funding_rate / fetch_leverage_tiers.
         #: One Subsquid query serves all per-symbol calls within the TTL window instead of N queries.
         self._bulk_market_infos_by_addr: dict = {}
         self._bulk_market_infos_ts: float = 0.0
@@ -2995,11 +2995,6 @@ class GMX(ExchangeCompatible):
         market_info_ccxt = self.market(symbol)
         market_address = market_info_ccxt["info"]["market_token"]
 
-        # Get leverage tier parameters
-        side = params.get("side", "long")
-        is_long = side.lower() == "long"
-        num_tiers = params.get("num_tiers", 5)
-
         # Fetch market info from subsquid
         market_infos = self.subsquid.get_market_infos(
             market_address=market_address,
@@ -3009,13 +3004,23 @@ class GMX(ExchangeCompatible):
         if not market_infos:
             return []
 
-        market_info = market_infos[0]
+        return self._calculate_market_leverage_tiers(market_infos[0], params)
 
-        # Calculate tiers
+    @staticmethod
+    def _calculate_market_leverage_tiers(
+        market_info: dict[str, Any],
+        params: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Calculate leverage tiers from one Subsquid market-info record.
+
+        :param market_info: Record from :meth:`GMXSubsquidClient.get_market_infos`.
+        :param params: ``side`` and ``num_tiers``, as in :meth:`fetch_market_leverage_tiers`.
+        :return: List of leverage tier dictionaries.
+        """
         return GMXSubsquidClient.calculate_leverage_tiers(
             market_info,
-            is_long=is_long,
-            num_tiers=num_tiers,
+            is_long=params.get("side", "long").lower() == "long",
+            num_tiers=params.get("num_tiers", 5),
         )
 
     def fetch_leverage_tiers(
@@ -3025,11 +3030,15 @@ class GMX(ExchangeCompatible):
     ) -> dict[str, list[dict[str, Any]]]:
         """Fetch leverage tiers for multiple markets.
 
+        All markets share one Subsquid query, so the time a slow indexer can block the caller
+        doesn't grow with the number of markets. If the query fails, tiers come from the last
+        successful one.
+
         :param symbols: List of symbols (e.g., ["ETH/USD", "BTC/USD"]). If None, fetches for all markets.
         :type symbols: list[str] | None
-        :param params: Optional parameters (passed to fetch_market_leverage_tiers)
+        :param params: Optional parameters, the same as for :meth:`fetch_market_leverage_tiers`
         :type params: dict[str, Any] | None
-        :return: Dictionary mapping symbols to their leverage tiers
+        :return: Dictionary mapping symbols to their leverage tiers. A market without data maps to an empty list.
         :rtype: dict[str, list[dict[str, Any]]]
 
         Example::
@@ -3050,15 +3059,24 @@ class GMX(ExchangeCompatible):
         if symbols is None:
             symbols = list(self.markets.keys())
 
-        # Fetch tiers for each symbol
+        market_infos = self._get_bulk_market_infos()
+
         result = {}
+        missing = 0
         for symbol in symbols:
+            result[symbol] = []
             try:
-                tiers = self.fetch_market_leverage_tiers(symbol, params)
-                result[symbol] = tiers
+                market_address = self.market(symbol)["info"]["market_token"]
+                market_info = market_infos.get(market_address.lower())
+                if market_info is None:
+                    missing += 1
+                    continue
+                result[symbol] = self._calculate_market_leverage_tiers(market_info, params)
             except Exception as e:
-                logger.warning("Failed to fetch leverage tiers for %s: %s", symbol, e)
-                result[symbol] = []
+                logger.warning("Failed to calculate leverage tiers for %s: %s", symbol, e)
+
+        if missing:
+            logger.warning("No market info for %d of %d markets, their leverage tiers are empty", missing, len(symbols))
 
         return result
 
@@ -3325,7 +3343,7 @@ class GMX(ExchangeCompatible):
         """Return a cached addr→market-info dict, refreshed at most once per ``ttl`` seconds.
 
         Replaces per-symbol ``get_market_infos(limit=1)`` calls inside
-        ``fetch_open_interest`` and ``fetch_funding_rate`` with a single bulk
+        ``fetch_open_interest``, ``fetch_funding_rate`` and ``fetch_leverage_tiers`` with a single bulk
         ``get_market_infos(limit=200)`` shared across all symbols.
 
         :param ttl: Cache lifetime in seconds (default 60).
