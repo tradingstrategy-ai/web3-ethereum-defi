@@ -10,7 +10,9 @@ short_description: 'RockawayX is a digital asset investment and engineering firm
 long_description: |
   RockawayX says it runs blockchains and provides liquidity to fuel protocols. Its homepage describes early-stage investing, validator and bare-metal infrastructure, and on-chain liquidity services for blockchain ecosystems, with a focus on building alongside portfolio projects rather than only providing capital.
   RockawayX also publishes a [Dune dashboard](https://dune.com/rockawayxvault/rockawayx-dashboard) tracking vaults associated with its on-chain vault activity across protocols and chains.
-twitter: Rockaway_X
+# 2026-12-29 maintain-curators: X reports no account named Rockaway_X. The
+# company website links to RockawayX, which exists, so the handle was corrected.
+twitter: RockawayX
 linkedin: rockawayx
 other-links:
   - title: RockawayX Dune dashboard - vault TVL, APY and holder analytics

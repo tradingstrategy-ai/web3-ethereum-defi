@@ -1,0 +1,29 @@
+BEST VAULTS ON BNB CHAIN 2026
+
+Stablecoin vaults ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
+
+🥇 K3 Capital ASTERLIQUID by @k3_capital on @eulerfinance +5.5%
+USDT lending against ASTER, the token of the Aster exchange.
+
+🥈 Savings Usdd by @usddio +4.6%
+Savings vault that pays interest on USDD, a dollar stablecoin.
+
+🥉 Fluid USD Coin by @0xfluid +3.6%
+USDC lending on Fluid, with interest paid by borrowers.
+
+4️⃣ Fluid Tether USD by @0xfluid +3.6%
+USDT lending on Fluid, with interest paid by borrowers.
+
+5️⃣ Lista USDT Vault by @lista_dao +2.7%
+USDT lending, mainly against staked BNB and bitcoin.
+
+6️⃣ Trust Wallet Venus USDC by @TrustWallet on @Kiln_finance +2.5%
+USDC lending on Venus.
+
+7️⃣ Pangolins USDT Vault by Pangolins on @lista_dao +2.2%
+USDT lending against bitcoin.
+
+8️⃣ Trust Wallet Venus USDT by @TrustWallet on @Kiln_finance +2.1%
+USDT lending on Venus.
+
+👇 More 2026 top vaults in the thread below.

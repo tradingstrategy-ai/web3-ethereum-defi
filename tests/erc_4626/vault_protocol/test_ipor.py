@@ -167,9 +167,10 @@ def test_ipor_vault_description(vault: IPORVault):
     assert "[View prospectus](" in description
 
 
-def test_ipor_onboarding_fee(vault: IPORVault):
-    """Read IPOR onboarding fee as an explicit deposit fee."""
-    fee_data = vault.get_fee_data()
+def test_ipor_preview_deposit_is_net_of_onboarding_fee(vault: IPORVault) -> None:
+    """Match the published deposit fee to the fee implied by the share preview."""
+    block = vault.web3.eth.block_number
+    fee_data = vault.get_fee_data(block)
 
     assert fee_data.fee_mode == VaultFeeMode.internalised_minting
     assert fee_data.management == pytest.approx(0.005)
@@ -177,29 +178,17 @@ def test_ipor_onboarding_fee(vault: IPORVault):
     assert fee_data.deposit == pytest.approx(IPOR_BDUSD_DEPOSIT_FEE)
     assert fee_data.withdraw == pytest.approx(0.0)
     assert fee_data.get_net_fees().deposit == pytest.approx(IPOR_BDUSD_DEPOSIT_FEE)
-
-
-def test_ipor_preview_deposit_is_net_of_onboarding_fee(vault: IPORVault):
-    """IPOR previewDeposit() returns shares net of the onboarding fee.
-
-    1. Convert 1,000 denomination tokens to raw amount
-    2. Compare convertToShares (gross) with previewDeposit (net)
-    3. Verify implied fee matches the on-chain onboarding fee
-    """
-    # 1. Convert 1,000 denomination tokens to raw amount
     raw_assets = vault.denomination_token.convert_to_raw(Decimal(1_000))
 
-    # 2. Compare convertToShares (gross) with previewDeposit (net)
-    gross_shares = vault.vault_contract.functions.convertToShares(raw_assets).call()
-    net_shares = vault.vault_contract.functions.previewDeposit(raw_assets).call()
+    gross_shares = vault.vault_contract.functions.convertToShares(raw_assets).call(block_identifier=block)
+    net_shares = vault.vault_contract.functions.previewDeposit(raw_assets).call(block_identifier=block)
 
     assert gross_shares > 0
     assert net_shares > 0
     assert net_shares <= gross_shares
 
-    # 3. Verify implied fee matches the on-chain onboarding fee
     implied_fee = (gross_shares - net_shares) / gross_shares
-    assert implied_fee == pytest.approx(IPOR_BDUSD_DEPOSIT_FEE, abs=0.001)
+    assert implied_fee == pytest.approx(fee_data.deposit, abs=0.001)
 
 
 def test_ipor_deposit_permission_and_restricted_caller_preflight(web3: Web3) -> None:

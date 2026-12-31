@@ -192,6 +192,8 @@ def fetch_vault_deposits(
         Iterator of vault events sorted by timestamp ascending (oldest first)
     :raises requests.HTTPError:
         If the HTTP request fails after retries
+    :raises ValueError:
+        If the API returns only updates after the requested end time
     """
     if end_time is None:
         end_time = datetime.datetime.now()
@@ -252,6 +254,10 @@ def fetch_vault_deposits(
 
         # Move end time before oldest update to avoid duplicates
         if oldest_timestamp_ms is not None:
+            if oldest_timestamp_ms > current_end_ms:
+                # The API ignored endTime, so the next page would be the same one
+                msg = f"Hyperliquid ledger updates for {vault_address} do not advance past {current_end_ms}"
+                raise ValueError(msg)
             current_end_ms = oldest_timestamp_ms - 1
 
         # If we got fewer than max per request, we've likely exhausted the range

@@ -42,6 +42,7 @@ provided by :py:mod:`eth_defi.testing.evm_snapshot_fixture`.
    eth_defi.testing.gmx_lagoon
    eth_defi.testing.slow_tests
    eth_defi.testing.hypersync_retry
+   eth_defi.testing.mellow_native
 
 .. toctree::
    :maxdepth: 1

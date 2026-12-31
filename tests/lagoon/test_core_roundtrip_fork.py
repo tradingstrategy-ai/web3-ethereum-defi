@@ -1,6 +1,6 @@
 """Three-chain custody lifecycle with real contracts and explicit Core settlement doubles.
 
-The shared forks use canonical blocks and snapshot isolation. This proves the
+The shared forks use canonical blocks, with a post-upgrade Ethereum block for Lighter, and snapshot isolation. This proves the
 Ethereum routes, not either live Core sequencer or a production NAV reader.
 """
 
@@ -18,6 +18,7 @@ from eth_defi.erc_4626.vault_protocol.lagoon import roundtrip as rt
 from eth_defi.erc_4626.vault_protocol.lagoon.deployment import LagoonAutomatedDeployment
 from eth_defi.erc_4626.vault_protocol.lagoon.funding import SATELLITE_DEPLOYER_USDC
 from eth_defi.hotwallet import HotWallet
+from eth_defi.lighter.constants import LIGHTER_L1_CORE_MESSAGING_BLOCK
 from eth_defi.provider.anvil import fund_erc20_on_anvil, set_balance
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.testing.evm_snapshot_fixture import evm_snapshot_revert
@@ -28,13 +29,15 @@ from eth_defi.token import USDC_NATIVE_TOKEN, fetch_erc20_details
 RPC_ENV = {"arbitrum": "JSON_RPC_ARBITRUM", "ethereum": "JSON_RPC_ETHEREUM", "hyperliquid": "JSON_RPC_HYPERLIQUID"}
 pytestmark = [
     pytest.mark.skipif(not all(os.environ.get(name) for name in RPC_ENV.values()), reason="Three mainnet RPCs required"),
-    pytest.mark.xdist_group("fork:ethereum:midnight"),
+    pytest.mark.xdist_group("fork:ethereum:lighter"),
 ]
 
 
 def test_three_chain_invest_pending_restart_and_redeem(anvil_fork_pool: AnvilForkPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Locked Core capital delays NAV while the independent Lighter leg exits exactly once."""
-    connections = {chain: anvil_fork_pool.get_web3(os.environ[RPC_ENV[chain]], get_midnight_block(chain_id)) for chain, chain_id in rt.CHAINS.items()}
+    # Lighter withdrawal permissions need Ethereum state after the L1CoreMessaging upgrade.
+    blocks = {chain: get_midnight_block(chain_id) for chain, chain_id in rt.CHAINS.items()} | {"ethereum": LIGHTER_L1_CORE_MESSAGING_BLOCK}
+    connections = {chain: anvil_fork_pool.get_web3(os.environ[RPC_ENV[chain]], blocks[chain]) for chain in rt.CHAINS}
     with ExitStack() as resources:
         for web3 in connections.values():
             resources.enter_context(contextmanager(evm_snapshot_revert)(web3.provider.endpoint_uri, strict=True))

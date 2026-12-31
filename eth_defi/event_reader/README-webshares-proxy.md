@@ -79,6 +79,24 @@ rotated, the collector skips the write to avoid blocking the wrong proxy.
 HTTP 404 and 410 end the fetch immediately. HTTP 403, 408, 429, 500, 502, 503
 and 504 can trigger rotation and a direct retry without blocking the proxy.
 
+## When the whole pool stops working
+
+The HyperCore scan of the vault scanner switches to a direct connection when
+Webshare stops working. It creates its session with `direct_fallback=True`. All
+workers then share the rate limit of one IP address, so the scan is slower: in
+December 2026 direct scans of 548 vaults took about 20 minutes instead of 2. The
+fallback helps only while Hyperliquid accepts direct requests from the server.
+
+One warning per scan starts with `Webshare proxy pool disabled for this session`
+and gives the reason. HTTP 402 means that Webshare refuses the account: check
+its subscription and bandwidth. The other reason is 10 failed requests in a row,
+including HTTP 403, 407, 408, 429 and 5xx responses.
+Neither case blocks proxies in the failure state, and the next scan tries the
+pool again.
+
+Other callers of `create_hyperliquid_session()` keep failing when the pool does,
+unless they enable the option.
+
 ## Diagnostics and how to reset
 
 The proxy state file is:

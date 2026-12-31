@@ -1,21 +1,27 @@
 """D2 Finance vault tests"""
 
 import datetime
+import json
 import os
 from decimal import Decimal
 from pathlib import Path
 
 import flaky
+import pandas as pd
 import pytest
 from web3 import Web3
 
 from eth_defi.abi import ZERO_ADDRESS_STR
 from eth_defi.erc_4626.classification import create_vault_instance_autodetect
+from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
+from eth_defi.erc_4626.scan import create_vault_scan_record
 from eth_defi.erc_4626.vault_protocol.d2.vault import D2DepositManager, D2HistoricalReader, D2Vault, Epoch
+from eth_defi.research import vault_metrics
 from eth_defi.testing.anvil_fork_pool import AnvilForkPool
 from eth_defi.vault.base import (
     DEPOSIT_CLOSED_FUNDING_PHASE,
     REDEMPTION_CLOSED_FUNDS_CUSTODIED,
+    VaultSpec,
 )
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable
 
@@ -129,3 +135,29 @@ def test_d2(
     assert max_deposit == 0  # Deposits closed during trading epoch
     assert max_redeem == 0  # Redemptions closed during trading epoch
     assert vault.can_check_redeem() is False
+
+
+def test_alpha_scan_export(web3: Web3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the original share metadata and URL when exporting the D2 name."""
+    block = 392_313_989
+    timestamp = datetime.datetime.fromtimestamp(web3.eth.get_block(block)["timestamp"], datetime.UTC).replace(tzinfo=None)
+    address = "0x75288264fdfea8ce68e6d852696ab1ce2f3e5004"
+    detection = ERC4262VaultDetection(chain=42161, address=address, features={ERC4626Feature.d2_like}, first_seen_at_block=276_124_793, first_seen_at=datetime.datetime.fromisoformat("2024-11-01T00:00:00"), updated_at=timestamp, deposit_count=1, redeem_count=1)
+    row = create_vault_scan_record(web3, detection, block, token_cache={})
+    assert row["Name"] == "Alpha Strategies"
+    assert row["_share_token"]["name"] == "HYPE++"
+    # Reuse an hourly price series as input to the metrics exporter.
+    prices = pd.read_parquet(Path(__file__).parents[2] / "research" / "chain-hemi-prices-1h.parquet")
+    prices = prices.loc[prices["id"] == "43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f"].copy()
+    prices.index += pd.Timestamp(timestamp) - prices.index.max()
+    spec = VaultSpec(42161, address)
+    prices["id"] = spec.as_string_id()
+    prices["chain"] = 42161
+    prices["address"] = address
+    monkeypatch.setattr(vault_metrics, "native_datetime_utc_now", lambda: timestamp)
+    metrics = vault_metrics.calculate_lifetime_metrics(prices, {spec: row}).iloc[0]
+    exported = json.loads(json.dumps(vault_metrics.export_lifetime_row(metrics)))
+    assert exported["name"] == "Alpha Strategies"
+    assert exported["vault_slug"] == "hype"
+    assert exported["short_description"] == row["_short_description"]
+    assert exported["description"] == row["_description"]

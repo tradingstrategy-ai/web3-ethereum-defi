@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import hypersync
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from eth_abi import encode
@@ -17,19 +18,19 @@ from eth_typing import HexAddress
 from eth_defi.erc_4626.vault_protocol.shift_defi import historical
 from eth_defi.erc_4626.vault_protocol.shift_defi import vault as vault_module
 from eth_defi.erc_4626.vault_protocol.shift_defi.constants import (
+    SHIFT_DEFI_DEPLOYED_AT,
+    SHIFT_DEFI_DEPLOYMENT_BLOCK,
     SHIFT_DEFI_FIRST_SETTLEMENT_BLOCK,
     SHIFT_DEFI_IMPLEMENTATION,
-    SHIFT_DEFI_PRIVATE_ADDRESS,
     SHIFT_DEFI_VAULT_ADDRESS,
 )
 from eth_defi.hypersync import hypersync_timestamp
 from eth_defi.hypersync import utils as hypersync_utils
 from eth_defi.provider import broken_provider
 from eth_defi.vault import flow_events, scan_all_chains, top_vaults_json
-from eth_defi.vault.base import VaultSpec
+from eth_defi.vault.base import VaultHistoricalRead, VaultSpec
 from eth_defi.vault.post_processing import clean_prices
 from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.vault_protocols.repairs import vault_onboarding
 
 SPEC = VaultSpec(1, SHIFT_DEFI_VAULT_ADDRESS)
@@ -132,7 +133,6 @@ def test_shift_defi_backfill_scan_and_export(web3: Mock, tmp_path: Path, monkeyp
     web3.eth.get_block.side_effect = lambda block: {"timestamp": int(timestamps[block].replace(tzinfo=datetime.UTC).timestamp())}
     monkeypatch.setattr(flow_events, "open_hypersync_stream", AsyncMock(side_effect=open_stream))
     monkeypatch.setattr(historical, "fetch_exact_block_timestamps_using_hypersync_cached", Mock(return_value=exact_stamps))
-    monkeypatch.setattr(vault_onboarding, "create_chain_web3", Mock(return_value=web3))
     monkeypatch.setattr(broken_provider, "get_almost_latest_block_number", safe_head)
     monkeypatch.setattr(hypersync_timestamp, "get_hypersync_block_height_with_retries", indexed_head)
     for consumer in (hypersync_utils, vault_module, scan_all_chains):
@@ -145,20 +145,17 @@ def test_shift_defi_backfill_scan_and_export(web3: Mock, tmp_path: Path, monkeyp
     monkeypatch.setenv("PIPELINE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("VAULT_EXPORT_STATE_PATH", str(tmp_path / "export-state.json"))
     monkeypatch.setenv("VAULT_METRICS_STATE_PATH", str(tmp_path / "metrics-state.json"))
-    monkeypatch.delenv("MIGRATION_BACKFILL_BLOCKS", raising=False)
 
-    migration = next(item for item in discover_migrations() if item.name == "111-shift-defi-liquid-usdc.py")
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / migration.name).write_bytes(migration.source)
     catalogue_path = tmp_path / "vault-metadata-db.pickle"
     raw_path = tmp_path / "vault-prices-1h.parquet"
-    database = VaultDatabase()
-    database.rows[VaultSpec(1, SHIFT_DEFI_PRIVATE_ADDRESS)] = {"Protocol": "Shift DeFi", "Name": "Institutional Private"}
-    database.write(catalogue_path)
+    target = vault_onboarding.VaultOnboardingTarget(SPEC.chain_id, SPEC.vault_address, SHIFT_DEFI_DEPLOYMENT_BLOCK, SHIFT_DEFI_DEPLOYED_AT, "Shift DeFi")
+    row = vault_onboarding.build_vault_row(web3, target, SECOND_BLOCK)
+    VaultDatabase(rows={SPEC: row | {"protocol_slug": "shift-defi"}}).write(catalogue_path)
 
-    assert run_pending_migrations(dry_run=False, data_dir=tmp_path, scripts_dir=scripts) == [migration.name]
-    assert set(VaultDatabase.read(catalogue_path).rows) == {SPEC}
+    reader = historical.ShiftDeFiHistoricalReader(vault_module.ShiftDeFiVault(web3, SPEC), client=config().hypersync_client, cache_path=tmp_path)
+    observations = reader.fetch_contextual_historical_reads(FIRST_BLOCK, LATEST_BLOCK, step=1)
+    history = pa.Table.from_pylist([item.export() for item in observations], schema=VaultHistoricalRead.to_pyarrow_schema())
+    VaultHistoricalRead.write_uncleaned_arrow_table(history, raw_path)
     assert pq.read_table(raw_path, columns=["block_number"])["block_number"].to_pylist() == [FIRST_BLOCK, SECOND_BLOCK]
 
     web3.eth.block_number = LATEST_BLOCK + 1

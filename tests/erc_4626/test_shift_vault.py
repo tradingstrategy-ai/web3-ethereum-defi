@@ -2,8 +2,6 @@
 
 import importlib
 import pickle  # noqa: S403 - Compatibility test uses a fixed trusted pickle literal.
-import shutil
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -18,33 +16,8 @@ from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.fee import VaultFeeMode, get_vault_fee_mode
 from eth_defi.vault.risk import VaultTechnicalRisk, get_vault_risk
-from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 
 LTLLP_SPEC = VaultSpec(42161, "0x956bdd9c18b786b082fd50c52722d254f0cb6964")
-
-
-def test_shift_allow_list_note_migration(tmp_path: Path) -> None:
-    """Refresh saved notes and preserve the existing admission decisions."""
-    spec = next(spec for spec in discover_migrations() if spec.name == "128-shift-allow-list-notes.py")
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    shutil.copyfile(spec.path, scripts / spec.name)
-    other_chain = VaultSpec(1, LTLLP_SPEC.vault_address)
-    old_note = "Shift membership is unavailable."
-    untouched = {"_whitelist_notes": old_note}
-    existing = {"_whitelist_notes": old_note, "_deposit_permission": "permissionless"}
-    path = tmp_path / "vault-metadata-db.pickle"
-    VaultDatabase(rows={LTLLP_SPEC: existing, other_chain: untouched}).write(path)
-    before = path.read_bytes()
-
-    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts) == [spec.name]
-    assert path.read_bytes() == before
-    assert run_pending_migrations(data_dir=tmp_path, scripts_dir=scripts, dry_run=False, provenance={}) == [spec.name]
-    assert VaultDatabase.read(path).rows == {
-        LTLLP_SPEC: {**existing, "_whitelist_notes": ShiftVault.whitelist_notes},
-        other_chain: untouched,
-    }
 
 
 def test_shift_discovery_and_protocol_metadata() -> None:

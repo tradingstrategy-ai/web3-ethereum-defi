@@ -80,7 +80,7 @@ from eth_defi.lighter.execution import (
     prepare_secure_withdrawal,
     wait_for_pool_shares,
 )
-from eth_defi.lighter.lagoon import broadcast_tx, fetch_lighter_pending_balance
+from eth_defi.lighter.lagoon import broadcast_tx, fetch_lighter_pending_balance, prepare_lighter_withdrawal_call
 from eth_defi.lighter.sdk import import_lighter_sdk
 from eth_defi.lighter.session import LighterSession, create_lighter_session
 from eth_defi.lighter.vault import fetch_all_pools
@@ -999,10 +999,11 @@ def unwind_lighter(ctx: RoundtripContext) -> None:  # noqa: PLR0914 - Keep the s
         # Existing L1 recovery can withdraw without a registered API key.
         account, equity = fetch_execution_account(ctx.lighter_session, index)
         assert not account["shares"] and not account["positions"], "Recover the existing activation key before unwinding positions"
-        zk = get_deployed_contract(ctx.web3["ethereum"], "lighter/ZkLighter.json", LIGHTER_L1_CONTRACT)
         if equity.available_balance >= 1:
             row = ctx.state.steps.setdefault("lighter_recovery", {"amount": str(equity.available_balance)})
-            send_transaction(ctx, "lighter_recovery_request", "ethereum", safe.transact_via_trading_strategy_module(zk.functions.withdraw(3, 0, token.convert_to_raw(Decimal(row["amount"])))))
+            # Withdrawal requests moved from ZkLighter to L1CoreMessaging, and current guards reject the old target.
+            _, request = prepare_lighter_withdrawal_call(ctx.web3["ethereum"], safe, LIGHTER_L1_CONTRACT, index, token.convert_to_raw(Decimal(row["amount"])))
+            send_transaction(ctx, "lighter_recovery_request", "ethereum", safe.transact_via_trading_strategy_module(request))
         pending = fetch_lighter_pending_balance(ctx.web3["ethereum"], owner=safe.safe_address, usdc=token)
         if not pending:
             message = "Activation recovery withdrawal awaiting L1 settlement"
@@ -1021,6 +1022,11 @@ def unwind_lighter(ctx: RoundtripContext) -> None:  # noqa: PLR0914 - Keep the s
         pool = fetch_pool_state(ctx.lighter_session, ctx.state.targets["lighter"])
         if sum((h.gross_value for h in holdings), Decimal(0)) > pool.available_balance:
             message = "Lighter pool lacks liquidity for a full exit"
+            raise RoundtripPendingError(message)
+        # Lighter rejects a burn submitted before the pool cooldown ends.
+        ready = max(h.entered_at for h in holdings if h.shares) + pool.cooldown
+        if native_datetime_utc_now() < ready:
+            message = f"Lighter pool cooldown lasts until {ready} UTC"
             raise RoundtripPendingError(message)
         execute_lighter(ctx, "burn")
     account, equity = fetch_execution_account(ctx.lighter_session, index)

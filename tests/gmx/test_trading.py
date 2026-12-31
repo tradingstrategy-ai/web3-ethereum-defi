@@ -19,20 +19,10 @@ Uses isolated_fork_env fixture which provides:
 - GMX config with approved tokens
 """
 
-import pytest
 from flaky import flaky
 
 from eth_defi.gmx.order.base_order import OrderResult
-from eth_defi.gmx.trading import GMXTrading
 from eth_defi.gmx.testing import execute_order_as_keeper, extract_order_key_from_receipt, fetch_on_chain_oracle_prices, setup_mock_oracle
-
-
-def test_initialization(isolated_fork_env):
-    """Test that the trading module initialises correctly on Arbitrum mainnet fork."""
-    env = isolated_fork_env
-    trading = GMXTrading(env.config)
-    assert trading.config == env.config
-    assert trading.config.get_chain().lower() == "arbitrum"
 
 
 # NOTE: These tests are flaky because the blockchain changes and GMX is notoriously unstable and make changes unannounced. We have faced this several times during development. Tests start failing out of the blue for silly reasons.

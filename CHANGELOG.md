@@ -1,8 +1,30 @@
 # 1.2
 
+- feat: Chart 2026 Euler and BNB Chain stablecoin vault returns, with a collateral and exit review that accepts less known collateral when it is well covered and redeemable (2026-12-30).
+
+- feat: Chart 2026 IPOR stablecoin vault returns across all chains, for public vaults with at least $50k, counting returns from the point a vault first holds that amount (2026-12-30).
+
+- feat: Chart 2026 Morpho stablecoin vault returns across all chains, leaving out vaults that failed an exit liquidity and risk review (2026-12-29).
+
+- feat: Use D2 Finance catalogue names, refresh vault descriptions and discover HGB on HyperEVM (2026-12-28, [#1940](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1940)).
+
+- feat: Chart 2026 Base stablecoin vault returns, counting listings of the same portfolio once, and generate HyperEVM and Base rankings with one script (2026-12-28).
+
+- feat: Chart 2026 HyperEVM stablecoin vault returns and include qualifying vaults with closed deposit or redemption windows (2026-12-26).
+
+- fix: Prepare fork-verified Safe migrations for legacy Lighter guards, require L1CoreMessaging for canonical Ethereum withdrawals and guard setup from block 26,370,475, and check published contract addresses daily (2026-12-25, [#1936](https://github.com/tradingstrategy-ai/web3-ethereum-defi/issues/1936)).
+
+- feat: Chart 2026 Monad stablecoin vault returns and add an X template for annual chain rankings (2026-12-25).
+
+- fix: Recognise Upshift batch payouts that emit no `WithdrawalProcessed` event, as Wildcat's wildUSD does, by finding the reference-token transfer to the receiver, and report an unrecognised payout separately from Hypersync lag (2026-12-24, [#1927](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1927)).
+
+- feat: Rank eligible Arbitrum stablecoin vaults by annualised 2026 returns and chart their cumulative returns against US Treasury bills (2026-12-24).
+
 - feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
 
 - feat: Add the manual Lagoon, Hypercore and Lighter three-chain round-trip tutorial (2026-12-24, [#1673](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1673)).
+- feat: Export the D2 half-epoch settlement estimate for backtesting (2026-12-24, [#1466](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1466)).
+- feat: Export verified creator profit shares and known subscription fees from ApeX vault profiles (2026-12-24, [#1626](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1626)).
 - feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
 
 - feat: Describe the Pallas Basis & Funding vault's strategy, venues, trading decisions and risks, classify it as an algorithmic, delta-neutral basis trade and arbitrage of prices and funding rates between perpetual futures venues with a 3x leveraged long/short portfolio, and add migration 143 to publish the text and strategy tags (2026-12-21, [#1908](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1908)).

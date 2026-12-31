@@ -10,15 +10,20 @@ Requires network access to the Hyperliquid API.
 """
 
 import datetime
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from eth_defi.compat import native_datetime_utc_now
 from eth_defi.hyperliquid.daily_metrics import (
     HyperliquidDailyMetricsDatabase,
     fetch_and_store_vault,
 )
 from eth_defi.hyperliquid.session import create_hyperliquid_session
-from eth_defi.hyperliquid.vault import fetch_all_vaults
+from eth_defi.hyperliquid.vault import PortfolioHistory, VaultSummary, fetch_all_vaults
 
 
 @pytest.mark.timeout(120)
@@ -114,5 +119,29 @@ def test_daily_metrics_resume(tmp_path):
         second_run_flow = second_run_df[second_run_df["daily_deposit_count"].notna()]
         assert len(second_run_flow) >= len(first_run_flow), "Resume should not lose flow data rows"
 
+    finally:
+        db.close()
+
+
+def test_failed_deposit_read_keeps_stored_daily_flows(tmp_path: Path) -> None:
+    """A repeated ledger page must not replace measured flows with zeroes."""
+    address = "0x0000000000000000000000000000000000000001"
+    yesterday = datetime.datetime.combine(native_datetime_utc_now().date() - datetime.timedelta(days=1), datetime.time(12))
+    before = yesterday - datetime.timedelta(days=1)
+    history = PortfolioHistory(period="allTime", account_value_history=[(before, Decimal(10_000)), (yesterday, Decimal(10_100))], pnl_history=[(before, Decimal(0)), (yesterday, Decimal(100))], volume=Decimal(0))
+    optional = dict.fromkeys(["create_time", "commission_rate", "leader_fraction", "leader_commission", "max_distributable", "max_withdrawable"])
+    info = SimpleNamespace(name="Test vault", leader=address, description="", is_closed=False, allow_deposits=True, relationship_type="normal", followers=[], portfolio={"allTime": history}, **optional)
+    summary = VaultSummary(name="Test vault", vault_address=address, leader=address, tvl=Decimal(10_100), is_closed=False, relationship_type="normal")
+
+    db = HyperliquidDailyMetricsDatabase(tmp_path / "daily.duckdb")
+    try:
+        for error in (None, ValueError("Ledger updates do not advance")):
+            with (
+                patch.object(HyperliquidDailyMetricsDatabase, "fetch_vault_metadata", return_value=info),
+                patch("eth_defi.hyperliquid.daily_metrics.fetch_vault_deposits", side_effect=error, return_value=[]),
+                patch("eth_defi.hyperliquid.daily_metrics.aggregate_daily_flows", return_value={yesterday.date(): (1, 0, 500.0, 0.0)}),
+            ):
+                assert fetch_and_store_vault(None, db, summary)
+            assert db.get_vault_daily_prices(address)["daily_deposit_usd"].iloc[-1] == pytest.approx(500)
     finally:
         db.close()

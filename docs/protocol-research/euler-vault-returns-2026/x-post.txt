@@ -1,0 +1,29 @@
+BEST VAULTS ON EULER 2026
+
+Stablecoin vaults across all chains, screened for exit liquidity and ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
+
+🥇 InfiniFi Markets by @infinifi on Ethereum +9.4%
+USDC lending, mainly against infiniFi's own four-week locked token.
+
+🥈 Clearstar Prime by @ClearstarLabs on HyperEVM +7.6%
+USDC lending against HYPE.
+
+🥉 AlphaGrowth Base AI by @alphagrowth1 on Base +7.4%
+USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.
+
+4️⃣ Valos vUSD/AUSD Market by @Valos_io on Monad +7.4%
+AUSD lending against vUSD, a share in Valos's own private credit fund.
+
+5️⃣ K3 Capital USDai Market by @k3_capital on Plasma +6.7%
+USDai lending, mainly against USDT0.
+
+6️⃣ K3 Capital Prime Market (USDC) by @k3_capital on Ethereum +6.3%
+USDC lending, mainly against staked ether, ether and bitcoin.
+
+7️⃣ Clearstar Reactor by @ClearstarLabs on Monad +5.9%
+USDC lending against FXRP, a token backed by XRP.
+
+8️⃣ K3 Capital Prime Market (USDT) by @k3_capital on Ethereum +5.8%
+USDT lending, mainly against USDC and tokenised gold.
+
+👇 More 2026 top vaults in the thread below.

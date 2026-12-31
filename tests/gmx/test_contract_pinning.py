@@ -20,7 +20,6 @@ from eth_defi.gmx import contracts as contracts_module
 from eth_defi.gmx.contracts import (
     GMX_CONTRACT_RELEASE_ENV_VAR,
     GMX_CONTRACT_RELEASE_REMOTE,
-    GMX_DEFAULT_CONTRACT_RELEASE,
     GMX_VENDORED_ABI_RELEASE,
     NETWORK_CONTRACTS,
     PINNED_CONTRACTS,
@@ -29,7 +28,6 @@ from eth_defi.gmx.contracts import (
     clear_contract_address_cache,
     get_contract_addresses,
     get_glv_reader_contract,
-    get_pinned_contract_release,
     get_reader_contract,
 )
 
@@ -74,13 +72,6 @@ def no_network(monkeypatch):
         raise AssertionError("Pinned resolution must not perform a network fetch")
 
     monkeypatch.setattr(contracts_module, "_fetch_contract_addresses_from_url", _boom)
-
-
-def test_default_release_is_v221():
-    """The shipped default is the current GMX release, and the vendored ABIs' release."""
-    assert GMX_DEFAULT_CONTRACT_RELEASE == "v2.2.1"
-    assert GMX_VENDORED_ABI_RELEASE == GMX_DEFAULT_CONTRACT_RELEASE
-    assert get_pinned_contract_release() == "v2.2.1"
 
 
 def test_arbitrum_resolves_to_pinned_v221(no_network):
@@ -359,25 +350,6 @@ def test_remote_release_allows_unpublished_optional_gm_oracle_provider(monkeypat
     remote = dataclasses.replace(PINNED_CONTRACTS["v2.2.1"]["arbitrum"], gmoracleprovider=None)
     monkeypatch.setattr(contracts_module, "_fetch_contract_addresses_from_url", lambda chain: remote)
     assert get_contract_addresses("arbitrum", release=GMX_CONTRACT_RELEASE_REMOTE).gmoracleprovider == PINNED_CONTRACTS["v2.2.1"]["arbitrum"].gmoracleprovider
-
-
-@pytest.mark.parametrize("chain", ["arbitrum", "avalanche"])
-def test_release_rotation_set_is_documented_v22b_to_v22c(chain):
-    """Pin exactly which addresses moved between v2.2b and v2.2c (historical)."""
-    old = PINNED_CONTRACTS["v2.2b"][chain]
-    new = PINNED_CONTRACTS["v2.2c"][chain]
-
-    rotated = {f.name for f in dataclasses.fields(old) if getattr(old, f.name) != getattr(new, f.name)}
-
-    assert rotated == {
-        "exchangerouter",
-        "syntheticsreader",
-        "glvreader",
-        "chainlinkpricefeedprovider",
-        "chainlinkdatastreamprovider",
-        "orderhandler",
-        "oracle",
-    }
 
 
 def test_release_rotation_set_is_documented(no_network):

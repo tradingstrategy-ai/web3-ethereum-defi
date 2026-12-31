@@ -95,8 +95,6 @@ Regression coverage in ``tests/erc_4626/test_classification.py`` and
 ``tests/erc_4626/vault_protocol/test_remaining_vault_preflights.py`` checks
 feature combinations, separate adapter selection, generic attribution, absence
 of inherited Morpho metadata, the tighter cap and exhausted capacity.
-``tests/vault/test_pause_cap_metadata_migration.py`` checks metadata correction
-and economic-history preservation, including another chain's saved candidate.
 
 API
 ---

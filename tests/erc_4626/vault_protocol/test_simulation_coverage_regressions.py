@@ -25,7 +25,6 @@ from eth_defi.hyperliquid.block import is_hyperevm
 from eth_defi.provider.fallback import ExtraValueError
 from eth_defi.provider.multi_provider import create_multi_provider_web3
 from eth_defi.vault.deposit_redeem import VaultFlowUnavailable, WhitelistingRequired
-from eth_defi.vault_protocols.migration import discover_migrations
 
 
 def test_accountable_mined_request_reconstruction() -> None:
@@ -268,13 +267,8 @@ def test_fluid_name_is_not_permission_evidence() -> None:
             vault.is_whitelisted_deposit()
 
 
-def test_maat_factory_and_migration_inventory() -> None:
-    """Route MAAT independently of a Fluid name and validate the migration resource.
-
-    1. Describe the detected protocol features without reading contract state.
-    2. Confirm the restricted MAAT policy and protocol label.
-    3. Validate that the numbered refresh is discoverable by the actual runner.
-    """
+def test_maat_factory_uses_maat_admission_policy() -> None:
+    """Route MAAT independently of a Fluid name and preserve its restricted policy."""
     # 1. Factory selection needs chain identity but no RPC in this case.
     provider = Mock()
     provider.eth.chain_id = 42161
@@ -284,5 +278,3 @@ def test_maat_factory_and_migration_inventory() -> None:
     assert isinstance(vault, MaatVault)
     assert vault.is_whitelisted_deposit() is True
     assert get_vault_protocol_name(features) == "MAAT"
-    # 3. This also checks required operational headers and migration signature.
-    assert any(spec.number == 74 and spec.path.name == "074-vault-simulation-admission.py" for spec in discover_migrations())

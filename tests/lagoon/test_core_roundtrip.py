@@ -2,6 +2,7 @@
 
 # ruff: noqa: PLR2004 -- exact monetary, nonce and permission observations are assertions.
 
+import datetime
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -278,6 +279,41 @@ def lighter_unwind_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> r
     ctx.state.lighter = {"account_index": simulation.account_index, "api_key_index": 4, "activated": True, "key_report": str(report)}
     monkeypatch.setattr("eth_defi.testing.lagoon_roundtrip.credit_lighter_pending_balance_on_anvil", Mock())
     return ctx
+
+
+def test_activation_recovery_requests_withdrawal_for_the_account(lighter_unwind_context: rt.RoundtripContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recovery without an API key debits the Safe's account through the current withdrawal contract."""
+    ctx = lighter_unwind_context
+    ctx.state.lighter["activated"] = False
+    ctx.simulation.lighter.credit_deposit(Decimal(11))
+    request = Mock()
+    prepare = Mock(return_value=(Mock(), request))
+    send = Mock()
+    monkeypatch.setattr(rt, "prepare_lighter_withdrawal_call", prepare)
+    monkeypatch.setattr(rt, "send_transaction", send)
+    monkeypatch.setattr(rt, "fetch_lighter_pending_balance", lambda *_args, **_kwargs: Decimal(0))
+    safe = ctx.safe("ethereum")
+    with pytest.raises(rt.RoundtripPendingError, match="awaiting L1 settlement"):
+        rt.unwind_lighter(ctx)
+    prepare.assert_called_once_with(ctx.web3["ethereum"], safe, rt.LIGHTER_L1_CONTRACT, ctx.simulation.account_index, 11_000_000)
+    safe.transact_via_trading_strategy_module.assert_called_once_with(request)
+    send.assert_called_once_with(ctx, "lighter_recovery_request", "ethereum", safe.transact_via_trading_strategy_module.return_value)
+
+
+def test_pool_cooldown_delays_burn(lighter_unwind_context: rt.RoundtripContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A burn is not signed before the pool cooldown ends."""
+    ctx = lighter_unwind_context
+    now = rt.native_datetime_utc_now()
+    cooldown = datetime.timedelta(minutes=5)
+    holding = SimpleNamespace(pool_index=42, shares=10, entered_at=now, gross_value=Decimal(10))
+    execute = Mock()
+    monkeypatch.setattr(rt, "fetch_pool_holdings", lambda *_args: [holding])
+    monkeypatch.setattr(rt, "fetch_pool_state", lambda *_args: SimpleNamespace(available_balance=Decimal(100), cooldown=cooldown))
+    monkeypatch.setattr(rt, "execute_lighter", execute)
+    monkeypatch.setattr(rt, "native_datetime_utc_now", lambda: now + cooldown - datetime.timedelta(seconds=1))
+    with pytest.raises(rt.RoundtripPendingError, match="cooldown lasts until"):
+        rt.unwind_lighter(ctx)
+    execute.assert_not_called()
 
 
 def test_pending_secure_withdrawal_reuses_nonce_and_history_id(lighter_unwind_context: rt.RoundtripContext, monkeypatch: pytest.MonkeyPatch) -> None:
