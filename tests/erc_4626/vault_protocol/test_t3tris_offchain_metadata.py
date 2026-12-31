@@ -10,7 +10,7 @@ import pytest
 import requests
 
 from eth_defi.erc_4626.vault_protocol.t3tris import offchain_metadata
-from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault, create_t3tris_withdrawal_period
+from eth_defi.erc_4626.vault_protocol.t3tris.vault import T3trisVault
 from eth_defi.vault.base import VaultSpec, WithdrawalDelayType
 
 
@@ -49,6 +49,7 @@ def test_t3tris_metadata_parses_vault_list_row() -> None:
             "rating": "Low",
             "visibility": "public",
             "ipfsHash": "",
+            "lastSettlementTs": "1794719970",
         }
     )
 
@@ -56,6 +57,7 @@ def test_t3tris_metadata_parses_vault_list_row() -> None:
     assert metadata["curator_name"] == "First Capital"
     assert metadata["symbol"] == "1ST-USDC"
     assert metadata["deposits_disabled"] is False
+    assert metadata["average_settlement_seconds"] is None
 
 
 def test_t3tris_metadata_parses_deposit_flag() -> None:
@@ -168,51 +170,41 @@ RESPONSE_TS = 1794765584
     ],
 )
 def test_t3tris_average_settlement_interval(monkeypatch: pytest.MonkeyPatch, estimated_redemption_ts: int | None, expected_seconds: int | None) -> None:
-    """The detail response's estimate becomes an interval measured from the server's ``Date``.
+    """Publish the interval between the detail response's date and estimate.
 
-    1. Serve a detail response with a ``Date`` header.
-    2. Parse it into metadata and the withdrawal period.
+    Pass parsed metadata through both the adapter and its deposit manager.
+    Older caches without the estimate key also produce no withdrawal period.
+
+    :param monkeypatch: Replace the detail endpoint's HTTP response.
+    :param estimated_redemption_ts: Raw provider estimate in Unix seconds.
+    :param expected_seconds: Expected settlement interval or missing estimate.
     """
-    # 1. Serve a detail response with a Date header.
     payload = {"vault": {"name": "First - USDC"}, "estimatedRedemptionTs": estimated_redemption_ts}
     monkeypatch.setattr(offchain_metadata.requests, "get", lambda url, **_kwargs: _ResponseStub(payload, headers={"Date": "Sun, 15 Nov 2026 17:59:44 GMT"}))
 
-    # 2. Parse it into metadata and the withdrawal period.
-    raw = offchain_metadata._fetch_vault_detail(42161, "0x98e43a491a464f0886bc5e57207c340bbed0d01f")
+    spec = VaultSpec(42161, FIRST_USDC)
+    raw = offchain_metadata._fetch_vault_detail(spec.chain_id, spec.vault_address)
     metadata = offchain_metadata._parse_vault_detail(raw)
     assert metadata["average_settlement_seconds"] == expected_seconds
-    period = create_t3tris_withdrawal_period(metadata["average_settlement_seconds"])
+    vault = T3trisVault(None, spec)
+    vault.__dict__["t3tris_metadata"] = metadata
+    period = vault.get_withdrawal_period()
+    manager = vault.get_deposit_manager()
     if expected_seconds is None:
         assert period is None
+        assert manager.get_estimated_lock_up() is None
+        if estimated_redemption_ts is None:
+            metadata.pop("average_settlement_seconds")
+            assert vault.get_withdrawal_period() is None
+            assert manager.get_estimated_lock_up() is None
     else:
-        assert period.estimated_settlement == datetime.timedelta(seconds=expected_seconds)
+        expected = datetime.timedelta(seconds=expected_seconds)
+        assert period is not None
+        assert period.estimated_settlement == expected
+        assert manager.get_estimated_lock_up() == expected
         assert period.min_period is None
         assert period.max_period is None
         assert period.delay_type is WithdrawalDelayType.delay
-
-
-def test_t3tris_vault_list_row_has_no_settlement_interval() -> None:
-    """The vault-list fallback carries no estimate."""
-    metadata = offchain_metadata._parse_vault_detail({"chainId": 42161, "name": "First - USDC", "lastSettlementTs": "1794719970"})
-
-    assert metadata["average_settlement_seconds"] is None
-
-
-@pytest.mark.parametrize(("average_settlement_seconds", "expected"), [(479_171, datetime.timedelta(seconds=479_171)), (None, None)])
-def test_t3tris_vault_and_manager_publish_settlement_estimate(average_settlement_seconds: int | None, expected: datetime.timedelta | None) -> None:
-    """The adapter and its manager expose the parsed interval as the estimate.
-
-    Older cache files without the key also give no estimate.
-    """
-    vault = T3trisVault(None, VaultSpec(42161, "0x98e43a491a464f0886bc5e57207c340bbed0d01f"))
-    metadata = {"name": "First - USDC"}
-    if average_settlement_seconds is not None:
-        metadata["average_settlement_seconds"] = average_settlement_seconds
-    vault.__dict__["t3tris_metadata"] = metadata
-
-    period = vault.get_withdrawal_period()
-    assert (period.estimated_settlement if period else None) == expected
-    assert vault.get_deposit_manager().get_estimated_lock_up() == expected
 
 
 FIRST_USDC = "0x98e43a491a464f0886bc5e57207c340bbed0d01f"

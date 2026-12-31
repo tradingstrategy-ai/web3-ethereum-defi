@@ -3,12 +3,15 @@
 import datetime
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from eth_defi.event_reader.webshare import ProxyRotator, WebshareProxy
+from eth_defi.hyperliquid.vault_metrics_db import HyperliquidScanCoverage
 from eth_defi.vault import scan_all_chains, scan_manifest
-from eth_defi.vault.scan_all_chains import ChainConfig, ChainResult, run_scan_tick, save_cycle_state
+from eth_defi.vault.scan_all_chains import HYPERCORE_SCAN_RETRIES, ChainConfig, ChainResult, run_scan_tick, save_cycle_state
 from eth_defi.vault.scan_manifest import _format_utc, _load_price_scan_state, build_vault_scan_manifest
 
 
@@ -190,6 +193,85 @@ def test_scanner_price_provenance_callback(tmp_path: Path, monkeypatch: pytest.M
     assert saved == (["9999" if native else "1"] if recovered and price_ok and (native or scan_prices) else [])
     assert tick_results[name].status == ("success" if recovered else "failed")
     assert len(results) == (0 if recovered else 1)
+
+
+@pytest.mark.parametrize(
+    ("attempted", "successful", "accepted"),
+    [(0, 0, False), (10, 0, False), (10, 8, False), (10, 9, True), (10, 10, True)],
+)
+def test_hypercore_scan_coverage_gates_schedule_and_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempted: int, successful: int, accepted: bool) -> None:
+    """A mostly failed HyperCore scan must be retried and must not look fresh.
+
+    On 31 December 2026 a scan that read 0 of 548 vaults counted as a success.
+    It postponed the next scan by four hours and advanced the scan time that
+    live executors use to accept prices.
+
+    :param tmp_path: Isolated state paths.
+    :param monkeypatch: Replace the network scan and metadata merge, not the coordinator.
+    :param attempted: Vaults selected for the scan.
+    :param successful: Vaults read.
+    :param accepted: Whether the scan may advance the schedule and price provenance.
+    """
+    database = SimpleNamespace(scan_coverage=HyperliquidScanCoverage(attempted=attempted, successful=successful), get_vault_count=lambda: attempted, close=lambda: None)
+    merged: list[object] = []
+    monkeypatch.delenv("GS_SHEET_URL", raising=False)
+    monkeypatch.setattr("eth_defi.event_reader.webshare.load_proxy_rotator", lambda: ProxyRotator(proxies=[WebshareProxy(None, 80, "user", "password", "FI", None)]))
+    scans: list[dict] = []
+    monkeypatch.setattr("eth_defi.hyperliquid.high_freq_metrics.run_high_freq_scan", lambda **kwargs: scans.append(kwargs) or database)
+    monkeypatch.setattr("eth_defi.hyperliquid.vault_data_export.merge_into_vault_database", lambda db, *args, **kwargs: merged.append(db))
+    monkeypatch.setattr(scan_all_chains, "print_dashboard", lambda *args, **kwargs: None)
+    scheduled: list[str] = []
+    provenance: list[str] = []
+
+    results = run_scan_tick(
+        chains=[],
+        active_protocols=["Hypercore"],
+        scan_prices=True,
+        scan_hypercore=True,
+        hypercore_mode="high_freq",
+        scan_grvt=False,
+        scan_lighter=False,
+        scan_hibachi=False,
+        scan_apex=False,
+        scan_core3=False,
+        scan_currency_rates=False,
+        max_workers=1,
+        core3_max_workers=1,
+        currency_api_max_workers=1,
+        frequency="1h",
+        retry_count=0,
+        skip_post_processing=True,
+        skip_cleaning=True,
+        skip_top_vaults=True,
+        skip_sparklines=True,
+        skip_metadata=True,
+        skip_data=True,
+        skip_samples=True,
+        vault_db_path=tmp_path / "vaults.pickle",
+        uncleaned_price_path=tmp_path / "raw.parquet",
+        reader_state_path=tmp_path / "readers.pickle",
+        hyperliquid_db_path=tmp_path / "hyperliquid.duckdb",
+        hyperliquid_hf_db_path=tmp_path / "hyperliquid-hf.duckdb",
+        grvt_db_path=tmp_path / "grvt.duckdb",
+        lighter_db_path=tmp_path / "lighter.duckdb",
+        hibachi_db_path=tmp_path / "hibachi.duckdb",
+        apex_db_path=tmp_path / "apex.duckdb",
+        rpc_tracking_database_path=tmp_path / "rpc-tracking.duckdb",
+        bkp_files=[],
+        bkp_dir=tmp_path,
+        on_item_success=scheduled.append,
+        on_price_scan_success=provenance.append,
+    )
+
+    session = scans[0]["session"]
+    assert session._direct_session is not None, "The scanner must be able to continue without proxies"
+    assert session._direct_session.get_adapter("https://api.hyperliquid.xyz").max_retries.total == 0, "Adapter retries bypass the rate limiter"
+    assert session.post_info_retry_attempts == HYPERCORE_SCAN_RETRIES
+    assert scans[0]["details_time_budget"] + scans[0]["positions_time_budget"] < datetime.timedelta(hours=1)
+    assert merged == [database], "What the scan did read must still be merged"
+    assert results["Hypercore"].status == ("success" if accepted else "failed")
+    assert scheduled == (["Hypercore"] if accepted else [])
+    assert provenance == (["9999"] if accepted else [])
 
 
 def test_publish_manifest_private_object_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

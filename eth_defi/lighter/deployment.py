@@ -54,23 +54,30 @@ LIGHTER_CLAIM_SELECTOR = Web3.keccak(text="withdrawPendingBalance(address,uint16
 
 
 def fetch_lighter_priority_contract(web3: Web3, zk_lighter: HexAddress | str = LIGHTER_L1_CONTRACT) -> Contract:
-    """Resolve the caller's contract for withdrawal requests and key registration.
+    """Resolve the active L1 withdrawal request target.
 
-    The canonical Ethereum proxy forwarded both calls before the upgrade at
-    block 26,370,475. Use its historical ABI on earlier forks and preserve
-    explicitly configured noncanonical deployments. Current Ethereum requests
-    use the separate L1CoreMessaging proxy.
+    The canonical Ethereum deployment uses L1CoreMessaging from the activation
+    block. Reject earlier state even if the new proxy already has bytecode.
+    Explicitly configured, distinct custody deployments use their own ABI.
 
-    :param web3: Connection used to determine the chain and current block.
+    :param web3: Connection used to check the chain and activation block.
     :param zk_lighter: Custody proxy or explicitly selected priority contract.
-    :return: The priority request target bound to its ABI.
+    :return: The withdrawal request target bound to its ABI.
     """
     zk_lighter = Web3.to_checksum_address(zk_lighter)
-    if zk_lighter == LIGHTER_L1_CORE_MESSAGING or (zk_lighter == LIGHTER_L1_CONTRACT and web3.eth.chain_id == LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID and web3.eth.block_number >= LIGHTER_L1_CORE_MESSAGING_BLOCK):
-        if not web3.eth.get_code(LIGHTER_L1_CORE_MESSAGING):
-            raise RuntimeError("Lighter L1CoreMessaging has no code at the configured chain head")
-        return get_deployed_contract(web3, "lighter/L1CoreMessaging.json", LIGHTER_L1_CORE_MESSAGING)
-    return get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
+    if zk_lighter not in {LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING}:
+        return get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
+
+    if web3.eth.chain_id != LIGHTER_ETHEREUM_DEPLOYMENT_CHAIN_ID:
+        msg = "The canonical Lighter withdrawal contract requires Ethereum mainnet"
+        raise ValueError(msg)
+    if web3.eth.block_number < LIGHTER_L1_CORE_MESSAGING_BLOCK:
+        msg = f"Lighter L1CoreMessaging withdrawals require Ethereum block {LIGHTER_L1_CORE_MESSAGING_BLOCK:,} or later"
+        raise RuntimeError(msg)
+    if not web3.eth.get_code(LIGHTER_L1_CORE_MESSAGING):
+        msg = "Lighter L1CoreMessaging has no code at the configured chain head"
+        raise RuntimeError(msg)
+    return get_deployed_contract(web3, "lighter/L1CoreMessaging.json", LIGHTER_L1_CORE_MESSAGING)
 
 
 @dataclass(slots=True)
@@ -189,10 +196,13 @@ def build_lighter_whitelist_call(
     :return: Bound guard call and entries for the deployment report.
     """
     zk_lighter = Web3.to_checksum_address(deployment.zk_lighter)
+    if zk_lighter == LIGHTER_L1_CORE_MESSAGING:
+        msg = "L1CoreMessaging is a priority request contract and cannot be configured as custody"
+        raise ValueError(msg)
     usdc = Web3.to_checksum_address(deployment.usdc)
+    priority = fetch_lighter_priority_contract(web3, zk_lighter).address
     zk = get_deployed_contract(web3, "lighter/ZkLighter.json", zk_lighter)
     asset_index = zk.functions.USDC_ASSET_INDEX().call()
-    priority = fetch_lighter_priority_contract(web3, zk_lighter).address
     functions = module.functions
     whitelist = functions.whitelistLighter(zk_lighter, usdc, asset_index, notes)
     entries = [
@@ -201,11 +211,13 @@ def build_lighter_whitelist_call(
     ]
     if priority == zk_lighter:
         if not fresh_guard:
-            raise ValueError("Lighter withdrawal requests already use the custody contract on this chain")
+            msg = "Lighter withdrawal requests already use the custody contract on this chain"
+            raise ValueError(msg)
         return whitelist, entries
 
     if not fresh_guard and not functions.isAllowedCallSite(zk_lighter, LIGHTER_WITHDRAW_SELECTOR).call():
-        raise ValueError("The guard has no legacy Lighter withdrawal permission to migrate")
+        msg = "The guard has no legacy Lighter withdrawal permission to migrate"
+        raise ValueError(msg)
 
     calls = [
         functions.whitelistLighter(priority, usdc, asset_index, notes),

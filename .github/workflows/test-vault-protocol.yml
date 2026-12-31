@@ -67,8 +67,12 @@ jobs:
       needs.changes.outputs.vault == 'true' ||
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
-    runs-on:
-      group: Beefy runners
+    # The default four pytest workers fit the four vCPUs on a standard runner.
+    # The existing vault path filter, scheduled coverage and gate also apply
+    # on the free runner. Restore this block if the suite needs a larger VM.
+    # runs-on:
+    #   group: Beefy runners
+    runs-on: ubuntu-latest
     # Hard 15-minute cap — do NOT raise it. Archive-provider stalls / 60s
     # cold-fork read timeouts must be fixed at the source (warm the fork RPC
     # cache, add provider failover, isolate flaky tests), not by growing the
@@ -132,8 +136,8 @@ jobs:
 
       - name: Run vault protocol tests
         # Cap workers at 4 by default. The pool is session-scoped = per xdist
-        # worker, so each worker forks each chain independently; unbounded
-        # `-n auto` on a Beefy runner multiplies cold-start upstream archive
+        # worker, so each worker forks each chain independently; increasing
+        # the worker count multiplies cold-start upstream archive
         # connections, so cold forks stall and hit the 60s read timeout at
         # eth_chainId setup. Four bounds that concurrent upstream load; the
         # shared-fork pool + warm RPC cache keep the reduced worker count from

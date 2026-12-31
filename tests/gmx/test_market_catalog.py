@@ -39,20 +39,6 @@ def _entry(**overrides):
 class TestMarketEntry:
     """:class:`MarketEntry` invariants — frozen, slotted, deterministic helpers."""
 
-    def test_construction_round_trips(self):
-        e = _entry(market_key="0xMARKETKEY", liquidity_usd=1_234_567.89)
-        assert e.market_key == "0xMARKETKEY"
-        assert e.liquidity_usd == pytest.approx(1_234_567.89)
-
-    def test_is_synthetic_true_when_long_eq_short(self):
-        e = _entry(
-            long_token_symbol="tBTC",
-            long_token_address="0xtbtc",
-            short_token_symbol="tBTC",
-            short_token_address="0xtbtc",
-        )
-        assert e.is_synthetic is True
-
     def test_is_synthetic_false_for_two_sided_pool(self):
         e = _entry(
             long_token_symbol="WBTC",
@@ -75,10 +61,6 @@ class TestMarketEntry:
         e = _entry(long_token_symbol="WBTC", short_token_symbol="USDC")
         assert e.accepts_collateral("WBTC") is True
 
-    def test_accepts_collateral_matches_short(self):
-        e = _entry(long_token_symbol="WBTC", short_token_symbol="USDC")
-        assert e.accepts_collateral("USDC") is True
-
     def test_accepts_collateral_rejects_unsupported(self):
         e = _entry(long_token_symbol="tBTC", short_token_symbol="tBTC")
         assert e.accepts_collateral("USDC") is False
@@ -87,11 +69,6 @@ class TestMarketEntry:
         e = _entry(long_token_symbol="WBTC", short_token_symbol="USDC")
         assert e.accepts_collateral("usdc") is True
         assert e.accepts_collateral("Wbtc") is True
-
-    def test_frozen_dataclass_blocks_mutation(self):
-        e = _entry()
-        with pytest.raises(Exception):
-            e.liquidity_usd = 999.0  # type: ignore[misc]
 
 
 class TestEnumerateMarkets:

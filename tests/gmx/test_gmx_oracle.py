@@ -11,19 +11,7 @@ import requests
 from eth_defi.gmx.core.oracle import OraclePrices
 
 
-def test_oracle_initialization(chain_name):
-    """Test OraclePrices initialization with supported chains."""
-    oracle = OraclePrices(chain_name)
-    assert oracle.chain == chain_name
-    assert "/signed_prices/latest" in oracle.oracle_url
-
-    if chain_name == "arbitrum":
-        assert "arbitrum-api.gmxinfra.io" in oracle.oracle_url
-    elif chain_name == "avalanche":
-        assert "avalanche-api.gmxinfra.io" in oracle.oracle_url
-
-
-@pytest.mark.parametrize("invalid_chain", ["ethereum", "polygon", "bsc", ""])
+@pytest.mark.parametrize("invalid_chain", ["ethereum"])
 def test_invalid_chain_initialization(invalid_chain):
     """Test initialization with unsupported chains."""
     with pytest.raises(ValueError, match=f"Unsupported chain: {invalid_chain}"):

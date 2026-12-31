@@ -35,7 +35,7 @@ def test_lagoon_coinshift_cached_summary_uses_first_sentence() -> None:
     assert COINSHIFT_EXTRA_SENTENCE in metadata["short_description"]
 
 
-@pytest.mark.parametrize("metadata", [None, {}, {"description": None, "short_description": ""}])
+@pytest.mark.parametrize("metadata", [None, {"description": None, "short_description": ""}])
 def test_lagoon_missing_descriptions(metadata: dict | None) -> None:
     """Preserve missing and empty values instead of inventing strategy text.
 

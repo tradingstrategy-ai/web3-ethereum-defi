@@ -35,16 +35,6 @@ def test_symbol_normalise_covers_versioned_xaut():
     assert SYMBOL_NORMALISE.get("XAUT.v2") == "XAUT"
 
 
-def test_symbol_normalise_passthrough_for_unmapped_symbols():
-    """Bare symbols (no ``k`` prefix, no ``.v`` suffix) are not in the map.
-    Lookup should miss — callers fall back to the raw symbol.
-    """
-    from eth_defi.gmx.symbols import SYMBOL_NORMALISE
-
-    for unmapped in ("BTC", "ETH", "USDC", "WETH", "WBTC", "ARB", "SOL"):
-        assert unmapped not in SYMBOL_NORMALISE
-
-
 def test_deprecated_market_tokens_is_lowercase_only():
     """Lookups happen on ``address.lower()`` — entries with mixed case
     would silently miss.

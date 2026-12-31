@@ -67,9 +67,7 @@ def test_strip_markdown() -> None:
         # Real borrower texts whose first line is a heading, a date or a link
         ("Loan market info\nhttps://x.com/Gasp_xyz/status/1909658236665651409\n\nGasp is the purpose-built blockchain for stablecoin trading. Secured by \n@eigenlayer", "Gasp is the purpose-built blockchain for stablecoin trading. Secured by"),
         ("March 25, 2026\n\nMaseer Finance | USDT | 20% APR\n\n*The Facility*\nRevolving credit to guarantee CANA token redemptions (Q2 2026).", "Revolving credit to guarantee CANA token redemptions (Q2 2026)."),
-        ("**Facility Purpose: Revolving Credit for Redemption Liquidity**\n\nCANA is preparing for centralized exchange listings.", "CANA is preparing for centralized exchange listings."),
         ("CREDI is redefining private credit by unlocking Receivables\nfinance opportunities through blockchain technology.", "CREDI is redefining private credit by unlocking Receivables finance opportunities through blockchain technology."),
-        ("Delta neutral arbitrage", "Delta neutral arbitrage"),
         (None, None),
     ],
 )

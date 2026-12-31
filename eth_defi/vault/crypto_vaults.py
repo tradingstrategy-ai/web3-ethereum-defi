@@ -27,6 +27,7 @@ from tqdm_loggable.auto import tqdm
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.currency_api.cleaning import KNOWN_BAD_RATES
 from eth_defi.currency_api.constants import SOURCE_NAME
+from eth_defi.erc_4626.vault_protocol.d2.vault import refresh_d2_export_metadata
 from eth_defi.feed.stablecoin_rate import StablecoinRateFeeder
 from eth_defi.research.metrics_freshness import (
     CRYPTO_METRICS_STATE_FILENAME,
@@ -1080,7 +1081,10 @@ def build_crypto_vault_metadata(  # noqa: PLR0914 - this coordinator keeps the i
     # exported, peak below the export threshold) contribute nothing, exactly
     # as when they are computed.
     for vault_id in sorted(skipped_stable_ids & record_patchable_ids):
-        selected_records.append(previous_records[vault_id])
+        record = previous_records[vault_id]
+        if record.get("protocol_slug") == "d2-finance":
+            refresh_d2_export_metadata(record, VaultSpec.parse_string(vault_id, separator="-"))
+        selected_records.append(record)
         current_ids.add(vault_id)
 
     native_family_names = {DenominationFamily.eth.value, DenominationFamily.btc.value}

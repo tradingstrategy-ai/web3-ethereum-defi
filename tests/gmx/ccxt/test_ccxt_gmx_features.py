@@ -1,13 +1,7 @@
 from eth_defi.gmx.ccxt.exchange import GMX
 
 
-def test_init_ccxt_gmx():
-    """Smoke test all funky CCXT imports do not crash."""
-    exchange = GMX(config=None)
-    assert isinstance(exchange, GMX)
-
-
-def test_describe_ccxt_gmx():
+def test_describe_ccxt_gmx() -> None:
     """See what features we are supporting and they are correctly marked supported.
 
     - Go through CCXT feature matrix
@@ -15,6 +9,7 @@ def test_describe_ccxt_gmx():
     """
     exchange = GMX(config=None)
     description = exchange.describe()
+    assert description["id"] == "gmx"
     has = description["has"]
 
     # Check features that are actually marked as True

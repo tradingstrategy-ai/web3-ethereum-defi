@@ -3,11 +3,13 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
+import pytest
 from pytest_mock import MockerFixture
 from web3 import Web3
 
-from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT
-from eth_defi.lighter.lagoon import claim_usdc_to_lagoon_safe_from_lighter
+from eth_defi.lighter.constants import LIGHTER_L1_CONTRACT, LIGHTER_L1_CORE_MESSAGING, LIGHTER_L1_CORE_MESSAGING_BLOCK
+from eth_defi.lighter.deployment import LighterDeployment, build_lighter_whitelist_call
+from eth_defi.lighter.lagoon import claim_usdc_to_lagoon_safe_from_lighter, prepare_lighter_withdrawal_call
 
 SAFE = Web3.to_checksum_address("0x0000000000000000000000000000000000000011")
 MODULE = Web3.to_checksum_address("0x0000000000000000000000000000000000000022")
@@ -79,3 +81,45 @@ def test_claim_usdc_encodes_exact_safe_asset_and_amount(
         "Claim Lighter USDC withdrawal to Safe",
         tx_observer=None,
     )
+
+
+@pytest.mark.parametrize("block_offset", [-1, 0], ids=["before-activation", "at-activation"])
+def test_canonical_withdrawal_does_not_fall_back(block_offset: int, mocker: MockerFixture) -> None:
+    """Require the activation block even when the new proxy has bytecode."""
+    web3 = mocker.Mock(spec=Web3)
+    web3.eth = mocker.Mock(chain_id=1, block_number=LIGHTER_L1_CORE_MESSAGING_BLOCK + block_offset)
+    web3.eth.get_code.return_value = b"\x60"
+    zk_lighter = mocker.Mock()
+    zk_lighter.functions.USDC_ASSET_INDEX.return_value.call.return_value = 1
+    priority = mocker.Mock(address=LIGHTER_L1_CORE_MESSAGING)
+    contracts = mocker.patch(
+        "eth_defi.lighter.deployment.get_deployed_contract",
+        return_value=priority,
+    )
+    mocker.patch("eth_defi.lighter.lagoon.get_deployed_contract", return_value=zk_lighter)
+    module = mocker.Mock()
+    module.functions.isAllowedCallSite.return_value.call.return_value = True
+    vault = SimpleNamespace(trading_strategy_module=module)
+
+    if block_offset < 0:
+        with pytest.raises(RuntimeError, match="require Ethereum block"):
+            prepare_lighter_withdrawal_call(web3, vault, LIGHTER_L1_CONTRACT, 27, 1_000_000)
+        contracts.assert_not_called()
+        return
+
+    target, call = prepare_lighter_withdrawal_call(web3, vault, LIGHTER_L1_CONTRACT, 27, 1_000_000)
+    assert target.address == LIGHTER_L1_CORE_MESSAGING
+    assert call == priority.functions.withdraw.return_value
+    contracts.assert_called_once_with(web3, "lighter/L1CoreMessaging.json", LIGHTER_L1_CORE_MESSAGING)
+    priority.functions.withdraw.assert_called_once_with(27, 1, 0, 1_000_000)
+
+
+def test_priority_proxy_cannot_be_used_as_custody(mocker: MockerFixture) -> None:
+    """Reject the request-only target as custody before making contract reads."""
+    web3 = Web3()
+    deployment = LighterDeployment.create_ethereum()
+    deployment.zk_lighter = LIGHTER_L1_CORE_MESSAGING
+    with pytest.raises(ValueError, match="cannot be configured as custody"):
+        build_lighter_whitelist_call(web3, mocker.Mock(), deployment, "fresh", fresh_guard=True)
+    with pytest.raises(ValueError, match="cannot be configured as custody"):
+        prepare_lighter_withdrawal_call(web3, mocker.Mock(), deployment.zk_lighter, 27, 1_000_000)

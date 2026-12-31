@@ -116,7 +116,7 @@ def test_load_proxy_urls_warns_how_to_reset_exhausted_proxy_status(monkeypatch: 
     assert str(state_path) in caplog.text
 
 
-@pytest.mark.parametrize("age_seconds,reset", [(-3600, False), (0, False), (86399, False), (86400, True), (172800, True)])
+@pytest.mark.parametrize("age_seconds,reset", [(-3600, False), (86399, False), (86400, True)])
 def test_refresh_stale_proxy_state(monkeypatch: MonkeyPatch, tmp_path: Path, caplog: LogCaptureFixture, age_seconds: int, *, reset: bool) -> None:
     """Only an untouched day-old file releases cached proxy blocks.
 

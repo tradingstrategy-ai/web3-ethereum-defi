@@ -60,7 +60,7 @@ Active across multiple vault protocols (Morpho, Euler, Lagoon, IPOR Fusion, etc.
 | K3 Capital | https://k3.capital | [@k3_capital](https://x.com/k3_capital) |
 | Avantgarde Finance | https://avantgarde.finance | [@avantgardefi](https://x.com/avantgardefi) |
 | Apostro | https://apostro.xyz | [@apostroxyz](https://x.com/apostroxyz) |
-| RockawayX | https://www.rockawayx.com | [@Rockaway_X](https://x.com/Rockaway_X) |
+| RockawayX | https://www.rockawayx.com | [@RockawayX](https://x.com/RockawayX) |
 | Clearstar Labs | https://www.clearstar.xyz | [@ClearstarLabs](https://x.com/ClearstarLabs) |
 | LlamaRisk | https://llamarisk.com | [@LlamaRisk](https://x.com/LlamaRisk) |
 | kpk | https://kpk.io | [@kpk_io](https://x.com/kpk_io) |

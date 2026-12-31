@@ -18,11 +18,9 @@ from eth_defi.trace import assert_transaction_success_with_explanation
 from eth_defi.vault.base import DEPOSIT_CLOSED_CAP_REACHED
 
 JSON_RPC_ARBITRUM = os.environ.get("JSON_RPC_ARBITRUM")
-CI = os.environ.get("CI") == "true"
 pytestmark = [
     # 2026-10-03: Ostium is unsupported after the hack.
-    pytest.mark.skip(reason="Ostium unsupported after the hack"),
-    pytest.mark.skipif(not JSON_RPC_ARBITRUM, reason="Set JSON_RPC_ARBITRUM to run this test"),
+    pytest.mark.skip(reason="Ostium no longer supported"),
     pytest.mark.xdist_group("fork:arbitrum:gains-375216652"),
 ]
 
@@ -49,7 +47,6 @@ def test_ostium_features(web3):
     assert ERC4626Feature.ostium_like in features, f"Got features: {features}"
 
 
-@pytest.mark.skipif(CI, reason="This just does not work on Github due to some RPC errors even after changing provider")
 def test_ostium_read_data(web3, vault: GainsVault):
     assert vault.name == "Ostium Liquidity Pool Vault"
     assert vault.is_whitelisted_deposit() is False
@@ -111,7 +108,6 @@ def test_ostium_read_data(web3, vault: GainsVault):
     assert redemption_next is None
 
 
-@pytest.mark.skipif(CI, reason="This just does not work on Github due to some RPC errors even after changing provider")
 def test_ostium_deposit_withdraw(
     web3_write: Web3,
     test_user,

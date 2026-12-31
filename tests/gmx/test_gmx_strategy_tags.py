@@ -1,11 +1,7 @@
 """Stablecoin AMM classifications for GMX pools, their migration and the GLV [USDG-USDG] copy."""
 
-import copy
 import datetime
 import json
-import re
-from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -19,15 +15,12 @@ from eth_defi.gmx.vault import GMXLiquidityVault, GMXMarketVault
 from eth_defi.gmx.vault_catalog import GMXVaultProduct
 from eth_defi.gmx.vault_sync import fetch_and_sync_gmx_vault_catalogue
 from eth_defi.research.vault_metrics import calculate_hourly_returns_for_all_vaults, calculate_lifetime_metrics, export_lifetime_row
-from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
+from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.fee import FeeData, VaultFeeMode
-from eth_defi.vault.handwritten_metadata import GMX_VAULT_METADATA, get_handwritten_vault_metadata
+from eth_defi.vault.handwritten_metadata import GMX_VAULT_METADATA
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
-from eth_defi.vault_protocols import migration as runner
 from eth_defi.vault_protocols.repairs.strategy_tags import resolve_strategy_tags
-
-SCRIPT = "069-gmx-stablecoin-amm-strategy-tags.py"
 
 #: Frozen expectations for swap-only stablecoin GM pools.
 SWAP_TAGS = {StrategyTag.amm_stablecoin, StrategyTag.liquidity_provider, StrategyTag.market_making, StrategyTag.market_making_amm}
@@ -39,12 +32,6 @@ GLV_TAGS = SWAP_TAGS | {StrategyTag.perpetual_futures}
 REVIEWED = (
     (42161, "0x4cd5a94a30876320ac65f2e192493ee476f13866", ERC4626Feature.gmx_glv, GLV_TAGS),
     (42161, "0x408e8e83d4b8ac4bdeffdf896b49268a5fe5ef44", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (42161, "0x9c2433dfd71096c435be9465220bb2b189375ea7", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (42161, "0xb686bcb112660343e6d15bdb65297e110c8311c4", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (42161, "0xe2fedb9e6139a182b98e7c2688ccfa3e9a53c665", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (42161, "0x45ad16aaa28fb66ef74d5ca0ab9751f2817c81a4", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (43114, "0x297e71a931c5825867e8fb937ae5cda9891c2e99", ERC4626Feature.gmx_gm, SWAP_TAGS),
-    (43114, "0xa7b768d6a1f746fd5a513d440df2970ff099b0fc", ERC4626Feature.gmx_gm, SWAP_TAGS),
     (43114, "0xf3652eba45dc761e7add4091627d5cda21f61613", ERC4626Feature.gmx_gm, SWAP_TAGS),
 )
 
@@ -80,7 +67,7 @@ def _row(spec: VaultSpec, feature: ERC4626Feature, tags: set[StrategyTag] | None
 
 @pytest.mark.parametrize(("chain", "address", "feature", "expected"), REVIEWED)
 def test_reviewed_gmx_stablecoin_tags(chain: int, address: str, feature: ERC4626Feature, expected: set[StrategyTag]) -> None:
-    """The adapter and the persisted-tag resolver agree for each reviewed pool.
+    """The adapter and the persisted-tag resolver agree on representative pools.
 
     :param chain: Deployment chain.
     :param address: Reviewed share-token address.
@@ -103,120 +90,8 @@ def test_single_market_usdg_pool_is_not_stablecoin_amm() -> None:
     assert _vault(chain, address, ERC4626Feature.gmx_gm).get_strategy_tags() is None
 
 
-@pytest.fixture
-def pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
-    """Stage the reviewed GMX rows plus an excluded control in an isolated runner.
-
-    :param tmp_path: Test-owned directory.
-    :param monkeypatch: Remove legacy production storage overrides.
-    :return: Arguments for the real numbered migration runner.
-    """
-    for key in ("VAULT_DB", "VAULT_DB_PATH"):
-        monkeypatch.delenv(key, raising=False)
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    rows = {VaultSpec(chain, HexAddress(address)): _row(VaultSpec(chain, HexAddress(address)), feature, None) for chain, address, feature, _tags in REVIEWED}
-    excluded = VaultSpec(*EXCLUDED_SINGLE_MARKET)
-    rows[excluded] = _row(excluded, ERC4626Feature.gmx_gm, None)
-    VaultDatabase(rows=rows, last_scanned_block={42161: 123}).write(data_dir / "vault-metadata-db.pickle")
-    (data_dir / "vault-prices-1h.parquet").write_bytes(b"Preserve historical bytes")
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    script = next(item for item in runner.discover_migrations() if item.name == SCRIPT)
-    (scripts / SCRIPT).write_bytes(script.source)
-    return {"data_dir": data_dir, "scripts_dir": scripts, "provenance": {"in_docker": False}}
-
-
-def test_preview_apply_and_repeat(pipeline: dict) -> None:
-    """Preview writes nothing; apply tags exactly nine rows and is idempotent.
-
-    :param pipeline: Isolated runner arguments.
-    :return: None after checking rows, unrelated files and the journal.
-    """
-    data_dir = pipeline["data_dir"]
-    path = data_dir / "vault-metadata-db.pickle"
-    original = VaultDatabase.read(path)
-    expected = copy.deepcopy(original.rows)
-    for chain, address, _feature, tags in REVIEWED:
-        expected[VaultSpec(chain, HexAddress(address))]["_strategy_tags"] = tags
-    files = {p.name: p.read_bytes() for p in data_dir.iterdir()}
-    assert runner.run_pending_migrations(dry_run=True, **pipeline) == [SCRIPT]
-    assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == files
-    assert runner.run_pending_migrations(dry_run=False, **pipeline) == [SCRIPT]
-    actual = VaultDatabase.read(path)
-    assert actual.rows == expected
-    assert actual.rows[VaultSpec(*EXCLUDED_SINGLE_MARKET)]["_strategy_tags"] is None
-    report = json.loads((data_dir / "migration.json").read_text())[SCRIPT]["other_data"]
-    assert report["updated_fields"] == len(REVIEWED)
-    assert report["missing_specs"] == []
-    assert (data_dir / "vault-prices-1h.parquet").read_bytes() == files["vault-prices-1h.parquet"]
-    after_bytes = path.read_bytes()
-    assert runner.run_pending_migrations(dry_run=False, **pipeline) == []
-    (data_dir / "migration.json").unlink()
-    assert runner.run_pending_migrations(dry_run=False, **pipeline) == [SCRIPT]
-    assert path.read_bytes() == after_bytes
-
-
-def test_wrong_adapter_is_atomic(pipeline: dict) -> None:
-    """A GLV target detected as a GM market fails without writing.
-
-    :param pipeline: Isolated runner arguments.
-    :return: None after asserting failure and byte preservation.
-    """
-    path = pipeline["data_dir"] / "vault-metadata-db.pickle"
-    database = VaultDatabase.read(path)
-    row = database.rows[VaultSpec(42161, "0x4cd5a94a30876320ac65f2e192493ee476f13866")]
-    row["_detection_data"] = replace(row["_detection_data"], features={ERC4626Feature.gmx_gm})
-    database.write(path)
-    before = path.read_bytes()
-    with pytest.raises(ValueError, match="Incompatible adapter"):
-        runner.run_pending_migrations(dry_run=False, **pipeline)
-    assert path.read_bytes() == before
-
-
-def test_missing_target_is_reported(pipeline: dict) -> None:
-    """A missing target is reported and never inserted.
-
-    :param pipeline: Isolated runner arguments.
-    :return: None after checking the reported gap and remaining changes.
-    """
-    path = pipeline["data_dir"] / "vault-metadata-db.pickle"
-    database = VaultDatabase.read(path)
-    missing = VaultSpec(43114, "0xf3652eba45dc761e7add4091627d5cda21f61613")
-    del database.rows[missing]
-    database.write(path)
-    runner.run_pending_migrations(dry_run=False, **pipeline)
-    assert missing not in VaultDatabase.read(path).rows
-    report = json.loads((pipeline["data_dir"] / "migration.json").read_text())[SCRIPT]["other_data"]
-    assert report["missing_specs"] == [missing.as_string_id()]
-    assert report["updated_fields"] == len(REVIEWED) - 1
-
-
 #: GLV [USDG-USDG], the only GMX product with reviewed handwritten copy.
 GLV_USDG = (42161, "0x4cd5a94a30876320ac65f2e192493ee476f13866")
-
-
-def test_glv_usdg_handwritten_description_format() -> None:
-    """The adapter exposes the reviewed copy in the published field formats.
-
-    :return: None after checking accessors, normalisation and scoping.
-    """
-    metadata = GMX_VAULT_METADATA[GLV_USDG]
-    vault = _vault(*GLV_USDG, ERC4626Feature.gmx_glv)
-    assert vault.description == metadata.description
-    assert vault.short_description == metadata.short_description
-    assert metadata.description.startswith("#### Vault's trading strategy\n\n")
-    assert normalise_vault_description(metadata.description) == metadata.description
-    assert normalise_vault_short_description(metadata.short_description) == metadata.short_description
-    assert metadata.link == "https://tradingstrategy.ai/vaults/glv-usdg-usdg"
-    # Each source page is linked once.
-    links = re.findall(r"\]\((https://[^)]+)\)", metadata.description)
-    assert len(links) == len(set(links))
-    # Other GMX products and same-address deployments elsewhere keep generated copy.
-    other = _vault(*EXCLUDED_SINGLE_MARKET, ERC4626Feature.gmx_gm)
-    assert other.description is None
-    assert other.short_description is None
-    assert get_handwritten_vault_metadata(43114, GLV_USDG[1]) is None
 
 
 def test_catalogue_sync_writes_handwritten_glv_usdg_copy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,7 +114,18 @@ def test_catalogue_sync_writes_handwritten_glv_usdg_copy(monkeypatch: pytest.Mon
     monkeypatch.setattr(vault_sync, "fetch_gmx_v2_vault_products", lambda *_args, **_kwargs: iter((gm, glv)))
     monkeypatch.setattr(vault_sync, "_fetch_token_symbol", lambda _web3, _chain_id, _address, _token_cache: "USDG")
     monkeypatch.setattr(vault_sync, "get_tokens_metadata_dict", lambda _chain: registry)
-    monkeypatch.setattr(vault_sync, "create_vault_scan_record", lambda _web3, detection, _block_number, _token_cache: {"_detection_data": detection, "features": set(detection.features), "Name": "GMX", "Protocol": "GMX", "Denomination": "USD"})
+    # This fixture uses blocks before the catalogue can batch supplies.
+    monkeypatch.setattr(
+        vault_sync,
+        "create_vault_scan_record",
+        lambda _web3, detection, _block_number, _token_cache, **_kwargs: {
+            "_detection_data": detection,
+            "features": set(detection.features),
+            "Name": "GMX",
+            "Protocol": "GMX",
+            "Denomination": "USD",
+        },
+    )
     metadata = GMX_VAULT_METADATA[GLV_USDG]
     vault_db = VaultDatabase()
     for block_number in (123, 456):

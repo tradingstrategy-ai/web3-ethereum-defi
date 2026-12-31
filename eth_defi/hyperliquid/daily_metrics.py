@@ -1024,6 +1024,9 @@ def fetch_and_store_vault(
             )
         except (RequestException, ValueError, KeyError, TypeError, IndexError) as e:
             logger.warning("Failed to fetch deposit events for %s (%s): %s", summary.name, vault_address, e)
+            # Do not claim any date as covered. The loop below would otherwise
+            # store zero flows over values measured by an earlier scan.
+            flow_start_date = None
 
     # Store metadata
     follower_count = len(info.followers)

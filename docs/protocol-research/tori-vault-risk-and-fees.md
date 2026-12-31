@@ -272,13 +272,6 @@ endpoint or credential is recorded. Ethereum block 26299384 and Monad block
 117651535 were read. The local catalogue was loaded read-only; changes were
 only in memory and no production operation was performed.
 
-The repeatable check is:
-
-```sh
-source .local-test.env && PYTHONPATH="$PWD" RUN_TORI_EXPOSURE_LIVE_TEST=1 timeout 180s poetry run pytest tests/vault/test_tori_exposure_live.py -q --log-cli-level=info
-```
-
-The opt-in check also verifies the saved input catalogue remains byte-identical.
 Guarded production preview, apply and export-refresh instructions are in the
 Tori deployment documentation. Run after merge with a stamped image and quiet
 writers. Review the complete pending batch and all missing-target reports;

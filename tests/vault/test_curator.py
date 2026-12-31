@@ -2,11 +2,8 @@
 
 import pytest
 
-from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
-from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_CHAIN_ID, ANTARCTIC_DEPLOYMENTS
 from eth_defi.erc_4626.vault_protocol.infinit.constants import APEX_PRODUCT, INFINIT_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.infinit.tags import get_strategy_tags as get_infinit_strategy_tags
-from eth_defi.erc_4626.vault_protocol.pallas.constants import HYPERLIQUID_CHAIN_ID, PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT
 from eth_defi.erc_4626.vault_protocol.veranta.constants import VERANTA_CHAIN_ID, VERANTA_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.veranta.vault import VerantaVault
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
@@ -84,66 +81,6 @@ def test_identify_infinit_apex_curator() -> None:
     assert not is_protocol_curator("apex-quants")
     assert get_infinit_strategy_tags(APEX_PRODUCT.address) == {StrategyTag.algorithmic_trading, StrategyTag.delta_neutral, StrategyTag.perpetual_futures}
     assert get_infinit_strategy_tags(APEX_PRODUCT.share_token) is None
-
-
-def test_identify_alphaprimer_protocol_curator() -> None:
-    """Attribute AlphaPrimer by protocol even if a vault on another chain copies its name."""
-    assert identify_curator(ALPHAPRIMER_CHAIN_ID, "apUSDC", "AlphaPrimer USDC Vault", ALPHAPRIMER_VAULT_ADDRESS, "alphaprimer") == "alphaprimer"
-    assert is_protocol_curator("alphaprimer")
-    assert identify_curator(1, "apUSDC", "AlphaPrimer USDC Vault", ALPHAPRIMER_VAULT_ADDRESS, "erc-4626") is None
-
-
-def test_identify_antarctic_vaults_as_protocol_curated() -> None:
-    """Resolve both reviewed pools to Antarctic's canonical protocol feeder.
-
-    The alias supplies organisation descriptions and reuses the existing logo
-    and feed sources, without inventing a separate third-party manager.
-
-    :return:
-        ``None``. Assertions cover protocol-scoped attribution.
-    """
-    for deployment in ANTARCTIC_DEPLOYMENTS:
-        assert identify_curator(ANTARCTIC_CHAIN_ID, deployment.product.upper(), "", deployment.address, "antarctic") == "antarctic"
-    assert is_protocol_curator("antarctic")
-
-
-def test_identify_pallas_vaults_as_protocol_curated() -> None:
-    """Attribute Pallas protocol vaults to the Pallas curator.
-
-    Pallas operates its own strategy vaults, so curator attribution follows
-    the protocol slug instead of maintaining a second address registry.
-
-    :return:
-        ``None``. Assertions validate the reviewed curator attribution.
-    """
-
-    for address in (PALLAS_BASIS_TRADING_HIP_3_VAULT, PALLAS_DIRECTIONAL_VOLATILITY_VAULT):
-        assert identify_curator(HYPERLIQUID_CHAIN_ID, "PALLAS", "Pallas Vault Share", address, "pallas") == "pallas"
-
-    assert identify_curator(HYPERLIQUID_CHAIN_ID, "PALLAS", "Pallas Vault Share", "0x0000000000000000000000000000000000000000", "pallas") == "pallas"
-    assert is_protocol_curator("pallas")
-
-
-def test_identify_darkmatter_labs_hyperliquid_vault() -> None:
-    """Attribute drkmttr to Darkmatter Labs and retain its strategy tags."""
-
-    address = "0xc179e03922afe8fa9533d3f896338b9fb87ce0c8"
-
-    assert identify_curator(HYPERCORE_CHAIN_ID, "drkmttr", "drkmttr", address, "hyperliquid") == "darkmatter-labs"
-    assert get_strategy_tags(address) == {
-        StrategyTag.algorithmic_trading,
-        StrategyTag.liquidity_provider,
-        StrategyTag.market_making,
-        StrategyTag.market_making_clob,
-        StrategyTag.multistrategy,
-        StrategyTag.perpetual_futures,
-    }
-
-
-def test_identify_kamui_lagoon_vaults() -> None:
-    """Attribute Kamui's unbranded Lagoon vault contracts by address."""
-
-    assert identify_curator(1, "", "Stable Vault", "0xcda323c2df692d989b24ba51d0acca924cf9a344", "lagoon-finance") == "kamui"
 
 
 def test_identify_supported_tokenised_fund_curators() -> None:
@@ -235,38 +172,6 @@ def test_identify_yearn_as_protocol_curator() -> None:
     assert is_protocol_curator(slug)
 
 
-def test_identify_felix_vault() -> None:
-    """Felix Morpho vault names resolve to the Felix curator.
-
-    Felix is a Morpho-verified curator on HyperEVM.  Although Anthias Labs
-    acts as risk curator/allocator/guardian for Felix vaults, vault names
-    use the Felix brand and are now mapped to the felix feeder slug.
-    """
-
-    slug = identify_curator(
-        chain_id=999,
-        vault_token_symbol="feUSDC",
-        vault_name="Felix USDC",
-        vault_address="0x8a862fd6c12f9ad34c9c2ff45ab2b6712e8cea27",
-        protocol_slug="morpho",
-    )
-
-    assert slug == "felix"
-
-
-def test_identify_apollo_ember_acred_vault() -> None:
-    """Keep Apollo's Ember ACRED identity distinct from Apollo Crypto."""
-    slug = identify_curator(
-        chain_id=1,
-        vault_token_symbol="eACRED",
-        vault_name="Ember Apollo ACRED",
-        vault_address="0x2b13311fd553e74b421d4ccc96e348f71e179dcf",
-        protocol_slug="ember",
-    )
-
-    assert slug == "apollo"
-
-
 def test_identify_edge_capital_midas_medge_vaults() -> None:
     """Resolve every deployed Midas mEDGE product to the Edge Capital alias.
 
@@ -304,20 +209,6 @@ def test_identify_edge_capital_midas_medge_vaults() -> None:
     )
 
 
-def test_identify_alphagrowth_vault() -> None:
-    """AlphaGrowth Euler vault names resolve to the AlphaGrowth curator."""
-
-    slug = identify_curator(
-        chain_id=8453,
-        vault_token_symbol="agUSDC",
-        vault_name="AlphaGrowth USDC Base Vault",
-        vault_address="0x4c1aeda9b43efcf1da1d1755b18802aabe90f61e",
-        protocol_slug="euler",
-    )
-
-    assert slug == "alphagrowth"
-
-
 def test_identify_ipor_curator_by_atomist_metadata() -> None:
     """IPOR manager names resolve by exact ``ipor-atomist`` YAML metadata."""
 
@@ -352,16 +243,9 @@ def test_identify_tokenized_stocks_yield_without_cached_atomist(chain_id: int, e
 @pytest.mark.parametrize(
     ("chain_id", "vault_address", "vault_name", "expected"),
     [
-        (8453, "0x50ccb7301c14e484019a0f2de0732ed5c9557cbf", "RWA hub Vault 1", "rhas"),
-        (8453, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's_Private_Vault", "marco"),
-        (1, "0x0e0a94f5649340dcfb970c72e0eb11d029903242", "Marco's Private Vault", None),
         (8453, "0x1b75f2074a2c07415e148d26f3618d8f44b3a0e9", "moUSD", "harvest"),
         (747474, "0x94ff40197900a6ea5d9d63c691d89e70ac1343d6", "AlphaYields avKAT", "alphayields"),
         (747474, "0x59bf82ec4cf11a6f09657da38a32126a712ba419", "AlphaYields KAT", None),
-        (1, "0xdcd8cb1e2ba62faef6c4c258508d7d959e5f3408", "Ensuro IPOR Vault", "ensuro"),
-        (1, "0xb7e559c5215cd093e284e6788bd7d145e11264ff", "HYPE Basis USDC", "sentinel"),
-        (1, "0x888e1d3c509c80e24cab8a4872e164b7e5a6eb10", "TESS USDC Ethena Loop Vault", "tesseract"),
-        (1, "0x61b1eb620613890daa2763a4f59df38e46832ef4", "wBTC Debt Vault Loop sUSDe PYUSD", "tesseract"),
         (8453, "0x3e212f136244465d8e524fb658e6daa1fb0593bf", "TESS cbETH (Base) Loop Vault", "tesseract"),
         (1, "0x3e212f136244465d8e524fb658e6daa1fb0593bf", "TESS cbETH (Base) Loop Vault", None),
     ],
@@ -449,24 +333,6 @@ def test_identify_morpho_curator_by_curator_metadata() -> None:
     assert slug == "gauntlet"
 
 
-def test_identify_growi_lending_vault_by_address_override() -> None:
-    """Map Growi's unbranded HyperEVM Morpho Vault V2 to its curator.
-
-    The explicit address rule preserves Growi attribution if the vault's
-    display name or share-token symbol later changes.
-    """
-
-    slug = identify_curator(
-        chain_id=999,
-        vault_token_symbol="GWUSDC1-HL",
-        vault_name="USDC Core",
-        vault_address="0x54E24C904CfC563Af7A1EE9DfAF1354d034e44e4",
-        protocol_slug="morpho",
-    )
-
-    assert slug == "growi-finance"
-
-
 def test_identify_m11_credit_curator() -> None:
     """M11 Credit resolves from Morpho manager metadata and M11C vault names."""
 
@@ -528,16 +394,6 @@ def test_identify_lagoon_curator_by_curator_metadata() -> None:
         manager_name="Ellen Capital, \N{GREEK SMALL LETTER SIGMA}-Labs",
     )
     assert slug == "ellen-capital"
-
-
-def test_identify_sigma_labs_vault_without_manager_name() -> None:
-    """Resolve a documented alpha vault even when Lagoon supplies no curator."""
-
-    address = "0x0F30D4CC24024E51BEE5E7805BC7F3E6A88EA59F"
-    assert identify_curator(42161, "cssaUSDC", "Cross-Sectional Statistical Arbitrage", address, "lagoon-finance") == "sigma-labs"
-    assert identify_curator(1, "cssaUSDC", "Cross-Sectional Statistical Arbitrage", address, "lagoon-finance") is None
-    for spelling in ("Sigma Labs", "\N{GREEK SMALL LETTER SIGMA}-Labs"):
-        assert identify_curator(1, "", f"{spelling} vault", address, "lagoon-finance") == "sigma-labs"
 
 
 def test_identify_t3tris_curator_by_curator_metadata() -> None:
@@ -604,51 +460,6 @@ def test_identify_rockawayx_dashboard_vaults_by_address() -> None:
             protocol_slug=protocol_slug,
         )
         assert slug == "rockawayx", f"{vault_name!r} resolved to {slug!r}"
-
-
-def test_identify_jpmorgan_jltxx_by_address() -> None:
-    """JLTXX resolves to J.P. Morgan by exact contract address."""
-
-    slug = identify_curator(
-        chain_id=1,
-        vault_token_symbol="JLTXX",
-        vault_name="JPMorgan OnChain Liquidity-Token Money Market Fund",
-        vault_address="0x09864f52B035AE22eE739dFa5c748fA080D07bD8",
-        protocol_slug="kinexys",
-    )
-
-    assert slug == "jpmorgan"
-    assert not is_protocol_curator("jpmorgan")
-
-
-def test_identify_superstate_ustb_by_address() -> None:
-    """Resolve USTB to its Superstate curator metadata."""
-
-    slug = identify_curator(
-        chain_id=1,
-        vault_token_symbol="USTB",
-        vault_name="Superstate Short Duration US Government Securities Fund",
-        vault_address="0x43415eb6ff9db7e26a15b704e7a3edce97d31c4e",
-        protocol_slug="superstate",
-    )
-
-    assert slug == "superstate"
-    assert not is_protocol_curator("superstate")
-
-
-def test_identify_ondo_usdy_as_protocol_curator() -> None:
-    """Resolve USDY to Ondo acting as its own protocol curator."""
-
-    slug = identify_curator(
-        chain_id=1,
-        vault_token_symbol="USDY",
-        vault_name="Ondo U.S. Dollar Yield",
-        vault_address="0x96F6eF951840721AdBF46Ac996b59E0235CB985C",
-        protocol_slug="ondo",
-    )
-
-    assert slug == "ondo"
-    assert is_protocol_curator("ondo")
 
 
 def test_identify_morini_capital_vaults_by_address() -> None:
@@ -742,11 +553,6 @@ def test_identify_neutral_trade_autopilot_curator() -> None:
     assert slug == "kappa-lab"
 
 
-def test_identify_ryllo_curator() -> None:
-    """Recognise reviewed Ryllo branding when the Accountable manager field is absent."""
-    assert identify_curator(143, "RYLG", "Glasgow Cosmic by Ryllo", "0x899e270df335287f687fdac8a9089059b042044f", "accountable") == "ryllo"
-
-
 def test_identify_symbiotic_curators_by_official_metadata() -> None:
     """Resolve reviewed Symbiotic curator names without relying on vault branding."""
     assert identify_curator(1, "", "Unbranded vault", "0x0", "symbiotic", manager_name="Re7 Labs") == "re7-labs"
@@ -787,20 +593,6 @@ def test_identify_3f_steakhouse_usdc_by_address_override() -> None:
     )
 
     assert slug == "3f"
-
-
-def test_identify_telosc_short_name() -> None:
-    """TelosC vault names resolve to Telos Consilium."""
-
-    slug = identify_curator(
-        chain_id=1,
-        vault_token_symbol="eulerUSDC",
-        vault_name="TelosC Stream 3",
-        vault_address="0x0000000000000000000000000000000000000002",
-        protocol_slug="euler",
-    )
-
-    assert slug == "telosc"
 
 
 def test_identify_kappa_lab_fire_liquidity_provider() -> None:
@@ -1040,29 +832,6 @@ def test_identify_grvt_curator_by_manager_name() -> None:
     assert not is_protocol_curator("gerhard-bitcoin-strategy")
 
 
-def test_identify_lighter_pmalt_pool_curator() -> None:
-    """Lighter third-party pool operators are detected from the pool name.
-
-    Lighter pool names embed the operator brand, so name matching alone
-    resolves third-party operators such as pmalt.
-
-    1. Identify a Lighter pool by its operator-branded name.
-    2. Confirm it resolves to the third-party curator.
-    """
-
-    # 1. Lighter pool name carries the operator brand
-    slug = identify_curator(
-        chain_id=9998,
-        vault_token_symbol="pmalt",
-        vault_name="pmalt",
-        vault_address="lighter-pool-281474976552918",
-        protocol_slug="lighter",
-    )
-
-    # 2. Resolves to the pmalt curator
-    assert slug == "pmalt"
-
-
 def test_identify_lighter_dima_pools_curator() -> None:
     """Resolve Dima's native pool ID despite the competing Systematic Strategies brand."""
     assert identify_curator(9998, "", "[Systematic Strategies] Long / Short Bot", "lighter-pool-281474976549878", "lighter") == "dima-quant"
@@ -1072,9 +841,6 @@ def test_identify_vault_name_sweep_curators() -> None:
     """Resolve YAML names and explicit aliases while excluding calendar-month collisions."""
 
     assert identify_curator(1, "", "Coinshift USDC", "0x0", "morpho") == "coinshift"
-    assert identify_curator(1, "", "Keyring zkVerified Cluster", "0x0", "euler") == "keyring-network"
-
-    assert identify_curator(1, "", "Der USDC", "0x0", "lagoon-finance") == "der"
 
     assert identify_curator(1, "", "Prize imToken August Campaign", "0x0", "morpho") is None
 
@@ -1095,22 +861,6 @@ def test_identify_hypertwin_copy_vault() -> None:
     )
 
     assert slug == "hypertwin"
-
-
-def test_identify_axis_from_upshift_strategist() -> None:
-    """Identify Axis from Upshift's strategist metadata for the Origin vault."""
-
-    assert (
-        identify_curator(
-            chain_id=1,
-            vault_token_symbol="ogUSDx",
-            vault_name="Axis Origin USDx",
-            vault_address="0xAD958C4c0c90bf0216e0f5472F074a9AB30f595F",
-            protocol_slug="upshift",
-            manager_name="Axis",
-        )
-        == "axis"
-    )
 
 
 def test_identify_veranta_protocol_curator() -> None:

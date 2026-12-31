@@ -90,13 +90,7 @@ def test_nest_nopal_vault(web3: Web3) -> None:
     assert vault.fetch_total_pending_shares() >= 0
     assert vault.get_link() == "https://app.nest.credit/vaults"
 
-
-@pytest.mark.skipif(JSON_RPC_AVALANCHE is None, reason="JSON_RPC_AVALANCHE needed to run this test")
-@pytest.mark.xdist_group("fork:avalanche:midnight")
-def test_nest_nopal_minimum_deposit(web3: Web3) -> None:
-    """The Avalanche nOPAL floor is the first raw amount that produces a share."""
-    vault = create_vault_instance_autodetect(web3, vault_address=NEST_N_OPAL_AVALANCHE_VAULT)
-
+    # The first valid raw deposit must yield a share at the fixed block.
     block = AVALANCHE_MIDNIGHT_BLOCK
     assert vault.fetch_minimum_deposit(block) == Decimal("0.000002")
     assert vault.vault_contract.functions.previewDeposit(1).call(block_identifier=block) == 0

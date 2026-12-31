@@ -16,6 +16,8 @@ timestamps at millisecond precision. Replaying a ranking observation updates
 the row for that vault and millisecond. If two source observations for that vault
 map to the same stored millisecond, the ApeX merge rejects the ambiguous key.
 
+Public profiles provide verified creator fees charged at investor redemption.
+
 See the `ApeX public API documentation
 <https://api-docs.pro.apex.exchange/>`__ for the platform API.
 The package architecture and operating model are described in

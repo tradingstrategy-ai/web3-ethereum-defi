@@ -1,0 +1,9 @@
+rank,name,protocol,tvl_usd,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
+1,DeFi Janus Henderson Anemoy S&P500® Fund Token,Centrifuge,2110276.0400,2026-04-01 23:36:07,2026-12-23 22:43:02,17.8127,12.6781,https://tradingstrategy.ai/vaults/defi-janus-henderson-anemoy-s-p500-r-fund-token,Max deposit cap reached (maxDeposit=0),
+2,OpalAccess - LiquidStone 2,Enzyme,1206501.2855,2026-04-02 13:15:51,2026-12-23 22:43:02,11.0246,7.8951,https://tradingstrategy.ai/vaults/opalaccess-liquidstone-2,,
+3,Avantis USDC Vault,Veranta,9052320.9306,2026-01-01 00:36:07,2026-12-23 22:43:02,9.7911,9.5575,https://tradingstrategy.ai/vaults/veranta-usdc-vault,,
+4,HYPE++ Base,D2 Finance,2381082.3714,2026-01-01 00:36:07,2026-12-23 22:43:02,8.2880,8.0916,https://tradingstrategy.ai/vaults/hype-base,Funding phase closed (opens in 22.8d),
+5,Senior ArcadiaV2 USD Coin,Arcadia Finance,1621632.7132,2026-01-01 00:36:07,2026-12-23 22:43:02,7.8230,7.6380,https://tradingstrategy.ai/vaults/senior-arcadiav2-usd-coin,,
+6,AlphaGrowth Base AI,Euler,148153.9054,2026-06-11 00:36:07,2026-12-24 05:43:02,7.4152,3.9175,https://tradingstrategy.ai/vaults/alphagrowth-base-ai-6,,
+7,gTrade (Gains Network USDC),Gains Network,466743.1302,2026-01-01 00:36:07,2026-12-24 01:07:02,7.1511,6.9845,https://tradingstrategy.ai/vaults/gtrade-gains-network-usdc-3,,Epoch redemption window closed
+8,DeTrade Core USDC,Lagoon Finance,612560.2578,2026-01-01 00:36:07,2026-12-23 22:43:02,6.8387,6.6777,https://tradingstrategy.ai/vaults/detrade-core-usdc,,

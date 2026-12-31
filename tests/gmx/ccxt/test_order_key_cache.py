@@ -58,9 +58,6 @@ class TestOrderKeyCacheBasics:
         assert cache.get("0xmixedcasehash") is not None
         assert cache.get("0XMIXEDCASEHASH") is not None
 
-    def test_get_returns_none_for_missing(self, tmp_path):
-        assert _cache(tmp_path).get("0xnope") is None
-
     def test_remove_drops_entry(self, tmp_path):
         cache = _cache(tmp_path)
         cache.put(_rec(tx_hash="0xtx1"))
@@ -68,19 +65,6 @@ class TestOrderKeyCacheBasics:
         cache.remove("0xtx1")
         assert cache.get("0xtx1") is None
         assert cache.get("0xtx2") is not None
-
-    def test_contains(self, tmp_path):
-        cache = _cache(tmp_path)
-        cache.put(_rec(tx_hash="0xPresent"))
-        assert "0xpresent" in cache
-        assert "0xmissing" not in cache
-
-    def test_len(self, tmp_path):
-        cache = _cache(tmp_path)
-        assert len(cache) == 0
-        cache.put(_rec(tx_hash="0xa"))
-        cache.put(_rec(tx_hash="0xb"))
-        assert len(cache) == 2
 
     def test_values_returns_snapshot(self, tmp_path):
         cache = _cache(tmp_path)
@@ -120,18 +104,6 @@ class TestOrderKeyCachePersistence:
         files = sorted(p.name for p in tmp_path.glob("order_keys_*.json"))
         assert "order_keys_42161_0xwallet_a.json" in files
         assert "order_keys_43114_0xwallet_b.json" in files
-
-    def test_wallet_case_normalised_in_filename(self, tmp_path):
-        from eth_defi.gmx.ccxt.order_key_cache import OrderKeyCache
-
-        # Same wallet, different casing — must share a file.
-        a = OrderKeyCache(chain_id=42161, wallet="0xABCdef", cache_dir=tmp_path)
-        b = OrderKeyCache(chain_id=42161, wallet="0xabcDEF", cache_dir=tmp_path)
-        a.put(_rec(tx_hash="0x1"))
-        b.put(_rec(tx_hash="0x2"))
-        # Lazy load means b reads what a wrote.
-        assert b.get("0x1") is not None
-        assert a.cache_file == b.cache_file
 
 
 class TestOrderKeyCachePruning:

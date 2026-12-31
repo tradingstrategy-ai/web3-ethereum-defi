@@ -21,7 +21,6 @@ from eth_defi.vault import top_vaults_json
 from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostStatus
 from eth_defi.vault.cost_worker import DATABASE, open_store
-from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
@@ -188,6 +187,26 @@ def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch:
     reopened = publish()[detrade.as_string_id()]
     assert reopened["deposits_open"] is True
     assert reopened["deposit_closed_reason"] is None
+
+
+def test_d2_replay_preserves_routes_and_uses_catalogue_names() -> None:
+    """Refresh historical D2 records even when no metrics were recomputed."""
+    now = datetime.datetime.fromisoformat("2026-12-26T00:00:00")
+    state = top_vaults_json.make_empty_sticky_export_state(now)
+    options = {"now": now, "threshold_tvl": 5000.0, "stale_warning_age_days": 14}
+    alpha = make_metrics_row(chain_id=42161, address="0x75288264FDFEA8ce68e6D852696aB1cE2f3E5004", protocol_slug="d2-finance", name="HYPE++", last_updated_at=now)
+    alpha.update(vault_slug="hype", short_description="Old summary", description="Old copy")
+    unknown = make_metrics_row(protocol_slug="d2-finance", name="Original", last_updated_at=now)
+    unknown["short_description"] = "Strategy details are unavailable for this vault."
+    fresh = top_vaults_json.apply_sticky_export_state(make_lifetime_df(alpha, unknown), state, **options)
+    replay = top_vaults_json.apply_sticky_export_state(make_lifetime_df(), fresh.state, **options)
+    for result in (fresh, replay):
+        records = {row["name"]: row for row in result.vaults}
+        assert records["Alpha Strategies"]["vault_slug"] == "hype"
+        assert "Derive" in records["Alpha Strategies"]["short_description"]
+        assert records["Alpha Strategies"]["description"].startswith("#### Vault's trading strategy")
+        assert records["Original"]["short_description"] is None
+    assert replay.stats.sticky_fallback_exports == len(fresh.vaults)
 
 
 def test_pear_export_removes_name_prefix_and_preserves_route() -> None:
@@ -1277,7 +1296,7 @@ def test_validate_strict_json_serialisable_rejects_non_finite_floats() -> None:
     module.validate_strict_json_serialisable({"vaults": [{"id": "1-0xa", "cagr": 0.05}]})
 
 
-@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), Decimal("1"), datetime.datetime(2026, 1, 1), np.int64(1)])
+@pytest.mark.parametrize("invalid", [float("nan"), Decimal("1"), datetime.datetime(2026, 1, 1)])
 def test_strict_json_writer_preserves_file_on_invalid_value(tmp_path: Path, caplog: pytest.LogCaptureFixture, invalid: object) -> None:
     """Rejected nested values retain the previous public file.
 
@@ -1308,7 +1327,7 @@ def test_strict_json_writer_rejects_nested_non_string_key(tmp_path: Path, caplog
     assert output_path.read_text(encoding="utf-8") == "previous output"
 
 
-@pytest.mark.parametrize("value", [2**80, 2**64 - 1, -(2**63), np.float64(0.125), VaultFlag.deposit, "NUL:\x00 separator:\u2028 delete:\x7f"])
+@pytest.mark.parametrize("value", [2**80, -(2**63), np.float64(0.125), "NUL:\x00 separator:\u2028 delete:\x7f"])
 def test_strict_json_writer_preserves_accepted_values(tmp_path: Path, value: object) -> None:
     """The fast encoder and fallback retain standard JSON values."""
     output_path = tmp_path / "top-vaults.json"

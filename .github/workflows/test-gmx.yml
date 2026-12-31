@@ -50,9 +50,12 @@ jobs:
 
   test-gmx-serial:
     needs: changes
-    # Reserved multicore instance for running tests
-    runs-on:
-      group: Beefy runners
+    # The suite already uses four pytest workers with --dist loadgroup.
+    # Standard Ubuntu has four vCPUs and keeps those fork groups isolated.
+    # Restore the previous runner block if the suite needs a larger VM.
+    # runs-on:
+    #   group: Beefy runners
+    runs-on: ubuntu-latest
     # Hard 15-minute cap — do NOT raise it. GMX tests only run when GMX files
     # change (see the path gates above); if the full suite exceeds 15 min, fix the test
     # runs (the slow order-execution files, warm cache), not the timeout. Growing
