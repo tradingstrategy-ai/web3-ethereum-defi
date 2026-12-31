@@ -10,7 +10,7 @@ SCRIPT_PATH = Path(__file__).parents[2] / "scripts/erc-4626/plot-chain-vault-ret
 
 
 def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) -> None:
-    """Keep closed windows, and drop repeated portfolios and vaults that failed the review.
+    """Keep closed windows and accepted warnings, and drop repeated portfolios and vaults that failed the review.
 
     :param tmp_path: Directory for synthetic hourly price observations.
     """
@@ -63,6 +63,10 @@ def test_closed_windows_qualify_and_duplicate_listings_do_not(tmp_path: Path) ->
     ranked, _ = rank_vaults(vaults, path, end_at, edition)
     assert ranked.index.tolist() == ["deposits-closed"]
 
+    edition = script["RankingEdition"]("Example", "example", accepted_warnings={"illiquid": "Withdrawals are paid"}, **script["PUBLISHED_RULES"])
+    ranked, _ = rank_vaults(vaults, path, end_at, edition)
+    assert ranked.index.tolist() == ["illiquid", "open", "deposits-closed", "redemptions-closed"]
+
     edition = script["RankingEdition"]("Example", "example", min_tvl=150_000, min_opening_tvl=None)
     ranked, _ = rank_vaults(vaults.assign(current_nav=vaults["current_nav"].where(vaults["id"] != "illiquid", 150_000)), path, end_at, edition)
     assert ranked.index.tolist() == ["illiquid", "open"]
@@ -96,3 +100,13 @@ def test_opening_tvl_ignores_launch_prices(tmp_path: Path) -> None:
     kept = drop_launch_prices(data[["id", "timestamp", "share_price"]], path, 100_000)
     assert kept["id"].unique().tolist() == ["launch-swing"]
     assert kept["share_price"].tolist() == pytest.approx([1.1, 1.15, 1.2])
+
+
+def test_repeated_names_show_token_or_address() -> None:
+    """Tell same-name vaults apart by deposit token, or by address when the token is also the same."""
+    make_display_names = runpy.run_path(str(SCRIPT_PATH))["make_display_names"]
+    leaders = pd.DataFrame(
+        [("Prime", "USDC", "0x797dd8"), ("Prime", "USDT", "0x313603"), ("Core", "USDC", "0xaaaa11"), ("Core", "USDC", "0xbbbb22"), ("Solo", "USDC", "0xcccc33")],
+        columns=["name", "denomination", "address"],
+    )
+    assert make_display_names(leaders).tolist() == ["Prime (USDC)", "Prime (USDT)", "Core (0xaaaa)", "Core (0xbbbb)", "Solo"]
