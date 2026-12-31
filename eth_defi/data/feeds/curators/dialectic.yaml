@@ -1,0 +1,16 @@
+feeder-id: dialectic
+name: Dialectic
+role: curator
+morpho-curator: Dialectic Meccanico
+website: https://dialectic.com
+twitter: Dialectic_Group
+short_description: Dialectic curates lending vaults backed by tokenised credit and other real-world assets.
+long_description: |
+  [Dialectic](https://dialectic.com) selects collateral and sets lending limits for Morpho vaults under its Dialectic Meccanico brand. The [Dialectic RWA USDC vault on Arc](https://app.morpho.org/arc/vault/0x6bdfE1165D5165808d02dE05969c9a19e9b7cf30/dialectic-rwa-usdc) lends USDC against tokenised credit and other real-world assets, with a focus on short-term fixed-income assets.
+
+# Evidence and background references.
+other-links:
+  - title: Dialectic - official website
+    url: https://dialectic.com
+  - title: Morpho governance forum - Introducing Dialectic Meccanico by Dialectic
+    url: https://forum.morpho.org/t/introducing-dialectic-meccanico-by-dialectic-vaults-on-morpho/2334

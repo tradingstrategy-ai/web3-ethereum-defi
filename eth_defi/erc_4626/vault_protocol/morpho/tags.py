@@ -93,6 +93,18 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
 
 #: Additional classifications restricted to reviewed deployments.
 CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
+    #: Vault: Bitwise Premium RWA USDC (Arc).
+    #: Added: 2026-12-24.
+    #: Decision material: Preset collateral eligibility gives borrowers access
+    #: to USDC against tokenised real-world assets.
+    #: - https://bitwiseinvestments.com/newsroom/the-bitwise-premium-rwa-vault-papy-expands-to-arc-with-usdc-deposits
+    (5042, "0x7610094b846657dcf166d59e42973db52c7015f9"): {StrategyTag.rwa, StrategyTag.rwa_lending},
+    #: Vault: Dialectic RWA USDC (Arc).
+    #: Added: 2026-12-24.
+    #: Decision material: USDC lending against selected short-duration
+    #: tokenised credit and other real-world asset collateral.
+    #: - https://app.morpho.org/arc/vault/0x6bdfE1165D5165808d02dE05969c9a19e9b7cf30/dialectic-rwa-usdc
+    (5042, "0x6bdfe1165d5165808d02de05969c9a19e9b7cf30"): {StrategyTag.rwa, StrategyTag.rwa_lending},
     #: Vault: sigmaETH (Morpho V2).
     #: Added: 2026-11-20.
     #: Decision material: The governance paper identifies this deployment

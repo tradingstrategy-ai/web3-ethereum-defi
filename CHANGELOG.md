@@ -24,6 +24,7 @@
 
 - feat: Reduce vault scanner JSON-RPC requests by batching Euler and Polygon Enzyme Blue metadata, preserve fresh metadata across reclassification and recover rejected Ethereum Multicalls at the original block (2026-12-21, [#1910](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1910)).
 
+- feat: Map the verified Bitwise and Dialectic Morpho vaults on Arc (2026-12-24, [#1598](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1598)).
 - feat: Export the D2 half-epoch settlement estimate for backtesting (2026-12-24, [#1466](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1466)).
 - feat: Export verified creator profit shares and known subscription fees from ApeX vault profiles (2026-12-24, [#1626](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1626)).
 - feat: Compress hourly vault price files, the Hypercore permissions export and private vault backups while keeping the original pickle files available for downstream readers (2026-12-21, [#1909](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1909)).
