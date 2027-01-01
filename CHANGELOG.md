@@ -2,7 +2,7 @@
 
 - fix: Show hidden, closed and paused Lagoon vaults with a warning instead of blacklisting them, keep paused and misreporting vaults out of rankings, and add a manual Lagoon rescan (2027-01-01, [#1954](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1954)).
 
-- feat: Refresh descriptions for 49 Lagoon vaults, add the Etesia Research curator, credit 15 more vaults to their curators and stop crediting trading venues from Lagoon vault names (2027-01-01).
+- feat: Refresh descriptions for 49 Lagoon vaults, add the Etesia Research curator, credit 15 more vaults to their curators and stop crediting trading venues from Lagoon vault names (2027-01-01, [#1955](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1955)).
 
 - fix: Retry Derive v3 vault requests after the wait Derive asks for when it reports its rate limit inside a successful HTTP response (2026-12-31).
 

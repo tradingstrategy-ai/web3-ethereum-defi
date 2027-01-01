@@ -8,7 +8,7 @@ Scope: 49 vaults for _description and _short_description, 4 for
     _deposit_closed_reason and _redemption_closed_reason. All frozen below.
 Branch: feat/lagoon-curators-descriptions
 PR title: feat: refresh Lagoon descriptions, curators and reviewed vaults
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pulls?q=head%3Afeat%2Flagoon-curators-descriptions
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1955
 Preserves: Existing tags, names, custom notes, prices, leads, reader state,
     timestamp caches, other Lagoon vaults and every other protocol.
 Expected: 59 rows and 124 changed fields on the 24 December 2026 snapshot,
