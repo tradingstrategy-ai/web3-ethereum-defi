@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Add Working USDC vault descriptions covering Goldstein LP rewards on Robinhood Chain (2027-01-01).
+
 - feat: Refresh the 2026 Lagoon vault rankings and social draft with year-end prices and reviewed vault metadata (2027-01-01).
 
 - fix: Show hidden, closed and paused Lagoon vaults with a warning instead of blacklisting them, keep paused and misreporting vaults out of rankings, and add a manual Lagoon rescan (2027-01-01, [#1954](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1954)).
