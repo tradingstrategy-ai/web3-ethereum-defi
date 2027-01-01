@@ -1279,6 +1279,20 @@ The vault uses premiums to buy more ether. A large bitcoin rally can lead to pay
 #: Ember deployments with reviewed strategy descriptions. The separate Ethereum
 #: Bitwise Basis Arbitrage deployment has no verified investment mandate.
 EMBER_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (1, HexAddress("0x953972ea0c1703c58f09fb6fd2477fdcf0fee074")): HandwrittenVaultMetadata(
+        name="Ember Y10K",
+        short_description="Seed and anchor liquidity for new DeFi markets, with stablecoin lending between launches",
+        description="""#### Vault's trading strategy
+
+Capital can be committed to [pre-deposit vaults](https://www.y10k.capital/thesis) before new DeFi markets open and held through launch as [seed and anchor liquidity](https://x.com/y10kcapital/status/2136571208510722520). Between private deals, [stablecoin lending](https://www.y10k.capital/) generates interest. The lending venues are not specified in the [eY10K vault terms](https://www.y10k.capital/legal/vault-terms).
+
+Allocations and [rebalancing](https://tradingstrategy.ai/glossary/rebalance) are at the discretion of the independent curator. Risk is monitored by [RockawayX](https://www.y10k.capital/about).
+
+#### Access and withdrawals
+
+Participation requires prior approval and identity checks. If positions cannot be unwound in an orderly manner, withdrawals may be **delayed or settled in underlying assets**.""",
+        link="https://tradingstrategy.ai/vaults/ember-y10k",
+    ),
     (1, HexAddress("0xbc5d3722376d44f3bc316c6ea61c9bd553be8cbe")): HandwrittenVaultMetadata(
         name="Bitwise Premium+",
         short_description="The vault uses deposits and borrowed money to invest in credit selected by Bitwise.",
