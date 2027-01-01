@@ -11,7 +11,7 @@ Scope: 39 exact vaults on Ethereum, HyperEVM, Base, Plasma, Arbitrum and
     24 December 2026 production snapshot.
 Branch: fix/lagoon-listing-status
 PR title: fix: stop blacklisting hidden, closed and paused Lagoon vaults
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pulls?q=head%3Afix%2Flagoon-listing-status
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1954
 Preserves: Metadata, reader state, prices outside the ranges and every other
     vault.
 Expected: 39 vaults written, about 4,150 days of hourly prices in total.

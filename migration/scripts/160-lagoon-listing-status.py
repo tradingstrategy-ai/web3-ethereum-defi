@@ -8,7 +8,7 @@ Scope: Every stored Lagoon Finance row. Only _flags, _notes, _deposits_open,
     _deposit_closed_reason and _redemption_closed_reason.
 Branch: fix/lagoon-listing-status
 PR title: fix: stop blacklisting hidden, closed and paused Lagoon vaults
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pulls?q=head%3Afix%2Flagoon-listing-status
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1954
 Preserves: Manual flags, custom notes, pauses, descriptions, curators, prices,
     leads, reader state, timestamp caches and every other protocol.
 Expected: About 714 rows inspected, 635 automatic unofficial flags removed.
