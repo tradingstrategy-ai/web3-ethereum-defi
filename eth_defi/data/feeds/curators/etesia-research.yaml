@@ -8,7 +8,7 @@ short_description: Etesia Research runs automated trading strategies in crypto, 
 long_description: |
   [Etesia Research](https://www.etesiar.com) is a systematic trading firm: [computer models generate its trades, and no person approves them](https://docs.etesiar.com/). Its strategies include following price trends, trading against overextended moves and [statistical arbitrage](https://tradingstrategy.ai/glossary/statistical-arbitrage), which trades price differences between related assets.
 
-  The firm manages Etesia Multistrat, which [runs several strategies](https://docs.etesiar.com/multistrat) in perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). It also offers [separately managed accounts](https://docs.etesiar.com/sma), where a client's money stays in the client's own exchange or custody accounts.
+  The firm manages two vaults that trade perpetual futures on [Hyperliquid](https://hyperliquid.xyz/): [Etesia Multistrat](https://tradingstrategy.ai/vaults/etesia-multistrat-4), which [runs several strategies](https://docs.etesiar.com/multistrat), and [Etesia Trend Following](https://tradingstrategy.ai/vaults/etesia-multistrat-2). It also offers [separately managed accounts](https://docs.etesiar.com/sma), where a client's money stays in the client's own exchange or custody accounts.
 
   The operating company, Etesia Research Inc., is [not a regulated asset manager](https://docs.etesiar.com/regional-availability).
 twitter: etesiaresearch

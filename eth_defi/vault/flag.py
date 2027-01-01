@@ -724,7 +724,7 @@ def is_flagged_vault(address: HexAddress | str, protocol_name: str | None = None
 IRREGULAR_REPORTING = "The share price of this vault is updated too irregularly onchain. This makes it difficult to compare it against other vaults. Having no onchain transparency to the value of the vault poses a risk to users."
 
 #: Excellion USDC, Lagoon Finance on Avalanche. Evidence is beside its entry.
-EXCELLION_ILLIQUID = "**Withdrawals may not be possible.** The share price stopped updating for seven weeks in late 2025 and fell without explanation in June 2026. Most deposits have since left the vault."
+EXCELLION_ILLIQUID = "**Withdrawals may not be possible.** The share price stopped updating for seven weeks from November 2025 and fell without explanation in June 2026. Most deposits have since left the vault."
 
 XUSD_MESSAGE = "Vault likely illiquid due to Stream xUSD exposure issues. You may lose all of your deposits."
 
