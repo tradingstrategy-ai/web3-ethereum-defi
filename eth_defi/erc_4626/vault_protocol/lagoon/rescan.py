@@ -84,8 +84,9 @@ class LagoonRescanResult:
     #: Failed checks, in plain words.
     failures: list[str] = field(default_factory=list)
 
-    #: Flags and note text that only the published JSON has. Not failures.
-    export_only: list[str] = field(default_factory=list)
+    #: Flags and notes that the published JSON adds, replaces or leaves out.
+    #: Not failures.
+    published_differences: list[str] = field(default_factory=list)
 
     @property
     def changed_fields(self) -> list[str]:
@@ -263,7 +264,7 @@ def check_published_records(results: list[LagoonRescanResult], records: Iterable
     """Compare the published JSON with the database and the manual tables.
 
     Adds to each result's failures. The export adds warnings of its own, such as
-    a broken share price. Those go to ``export_only`` and are not failures.
+    a broken share price. Those go to ``published_differences`` and are not failures.
 
     :param results: Rescanned vaults.
     :param records: ``vaults`` of ``top_vaults_by_chain.json``.
@@ -285,9 +286,18 @@ def check_published_records(results: list[LagoonRescanResult], records: Iterable
             if (flag in (row.get("_flags") or ())) != (flag in (record.get("flags") or ())):
                 result.failures.append(f"Published flag {flag.value} differs from the database")
         if extra_flags := {str(flag) for flag in record.get("flags") or ()} - {VaultFlag(flag).value for flag in row.get("_flags") or ()} - {flag.value for flag in LAGOON_AUTOMATIC_FLAGS}:
-            result.export_only.append(f"Flags: {', '.join(sorted(extra_flags))}")
-        if (record.get("notes") or None) != (row.get("_notes") or None):
-            result.export_only.append(f"Note: {record.get('notes') or 'none'}")
+            result.published_differences.append(f"Flags: {', '.join(sorted(extra_flags))}")
+        # The export either adds to the stored note or puts another in its place.
+        stored_note, published_note = row.get("_notes") or "", record.get("notes") or ""
+        if stored_note and published_note.startswith(stored_note):
+            if added := published_note.removeprefix(stored_note).strip("; \n"):
+                result.published_differences.append(f"Added to the note: {added}")
+        elif stored_note and published_note:
+            result.published_differences.append(f"Note replaced by: {published_note}")
+        elif published_note:
+            result.published_differences.append(f"Note: {published_note}")
+        elif stored_note:
+            result.published_differences.append("Stored note not published")
         for name in DESCRIPTION_FIELDS:
             if (record.get(name.removeprefix("_")) or None) != (row.get(name) or None):
                 result.failures.append(f"Published {name.strip('_').replace('_', ' ')} differs from the database")
@@ -336,7 +346,7 @@ def build_report_table(results: list[LagoonRescanResult]) -> pd.DataFrame:
                 "Warnings": new_flags if old_flags == new_flags else f"{old_flags} → {new_flags}",
                 "Short description": _describe_text(result, "_short_description"),
                 "Long description": _describe_text(result, "_description"),
-                "Only in published JSON": "; ".join(result.export_only),
+                "Published JSON differences": "; ".join(result.published_differences),
                 "Failed checks": "; ".join(result.failures),
             }
         )
@@ -364,8 +374,8 @@ def write_report(results: list[LagoonRescanResult], output_dir: Path) -> tuple[p
                 lines += [f"**{label}, unchanged**", "", new or "_None_", ""]
             else:
                 lines += [f"**{label}, before**", "", old or "_None_", "", f"**{label}, after**", "", new or "_None_", ""]
-        if result.export_only:
-            lines += ["**Only in the published JSON**", "", *(f"- {text}" for text in result.export_only), ""]
+        if result.published_differences:
+            lines += ["**Differences in the published JSON**", "", *(f"- {text}" for text in result.published_differences), ""]
     markdown_path.write_text("\n".join(lines), encoding="utf-8")
     return table, csv_path, markdown_path
 
@@ -377,7 +387,7 @@ def format_report(table: pd.DataFrame, results: list[LagoonRescanResult]) -> str
     :param results: The same vaults.
     :return: Multi-line text.
     """
-    shown = table.drop(columns=["Only in published JSON", "Failed checks"]).assign(Vault=table["Vault"].astype(str).str.slice(0, 32), TVL=table["TVL"].map("{:,.0f}".format))
+    shown = table.drop(columns=["Published JSON differences", "Failed checks"]).assign(Vault=table["Vault"].astype(str).str.slice(0, 32), TVL=table["TVL"].map("{:,.0f}".format))
     checked = [result for result in results if not result.not_checked]
     failed = [result for result in results if result.failures]
     lines = [

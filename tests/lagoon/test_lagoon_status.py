@@ -346,6 +346,28 @@ def test_rescan_check_finds_wrong_row(fields: dict, state: str, failure: str | N
 
 
 @pytest.mark.parametrize(
+    ("stored", "published", "expected"),
+    [
+        ("Paused.", "Paused.", []),
+        ("Paused.", "Paused.; Broken share price.", ["Added to the note: Broken share price."]),
+        ("Paused.", "Broken share price.", ["Note replaced by: Broken share price."]),
+        ("Paused.", None, ["Stored note not published"]),
+    ],
+)
+def test_rescan_reports_how_published_note_differs(stored: str, published: str | None, expected: list[str]) -> None:
+    """Attribute only the added text to the export."""
+    result = make_result(make_row(HIDDEN, _notes=stored))
+    check_published_records([result], [{"id": HIDDEN.as_string_id(), "protocol": "Lagoon Finance", "risk": "Low", "flags": [], "notes": published}])
+    assert result.published_differences == expected
+
+
+def test_rescan_reports_reopened_vault_as_changed() -> None:
+    """``False`` and a lone reason are values, while missing and empty text match."""
+    old = make_row(HIDDEN, _deposits_open=False, _description="", _redemption_closed_reason=REDEMPTION_CLOSED_PAUSED)
+    assert rescan.LagoonRescanResult(HIDDEN, old, make_row(HIDDEN)).changed_fields == ["_deposits_open", "_redemption_closed_reason"]
+
+
+@pytest.mark.parametrize(
     ("fields", "failure"),
     [
         ({"flags": ["abnormal_share_price", "unlisted"], "notes": "Broken share price."}, None),
@@ -360,4 +382,4 @@ def test_rescan_checks_published_record(fields: dict, failure: str | None) -> No
     record = {"id": HIDDEN.as_string_id(), "protocol": "Lagoon Finance", "risk": "Low", "flags": ["unlisted"], "description": "Lagoon text.", "short_description": None} | fields
     assert check_published_records([result], json.loads(json.dumps([record]))) == 1
     assert result.failures == [] if failure is None else any(failure in text for text in result.failures)
-    assert result.export_only == (["Flags: abnormal_share_price", "Note: Broken share price."] if "notes" in fields else [])
+    assert result.published_differences == (["Flags: abnormal_share_price", "Note: Broken share price."] if "notes" in fields else [])

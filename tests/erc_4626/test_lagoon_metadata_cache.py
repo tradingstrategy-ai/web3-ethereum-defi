@@ -462,6 +462,32 @@ def test_rate_limit_stops_other_workers_before_the_retry(tmp_path: Path, monkeyp
     assert sleeps == [10, 15]
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+def test_rate_limit_counts_from_the_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, bulk: bool) -> None:
+    """A slow catalogue and a slow refusal must not use up the wait."""
+    clock = [0.0]
+
+    def listing(*_args: object, **_kwargs: object) -> dict:
+        """List one vault after half a minute."""
+        clock[0] += 30
+        return {"vaults": [{"chain": {"id": 1}, "address": ADDRESS}], "hasNextPage": False}
+
+    def refuse(*_args: object) -> metadata.LagoonDetailResponse:
+        """Refuse after another half a minute."""
+        clock[0] += 30
+        return metadata.LagoonDetailResponse(retry_after=10, rate_limited=True)
+
+    monkeypatch.setattr(metadata, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(metadata, "_fetch_vault_listing_page", listing)
+    monkeypatch.setattr(metadata, "_fetch_detail_response", refuse)
+    if bulk:
+        metadata.fetch_lagoon_vaults_for_chain(1, tmp_path, now_=NOW)
+    else:
+        assert fetch(tmp_path).retry_at == (NOW + datetime.timedelta(seconds=70)).isoformat()
+    data = metadata._read_cache(metadata._get_cache_file(tmp_path, 1), 1)
+    assert data["provider_retry_at"] == data["details"][ADDRESS.lower()]["retry_at"] == (NOW + datetime.timedelta(seconds=70)).isoformat()
+
+
 def test_valid_global_listing_can_remove_last_vault_on_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty chain within a populated global catalogue is not an outage."""
     monkeypatch.setattr(metadata, "_fetch_vault_listing_page", lambda *args, **kwargs: {"vaults": [{"chain": {"id": 1}, "address": ADDRESS}], "hasNextPage": False})

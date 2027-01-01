@@ -431,6 +431,19 @@ def _fetch_detail_response(chain_id: int, address: HexAddress | str, api_base_ur
         return LagoonDetailResponse()
 
 
+def _start_clock(now_: datetime.datetime) -> Callable[[], datetime.datetime]:
+    """Start a clock at the caller's time and let it run.
+
+    One lookup can wait for catalogue pages, other workers and retries. A rate
+    limit counts from the response, so a fixed start time would end it early.
+
+    :param now_: Current naive UTC time.
+    :return: Function giving the current naive UTC time.
+    """
+    started = _monotonic()
+    return lambda: now_ + datetime.timedelta(seconds=_monotonic() - started)
+
+
 def _publish_provider_wait(file: Path, chain_id: int, retry_at: datetime.datetime) -> None:
     """Tell every worker on the chain that Lagoon asked us to wait.
 
@@ -463,7 +476,7 @@ def _wait_for_provider(file: Path, chain_id: int, now: Callable[[], datetime.dat
     return True
 
 
-def _fetch_detail_with_retries(chain_id: int, address: HexAddress | str, file: Path, now: Callable[[], datetime.datetime], api_base_url: str, attempts: int) -> LagoonDetailResponse:
+def _fetch_detail_with_retries(chain_id: int, address: HexAddress | str, file: Path, now: Callable[[], datetime.datetime], api_base_url: str, attempts: int) -> tuple[LagoonDetailResponse, datetime.datetime]:
     """Repeat a failed exact-address read before its failure reaches the cache.
 
     The cache defers a failed address for an hour, which is right for the
@@ -478,12 +491,13 @@ def _fetch_detail_with_retries(chain_id: int, address: HexAddress | str, file: P
     :param now: Current naive UTC time.
     :param api_base_url: Public API base URL.
     :param attempts: Maximum number of requests.
-    :return: First definite answer, or the last failure.
+    :return: First definite answer, or the last failure, and when it arrived.
     """
     for attempt in range(1, attempts + 1):
         response = _fetch_detail_response(chain_id, address, api_base_url)
+        answered_at = now()
         if response.rate_limited:
-            _publish_provider_wait(file, chain_id, now() + datetime.timedelta(seconds=response.retry_after))
+            _publish_provider_wait(file, chain_id, answered_at + datetime.timedelta(seconds=response.retry_after))
         if response.outcome in DEFINITE_OUTCOMES or attempt == attempts:
             break
         logger.warning("Retrying Lagoon detail for %s on chain %s, attempt %d of %d", address, chain_id, attempt + 1, attempts)
@@ -491,7 +505,7 @@ def _fetch_detail_with_retries(chain_id: int, address: HexAddress | str, file: P
             time.sleep(2**attempt)
         if not _wait_for_provider(file, chain_id, now):
             break
-    return response
+    return response, answered_at
 
 
 def _fetch_vault_detail(chain_id: int, address: HexAddress, api_base_url: str = DEFAULT_API_BASE_URL) -> dict | None:
@@ -691,7 +705,7 @@ def _refresh_catalogue(chain_id: int, file: Path, now_: datetime.datetime, api_b
         _commit_cache(file, chain_id, merge)
 
 
-def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.datetime, api_base_url: str, force: bool = False, attempts: int = 1) -> None:
+def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.datetime, now: Callable[[], datetime.datetime], api_base_url: str, force: bool = False, attempts: int = 1) -> None:
     """Refresh a requested known deployment even when catalogue access fails.
 
     Success, absence and retryable failure have independent per-address clocks.
@@ -706,19 +720,14 @@ def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.date
     :param chain_id: Requested chain.
     :param address: Lowercase requested address.
     :param file: Chain cache path.
-    :param now_: Current naive UTC time.
+    :param now_: Naive UTC time of the caller's lookup.
+    :param now: Clock running since ``now_``, see :func:`_start_clock`.
     :param api_base_url: Provider endpoint.
     :param force: Repeat a definite answer early; failure and provider
         backoff deadlines still apply.
     :param attempts: Maximum requests before recording a failure.
     :return: ``None`` after refreshing or deferring this request.
     """
-    started = _monotonic()
-
-    def now() -> datetime.datetime:
-        """Move the caller's clock on by the time spent in this lookup."""
-        return now_ + datetime.timedelta(seconds=_monotonic() - started)
-
     with _request_lock(file, address):
         data = _read_cache(file, chain_id)
         previous = data["details"].get(address, {})
@@ -727,9 +736,12 @@ def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.date
             if not lacks_listing and (not force or previous.get("outcome") not in DEFINITE_OUTCOMES):
                 return
         # A scan moves on at once. A caller that needs every answer waits.
-        if not (_wait_for_provider(file, chain_id, now) if attempts > 1 else _is_due(data.get("provider_retry_at"), now_)):
+        if not (_wait_for_provider(file, chain_id, now) if attempts > 1 else _is_due(data.get("provider_retry_at"), now())):
             return
-        response = _fetch_detail_with_retries(chain_id, address, file, now, api_base_url, attempts)
+        response, answered_at = _fetch_detail_with_retries(chain_id, address, file, now, api_base_url, attempts)
+        # A rate limit counts from the response. Everything else counts from the
+        # lookup, so that a daily scan does not find yesterday's answer fresh.
+        base_time = answered_at if response.rate_limited else now_
         delay = datetime.timedelta(seconds=response.retry_after)
         if response.outcome == "success":
             raw = response.raw
@@ -742,7 +754,7 @@ def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.date
             record = records.get(address, {})
             if record.get("attempt_at") and record["attempt_at"] > now_.isoformat():
                 return
-            record.update(outcome=response.outcome, attempt_at=now_.isoformat(), retry_at=(now_ + delay).isoformat())
+            record.update(outcome=response.outcome, attempt_at=now_.isoformat(), retry_at=(base_time + delay).isoformat())
             if response.outcome == "success":
                 metadata = _parse_vault_detail(response.raw)
                 visible = metadata["is_visible"]
@@ -781,18 +793,23 @@ def fetch_lagoon_metadata_snapshot(chain_id: int, vault_address: HexAddress | st
     """
     assert Web3.is_address(vault_address), f"Invalid Lagoon address: {vault_address}"
     now_ = now_ or native_datetime_utc_now()
+    now = _start_clock(now_)
     cache_path.mkdir(parents=True, exist_ok=True)
     file = _get_cache_file(cache_path, chain_id)
     if refresh_listing:
         _refresh_catalogue(chain_id, file, now_, api_base_url)
     address = vault_address.lower()
-    _refresh_detail(chain_id, address, file, now_, api_base_url, force, attempts)
+    _refresh_detail(chain_id, address, file, now_, now, api_base_url, force, attempts)
     data = _read_cache(file, chain_id)
     record = data["details"].get(address, {})
     outcome = record.get("outcome", "unavailable")
     retry_at = record.get("retry_at")
-    if _is_due(retry_at, now_) and not _is_due(data.get("provider_retry_at"), now_):
-        outcome, retry_at = "unavailable", data["provider_retry_at"]
+    provider_retry_at = data.get("provider_retry_at")
+    if _is_due(retry_at, now()) and not _is_due(provider_retry_at, now()):
+        outcome = "unavailable"
+    if outcome == "unavailable":
+        # The caller may ask again only after both waits.
+        retry_at = max(filter(None, (retry_at, provider_retry_at)), default=None)
     # Records written before the listing answer existed still prove a 404.
     listing = record.get("listing") or ("not_found" if record.get("outcome") == "not_found" else None)
     return LagoonMetadataSnapshot(
@@ -821,6 +838,7 @@ def fetch_lagoon_vaults_for_chain(chain_id: int, cache_path: Path = DEFAULT_CACH
     :return: Checksummed address-to-payload map, including retained history.
     """
     now_ = now_ or native_datetime_utc_now()
+    now = _start_clock(now_)
     cache_path.mkdir(parents=True, exist_ok=True)
     file = _get_cache_file(cache_path, chain_id)
     force = max_cache_duration <= datetime.timedelta(0)
@@ -835,7 +853,7 @@ def fetch_lagoon_vaults_for_chain(chain_id: int, cache_path: Path = DEFAULT_CACH
     targets = set(data["listed"] or ()) | {a.lower() for c, a in LAGOON_REVIEWED_HIDDEN_VAULTS if c == chain_id}
     for address in sorted(targets):
         logger.info("Refreshing Lagoon detail %s on chain %s", address, chain_id)
-        _refresh_detail(chain_id, address, file, now_, api_base_url, force)
+        _refresh_detail(chain_id, address, file, now_, now, api_base_url, force)
     return _load_cached_vaults(file, chain_id)
 
 
