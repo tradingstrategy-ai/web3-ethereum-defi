@@ -5,7 +5,7 @@ Purpose: Publish the reviewed description of the Goldstein LP rewards strategy.
 Scope: Only _short_description and _description for Working USDC on Arbitrum.
 Branch: feat/working-usdc-description
 PR title: feat: describe the Working USDC vault
-PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/compare/master...feat/working-usdc-description
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1958
 Preserves: Curator attribution, tags, notes, other metadata, prices and reader state.
 Expected: Up to two fields updated on one row. Missing rows are left for discovery.
 
