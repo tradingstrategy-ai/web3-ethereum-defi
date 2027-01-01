@@ -4,10 +4,13 @@ role: curator
 upshift-strategist:
   - Y10K Capital
 website: https://www.y10k.capital/
-short_description: Y10K Capital is Yield Network's onchain asset-management vehicle for private liquidity and curated lending opportunities.
+short_description: Y10K Capital operates vaults that supply early funding for new stablecoins and lending markets.
 long_description: |
-  Y10K Capital describes itself as the asset-management arm of Yield Network. It allocates capital across structured pre-deposits, genesis launches and curated lending markets, with curation and risk operations provided by RockawayX.
-  Upshift lists Y10K Capital as the strategist for a Solana vault. The exact strategist mapping covers this public Upshift metadata even though the current vault is not EVM-based.
+  [Y10K Capital](https://www.y10k.capital/) commits funds to [new lending markets](https://www.y10k.capital/thesis) before they open and keeps those deposits in place through launch. It also supplies the first deposits for new [stablecoins](https://tradingstrategy.ai/glossary/stablecoin), tokens designed to track the value of an asset such as the US dollar.
+
+  Y10K Capital [launched its first vaults in 2026](https://x.com/y10kcapital/status/2136571208510722520). Yield Network [finds private deals](https://www.y10k.capital/about) for these vaults. RockawayX monitors risk for [eY10K](https://tradingstrategy.ai/vaults/ember-y10k), Y10K Capital’s USDC vault.
 other-links:
+  - title: Y10K Capital’s 2026 review of vault launches and early liquidity commitments
+    url: https://x.com/y10kcapital/status/2136571208510722520
   - title: Upshift vault API
     url: https://api.upshift.finance/v1/tokenized_vaults
