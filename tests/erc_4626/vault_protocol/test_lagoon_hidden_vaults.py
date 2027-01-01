@@ -21,8 +21,8 @@ from eth_defi.vault.strategy_tag import StrategyTag
 
 ETHEREUM_CHAIN_ID = 1
 
-#: Kamui's Stable Vault, hidden from Lagoon's app and reviewed.
-PRIVATE_VAULT_ADDRESS = HexAddress("0xcda323c2df692d989b24ba51d0acca924cf9a344")
+#: Syntropia USDC #2, hidden from Lagoon's app and reviewed. It has no handwritten copy.
+PRIVATE_VAULT_ADDRESS = HexAddress("0x8e58388e11edda9a4ae40181f44763c1cfdd5355")
 
 #: A hidden vault nobody has reviewed.
 UNREVIEWED_ADDRESS = HexAddress("0x1111111111111111111111111111111111111111")

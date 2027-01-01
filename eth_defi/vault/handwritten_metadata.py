@@ -903,194 +903,687 @@ ROCKAWAYX_LIMINAL_VAULT_METADATA: Final[dict[tuple[int, HexAddress], Handwritten
 }
 
 
-#: Reviewed vaults of the 13 Lagoon curator profiles maintained in November 2026.
-#: Exact deployment evidence and missing strategy disclosures are recorded in
-#: docs/protocol-research/lagoon-curator-onboarding-2026-11-10.md.
+#: Reviewed Lagoon vaults, and the Morpho vaults of the same curators.
+#:
+#: Lagoon copy was last checked against current sources on 2027-01-01. Sources,
+#: gaps and the outcome for vaults without copy are recorded in
+#: docs/protocol-research/lagoon-descriptions-2027-01-01.md. The original curator
+#: review is docs/protocol-research/lagoon-curator-onboarding-2026-11-10.md.
 LAGOON_CURATOR_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (1, HexAddress("0x2746f31096f23670caf4043f8b30d8d02405a257")): HandwrittenVaultMetadata(
         name="stETH Redemption Carry",
-        short_description="The vault buys discounted staked ether tokens and redeems them for ether to earn the price difference.",
-        description=("#### Vault's trading strategy\n\nThe vault buys stETH, a token representing ether staked through Lido, on [Curve](https://curve.finance/) when it trades below its redemption value. It receives ether through [Lido's withdrawal queue](https://docs.lido.fi/contracts/withdrawal-queue-erc721/). A longer wait ties up funds and reduces what the vault can earn from lending.\n\nThe [automated trading rules](https://www.sigmalabs.fi/papers/lagoon-governance.pdf) require the expected gain after transaction costs to beat lending by a minimum margin. While the vault waits for a qualifying trade, it lends wrapped ether through sigmaETH on [Morpho Blue](https://morpho.org/)."),
+        short_description="Algorithmic stETH discount carry between Curve and Lido's withdrawal queue",
+        description="""#### Vault's trading strategy
+
+[Algorithmic carry trade](https://www.sigmalabs.fi/papers/lagoon-governance.pdf) in stETH, the staked ether token of Lido. Discounted stETH is bought on [Curve](https://curve.finance/) and redeemed for ether at par through [Lido's withdrawal queue](https://docs.lido.fi/contracts/withdrawal-queue-erc721/). The return is the discount captured over the queue time.
+
+Entry requires the expected gain after transaction costs to exceed the lending yield by a minimum margin. Idle capital is lent as wrapped ether through sigmaETH on [Morpho Blue](https://morpho.org/).
+
+#### Risks
+
+A longer withdrawal queue lowers the annualised carry and delays redemptions.""",
         link="",
     ),
     (1, HexAddress("0x401550bc1ce4fb0ffdd86015f49142bbaad29ad8")): HandwrittenVaultMetadata(
         name="VOLTA90 MULTI ASSET STRATEGY",
-        short_description="The vault trades contracts tracking traditional and crypto markets using human decisions supported by automated screening and risk controls.",
-        description=(
-            "#### Vault's trading strategy\n\nThe vault takes [positions tied to price movements](https://volta90.trade/) in equities, "
-            "commodities, indices and crypto markets through [Hyperliquid](https://hyperliquid.xyz/). These contracts can gain or los"
-            "e value as the referenced markets move, rather than paying a predictable rate of interest.\n\nAutomated screeners and aler"
-            "ts identify opportunities continuously, while VOLTA90's human operators choose and approve positions. Execution and risk"
-            " controls are automated; exposures change with market conditions and operator judgement within concentration limits.\n\nTh"
-            "e strategy uses [leverage](https://tradingstrategy.ai/glossary/leverage), taking positions larger than the capital set a"
-            "side to support them. Total market exposure is capped at twice the portfolio value, with margin limits of three times th"
-            "e capital shared across positions or twice the capital reserved for an individual position. Adverse moves can cause [liq"
-            "uidation](https://tradingstrategy.ai/glossary/liquidation), the forced closure of positions when their supporting funds "
-            "become insufficient.\n\n**Access is invite-only.** Applicants must request approval before investing.\n\n#### Share migratio"
-            "n and charging basis\n\nThe [September 2026 migration](https://volta90.trade/blog/volta90-ethereum-migration) created a ne"
-            "w share token and a new performance-fee reference price; holders do not inherit the old shares' previous peak value. The"
-            " reference resets quarterly, so performance charges use this product's reset schedule rather than a single permanent hig"
-            "h-water mark. A 2% redemption charge is refunded under the product terms when the holding period exceeds three months."
-        ),
+        short_description="Discretionary multi-asset directional trading on Hyperliquid, covering equities, commodities, indices, FX and crypto",
+        description="""#### Vault's trading strategy
+
+Discretionary directional trading across [five market groups](https://docs.volta90.trade/overview/trading-universe): crypto, metals and commodities, indices and ETFs, equities, and rates and FX. Positions are taken through perpetual futures and spot markets on [Hyperliquid](https://hyperliquid.xyz/).
+
+#### How trading decisions are made
+
+Algorithmic screeners and alerts flag opportunities continuously, and every position is approved by the managers. Execution and risk controls are automated. Exposure is trimmed or hedged as conditions change, within caps on sector concentration, total exposure and [leverage](https://tradingstrategy.ai/glossary/leverage).
+
+#### Risks
+
+Returns depend on directional calls, and leveraged positions face [liquidation](https://tradingstrategy.ai/glossary/liquidation) in adverse moves. Equity and commodity perpetuals can gap when the underlying market is closed.
+
+#### Access and charging basis
+
+**Deposits are by invitation only.** The [performance fee](https://docs.volta90.trade/economics/fees) is charged above a high-water mark that resets each quarter, so gains that only recover an earlier loss can be charged again.""",
         link="https://tradingstrategy.ai/vaults/volta90-multi-asset-strategy-2",
     ),
     (1, HexAddress("0x4cb280e63251b9ab24a54def74bf5995d82ff398")): HandwrittenVaultMetadata(
         name="Rho X Liquidity Provider",
-        short_description="The vault supplies trading capital to Rho markets to earn fees and differences between buying and selling prices.",
-        description="#### Vault's trading strategy\n\nThe vault [supplies trading capital across Rho products](https://app.lagoon.finance/api/vault?chainId=1&address=0x4cb280e63251b9ab24a54def74bf5995d82ff398) through [Rho X](https://rho.trading/). It aims to earn trading fees and the difference between prices at which assets are bought and sold.\n\nAllocations are spread across markets within risk limits. The individual Rho products and numerical risk limits are not disclosed. Positions can lose money if prices move against the inventory held for traders.",
+        short_description="Market making and liquidity provision in crypto interest rate futures on Rho X",
+        description="""#### Vault's trading strategy
+
+[Liquidity provision and market making](https://x.rho.trading/vault) on Rho X, a derivatives exchange for crypto interest rates. Its [rate markets](https://docs.rho.trading/) reference [funding rates](https://tradingstrategy.ai/glossary/funding-rate) for bitcoin, ether and SOL perpetual futures and the CESR ether staking rate. Returns come from trading fees and bid-ask spreads.
+
+Exposure is spread across Rho products. The allocation between them and the quoting rules are not disclosed.
+
+#### Risks
+
+Inventory built up while quoting loses value when rates move against it, and funding rates can reprice sharply during market stress.""",
         link="https://tradingstrategy.ai/vaults/rho-x-liquidity-provider",
     ),
     (1, HexAddress("0x59b7942f7d2afd085691ce65c152e0d38d4eff22")): HandwrittenVaultMetadata(
         name="Gami lvlUSD",
-        short_description="The vault invests lvlUSD across lending and trading pools and seeks additional token incentives.",
-        description="#### Vault's trading strategy\n\nThe vault [invests lvlUSD, a US dollar-pegged stablecoin](https://app.lagoon.finance/api/vault?chainId=1&address=0x59b7942f7d2afd085691ce65c152e0d38d4eff22), in lending markets, pools that fund token exchanges and products offering fixed income. Returns can come from borrower interest, trading fees and incentive tokens; reward points have no assured cash value.\n\nGami Capital and Stake Capital jointly curate the strategy. The investment platforms and any borrowing arrangements are not disclosed.",
+        short_description="lvlUSD yield from money markets, leveraged fixed-income positions and incentive programmes",
+        description="""#### Vault's trading strategy
+
+[Stablecoin yield strategy](https://app.lagoon.finance/vault/1/0x59b7942f7d2afd085691ce65c152e0d38d4eff22) centred on lvlUSD, the US dollar stablecoin of [Level](https://www.level.money/). Capital is lent on money markets, used in leveraged fixed-income positions and placed where points and governance incentives are available. A further aim is to deepen lvlUSD market liquidity.
+
+Allocation is managed jointly by Gami Capital and Stake Capital. The venues are not disclosed.
+
+#### Risks
+
+Holding lvlUSD adds exposure to its peg beyond the deposit asset. [Leverage](https://tradingstrategy.ai/glossary/leverage) magnifies losses when fixed-income positions are marked down, and points may never convert into tokens of value.""",
         link="https://tradingstrategy.ai/vaults/gami-capital-lvlusd",
     ),
     (1, HexAddress("0x7d2c2f54792ad72cb834d298f542145b06b703cb")): HandwrittenVaultMetadata(
         name="Murmurr USDC One",
-        short_description="The vault allocates USDC among Morpho lending portfolios across four blockchains to earn borrower interest.",
-        description=(
-            "#### Vault's trading strategy\n\nThe vault [allocates money among lending portfolios](https://app.lagoon.finance/api/vault"
-            "?chainId=1&address=0x7d2c2f54792ad72cb834d298f542145b06b703cb) on [Morpho](https://morpho.org/) across Ethereum, Base, H"
-            "yperEVM and Monad. Borrowers pay interest and pledge assets that can be sold to repay loans; the strategy is restricted "
-            "to USDC lending.\n\nMurmurr's allocator ranks markets using expected yield and the quality of pledged assets, subject to l"
-            "imits on individual assets, portfolios and blockchains. Automated checks reject unsuitable markets and trigger exits whe"
-            "n liquidity or borrowing levels breach limits.\n\nTransfers between blockchains use [Circle CCTP](https://developers.circl"
-            "e.com/cctp), which burns tokens on one chain and issues them on another. Withdrawals depend on available lending liquidi"
-            "ty; selling pledged assets may not recover everything owed. Older records use the DeTrade name, but a management-handove"
-            "r date is not disclosed."
-        ),
+        short_description="Rules-based USDC lending across curated Morpho vaults on Ethereum, Base, HyperEVM and Monad",
+        description="""#### Vault's trading strategy
+
+USDC lending through a set of Morpho Vault V2 sleeves, placed by a [risk-adjusted allocator](https://docs.murmurr.xyz/how-it-works/allocator) on [Morpho](https://morpho.org/). Diversified sleeves cover blue-chip collateral, Coinbase-wrapped assets such as cbXRP and a wider frontier set. Two single-collateral sleeves lend against WHYPE, the wrapped form of Hyperliquid's HYPE, and [aHYPER](https://defillama.com/rwa/asset/aHYPER), the share token of a delta-neutral fund run by Hyperithm. Other loan assets and directional positions are excluded.
+
+#### How trading decisions are made
+
+Markets in the diversified sleeves are ranked by expected yield and collateral quality. Position size is limited to a share of each market's exit liquidity, and [published limits](https://transparency.murmurr.xyz/) cap exposure to each collateral and set a minimum share on Ethereum. Capital moves between networks only as native USDC through [Circle CCTP](https://developers.circle.com/cctp).
+
+An automated monitor trims positions that breach these limits and withdraws from overheated markets ahead of scheduled reallocations.
+
+#### Risks
+
+Lenders bear any bad debt left when collateral is sold below the loan value, and less liquid collateral raises that risk. High utilisation can delay exits.""",
         link="https://tradingstrategy.ai/vaults/detrade-morpho-x-chain-usdc",
     ),
     (1, HexAddress("0x9a458370556a68bdc130a80c35b294d0ad947a6a")): HandwrittenVaultMetadata(
         name="Hub Capital crvUSD Vault",
-        short_description="The vault targets income paid in readily tradeable tokens and excludes points and other illiquid rewards.",
-        description="#### Vault's trading strategy\n\nThe vault [targets income paid in readily tradeable tokens](https://app.lagoon.finance/api/vault?chainId=1&address=0x9a458370556a68bdc130a80c35b294d0ad947a6a), excluding points and other rewards that cannot readily be sold. The investment platforms and the activities generating that income are not disclosed.",
+        short_description="Stablecoin yield from established DeFi protocols, excluding points and other illiquid rewards",
+        description="""#### Vault's trading strategy
+
+[Yield mandate](https://app.lagoon.finance/vault/1/0x9a458370556a68bdc130a80c35b294d0ad947a6a) restricted to protocols, strategies and tokens that the manager classes as blue chip, with returns targeted above the [Aave](https://aave.com/) USDC lending rate. Incentives count only when paid in liquid tokens; points programmes and other illiquid rewards are excluded.
+
+The instruments and venues are not disclosed.""",
         link="https://tradingstrategy.ai/vaults/hub-capital-crvusd-vault",
     ),
     (1, HexAddress("0xca790385506b790554571cbc9da73f0130cdcfd5")): HandwrittenVaultMetadata(
         name="Hub Capital USDC vault",
-        short_description="The vault targets income paid in readily tradeable tokens and excludes points and other illiquid rewards.",
-        description="#### Vault's trading strategy\n\nThe vault [targets income paid in readily tradeable tokens](https://app.lagoon.finance/api/vault?chainId=1&address=0xca790385506b790554571cbc9da73f0130cdcfd5), excluding points and other rewards that cannot readily be sold. The investment platforms and the activities generating that income are not disclosed.",
+        short_description="Stablecoin yield from established DeFi protocols, excluding points and other illiquid rewards",
+        description="""#### Vault's trading strategy
+
+[Yield mandate](https://app.lagoon.finance/vault/1/0xca790385506b790554571cbc9da73f0130cdcfd5) restricted to protocols, strategies and tokens that the manager classes as blue chip, with returns targeted above the [Aave](https://aave.com/) USDC lending rate. Incentives count only when paid in liquid tokens; points programmes and other illiquid rewards are excluded.
+
+[Holdings in January 2027](https://app.lagoon.finance/vault/1/0xca790385506b790554571cbc9da73f0130cdcfd5) were stablecoin liquidity staked through [Stake DAO](https://www.stakedao.org/), lending and borrowing on [Morpho](https://morpho.org/), and msUSD, the US dollar stablecoin of [Metronome](https://metronome.io/).""",
         link="https://tradingstrategy.ai/vaults/hub-capital-usdc-vault",
     ),
     (1, HexAddress("0xf02030ab0d7385ce4cc2f7f64b7b44430fb44c89")): HandwrittenVaultMetadata(
         name="Cross-chain USDC Lending",
-        short_description="The vault lends USDC and moves it between blockchains when the extra interest is expected to cover the cost.",
-        description=("#### Vault's trading strategy\n\nBorrowers on [Morpho Blue](https://morpho.org/) pledge assets to secure loans and pay interest to the vault. Lenders can lose money if selling those assets fails to cover a loan.\n\nThe vault’s [allocation rules](https://www.sigmalabs.fi/papers/cross-chain-usdc-lending-governance.pdf) compare lending markets on Ethereum, Optimism, Base, Arbitrum, Polygon, Monad and HyperEVM. They account for how much each rate would fall if the vault supplied more money. The software uses [Circle’s USDC transfer service](https://developers.circle.com/cctp) only when the expected extra interest over the planned lending period covers transfer fees and interest forgone in transit."),
+        short_description="Algorithmic cross-chain USDC lending on Morpho Blue across seven networks",
+        description="""#### Vault's trading strategy
+
+Direct USDC lending on [Morpho Blue](https://morpho.org/), with capital moved between Ethereum, Optimism, Base, Arbitrum, Polygon, Monad and HyperEVM under a published [allocation and governance paper](https://www.sigmalabs.fi/papers/cross-chain-usdc-lending-governance.pdf). Borrower interest is the only source of return.
+
+#### How trading decisions are made
+
+Allocation is algorithmic. Each market is sized on its marginal rate, accounting for how far additional supply would push that rate down. Transfers through [Circle CCTP](https://developers.circle.com/cctp) take place only when the extra yield covers the transfer cost over the expected holding period.
+
+Eligible markets lend USDC against established [collateral](https://tradingstrategy.ai/glossary/collateral). Limits apply to the share of each market supplied, to concentration in any one market and to market utilisation.
+
+#### Risks
+
+High utilisation can delay withdrawals from a lending market, and collateral sold below the value of a loan leaves lenders with bad debt. Capital in transit between networks earns no interest.""",
         link="https://tradingstrategy.ai/vaults/cross-chain-usdc-lending",
     ),
     (143, HexAddress("0xe95074a86fead8647edff36af2f3f1dd7e8f7adb")): HandwrittenVaultMetadata(
         name="DeTrade Core AUSD",
-        short_description="The vault rotates among stablecoin reward programmes and reinvests incentive tokens collected every eight hours.",
-        description="#### Vault's trading strategy\n\nThe vault [allocates to stablecoin reward programmes](https://app.lagoon.finance/api/vault?chainId=143&address=0xe95074a86fead8647edff36af2f3f1dd7e8f7adb) distributed through [Merkl](https://merkl.xyz/). It can hold several dollar-pegged stablecoins, so deposits also take on the risks of the other tokens used.\n\nRewards are collected every eight hours and reinvested in participating programmes. The underlying lending or trading pools are not identified; Merkl distributes rewards rather than operating those investments. Incentive values can fall and stablecoins can trade below their intended value.",
+        short_description="Rotation between incentivised AUSD, USDC and USDT campaigns on Monad",
+        description="""#### Vault's trading strategy
+
+[Incentive farming](https://app.lagoon.finance/vault/143/0xe95074a86fead8647edff36af2f3f1dd7e8f7adb) across stablecoin campaigns in AUSD, USDC and USDT distributed through [Merkl](https://merkl.xyz/). AUSD is the US dollar stablecoin of [Agora](https://www.agora.finance/). Rewards are claimed every eight hours and compounded into one of the active campaigns.
+
+The underlying lending and liquidity venues are not disclosed.
+
+#### Risks
+
+Returns fall when campaigns end or reward tokens lose value. Rotation into other stablecoins adds peg exposure beyond AUSD.""",
         link="https://tradingstrategy.ai/vaults/detrade-core-ausd",
     ),
     (8453, HexAddress("0x0a63471da694fc822f5a0a0b65978dda8c8edbe5")): HandwrittenVaultMetadata(
         name="DeTrade Applefarm USDC",
-        short_description="The vault supplies USDC and USDT to Curve pools on Etherlink to earn trading fees and token rewards.",
-        description="#### Vault's trading strategy\n\nThe vault [supplies money to stablecoin trading pools](https://app.lagoon.finance/api/vault?chainId=8453&address=0x0a63471da694fc822f5a0a0b65978dda8c8edbe5) on [Curve](https://curve.finance/) on Etherlink. Returns come from exchange fees and reward programmes distributed through [Merkl](https://merkl.xyz/).\n\nThe portfolio holds both USDC and USDT. The route for moving money to Etherlink and the exact Curve pools are not disclosed. A stablecoin losing its dollar value or falling rewards can reduce the value returned to depositors.",
+        short_description="USDC and USDT liquidity provision on Curve on Etherlink with Merkl incentives",
+        description="""#### Vault's trading strategy
+
+[Stablecoin liquidity provision](https://app.lagoon.finance/vault/8453/0x0a63471da694fc822f5a0a0b65978dda8c8edbe5) in USDC and USDT on [Curve](https://curve.finance/) on Etherlink, a Tezos layer 2 network. Returns combine swap fees with incentive tokens distributed through [Merkl](https://merkl.xyz/).
+
+#### Risks
+
+The pool accumulates the weaker stablecoin when USDC and USDT diverge. Income falls when incentive programmes are reduced or end.""",
         link="https://tradingstrategy.ai/vaults/detrade-applefarm-usdc-2",
     ),
     (8453, HexAddress("0x4efc07dca8697792119484af33549f33ab11bf3c")): HandwrittenVaultMetadata(
         name="MoneyFi FlowForge Vault",
-        short_description="The vault allocates stablecoins to investment pools across blockchains, including Aptos, using a risk and return scoring model.",
-        description="#### Vault's trading strategy\n\nThe vault [allocates stablecoins to investment pools across blockchains](https://app.lagoon.finance/api/vault?chainId=8453&address=0x4efc07dca8697792119484af33549f33ab11bf3c), including Aptos. MoneyFi scores opportunities using returns, risk, the amount already invested and the availability of funds for withdrawals.\n\nThe exact platforms and the split of income between lending interest, trading fees and rewards are not disclosed. Stablecoin investments can still lose money; a scoring model does not guarantee repayment or preservation of capital.",
+        short_description="Stablecoin pool allocation on Aptos guided by a credit scoring model",
+        description="""#### Vault's trading strategy
+
+[Stablecoin yield allocation](https://app.lagoon.finance/vault/8453/0x4efc07dca8697792119484af33549f33ab11bf3c) across DeFi pools on Aptos and other networks, run by MoneyFi. Pools were ranked by a proprietary credit score covering yield, risk, pool size and liquidity, and capital was moved towards the higher-ranked ones.
+
+The individual venues and the split between lending interest, swap fees and incentives were not disclosed.""",
         link="https://tradingstrategy.ai/vaults/moneyfi-flowforge-vault",
     ),
     (8453, HexAddress("0x8092ca384d44260ea4feaf7457b629b8dc6f88f0")): HandwrittenVaultMetadata(
         name="DeTrade Core USDC",
-        short_description="The vault earns stablecoin lending income and rewards, with optional borrowing to increase investments.",
-        description="#### Vault's trading strategy\n\nThe vault's [Core strategy](https://detrade.fund/) lends through [Morpho](https://morpho.org/) and can use [Aave](https://aave.com/) and [Pendle](https://pendle.finance/), where rights to future yield can be traded. Incentive tokens distributed through [Merkl](https://merkl.xyz/) are reinvested.\n\nThe strategy may borrow and reinvest when expected income exceeds borrowing costs. This creates [leverage](https://tradingstrategy.ai/glossary/leverage), increasing both potential gains and losses. DeTrade actively manages allocations.",
+        short_description="Actively managed stablecoin lending on Morpho with Merkl incentives and opportunistic looping",
+        description="""#### Vault's trading strategy
+
+Actively managed [allocation across Morpho curated vaults and markets](https://app.detrade.fund/vault/8453/0x8092ca384d44260ea4feaf7457b629b8dc6f88f0), with further deployment on [Aave](https://aave.com/) and [Pendle](https://pendle.finance/) as opportunities change. Holdings stay in US dollar stablecoins. Returns combine borrower interest with incentive tokens distributed through [Merkl](https://merkl.xyz/), which are compounded.
+
+Allocation is discretionary. Looping, in which borrowed stablecoins are redeployed as further collateral, is used when the carry over borrowing costs justifies the added [leverage](https://tradingstrategy.ai/glossary/leverage). Positions are held on Base and selectively on Ethereum.
+
+#### Risks
+
+A rise in borrowing rates can turn looped positions negative, and a fall in collateral value can trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation). Allocation through third-party curated vaults adds exposure to the market selection of those curators.""",
         link="https://tradingstrategy.ai/vaults/detrade-core-usdc",
     ),
     (8453, HexAddress("0x9b97bfdfe44d1b113ecd4bf2f243ed36aca34523")): HandwrittenVaultMetadata(
         name="DeTrade Core ETH",
-        short_description="The vault uses interest-earning ether tokens to secure borrowing for additional stablecoin investments.",
-        description="#### Vault's trading strategy\n\nThe vault's [Core strategy](https://detrade.fund/) uses tokens representing staked ether as security for loans on [Morpho](https://morpho.org/) and [Aave](https://aave.com/). These tokens earn rewards for helping secure networks, while borrowed stablecoins fund additional investments, including Core USDC.\n\nIncome combines staking rewards, stablecoin investment returns and reinvested [Merkl](https://merkl.xyz/) incentives, after borrowing costs. Falling ether prices can trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation), a forced sale of pledged assets to repay loans. DeTrade manages the allocations; borrowing limits are not disclosed.",
+        short_description="Staked ether collateral borrowed against on Morpho and Aave to fund stablecoin yield",
+        description="""#### Vault's trading strategy
+
+[Ether-denominated carry strategy](https://detrade.fund/) with staked ether tokens posted as [collateral](https://tradingstrategy.ai/glossary/collateral) on [Morpho](https://morpho.org/) and [Aave](https://aave.com/). Borrowed stablecoins fund further positions, including [DeTrade Core USDC](https://tradingstrategy.ai/vaults/detrade-core-usdc). Returns combine staking rewards, the spread between stablecoin yields and borrowing costs, and reinvested [Merkl](https://merkl.xyz/) incentives.
+
+Allocation is managed by DeTrade. Borrowing limits are not disclosed.
+
+#### Risks
+
+A fall in the ether price can trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation), and the spread turns negative when borrowing costs exceed the stablecoin yield.""",
         link="",
     ),
     (8453, HexAddress("0xb09f761cb13baca8ec087ac476647361b6314f98")): HandwrittenVaultMetadata(
         name="722Capital-USDC",
-        short_description="The vault combines offsetting trading positions, price-difference trades and repeated borrowing and reinvestment.",
-        description="#### Vault's trading strategy\n\nThe [investment mandate](https://app.lagoon.finance/api/vault?chainId=8453&address=0xb09f761cb13baca8ec087ac476647361b6314f98) combines positions intended to offset market price movements, trades on price differences between related instruments and repeated borrowing and reinvestment. It also seeks incentive tokens and early participation rewards from newer investment platforms. The trading and lending venues are not disclosed.\n\nOffsetting positions can still lose money when the instruments diverge, and borrowing costs can exceed investment income. Reward points and potential token distributions have no assured cash value.",
+        short_description="Actively rotated stablecoin yield from lending, liquidity provision, basis trades and leveraged looping",
+        description="""#### Vault's trading strategy
+
+[Multi-strategy stablecoin yield](https://app.lagoon.finance/vault/8453/0xb09f761cb13baca8ec087ac476647361b6314f98) combining [delta-neutral](https://tradingstrategy.ai/glossary/delta-neutral) positions, basis trades and leveraged looping, with capital rotated between [yield farms](https://722.capital/) on venues including [Morpho](https://morpho.org/) and [Pendle](https://pendle.finance/), a market for trading future yield. Early positions in newer protocols are taken for incentive tokens.
+
+Allocation is discretionary. The full venue list and the venues used for hedges and basis trades are not disclosed.
+
+#### Risks
+
+Basis and hedged positions lose money when their legs diverge. Looped positions carry [liquidation](https://tradingstrategy.ai/glossary/liquidation) risk and lose money when borrowing costs exceed the yield, while newer protocols add smart contract risk.""",
         link="https://tradingstrategy.ai/vaults/722capital-usdc",
     ),
     (8453, HexAddress("0xb725f2277f3f62ad017a6dc418433b326a9f6334")): HandwrittenVaultMetadata(
         name="MSA - Portefeuille Défensif",
-        short_description="The vault concentrates on bitcoin, with ether and selected smaller tokens plus additional income investments.",
-        description="#### Vault's trading strategy\n\nThe vault [concentrates on bitcoin](https://app.lagoon.finance/api/vault?chainId=8453&address=0xb725f2277f3f62ad017a6dc418433b326a9f6334), alongside ether and selected smaller tokens. MSA chooses the assets; holdings may remain idle or be invested to earn additional income.\n\nPerformance is monitored continuously, and profits can be moved into stablecoin investments while awaiting new opportunities. The trading and income platforms are not disclosed. Scheduled reallocation is part of the mandate, but whether reviews occur twice monthly or every two months is unclear.\n\nThe portfolio remains exposed to token price declines; a defensive allocation is not a capital guarantee.",
+        short_description="Bitcoin-concentrated discretionary portfolio with ether and selected sector tokens",
+        description="""#### Vault's trading strategy
+
+[Discretionary long-only portfolio](https://app.lagoon.finance/vault/8453/0xb725f2277f3f62ad017a6dc418433b326a9f6334) concentrated in bitcoin, complemented by ether and a selection of leading sector tokens. Assets are selected by MySeedAdvisor. Most tokens are held idle, although USDC, bitcoin and ether can be placed in DeFi for yield.
+
+Weights are reviewed twice a month and changed only when necessary. Profits taken are held in yield-bearing positions until redeployed. [Holdings in January 2027](https://app.lagoon.finance/vault/8453/0xb725f2277f3f62ad017a6dc418433b326a9f6334) were mainly [Gami](https://gamilabs.io/) vaults in wrapped bitcoin, USDC and ether, with other tokens held directly.
+
+#### Risks
+
+Returns depend mainly on the bitcoin price. The defensive label refers to asset selection and does not limit [drawdowns](https://tradingstrategy.ai/glossary/drawdown).""",
         link="https://tradingstrategy.ai/vaults/msa-portefeuille-defensif",
     ),
     (8453, HexAddress("0xbe7db44f4ce20dac83b578b94fd35087f66e9754")): HandwrittenVaultMetadata(
         name="TruMarket",
-        short_description="The vault finances agricultural shipments from Latin American exporters to buyers in Europe, the US, Asia and the UAE.",
-        description="#### Vault's trading strategy\n\nDeposits [finance agricultural trade](https://app.lagoon.finance/api/vault?chainId=8453&address=0xbe7db44f4ce20dac83b578b94fd35087f66e9754) linking exporters in Latin America, including Peru and Chile, with buyers in Europe, the US, Asia and the UAE. Money is provided when goods ship, with repayment after delivery; borrower payments generate investor income.\n\n[TruMarket](https://www.trumarket.tech/) selects and structures deals, checks trade documents and monitors shipments and repayments. The individual borrowers and loan pricing are not disclosed. Delayed deliveries or unpaid invoices can delay withdrawals or cause losses.",
+        short_description="Trade finance for Latin American agricultural exporters shipping to Europe, the US, Asia and the UAE",
+        description="""#### Vault's trading strategy
+
+[Short-term trade finance](https://app.lagoon.finance/vault/8453/0xbe7db44f4ce20dac83b578b94fd35087f66e9754) for agricultural exporters in Latin America, including Peru and Chile, selling to buyers in Europe, the US, Asia and the UAE. Funding is released when goods ship and repaid after delivery. Returns come from the financing charges on each shipment.
+
+Deals are originated and structured by TruMarket. Each one is [scored before funding](https://www.trumarket.tech/) on counterparty, product, trade route and transaction structure.
+
+Eligible receivables are covered by [Coface](https://www.coface.com/) trade credit insurance against buyer non-payment. **The insurance protects the receivable, not depositors' capital directly.** Individual borrowers and loan pricing are not disclosed.
+
+#### Risks
+
+Delayed shipments, rejected goods or unpaid invoices can postpone redemptions or cause losses. Insurance does not extend to receivables outside its eligibility terms.""",
         link="https://tradingstrategy.ai/vaults/trumarket-2",
     ),
     (8453, HexAddress("0xd4401d8bea82e4e6c40bb26ae3a04d2fb7ca4550")): HandwrittenVaultMetadata(
         name="DeTrade Core EURC",
-        short_description="The vault uses euro stablecoins to secure dollar borrowing and invests the proceeds for income above financing costs.",
-        description="#### Vault's trading strategy\n\nThe vault's [Core strategy](https://detrade.fund/) pledges euro stablecoins on lending platforms such as [Aave](https://aave.com/) to borrow dollar stablecoins. It invests in Core USDC and euro-denominated lending portfolios on [Morpho](https://morpho.org/), aiming to earn more than its financing costs.\n\nBorrowing increases the portfolio's size and its sensitivity to losses. The strategy targets euro exposure, but the currency-hedging method is not disclosed; this should not be read as a guarantee against exchange-rate losses.",
+        short_description="Euro-collateralised borrowing on Aave recycled into US dollar stablecoin yield",
+        description="""#### Vault's trading strategy
+
+[Euro-denominated carry strategy](https://app.detrade.fund/vault/8453/0xd4401d8bea82e4e6c40bb26ae3a04d2fb7ca4550) with EURC posted as [collateral](https://tradingstrategy.ai/glossary/collateral) on money markets such as [Aave](https://aave.com/) to fund US dollar stablecoin positions. Borrowed capital is allocated mainly to [DeTrade Core USDC](https://tradingstrategy.ai/vaults/detrade-core-usdc), alongside euro lending vaults on [Morpho](https://morpho.org/). The return is the spread between those yields and the borrowing rate, plus incentive tokens.
+
+Allocation is discretionary. Looping is used when it adds carry, and a spot balance is held for withdrawals. Dollar liabilities offset dollar assets, so the net asset value remains exposed to the euro.
+
+#### Risks
+
+The spread turns negative when borrowing costs exceed the yield on the dollar positions. A fall in EUR/USD lowers the value of the collateral against the dollar debt and can lead to [liquidation](https://tradingstrategy.ai/glossary/liquidation).""",
         link="https://tradingstrategy.ai/vaults/detrade-core-eurc",
     ),
     (8453, HexAddress("0xd5c22fa3f7ee979ed7c28e36669b29797ab277e4")): HandwrittenVaultMetadata(
         name="GUSDC",
-        short_description="The vault combines stablecoin lending, funding token exchanges and positions intended to offset market price movements.",
-        description="#### Vault's trading strategy\n\nThe vault [combines lending, funding token exchanges and offsetting trading positions](https://app.lagoon.finance/api/vault?chainId=8453&address=0xd5c22fa3f7ee979ed7c28e36669b29797ab277e4) across several blockchains. Income can come from borrower interest, exchange fees and the trading positions, although the particular instruments, platforms and income split are not disclosed.\n\nOffsetting positions can reduce exposure to broad price movements but do not prevent losses if positions diverge or borrowers fail to repay.",
+        short_description="Market-neutral stablecoin yield from lending, liquidity provision and delta-neutral positions",
+        description="""#### Vault's trading strategy
+
+[Market-neutral multi-strategy allocation](https://app.lagoon.finance/vault/8453/0xd5c22fa3f7ee979ed7c28e36669b29797ab277e4) combining stablecoin lending, liquidity provision and [delta-neutral](https://tradingstrategy.ai/glossary/delta-neutral) positions across several networks. Returns come from borrower interest, trading fees and the carry on hedged positions. The instruments, venues and split between strategies are not disclosed.
+
+#### Risks
+
+Hedged positions lose money when their legs diverge, and lending carries borrower default risk.""",
         link="https://tradingstrategy.ai/vaults/gusdc",
     ),
     (8453, HexAddress("0xf56bfe07b8d6e6d74258cdb6969a633629b06b08")): HandwrittenVaultMetadata(
         name="MSA - Portefeuille Dynamique",
-        short_description="The vault holds bitcoin, ether and selected smaller tokens, with additional income investments and active profit-taking.",
-        description="#### Vault's trading strategy\n\nThe vault [holds bitcoin, ether and smaller sector-specific tokens](https://app.lagoon.finance/api/vault?chainId=8453&address=0xf56bfe07b8d6e6d74258cdb6969a633629b06b08), including investments linked to financial applications and AI. MSA selects the assets and seeks additional income by putting holdings into investment platforms where possible.\n\nPerformance is monitored continuously, and profits can be moved into stablecoin investments while awaiting new opportunities. The trading and income platforms are not disclosed. Scheduled reallocation is part of the mandate, but whether reviews occur twice monthly or every two months is unclear.\n\nThe portfolio remains exposed to token price declines even when holdings also earn income.",
+        short_description="Actively managed bitcoin and ether portfolio with satellite positions in DeFi, AI and consumer tokens",
+        description="""#### Vault's trading strategy
+
+[Discretionary long-only portfolio](https://app.lagoon.finance/vault/8453/0xf56bfe07b8d6e6d74258cdb6969a633629b06b08) built on bitcoin and ether, with satellite positions in tokens from DeFi, AI and mass-market applications. Assets are selected by MySeedAdvisor. Tokens are placed in DeFi to earn additional yield where possible.
+
+The portfolio is reallocated twice a month towards its target weights. Performance is monitored continuously, and profits taken are held in yield-bearing USDC positions until redeployed. [Holdings in January 2027](https://app.lagoon.finance/vault/8453/0xf56bfe07b8d6e6d74258cdb6969a633629b06b08) were mainly [Gami](https://gamilabs.io/) vaults in wrapped bitcoin, USDC and ether, with other tokens held directly or on [Hyperliquid](https://hyperliquid.xyz/).
+
+#### Risks
+
+Returns depend mainly on token prices, and smaller tokens can fall further and be harder to sell than bitcoin or ether.""",
         link="https://tradingstrategy.ai/vaults/msa-portefeuille-dynamique",
     ),
     (42161, HexAddress("0x9e6de1f581d63129af453fe1ea7253b280b4dca8")): HandwrittenVaultMetadata(
         name="Volta90 Multi-asset trading strategy",
-        short_description="The vault traded contracts tracking traditional and crypto markets using human investment decisions.",
-        description=(
-            "#### Vault's trading strategy\n\nThe portfolio took [positions tied to price movements](https://volta90.trade/) in equitie"
-            "s, commodities, indices and crypto markets through [Hyperliquid](https://hyperliquid.xyz/). These contracts gained or lo"
-            "st value as the referenced markets moved, rather than paying a predictable rate of interest.\n\nAutomated screeners and al"
-            "erts supported VOLTA90's human operators in choosing and approving positions. The continued trading book uses [leverage]"
-            "(https://tradingstrategy.ai/glossary/leverage), taking positions larger than the capital supporting them, with the risk "
-            "of forced closure if that capital becomes insufficient. Historical leverage limits for this deployment are not disclosed"
-            ".\n\n#### Share migration\n\nThe [migration announcement](https://volta90.trade/blog/volta90-ethereum-migration) identifies "
-            "a separate Ethereum share token for ongoing subscriptions and redemptions and states that the legacy shares are valueles"
-            "s. The trading book continued, but the two share tokens and their price histories are distinct."
-        ),
+        short_description="Former Arbitrum share class of a discretionary multi-asset trading strategy on Hyperliquid",
+        description="""#### Vault's trading strategy
+
+Discretionary directional trading in equities, commodities, indices and crypto, executed on [Hyperliquid](https://hyperliquid.xyz/). Positions flagged by algorithmic screeners were approved by the managers.
+
+#### Share migration
+
+Settlement moved to a new Ethereum share token, [VOLTA90 multi asset strategy](https://tradingstrategy.ai/vaults/volta90-multi-asset-strategy-2), in September 2026 while the trading book continued. **The remaining Arbitrum shares are [deprecated and have no value](https://volta90.trade/blog/volta90-ethereum-migration)**, and the two share price histories are separate.""",
         link="https://tradingstrategy.ai/vaults/volta90-multi-asset-trading-strategy",
     ),
     (1, HexAddress("0x845339546d90e6e21fdb9638cc7d8d15ebb5e4ac")): HandwrittenVaultMetadata(
         name="Murmurr USDC Blue-Chip",
         short_description="The vault earns interest on USDC loans backed by established crypto assets.",
-        description="#### Vault's trading strategy\n\nThe vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) focuses on loans backed by established crypto assets.\n\nMurmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.\n\nWithdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.",
+        description="""#### Vault's trading strategy
+
+The vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) focuses on loans backed by established crypto assets.
+
+Murmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.
+
+Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.""",
         link="",
     ),
     (1, HexAddress("0x29ca54dd3ae9e43abb10880f5e08da439bf25f99")): HandwrittenVaultMetadata(
         name="Murmurr USDC Frontier",
         short_description="The vault earns interest by lending USDC across selected Morpho markets.",
-        description="#### Vault's trading strategy\n\nThe vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) covers a diversified selection of lending markets; the complete criteria for selecting pledged assets are not disclosed.\n\nMurmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.\n\nWithdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.",
+        description="""#### Vault's trading strategy
+
+The vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) covers a diversified selection of lending markets; the complete criteria for selecting pledged assets are not disclosed.
+
+Murmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.
+
+Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.""",
         link="",
     ),
     (8453, HexAddress("0xcda5dbf58a016158ecd4a226109752cc3a627ec8")): HandwrittenVaultMetadata(
         name="Murmurr USDC cbAssets",
         short_description="The vault earns interest by lending USDC across a diversified selection of Morpho markets.",
-        description="#### Vault's trading strategy\n\nThe vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) covers a diversified selection of lending markets; the complete criteria for selecting pledged assets are not disclosed.\n\nMurmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.\n\nWithdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.",
+        description="""#### Vault's trading strategy
+
+The vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) covers a diversified selection of lending markets; the complete criteria for selecting pledged assets are not disclosed.
+
+Murmurr ranks markets using expected interest income and the quality of pledged assets, subject to concentration and available-liquidity limits. The allocator combines automated checks with curator selection.
+
+Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.""",
         link="",
     ),
     (143, HexAddress("0x9f209b43559b13b783eaa0a6686921c7b174f269")): HandwrittenVaultMetadata(
         name="Murmurr USDC aHYPER",
         short_description="The vault earns interest on USDC loans backed by a single token pledged by borrowers, aHYPER.",
-        description="#### Vault's trading strategy\n\nThe vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) limits the portfolio to one pledged token, aHYPER, whose underlying investments are not explained in this mandate; losses affecting that token therefore concentrate the risk of non-repayment.\n\nMurmurr applies limits on the share of available market liquidity the portfolio can hold. Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.",
+        description="""#### Vault's trading strategy
+
+The vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) limits the portfolio to one pledged token, aHYPER, whose underlying investments are not explained in this mandate; losses affecting that token therefore concentrate the risk of non-repayment.
+
+Murmurr applies limits on the share of available market liquidity the portfolio can hold. Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.""",
         link="",
     ),
     (999, HexAddress("0x3f78bdd48b363ec927dc227d6c80a6e4821c7e10")): HandwrittenVaultMetadata(
         name="Murmurr USDC WHYPE",
         short_description="The vault earns interest on USDC loans backed by a single token pledged by borrowers, WHYPE.",
-        description="#### Vault's trading strategy\n\nThe vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) limits the portfolio to one pledged token, WHYPE, a transferable version of HYPE; losses affecting that token therefore concentrate the risk of non-repayment.\n\nMurmurr applies limits on the share of available market liquidity the portfolio can hold. Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.",
+        description="""#### Vault's trading strategy
+
+The vault lends on [Morpho](https://morpho.org/) to earn interest from borrowers who pledge assets as security. Its [published mandate](https://murmurr.xyz/) limits the portfolio to one pledged token, WHYPE, a transferable version of HYPE; losses affecting that token therefore concentrate the risk of non-repayment.
+
+Murmurr applies limits on the share of available market liquidity the portfolio can hold. Withdrawals depend on money available in the lending markets. If borrowers fail to repay, selling pledged assets may recover less than the amount owed.""",
         link="",
+    ),
+    (1, HexAddress("0x16b85563902556d205f5c2b4485df3d26b153f96")): HandwrittenVaultMetadata(
+        name="Gami D1",
+        short_description="Actively managed DeFi yield and privately negotiated deals for the NVST community",
+        description="""#### Vault's trading strategy
+
+[Private multi-strategy yield mandate](https://app.lagoon.finance/vault/1/0x16b85563902556d205f5c2b4485df3d26b153f96) for members of the NVST community, formerly DayOne. Capital is allocated between DeFi lending markets, liquidity pools and structured yield strategies, alongside yield arrangements negotiated privately by Gami Labs.
+
+Allocation is discretionary, and positions are selected and monitored by the Gami Labs curation team. The counterparties to the private deals are not disclosed.
+
+[Holdings in January 2027](https://app.lagoon.finance/vault/1/0x16b85563902556d205f5c2b4485df3d26b153f96) were VUSD and crvUSD stablecoin liquidity staked through [Stake DAO](https://www.stakedao.org/) and a deposit in the Gami USDC vault.
+
+#### Risks
+
+Private deals depend on the counterparty and can be harder to exit than onchain lending positions.
+
+**Access is limited to NVST members.**""",
+        link="https://tradingstrategy.ai/vaults/gami-d1",
+    ),
+    (1, HexAddress("0x23b27310451f2754de34d9c04aa24e8be367124a")): HandwrittenVaultMetadata(
+        name="UEB3",
+        short_description="Diversified onchain yield portfolio with exposure limits by strategy, asset, protocol and blockchain",
+        description="""#### Vault's trading strategy
+
+[Diversified yield portfolio](https://app.lagoon.finance/vault/1/0x23b27310451f2754de34d9c04aa24e8be367124a) with returns targeted above US Treasury bills. Risk is managed at portfolio level: exposure is capped by strategy, asset, protocol and blockchain, with the size of each cap set by its risk profile. Individual strategies may carry higher risk than the portfolio as a whole.
+
+[Holdings in January 2027](https://app.lagoon.finance/vault/1/0x23b27310451f2754de34d9c04aa24e8be367124a) were spread across lending on [Morpho](https://morpho.org/), [Aave](https://aave.com/) and [Fluid](https://fluid.io/), yield tokens from [Yuzu Money](https://yuzu.money/) and fixed-yield positions on [Pendle](https://pendle.finance/). Smaller balances were held on [Hyperliquid](https://hyperliquid.xyz/) and the options venue Rysk. The allocation rules are not disclosed.""",
+        link="https://tradingstrategy.ai/vaults/ueb3-2",
+    ),
+    (1, HexAddress("0x33e1339567c183fbadcb43f72d11c47229d468ab")): HandwrittenVaultMetadata(
+        name="Gami Stake DAO USDC",
+        short_description="Stablecoin liquidity provision on Curve, Pendle and Balancer with Stake DAO boosted rewards",
+        description="""#### Vault's trading strategy
+
+[Stablecoin liquidity provision](https://app.lagoon.finance/vault/1/0x33e1339567c183fbadcb43f72d11c47229d468ab) staked through [Stake DAO](https://www.stakedao.org/curated-vaults), whose governance token holdings raise the reward rate on liquidity positions. Eligible venues are [Curve](https://curve.finance/), [Pendle](https://pendle.finance/), [Balancer](https://balancer.fi/), [f(x) Protocol](https://fx.aladdin.club/) and [Yearn](https://yearn.fi/). Lending forms a smaller part of the mandate.
+
+Allocation is managed by Gami. Returns combine swap fees, borrower interest and boosted incentive tokens.
+
+#### Risks
+
+Pools accumulate the weaker asset when the stablecoins in them diverge. Income falls with the value of reward tokens or a loss of boost.""",
+        link="https://tradingstrategy.ai/vaults/gami-stake-dao-usdc",
+    ),
+    (1, HexAddress("0x68c2243619760abe0982378197c8fef2f651bd31")): HandwrittenVaultMetadata(
+        name="BOLD friendly forks Earn",
+        short_description="Yield and airdrop farming across forks of the Liquity lending protocol",
+        description="""#### Vault's trading strategy
+
+[Incentive farming](https://app.lagoon.finance/vault/1/0x68c2243619760abe0982378197c8fef2f651bd31) across forks of [Liquity](https://www.liquity.org/), a protocol for borrowing stablecoins against crypto collateral, on several networks. Returns are sought from protocol yield and from token distributions by the forks.
+
+The individual forks are not disclosed.
+
+#### Risks
+
+Token distributions are uncertain and may have little value. Forked protocols add smart contract risk and exposure to the pegs of their own stablecoins.""",
+        link="https://tradingstrategy.ai/vaults/bold-friendly-forks-earn",
+    ),
+    (1, HexAddress("0x7895a046b26cc07272b022a0c9bafc046e6f6396")): HandwrittenVaultMetadata(
+        name="Noon tacUSN",
+        short_description="Staked USN yield with leveraged looping and TAC launch incentives",
+        description="""#### Vault's trading strategy
+
+[Pre-deposit yield strategy](https://app.lagoon.finance/vault/1/0x7895a046b26cc07272b022a0c9bafc046e6f6396) for the launch of TAC, a blockchain for Telegram applications. Base yield came from sUSN, the staked form of [Noon's](https://noon.capital/) USN stablecoin, with [delta-neutral](https://tradingstrategy.ai/glossary/delta-neutral) strategies and leveraged looping run by Tulipa Capital. TAC tokens and Noon points were paid as incentives.
+
+The lending venues used for looping were not disclosed.
+
+#### Risks
+
+Looped positions carried [liquidation](https://tradingstrategy.ai/glossary/liquidation) risk and exposure to the USN peg. Points depended on a later token distribution.""",
+        link="https://tradingstrategy.ai/vaults/noon-tacusn",
+    ),
+    (1, HexAddress("0x7f35dea44a192764aa50d50e5f0ece1d5a8b0e45")): HandwrittenVaultMetadata(
+        name="Flint USD",
+        short_description="Former vault for tokenised European real estate bonds with unhedged euro exposure",
+        description="""#### Vault's trading strategy
+
+Euro-denominated [real estate debt](https://flint-rwa.gitbook.io/flintrwa-docs/vaults/overview) funded with USDC and left unhedged against EUR/USD. Capital financed tokenised bonds originated through [lend.xyz](https://lend.xyz/), and returns came from the interest paid by property operators.
+
+Positions moved to [a euro-denominated successor vault](https://tradingstrategy.ai/vaults/flint-eur) in October 2026, and deposits here were stopped.""",
+        link="https://tradingstrategy.ai/vaults/flint-usd",
+    ),
+    (1, HexAddress("0x9e0db8f43bb91e2148b0db920e21370525cf3aab")): HandwrittenVaultMetadata(
+        name="Kamui Boosted Vault",
+        short_description="Tokenised private credit and reinsurance with a delta-neutral crypto allocation",
+        description="""#### Vault's trading strategy
+
+[Private credit and fixed income](https://app.kamui.finance/vaults/boosted-vault) combined with [delta-neutral](https://tradingstrategy.ai/glossary/delta-neutral) crypto strategies. Holdings in January 2027 were mainly SLP, a [Sivo](https://sivo.xyz/) token backed by lending against receivables, and ONyc, an [OnRe](https://onre.finance/) token earning reinsurance premiums. Returns come from loan interest and insurance premiums.
+
+Composition is set by Kamui and rebalanced within the mandate under its [risk committee](https://docs.kamui.finance/risk-management). The venues for the delta-neutral allocation are not disclosed.
+
+#### Risks
+
+Concentration in two issuers ties returns to receivables defaults and insured catastrophe losses. The underlying assets are less liquid than Treasury bills, and redemptions **can take up to 35 days**.""",
+        link="https://tradingstrategy.ai/vaults/boosted-vault-2",
+    ),
+    (1, HexAddress("0xa00f63e85b3d242568a9edecb48f5e2cf879b07b")): HandwrittenVaultMetadata(
+        name="Moon Digital AM USDC",
+        short_description="Market-neutral stablecoin yield from rate differentials and arbitrage",
+        description="""#### Vault's trading strategy
+
+Actively managed [market-neutral stablecoin yield](https://www.odysseydigitalam.com/), earned from rate differentials and arbitrage with little directional exposure. Allocation is discretionary and run by the Odyssey Digital AM investment team.
+
+The instruments and venues are not disclosed.
+
+#### Risks
+
+Hedged positions lose money when their legs diverge, and returns shrink when rate differentials narrow.""",
+        link="https://tradingstrategy.ai/vaults/moon-digital-am-usdc",
+    ),
+    (1, HexAddress("0xa5ae405242f42c47996a0c6857ff10a77f9bdee6")): HandwrittenVaultMetadata(
+        name="Kamui Balanced Vault",
+        short_description="Tokenised credit across receivables, home equity loans, corporate bonds and reinsurance",
+        description="""#### Vault's trading strategy
+
+[Tokenised credit portfolio](https://app.kamui.finance/vaults/balanced-vault) with an investment-grade target covering collateralised loan obligations, receivables finance, corporate bonds and commercial paper. Returns come from the coupon and interest income of the underlying funds and notes.
+
+Holdings in January 2027 were:
+
+- PRIME, a [Hastra](https://hastra.io/) token backed by US home equity credit lines originated through Figure
+- USDY, [Ondo's](https://ondo.finance/usdy) note backed by US Treasuries and bank deposits
+- HYB, a New York Life Investment Management [high-yield corporate bond fund](https://centrifuge.io/blog/nylim-centrifuge) issued through Centrifuge
+- ONyc, an [OnRe](https://onre.finance/) token earning reinsurance premiums
+
+Composition is set by Kamui and rebalanced within the mandate under its [risk committee](https://docs.kamui.finance/risk-management).
+
+#### Risks
+
+Borrower defaults, falling bond prices and insured catastrophe losses can reduce returns. Requests are carried over when liquidity is short and **can take up to 35 days**.""",
+        link="https://tradingstrategy.ai/vaults/balanced-vault-3",
+    ),
+    (1, HexAddress("0xcda323c2df692d989b24ba51d0acca924cf9a344")): HandwrittenVaultMetadata(
+        name="Kamui Stable Vault",
+        short_description="Tokenised US Treasury bills and money-market funds",
+        description="""#### Vault's trading strategy
+
+Conservative allocation to [tokenised US Treasuries and money-market funds](https://app.kamui.finance/vaults/stable-vault). Holdings in January 2027 were USDY, [Ondo's](https://ondo.finance/usdy) note backed by US Treasuries and bank deposits, and USTBL, [Spiko's](https://www.spiko.io/) US Treasury bill fund. Returns come from the interest on those assets.
+
+Composition is set by Kamui and rebalanced within the mandate under its risk committee. Underlying tokens are [subscribed and redeemed directly with their issuers](https://docs.kamui.finance/transparency).
+
+#### Risks
+
+Redemptions depend on the issuers' own processing and liquidity. Requests are carried over when liquidity is short and **can take up to 35 days**.""",
+        link="https://tradingstrategy.ai/vaults/stable-vault-4",
+    ),
+    (1, HexAddress("0xe6189108823025af329e1d23c8898a7db144bd8e")): HandwrittenVaultMetadata(
+        name="Vetro USD",
+        short_description="Pooled reserve strategy behind the VUSD stablecoin across USDC, USDT and frxUSD",
+        description="""#### Vault's trading strategy
+
+[Pooled yield strategy](https://app.lagoon.finance/vault/1/0xe6189108823025af329e1d23c8898a7db144bd8e) for reserves backing VUSD, the US dollar stablecoin of [Vetro](https://vetro.org/). Capital arrives only from three feeder vaults in USDC, USDT and frxUSD, the Frax US dollar stablecoin, and is allocated to onchain yield venues on Ethereum.
+
+Allocation is managed by Gami Labs, with liquidity kept in each asset that VUSD holders may redeem. The venues are not disclosed.
+
+#### Risks
+
+Losses at the yield venues reduce the reserves behind VUSD. Holding three stablecoins adds peg exposure to each of them.""",
+        link="https://tradingstrategy.ai/vaults/vetro-usd",
+    ),
+    (56, HexAddress("0x2795f40bf9a20575125a8f42daa6461b4c0e5615")): HandwrittenVaultMetadata(
+        name="Supro Vault",
+        short_description="Short-term maritime private credit secured on assigned charter-hire payments",
+        description="""#### Vault's trading strategy
+
+Short-term lending to shipowners against [assigned charter-hire payments](https://suprofinance.xyz/whitepaper.pdf). Each advance is limited to a share of the eligible net hire due under the charter and repaid as the hire is collected. Returns come from borrower interest and from a **temporary subsidy paid by SUPRO**, which can be reduced or ended.
+
+Credit decisions are made by SUPRO after reviewing the charter agreement, the charterer's ability to pay and the vessel's operating history. Part of the portfolio is kept liquid for redemptions. Loans can be denominated in USDC.
+
+#### Risks
+
+A charterer default, a dispute over the charter or a vessel out of service can interrupt the hire that repays a loan. There is no junior tranche to absorb losses first, and loan values are set offchain.
+
+Redemptions join a [first-in, first-out queue](https://app.suprofinance.xyz/transparency) with weekly limits, so payment can take longer than the minimum notice period.""",
+        link="https://tradingstrategy.ai/vaults/supro-vault-2",
+    ),
+    (999, HexAddress("0x706741d8b6934e3fa7195a55efd97305f9d9d0ef")): HandwrittenVaultMetadata(
+        name="Dark Jedi Quant Night Stinger Vault",
+        short_description="Systematic trading driven by market structure, momentum, liquidity and volatility signals",
+        description="""#### Vault's trading strategy
+
+Algorithmic [Night Stinger trading programme](https://app.lagoon.finance/vault/999/0x706741d8b6934e3fa7195a55efd97305f9d9d0ef) run by [Dark Jedi Quant](https://darkjedi.us/). Market structure, [momentum](https://tradingstrategy.ai/glossary/momentum), liquidity and volatility are assessed before each position is opened, and exposure limits apply.
+
+No position is opened when market data, execution conditions or risk checks fail validation, leaving capital in USDC. The instruments and trading venues are not disclosed.
+
+#### Risks
+
+Returns depend on the signals continuing to work, and gaps in liquidity can worsen entry and exit prices.""",
+        link="https://tradingstrategy.ai/vaults/dark-jedi-quant-night-stinger-vault",
+    ),
+    (999, HexAddress("0xb718bdaa857d5ab82c09c7f0c75bfba2f831090a")): HandwrittenVaultMetadata(
+        name="Etesia Trend Following",
+        short_description="Algorithmic trend following in crypto and real-world asset perpetual futures on Hyperliquid",
+        description="""#### Vault's trading strategy
+
+Algorithmic [trend following](https://tradingstrategy.ai/glossary/trend-following) in [crypto perpetual futures and tokenised real-world assets](https://www.etesiar.com/) on [Hyperliquid](https://hyperliquid.xyz/). Long and short positions are held in the direction of established price trends across crypto sectors, metals, energy and equity indices.
+
+Signals and orders are generated mechanically, without human approval of individual trades. The programme remains invested across its universe rather than waiting for selected setups.
+
+#### Risks
+
+Trend following loses money in range-bound markets through repeated reversals. Leveraged positions face [liquidation](https://tradingstrategy.ai/glossary/liquidation) in sudden moves.""",
+        link="https://tradingstrategy.ai/vaults/etesia-multistrat-2",
+    ),
+    (999, HexAddress("0xc723add84ee4646044ff28e552808e0a3ac48b54")): HandwrittenVaultMetadata(
+        name="HyperAI Vault",
+        short_description="Algorithmic allocation across native Hyperliquid trading vaults",
+        description="""#### Vault's trading strategy
+
+[Vault-of-vaults allocation](https://tradingstrategy.ai/strategies/hyper-ai/description) in USDC across native trading vaults on [Hyperliquid](https://hyperliquid.xyz/). Returns are those of the underlying vaults, most of which trade perpetual futures.
+
+#### How trading decisions are made
+
+Selection is algorithmic and repeated every two days in two stages. A hand-picked group is ranked first by the strength and consistency of its share price trend. The remaining capital goes to other vaults ranked by trailing return and Sortino ratio, with the lowest-variance candidates funded first.
+
+Both groups must pass a recent-return filter. Caps apply to each position and to the share held in any underlying vault, and capital that cannot be placed stays in USDC.
+
+#### Risks
+
+The underlying vaults can take leveraged directional positions, and past returns used for ranking may not persist. Redemption limits in an underlying vault can delay rotation.""",
+        link="https://tradingstrategy.ai/vaults/hyperai-vault-3",
+    ),
+    (8453, HexAddress("0x06e8b5fde792d74fd2112ece0c2c3f1e5b42f394")): HandwrittenVaultMetadata(
+        name="Jarvis FX Neutral",
+        short_description="Market-neutral EUR/USD trading with offsetting long and short positions",
+        description="""#### Vault's trading strategy
+
+[Market-neutral FX strategy](https://app.lagoon.finance/vault/8453/0x06e8b5fde792d74fd2112ece0c2c3f1e5b42f394) holding offsetting long and short EUR/USD positions through spot, margin or derivatives markets. The venues are not disclosed.
+
+#### Risks
+
+Losses arise when the two legs diverge or when financing costs exceed the income earned. Margin and derivative legs can face [liquidation](https://tradingstrategy.ai/glossary/liquidation) if the offsetting gain sits on another venue.""",
+        link="https://tradingstrategy.ai/vaults/jarvis-fx-neutral",
+    ),
+    (9745, HexAddress("0x0c1c83c9c203f6920726a0045ff1ea95e9698d0a")): HandwrittenVaultMetadata(
+        name="TID Capital Plasma Yield",
+        short_description="Leveraged yield farming on Plasma balanced with lending and liquidity provision",
+        description="""#### Vault's trading strategy
+
+[Leveraged yield farming](https://app.lagoon.finance/vault/9745/0x0c1c83c9c203f6920726a0045ff1ea95e9698d0a) on Plasma, balanced with opportunistic lending and liquidity provision. The lending and liquidity positions are the more liquid part of the portfolio. Returns come from farming incentives, borrower interest and swap fees.
+
+[Holdings in January 2027](https://app.lagoon.finance/vault/9745/0x0c1c83c9c203f6920726a0045ff1ea95e9698d0a) were syrupUSDC, the yield-bearing US dollar token of [Maple](https://maple.finance/), supplied to [Aave](https://aave.com/) as collateral to borrow the GHO stablecoin.
+
+#### Risks
+
+[Leverage](https://tradingstrategy.ai/glossary/leverage) exposes farming positions to [liquidation](https://tradingstrategy.ai/glossary/liquidation) and to borrowing costs rising above the yield.""",
+        link="https://tradingstrategy.ai/vaults/tid-capital-plasma-yield",
+    ),
+    (9745, HexAddress("0x5f264836ce02496ccf55d7f9aa5cb34e34319db5")): HandwrittenVaultMetadata(
+        name="Plasma fxSAVE",
+        short_description="Bridged USDT0 deposits in the fxSAVE stability pool strategy of f(x) Protocol",
+        description="""#### Vault's trading strategy
+
+[Single-strategy allocation](https://app.lagoon.finance/vault/9745/0x5f264836ce02496ccf55d7f9aa5cb34e34319db5) to fxSAVE, a token that reinvests [stability pool rewards](https://tidresearch.com/reports/fxsave) of [f(x) Protocol](https://fx.aladdin.club/). USDT0 is bridged from Plasma to Ethereum, swapped into USDC or fxUSD, the protocol's US dollar stablecoin, and deposited. The return is the pool income from trader fees, interest and FXN incentives.
+
+The mandate, managed by 9Summits, permits only bridging, these swaps and fxSAVE deposits and withdrawals.
+
+#### Risks
+
+Conversion into fxUSD adds exposure to its peg beyond the deposit asset. Withdrawals need the reverse swap and bridge transfer, which adds [slippage](https://tradingstrategy.ai/glossary/slippage) and delay.""",
+        link="https://tradingstrategy.ai/vaults/plasma-fxsave",
+    ),
+    (9745, HexAddress("0xff5ef6464896516c6ccf60da9e199680929fb01c")): HandwrittenVaultMetadata(
+        name="Cassa Yen Carry & Divergence Trade",
+        short_description="Yen-funded carry with tactical divergence trades around Bank of Japan and finance ministry events",
+        description="""#### Vault's trading strategy
+
+Systematic [carry trade](https://tradingstrategy.ai/glossary/carry-trade) funded in Japanese yen, [combined with tactical divergence positions](https://app.lagoon.finance/vault/9745/0xff5ef6464896516c6ccf60da9e199680929fb01c). The carry leg earns the spread between yen borrowing costs and higher-yielding assets. Divergence trades target spot prices that move away from fundamentals around Bank of Japan and Ministry of Finance decisions.
+
+[Leverage](https://tradingstrategy.ai/glossary/leverage) is limited and reduced ahead of scheduled policy events. The strategy is run by Cassa. The instruments and venues are not disclosed.
+
+#### Risks
+
+Policy changes or currency intervention can strengthen the yen abruptly, causing losses on the funding leg that exceed the carry earned. Leverage magnifies those losses.""",
+        link="https://tradingstrategy.ai/vaults/cassa-yen-carry-divergence-trade",
+    ),
+    (42161, HexAddress("0x647b5ad322c9173a8d3bdf8041b8bddfc456ddc4")): HandwrittenVaultMetadata(
+        name="TID Capital Arbitrum Yield",
+        short_description="Leveraged yield farming on Arbitrum balanced with lending and liquidity provision",
+        description="""#### Vault's trading strategy
+
+[Leveraged yield farming](https://app.lagoon.finance/vault/42161/0x647b5ad322c9173a8d3bdf8041b8bddfc456ddc4) on Arbitrum, balanced with lending and liquidity provision. Lending positions are sized to keep liquidity available for withdrawals and for unwinding leveraged positions.
+
+The venues are not disclosed.
+
+#### Risks
+
+[Leverage](https://tradingstrategy.ai/glossary/leverage) exposes farming positions to [liquidation](https://tradingstrategy.ai/glossary/liquidation) and to borrowing costs rising above the yield.""",
+        link="https://tradingstrategy.ai/vaults/tid-capital-arbitrum-yield",
+    ),
+    (42161, HexAddress("0x7c43710b240d1810d9799001ec0964512ffdb077")): HandwrittenVaultMetadata(
+        name="Nutria",
+        short_description="Discretionary multi-strategy trading in prediction markets, options, yield and crypto events",
+        description="""#### Vault's trading strategy
+
+[Discretionary multi-strategy trading](https://app.lagoon.finance/vault/42161/0x7c43710b240d1810d9799001ec0964512ffdb077) across prediction markets, yield trading, [options](https://tradingstrategy.ai/glossary/options) and directional crypto positions. Event-driven trades target governance decisions and other catalysts. The mandate has no fixed allocation, and the trading venues are not disclosed.
+
+#### Risks
+
+The mandate is explicitly high risk. Options and prediction market positions can expire worthless, and event trades can lose their full value on a single outcome.""",
+        link="https://tradingstrategy.ai/vaults/nutria",
+    ),
+    (42161, HexAddress("0x92e07d29b9982d719dc0b38d1a096b52e089d97c")): HandwrittenVaultMetadata(
+        name="Master Vault",
+        short_description="Weekly momentum rotation across stablecoin vaults on Arbitrum",
+        description="""#### Vault's trading strategy
+
+[Vault-of-vaults allocation](https://tradingstrategy.ai/strategies/master-vault/description) across stablecoin vaults on Arbitrum. The universe includes vaults on [Gains Network](https://gains.trade/), [GMX](https://gmx.io/), [Morpho](https://morpho.org/) and [Euler](https://euler.finance/).
+
+Selection is algorithmic and rebalanced weekly. Vaults are ranked by rolling monthly return, and capital is spread across the highest-ranked ones that pass a minimum size filter. Caps apply to each position and to the share held in any underlying vault.
+
+#### Risks
+
+[Momentum](https://tradingstrategy.ai/glossary/momentum) ranking can rotate into a vault after its best returns have passed. Vaults on perpetual futures exchanges act as counterparty to traders and lose money when those traders win.""",
+        link="https://tradingstrategy.ai/vaults/master-vault",
+    ),
+    (43114, HexAddress("0x3048925b3ea5a8c12eecccb8810f5f7544db54af")): HandwrittenVaultMetadata(
+        name="Turtle Avalanche USDC",
+        short_description="Curated stablecoin lending and yield positions on Avalanche, including a Silo lending vault",
+        description="""#### Vault's trading strategy
+
+Multi-protocol stablecoin yield on Avalanche, set up in October 2025 by 9Summits with Turtle and Tulipa Capital for an ecosystem liquidity campaign. One sub-strategy is a [9Summits-curated USDC vault on Silo](https://gov.silo.finance/t/vault-proposal-turtle-avalanche-usdc/586), an isolated lending market protocol. Returns come from borrower interest and campaign incentives.
+
+Most exposure is intended for established protocols and large-cap assets, with smaller positions in newer protocols that may distribute tokens. In the Silo sub-strategy, markets are approved on liquidity, oracle quality and collateral, and caps are adjusted to limit concentration. [Holdings in January 2027](https://app.lagoon.finance/vault/43114/0x3048925b3ea5a8c12eecccb8810f5f7544db54af) were mainly in a 9Summits USDC vault on [Euler](https://www.euler.finance/).
+
+#### Risks
+
+Isolated lending markets can become illiquid when utilisation is high, and bad debt falls on lenders. Positions held for possible token distributions may earn nothing.""",
+        link="https://tradingstrategy.ai/vaults/turtle-avalanche-usdc",
+    ),
+    (43114, HexAddress("0xb8a14b03900828f863aedd9dd905363863bc31f4")): HandwrittenVaultMetadata(
+        name="Excellion USDC Vault",
+        short_description="US dollar stablecoin yield on Avalanche from liquidity provision, leveraged lending and yield farming",
+        description="""#### Vault's trading strategy
+
+[Actively managed stablecoin yield](https://app.lagoon.finance/vault/43114/0xb8a14b03900828f863aedd9dd905363863bc31f4) on Avalanche, combining liquidity provision, leveraged lending and yield farming in US dollar-pegged assets. Established and newer protocols are both eligible. Incentive programmes, including points from stablecoin issuer [Avant](https://www.avantprotocol.com/), add to the return.
+
+[Holdings in January 2027](https://app.lagoon.finance/vault/43114/0xb8a14b03900828f863aedd9dd905363863bc31f4) were almost entirely the AUSD stablecoin supplied to [Silo](https://www.silo.finance/), an isolated lending market protocol.
+
+#### Risks
+
+Exposure to several pegged assets adds depeg risk beyond the deposit stablecoin. Leveraged lending can face [liquidation](https://tradingstrategy.ai/glossary/liquidation), and points may never convert into tokens of value.""",
+        link="https://tradingstrategy.ai/vaults/excellion-usdc-vault",
     ),
 }
 
@@ -1180,32 +1673,68 @@ PALLAS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetada
 SIGMA_LABS_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (1, HexAddress("0x8595f5ee036e1f7c4f3ca66327ba5f38c21cb7fb")): HandwrittenVaultMetadata(
         name="Stablecoin Market Making",
-        short_description="The vault earns swap fees by supplying USDC and USDT to a Uniswap trading pool.",
-        description=("#### Vault's trading strategy\n\nThe vault puts USDC and USDT into a [Uniswap v3](https://app.uniswap.org/) pool where traders pay to exchange one token for the other. The vault earns a share of those fees **only while the exchange rate is within its range** around one USDC per USDT.\n\nCoral Capital runs [Lobster’s trading rules](https://www.sigmalabs.fi/papers/stablecoin-market-making-governance.pdf) to set the size of the position and move its price range as the two tokens trade. Moving the range costs money. If either token falls below a dollar, the vault can end up holding more of the weaker token."),
+        short_description="Algorithmic USDC/USDT market making with concentrated liquidity on Uniswap v3",
+        description="""#### Vault's trading strategy
+
+Algorithmic [market making](https://tradingstrategy.ai/glossary/market-making) in the USDC/USDT 0.01% pool on [Uniswap v3](https://app.uniswap.org/), set out in a [governance and operations paper](https://www.sigmalabs.fi/papers/stablecoin-market-making-governance.pdf). Concentrated liquidity is quoted in a tight band around parity, and swap fees are the source of return.
+
+Position sizes and ranges are set by Lobster's algorithms, run in production by Coral Capital. The range is recentred as the pair drifts. Valuation and settlement are handled separately by Sigma Labs.
+
+#### Risks
+
+The position accumulates the weaker stablecoin when USDC and USDT diverge, and a lasting depeg would crystallise that loss. Frequent recentring realises small losses and [slippage](https://tradingstrategy.ai/glossary/slippage) that swap fees must cover.""",
         link="https://tradingstrategy.ai/vaults/stablecoin-market-making",
     ),
     (8453, HexAddress("0x79238962903c62865f319f660177e75652ee4780")): HandwrittenVaultMetadata(
         name="Fixed/Variable Rate Arbitrage USDC Lending",
-        short_description="The vault offers fixed-rate loans backed by bitcoin and earns variable interest on funds awaiting a fixed-rate borrower.",
-        description=("#### Vault's trading strategy\n\nBorrowers pledge cbBTC, a token backed by bitcoin, to borrow at a fixed rate on [Morpho Midnight](https://docs.morpho.org/learn/concepts/midnight/). The vault’s [pricing model](https://www.sigmalabs.fi/vault/0xd1373084d7c99d8c20c11371e2ea968a7b90e5d6) forecasts the variable rate over the term of the loan and adds a premium that borrowers pay to lock in their rate.\n\nWhile it waits for fixed-rate borrowers, the vault lends at variable rates on [Morpho Blue](https://morpho.org/). Software moves those funds between approved markets as rates change. Once a borrower locks in a rate, the vault misses out on any rise in variable rates above the agreed rate."),
+        short_description="Fixed-rate cbBTC-backed USDC term loans on Morpho Midnight with variable-rate lending on Morpho Blue",
+        description="""#### Vault's trading strategy
+
+[Fixed and variable rate arbitrage](https://www.sigmalabs.fi/vault/0xd1373084d7c99d8c20c11371e2ea968a7b90e5d6) in USDC lending. The fixed leg offered term loans against cbBTC, Coinbase's wrapped bitcoin, on [Morpho Midnight](https://docs.morpho.org/learn/concepts/midnight/). Until a term loan was taken, the same capital earned variable interest on [Morpho Blue](https://morpho.org/).
+
+Pricing was algorithmic. Fixed rates were set from a forecast of the variable rate over the loan term plus a premium for rate certainty, and idle capital was reallocated between approved markets as rates changed. The return was the term premium on fixed loans plus the variable yield on waiting capital.
+
+#### Risks
+
+A rise in variable rates above the agreed fixed rate made term loans less profitable than variable lending. A sharp fall in bitcoin could leave collateral worth less than the loan.""",
         link="https://tradingstrategy.ai/vaults/fixed-rate-usdc-lending",
     ),
     (42161, HexAddress("0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f")): HandwrittenVaultMetadata(
         name="Cross-Sectional Statistical Arbitrage",
-        short_description="The vault buys higher-ranked cryptoassets and sells lower-ranked ones through perpetual futures to earn the difference in their returns.",
-        description=("#### Vault's trading strategy\n\nEach day, the vault’s [trading model](https://www.sigmalabs.fi/vault/0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f) ranks the most liquid perpetual futures on Hyperliquid. It buys contracts in the top fifth and takes short positions in the bottom fifth, which gain when those prices fall. The vault transfers funds to its [Hyperliquid trading account](https://app.hyperliquid.xyz/explorer/address/0xC28B135128c7d6B43bEB6eb48a25a9B29aF55aFD) from Arbitrum.\n\nThe model keeps similar dollar amounts on each side to limit the effect of a rise or fall in the overall market. The vault can lose money if the lower-ranked assets outperform the higher-ranked ones. Its trading rules can also halt trading and leave the vault with no open positions."),
+        short_description="Weekly-rebalanced statistical arbitrage in real-world asset markets on Hyperliquid",
+        description="""#### Vault's trading strategy
+
+[Statistical arbitrage](https://tradingstrategy.ai/glossary/statistical-arbitrage) on [real-world asset markets](https://www.sigmalabs.fi/vault/0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f), traded on [Hyperliquid](https://hyperliquid.xyz/) and rebalanced weekly. The current version has run since November 2026 and is classed as experimental by Sigma Labs, so sizing limits and parameters may change.
+
+The ranking signals, instrument list and hedge ratios of the current version are not disclosed.
+
+#### Risks
+
+Losses arise when relative prices move against the long and short legs together, and when one leg cannot be closed at the same time as the other. Leveraged positions can face [liquidation](https://tradingstrategy.ai/glossary/liquidation).""",
         link="https://tradingstrategy.ai/vaults/cross-sectional-statistical-arbitrage",
     ),
     (1, HexAddress("0x7d2bd5eb7066957c135585f0f055443451baadad")): HandwrittenVaultMetadata(
         name="wstETH Dynamic Leveraged",
-        short_description="The vault borrows ether to buy more staked ether and earns the staking rewards left after borrowing costs.",
-        description=("#### Vault's trading strategy\n\nThe vault pledges wstETH, a token representing ether staked through [Lido](https://lido.fi/), to borrow wrapped ether on [Morpho](https://morpho.org/). It uses the loan to buy more wstETH. If interest on the loan exceeds the staking rewards, the strategy loses money.\n\nEach day at 13:00 UTC, after Lido reports its exchange rate, the vault’s [automated trading rules](https://www.sigmalabs.fi/vault/0x7d2bd5eb7066957c135585f0f055443451baadad) compare the debt with the value of the pledged tokens. The vault borrows more or repays part of the loan when that ratio moves outside its target range. Morpho values the pledged tokens at Lido’s exchange rate, so a fall in their market price alone does not trigger a forced sale."),
+        short_description="Algorithmic leveraged wstETH staking carry on Morpho with daily rebalancing",
+        description="""#### Vault's trading strategy
+
+[Leveraged staking carry](https://www.sigmalabs.fi/vault/0x7d2bd5eb7066957c135585f0f055443451baadad) in wstETH, the wrapped staked ether token of [Lido](https://lido.fi/). wstETH is posted as [collateral](https://tradingstrategy.ai/glossary/collateral) on [Morpho](https://morpho.org/) to borrow wrapped ether, which buys more wstETH. The return is the staking yield on the leveraged position less the borrowing cost.
+
+Rebalancing is algorithmic. Each day at 13:00 UTC, after Lido updates its exchange rate, debt is added or repaid when the loan-to-value ratio leaves its target range.
+
+#### Risks
+
+Carry turns negative when the borrowing rate exceeds the staking yield. Collateral is valued at Lido's exchange rate, so a fall in the market price of wstETH alone does not trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation).""",
         link="",
     ),
     (1, HexAddress("0x6b833881a9f083ad2ccacf8c10abc0dc151cbf32")): HandwrittenVaultMetadata(
         name="sigmaETH",
         short_description="The vault lends wrapped ether and moves it between markets as borrowing rates change.",
-        description=("#### Vault's trading strategy\n\nThe vault earns interest from borrowers who pledge assets for loans on [Morpho Blue](https://morpho.org/). Its [lending rules](https://www.sigmalabs.fi/papers/lagoon-governance.pdf) automatically divide wrapped ether among approved markets, weighing the interest each pays against the risk of lending there.\n\nSupplying more ether to a market can lower the interest rate for lenders, so the software estimates the rate it would earn after moving the money. The stETH Redemption Carry vault uses sigmaETH to earn interest while it waits to trade."),
+        description="""#### Vault's trading strategy
+
+The vault earns interest from borrowers who pledge assets for loans on [Morpho Blue](https://morpho.org/). Its [lending rules](https://www.sigmalabs.fi/papers/lagoon-governance.pdf) automatically divide wrapped ether among approved markets, weighing the interest each pays against the risk of lending there.
+
+Supplying more ether to a market can lower the interest rate for lenders, so the software estimates the rate it would earn after moving the money. The stETH Redemption Carry vault uses sigmaETH to earn interest while it waits to trade.""",
         link="",
     ),
 }
@@ -1357,14 +1886,19 @@ The vault’s mandate covers [consumer credit](https://vaults.api.prod.ember.so/
 REGIME_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
     (8453, HexAddress("0x87b433543660001cf64ad50afc51cc2a27e73e1d")): HandwrittenVaultMetadata(
         name="BTC DCA - Regime Vault",
-        short_description="The vault uses Bitcoin network data to adjust its bitcoin exposure weekly and lends idle USDC on Aave.",
+        short_description="Weekly bitcoin accumulation and distribution driven by an onchain valuation model",
         description="""#### Vault's trading strategy
 
-[Regime Vault's strategy](https://regimevault.com/strategy) allocates USDC deposits between cbBTC, a token representing bitcoin on Base, and USDC. Returns in USDC depend on how much bitcoin the vault holds as its price changes and on the interest earned by supplying idle USDC to [Aave V3 on Base](https://app.aave.com/markets/?marketName=proto_base_v3).
+Rules-based bitcoin allocation between cbBTC, Coinbase's wrapped bitcoin, and USDC, following a [five-zone market model](https://regimevault.com/strategy). Unallocated USDC is supplied to [Aave V3](https://aave.com/) for lending yield. No leverage is used.
 
-Each week, a private model analyses Bitcoin onchain data, including network valuation and holders' cost basis, to set the target bitcoin exposure. The vault tends to buy more when the model signals low valuations and reduce exposure when it signals that the market is overheated. The operators approve each rebalance, and swaps between cbBTC and USDC go through [CoW Swap](https://cow.fi/).
-""",
-        link="https://regimevault.com",
+#### How trading decisions are made
+
+Each week a proprietary model classifies the market from deep value to euphoria using Bitcoin onchain data. Every zone has a fixed order: larger purchases in lower-valuation zones, sales in overheated ones. The zone is published onchain, and the operators approve each order before it is executed on [CoW Swap](https://cow.fi/).
+
+#### Risks
+
+Returns depend on the bitcoin price and on the model. Purchases continue through a falling market, which deepens [drawdowns](https://tradingstrategy.ai/glossary/drawdown) if the recovery is slow, and staged sales give up part of a prolonged rally.""",
+        link="https://tradingstrategy.ai/vaults/btc-dca-regime-vault",
     ),
 }
 

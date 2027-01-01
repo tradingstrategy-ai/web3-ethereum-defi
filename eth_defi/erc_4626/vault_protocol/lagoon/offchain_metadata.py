@@ -56,27 +56,22 @@ FAILED_REFRESH_RETRY_DELAY = datetime.timedelta(hours=1)
 #: (``isVisible`` is false), which also leaves them out of the paginated listing.
 #: Chain IDs are part of the key so an address reused on another chain is never
 #: implicitly included.
+#:
+#: Last reviewed 2027-01-01. Evidence for each entry, and for the vaults that
+#: were removed, is in docs/protocol-research/lagoon-reviewed-vaults-2027-01-01.md
 LAGOON_REVIEWED_HIDDEN_VAULTS: frozenset[tuple[int, HexAddress]] = (
     frozenset(
         {
-            #: Der base USDC, about $5.1m TVL when reviewed on 2026-09-28.
-            (1, HexAddress("0xba6cfe8a9d199cd7f3e50114c4e4ec66f2d52c87")),
-            #: TowerBridge, about $4.6m TVL when reviewed on 2026-09-28.
-            (1, HexAddress("0x22f99228f3ba7cfc7189ddf14366970fe0cef0cb")),
-            #: Der USDC, about $2.2m TVL when reviewed on 2026-09-28.
-            (1, HexAddress("0xf10801bcc3deaf467fb8b3dbb7430111822e6dab")),
-            #: Muchacho USDC, about $1.1m TVL when reviewed on 2026-09-28.
-            (1, HexAddress("0xef39d77c7fb6224ac974c5fa4e3151a6c6ce9594")),
-            #: UEB3, about $1.1m TVL when reviewed on 2026-09-28.
-            (1, HexAddress("0x23b27310451f2754de34d9c04aa24e8be367124a")),
-            #: Odyssey Stablecoins Discretionary, about $1.0m TVL when reviewed on 2026-09-28.
+            #: Odyssey Stablecoins Discretionary, about $0.94m TVL. Shares its owner,
+            #: fee receiver and valuation manager with a vault Odyssey publishes.
+            #: A 2.06% loss on 8 October 2026 is unexplained but not a price fault.
             (1, HexAddress("0xfd104766499a3ff60ea85b5c6015ba9e32b8c891")),
-            #: Angmar Capital, about $2.7m TVL when reviewed on 2026-09-28.
-            (42161, HexAddress("0x1723cb57af58efb35a013870c90fcc3d60174a4e")),
-            #: Dynamic Alpha Fundamental 2X, about $2.2m TVL when reviewed on 2026-09-28.
-            (42161, HexAddress("0xc047d64dafe9e6ac76508835c17c6719f9278c1c")),
+            #: Syntropia USDC #2, about $1.72m TVL. Syntropia reports it at
+            #: https://syntropia.ai/api/transparency
+            (1, HexAddress("0x8e58388e11edda9a4ae40181f44763c1cfdd5355")),
         }
     )
+    #: Kamui lists all three at https://app.kamui.finance/
     | KAMUI_LAGOON_VAULTS
 )
 

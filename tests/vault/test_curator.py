@@ -396,6 +396,26 @@ def test_identify_lagoon_curator_by_curator_metadata() -> None:
     assert slug == "ellen-capital"
 
 
+@pytest.mark.parametrize(
+    ("vault_name", "protocol_slug", "manager_name", "expected"),
+    [
+        # Strategies named after the venue they trade on, or after Capital.
+        ("Lighter AI multistrategy", "lagoon-finance", "", None),
+        ("ATTRIUS CAP USD", "lagoon-finance", "", None),
+        # A brand in a Lagoon vault name still identifies its curator.
+        ("Gami USDC", "lagoon-finance", "", "gami"),
+        # A name that Lagoon publishes is matched before the vault name.
+        ("Lighter basis", "lagoon-finance", "Etesia Research", "etesia-research"),
+        # Other protocols keep the name match.
+        ("Cap USDC", "morpho", "", "cap"),
+    ],
+)
+def test_lagoon_vault_name_does_not_credit_trading_venue(vault_name: str, protocol_slug: str, manager_name: str, expected: str | None) -> None:
+    """Credit a venue only when Lagoon publishes it as the curator."""
+    slug = identify_curator(chain_id=1, vault_token_symbol="", vault_name=vault_name, vault_address="0x0000000000000000000000000000000000000008", protocol_slug=protocol_slug, manager_name=manager_name)
+    assert slug == expected
+
+
 def test_identify_t3tris_curator_by_curator_metadata() -> None:
     """T3tris manager names resolve by exact ``t3tris-curator`` YAML metadata."""
 

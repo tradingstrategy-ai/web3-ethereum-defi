@@ -8,13 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from eth_defi.erc_4626.core import ERC4626Feature
+from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.lagoon import offchain_metadata, rescan
 from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_CLOSED_REASON, LAGOON_CLOSING_REASON, LAGOON_HIDDEN_NOTE, LAGOON_NOT_FOUND_NOTE, LAGOON_PAUSED_NOTE
 from eth_defi.erc_4626.vault_protocol.lagoon.rescan import LagoonRescanSettings, check_lagoon_row, check_published_records, run_lagoon_rescan
 from eth_defi.erc_4626.vault_protocol.lagoon.status import resolve_lagoon_status
 from eth_defi.vault.base import DEPOSIT_CLOSED_PAUSED, REDEMPTION_CLOSED_PAUSED, VaultSpec
-from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, VaultFlag
+from eth_defi.vault.flag import BROKEN_VAULT, MISSING_IN_PROTOCOL_FRONTEND, VaultFlag
+from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.vault_protocols.migration import discover_migrations, run_pending_migrations
 from eth_defi.vault_protocols.repairs import lagoon as repair
@@ -215,6 +216,41 @@ def test_migration_replaces_automatic_blacklists(tmp_path: Path, answers: dict, 
 
     run()
     assert VaultDatabase.read(database_path).rows == repaired
+
+
+def test_migration_applies_reviewed_list_manual_flags_and_copy(tmp_path: Path, answers: dict) -> None:
+    """Migration 162 updates warnings, manual flags, tags and copy on frozen vaults."""
+    path = next(migration.path for migration in discover_migrations() if migration.name.startswith("162-"))
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / path.name).write_text(path.read_text())
+    database_path = tmp_path / "vault-metadata-db.pickle"
+    removed = VaultSpec(1, "0x22f99228f3ba7cfc7189ddf14366970fe0cef0cb")
+    added = VaultSpec(1, "0x8e58388e11edda9a4ae40181f44763c1cfdd5355")
+    flagged = VaultSpec(42161, "0xc55c9be465a44717062669d9ebef4a7785cfc2a3")
+    described = VaultSpec(56, "0x2795f40bf9a20575125a8f42daa6461b4c0e5615")
+    detection = ERC4262VaultDetection(chain=56, address=described.vault_address, first_seen_at_block=1, first_seen_at=datetime.datetime(2026, 1, 1), features={ERC4626Feature.lagoon_like}, updated_at=datetime.datetime(2026, 1, 1), deposit_count=0, redeem_count=0)
+    rows = {
+        removed: make_row(removed),
+        added: make_row(added, _flags={VaultFlag.unlisted}, _notes=LAGOON_HIDDEN_NOTE),
+        flagged: make_row(flagged, _flags={VaultFlag.unlisted}, _notes=LAGOON_HIDDEN_NOTE),
+        described: make_row(described, _description="Provider text.", _detection_data=detection, _strategy_tags={StrategyTag.staff_pick}),
+        HIDDEN: make_row(HIDDEN, _description="Unrelated text."),
+    }
+    VaultDatabase(rows=rows).write(database_path)
+    answers.update({spec.vault_address: raw_answer(spec) for spec in (removed, added, flagged)})
+
+    run_pending_migrations(dry_run=False, data_dir=tmp_path, scripts_dir=scripts, provenance={"git_commit_hash": "0" * 40})
+
+    repaired = VaultDatabase.read(database_path).rows
+    assert (repaired[removed]["_flags"], repaired[removed]["_notes"]) == ({VaultFlag.unlisted}, LAGOON_HIDDEN_NOTE)
+    assert (repaired[added]["_flags"], repaired[added]["_notes"]) == (set(), None)
+    assert repaired[flagged]["_flags"] == {VaultFlag.broken, VaultFlag.unlisted}
+    assert repaired[flagged]["_notes"] == BROKEN_VAULT
+    assert repaired[described]["_short_description"] == "Short-term maritime private credit secured on assigned charter-hire payments"
+    assert repaired[described]["_description"].startswith("#### Vault's trading strategy\n\n")
+    assert repaired[described]["_strategy_tags"] == {StrategyTag.staff_pick, StrategyTag.rwa, StrategyTag.rwa_credit, StrategyTag.rwa_lending}
+    assert repaired[HIDDEN] == rows[HIDDEN]
 
 
 @pytest.fixture

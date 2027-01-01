@@ -1245,6 +1245,8 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: Decision material: The strategy ranks liquid Hyperliquid perpetual
     #: futures and rebalances equal-dollar long and short baskets drawn from
     #: the top and bottom fifths of the ranking.
+    #: Reviewed: 2027-01-01. Version 2 ranks real-world asset markets
+    #: instead and rebalances weekly; the categories are unchanged.
     #: Sources:
     #: - https://www.sigmalabs.fi/products
     #: - https://www.sigmalabs.fi/vault/0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f
@@ -1757,6 +1759,42 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: - https://volta90.trade/blog/volta90-ethereum-migration
     #: - https://volta90.trade/
     (42161, "0x9e6de1f581d63129af453fe1ea7253b280b4dca8"): {StrategyTag.directional_trading, StrategyTag.discretionary_trading, StrategyTag.algorithmic_trading, StrategyTag.perpetual_futures},
+    #: Vault: Supro Vault on BNB Chain.
+    #: Added: 2027-01-01.
+    #: SUPRO lends to shipowners for short terms against assigned
+    #: charter-hire payments, after reviewing the charter and the charterer.
+    #: Sources:
+    #: - https://suprofinance.xyz/whitepaper.pdf
+    #: - https://app.suprofinance.xyz/transparency
+    (56, "0x2795f40bf9a20575125a8f42daa6461b4c0e5615"): {StrategyTag.rwa, StrategyTag.rwa_credit, StrategyTag.rwa_lending},
+    #: Vault: HyperAI Vault on HyperEVM.
+    #: Added: 2027-01-01.
+    #: Two algorithmic ranking stages allocate across native Hyperliquid
+    #: vaults every two days. The underlying strategies vary, so their
+    #: instruments and market exposure are not tagged here.
+    #: Sources:
+    #: - https://tradingstrategy.ai/strategies/hyper-ai/description
+    #: - https://tradingstrategy.ai/strategies/hyper-ai/tech-details
+    (999, "0xc723add84ee4646044ff28e552808e0a3ac48b54"): {StrategyTag.algorithmic_trading, StrategyTag.multistrategy},
+    #: Vault: Master Vault on Arbitrum.
+    #: Added: 2027-01-01.
+    #: A weekly algorithmic ranking by monthly return allocates across
+    #: stablecoin vaults, including lending and exchange counterparty vaults.
+    #: Sources:
+    #: - https://tradingstrategy.ai/strategies/master-vault/description
+    #: - https://tradingstrategy.ai/strategies/master-vault/tech-details
+    (42161, "0x92e07d29b9982d719dc0b38d1a096b52e089d97c"): {StrategyTag.algorithmic_trading, StrategyTag.multistrategy},
+    #: Vault: Etesia Trend Following on HyperEVM, named Etesia Multistrat onchain.
+    #: Added: 2027-01-01.
+    #: Mechanical trend following holds long and short perpetual futures in
+    #: crypto, metals, energy and equity indices on Hyperliquid.
+    #: Sources:
+    #: - https://tf.etesiar.com/
+    #: - https://docs.etesiar.com/addresses
+    #: - https://www.etesiar.com/
+    (999, "0xb718bdaa857d5ab82c09c7f0c75bfba2f831090a"): {StrategyTag.algorithmic_trading, StrategyTag.long_short_portfolio, StrategyTag.perpetual_futures, StrategyTag.trend_following},
+    # Hub Capital crvUSD, Vetro USD and BOLD friendly forks Earn were reviewed on
+    # 2027-01-01 and left untagged: their sources name no venue or instrument.
 }
 
 

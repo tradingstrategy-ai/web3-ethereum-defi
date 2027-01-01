@@ -16,11 +16,11 @@ from tempfile import TemporaryDirectory
 from tqdm_loggable.auto import tqdm
 
 from eth_defi.erc_4626.scan import ACTIVITY_STATUS_MIN_NAV
-from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_HIDDEN_NOTE, LAGOON_NOT_FOUND_NOTE, LAGOON_PAUSED_NOTE
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_HIDDEN_NOTE, LAGOON_NOT_FOUND_NOTE, LAGOON_PAUSED_NOTE, LAGOON_PROTOCOL_NAME
 from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import DEFINITE_OUTCOMES, PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, fetch_lagoon_metadata_snapshot
 from eth_defi.erc_4626.vault_protocol.lagoon.status import recall_lagoon_closure, resolve_lagoon_status
 from eth_defi.vault.base import VaultSpec, flatten_vault_text
-from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, UNCONFIRMED_PROTOCOL_LISTING, VaultFlag
+from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, UNCONFIRMED_PROTOCOL_LISTING, VaultFlag, get_vault_special_flags
 from eth_defi.vault.vaultdb import VaultRow
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,9 @@ def resolve_lagoon_status_updates(spec: VaultSpec, row: VaultRow, snapshot: Lago
     old_flags = {VaultFlag(flag) for flag in row.get("_flags") or ()}
     # A vault that Lagoon no longer knows has no state, which does not reopen it.
     state = snapshot.resolve_state() or recall_lagoon_closure(row)
-    status = resolve_lagoon_status(spec.chain_id, spec.vault_address, old_flags, snapshot.resolve_listing(), state, VaultFlag.paused in old_flags)
+    # A manual flag added since the last scan is not in the stored row yet.
+    manual_flags = get_vault_special_flags(spec.vault_address, LAGOON_PROTOCOL_NAME)
+    status = resolve_lagoon_status(spec.chain_id, spec.vault_address, old_flags | manual_flags, snapshot.resolve_listing(), state, VaultFlag.paused in old_flags)
     fields: dict[str, object] = {}
     if status.flags != old_flags:
         fields["_flags"] = status.flags
