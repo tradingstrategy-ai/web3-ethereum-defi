@@ -406,6 +406,7 @@ def test_identify_lagoon_curator_by_curator_metadata() -> None:
         ("Gami USDC", "lagoon-finance", "", "gami"),
         # A name that Lagoon publishes is matched before the vault name.
         ("Lighter basis", "lagoon-finance", "Etesia Research", "etesia-research"),
+        ("Gami Stake DAO USDC", "lagoon-finance", "", "gami"),
         # Other protocols keep the name match.
         ("Cap USDC", "morpho", "", "cap"),
     ],

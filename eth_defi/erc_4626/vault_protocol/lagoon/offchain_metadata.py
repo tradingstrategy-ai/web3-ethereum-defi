@@ -64,7 +64,7 @@ LAGOON_REVIEWED_HIDDEN_VAULTS: frozenset[tuple[int, HexAddress]] = (
         {
             #: Odyssey Stablecoins Discretionary, about $0.94m TVL. Shares its owner,
             #: fee receiver and valuation manager with a vault Odyssey publishes.
-            #: A 2.06% loss on 8 October 2026 is unexplained but not a price fault.
+            #: A 2.06% loss on 8 October 2026 is unexplained. The price shows no fault.
             (1, HexAddress("0xfd104766499a3ff60ea85b5c6015ba9e32b8c891")),
             #: Syntropia USDC #2, about $1.72m TVL. Syntropia reports it at
             #: https://syntropia.ai/api/transparency

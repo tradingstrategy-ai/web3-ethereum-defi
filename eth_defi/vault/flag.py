@@ -723,6 +723,9 @@ def is_flagged_vault(address: HexAddress | str, protocol_name: str | None = None
 
 IRREGULAR_REPORTING = "The share price of this vault is updated too irregularly onchain. This makes it difficult to compare it against other vaults. Having no onchain transparency to the value of the vault poses a risk to users."
 
+#: Excellion USDC, Lagoon Finance on Avalanche. Evidence is beside its entry.
+EXCELLION_ILLIQUID = "**Withdrawals may not be possible.** The share price stopped updating for seven weeks in late 2025 and fell without explanation in June 2026. Most deposits have since left the vault."
+
 XUSD_MESSAGE = "Vault likely illiquid due to Stream xUSD exposure issues. You may lose all of your deposits."
 
 HIDDEN_VAULT = "Vault not actively listed on any known website. Likely unmaintained. You may lose your deposits."
@@ -1474,15 +1477,16 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     "0xe1a62fdcc6666847d5ea752634e45e134b2f824b": (VaultFlag.unofficial, MISSING_IN_PROTOCOL_FRONTEND),
     # Excellion USDC Vault, Lagoon Finance, Avalanche (43114), curated by Excellion Finance.
     # Added 2026-01-13 in PR #622. Evidence reviewed 2027-01-01.
-    # Direct xUSD exposure is unproven: no source linking this vault to Stream was
-    # found. The share price stopped updating for 47 days from 2025-11-06, just
+    # Until 2027-01-01 the note blamed Stream xUSD, but no source linking this
+    # vault to Stream was found. The share price stopped updating for 47 days from 2025-11-06, just
     # after Stream's loss became public. Redemptions of about $163,000 went
     # through in January and February 2026. The last price change, a 5.44% fall
     # on 2026-06-01, is unexplained. TVL fell from $263,583 to $14,364.
     # On 2027-01-01 Lagoon reported nearly all holdings in one AUSD market on Silo.
     # Kept because the vault looks abandoned and its liquidity was not tested.
     # https://app.lagoon.finance/vault/43114/0xb8a14b03900828f863aedd9dd905363863bc31f4
-    "0xb8a14b03900828f863aedd9dd905363863bc31f4": (VaultFlag.illiquid, XUSD_MESSAGE),
+    # https://snowtrace.io/address/0xb8a14b03900828f863aedd9dd905363863bc31f4
+    "0xb8a14b03900828f863aedd9dd905363863bc31f4": (VaultFlag.illiquid, EXCELLION_ILLIQUID),
     # Spectra ERC4626 Wrapper: MEV USDC
     "0x92fbb58342164546325602588599b05802c69bbe": (VaultFlag.illiquid, XUSD_MESSAGE),
     # USDN Wrapper (Spectra on Ethereum)
@@ -1522,7 +1526,7 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     "0xeaa3b922e9febca37d1c02d2142a59595094c605": (VaultFlag.broken, BROKEN_VAULT),
     # Velvet USD coin
     "0xe83522f0882493844c48add97ef03281040e3d2d": (VaultFlag.broken, BROKEN_VAULT),
-    # DAMM Stablecoin Fund (second deployment), Lagoon Finance, Arbitrum (42161), DAMM Capital.
+    # DAMM Stablecoin Fund (abandoned first deployment), Lagoon Finance, Arbitrum (42161), DAMM Capital.
     # Added 2027-01-01. Hidden in Lagoon's app.
     # Total assets were set to $1,090,955 while 0.000001 shares existed, and the
     # price never changed. The Safe and the vault hold no USD₮0. Created hours
@@ -1530,12 +1534,14 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # Safe shares three of four signers, so this looks like an abandoned first
     # attempt. It is a data fault, not evidence against DAMM Capital.
     # https://app.lagoon.finance/api/vault?chainId=42161&address=0xc55c9be465a44717062669d9ebef4a7785cfc2a3
+    # https://arbiscan.io/address/0xc55c9be465a44717062669d9ebef4a7785cfc2a3
     "0xc55c9be465a44717062669d9ebef4a7785cfc2a3": (VaultFlag.broken, BROKEN_VAULT),
     # TetLAg, Lagoon Finance, Arbitrum (42161), operator unknown.
     # Added 2027-01-01. Hidden in Lagoon's app.
     # The same fault: $20,010 of assets against 0.0000048 shares, never changed.
     # The single-signer Safe holds 11.50 USD₮0. Probably a test vault.
     # https://app.lagoon.finance/api/vault?chainId=42161&address=0x4bffc9c90bd68b60886bbab59d9bfad89f426776
+    # https://arbiscan.io/address/0x4bffc9c90bd68b60886bbab59d9bfad89f426776
     "0x4bffc9c90bd68b60886bbab59d9bfad89f426776": (VaultFlag.broken, BROKEN_VAULT),
     # MVP_HOPPER_USDC, Lagoon Finance, Arbitrum (42161), operator unknown.
     # Added 2027-01-01. Lagoon's API has no record of it.
@@ -1543,6 +1549,8 @@ VAULT_FLAGS_AND_NOTES: dict[str, tuple[VaultFlag | None, str]] = {
     # verified source is named FakeUSDCoin, it has 18 decimals instead of 6, and
     # its supply is about 10 trillion. The $22,549 TVL is therefore not real money.
     # https://sourcify.dev/server/v2/contract/42161/0xe03253a01f4d23805a7589b5c72a7f56412c5309?fields=compilation
+    # https://arbiscan.io/address/0x49e09ec55a2d278adc841151a4bc07f34947072a
+    # https://arbiscan.io/token/0xe03253a01f4d23805a7589b5c72a7f56412c5309
     "0x49e09ec55a2d278adc841151a4bc07f34947072a": (VaultFlag.abnormal_tvl, ABNORMAL_TVL),
     # Abnormal TVLs
     "0x10019c629aa7c51e3853286b1c7894b17c257e00": (VaultFlag.abnormal_tvl, BROKEN_VAULT),

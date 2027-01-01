@@ -45,7 +45,7 @@ STATUS_TARGETS = (
     # Added to the reviewed list.
     VaultSpec(1, "0x8e58388e11edda9a4ae40181f44763c1cfdd5355"),  # Syntropia USDC #2
     # New manual flags.
-    VaultSpec(42161, "0xc55c9be465a44717062669d9ebef4a7785cfc2a3"),  # DAMM Stablecoin Fund, second deployment
+    VaultSpec(42161, "0xc55c9be465a44717062669d9ebef4a7785cfc2a3"),  # DAMM Stablecoin Fund, abandoned first deployment
     VaultSpec(42161, "0x4bffc9c90bd68b60886bbab59d9bfad89f426776"),  # TetLAg
     VaultSpec(42161, "0x49e09ec55a2d278adc841151a4bc07f34947072a"),  # MVP_HOPPER_USDC
 )

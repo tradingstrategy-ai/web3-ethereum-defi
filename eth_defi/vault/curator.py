@@ -488,9 +488,9 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
 #: Curators never inferred from a Lagoon vault name.
 #:
 #: Lagoon strategies are often named after the venue they trade on, such as
-#: Lighter, and "CAP" also abbreviates Capital. Exact addresses and the curator
+#: Lighter or Stake DAO, and "CAP" also abbreviates Capital. Exact addresses and the curator
 #: names that Lagoon publishes still match these curators.
-LAGOON_NAME_EXCLUDED_CURATOR_SLUGS: set[str] = ALL_PROTOCOL_CURATOR_SLUGS | {"cap"}
+LAGOON_NAME_EXCLUDED_CURATOR_SLUGS: set[str] = ALL_PROTOCOL_CURATOR_SLUGS | {"cap", "stake-dao"}
 
 #: Exact vault address to curator overrides from reviewed primary sources.
 #:

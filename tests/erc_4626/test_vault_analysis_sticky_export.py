@@ -209,13 +209,14 @@ def test_lagoon_fallback_record_takes_repaired_status() -> None:
     The broken TVL was found by the earlier export, so the database has no
     record of it.
     """
-    record = {"chain_id": 1, "address": LAGOON_VAULT.vault_address, "protocol_slug": "lagoon-finance", "risk": "Blacklisted", "risk_numeric": 999, "flags": ["abnormal_tvl", "unofficial"], "notes": "Old", "description": "Old text.", "curator_slug": "wrong", "stale_export": True, "peak_nav": 123.0, "other_data": {"vault_display_flags": [{"type": "unofficial", "source": "lagoon"}]}}
-    top_vaults_json.refresh_lagoon_fallback_record(record, make_lagoon_row(_manager_name="Gauntlet"))
+    record = {"chain_id": 1, "address": LAGOON_VAULT.vault_address, "protocol_slug": "lagoon-finance", "risk": "Blacklisted", "risk_numeric": 999, "flags": ["abnormal_tvl", "unofficial"], "notes": "Old", "description": "Old text.", "curator_slug": "wrong", "strategy_tags": None, "stale_export": True, "peak_nav": 123.0, "other_data": {"vault_display_flags": [{"type": "unofficial", "source": "lagoon"}]}}
+    top_vaults_json.refresh_lagoon_fallback_record(record, make_lagoon_row(_manager_name="Gauntlet", _strategy_tags={StrategyTag.trend_following, StrategyTag.algorithmic_trading}))
     assert record["risk"] != "Blacklisted"
     assert record["flags"] == ["abnormal_tvl", "unlisted"]
     assert record["notes"] == ABNORMAL_TVL
     assert record["description"] == "New text."
     assert record["curator_slug"] == "gauntlet"
+    assert record["strategy_tags"] == ["algorithmic_trading", "trend_following"]
     assert (record["stale_export"], record["peak_nav"]) == (True, 123.0)
     assert {entry["type"] for entry in record["other_data"]["vault_display_flags"]} == {"abnormal_tvl", "unlisted"}
 

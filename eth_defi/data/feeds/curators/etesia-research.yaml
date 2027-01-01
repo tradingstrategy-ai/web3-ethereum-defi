@@ -6,11 +6,11 @@ lagoon-curator: Etesia Research
 website: https://www.etesiar.com
 short_description: Etesia Research runs automated trading strategies in crypto, commodity and equity index perpetual futures.
 long_description: |
-  [Etesia Research](https://www.etesiar.com) is a systematic trading firm: [computer models generate its trades, and no person approves them](https://docs.etesiar.com/). Its strategies include following price trends, trading against overextended moves and statistical arbitrage, which trades price differences between related assets.
+  [Etesia Research](https://www.etesiar.com) is a systematic trading firm: [computer models generate its trades, and no person approves them](https://docs.etesiar.com/). Its strategies include following price trends, trading against overextended moves and [statistical arbitrage](https://tradingstrategy.ai/glossary/statistical-arbitrage), which trades price differences between related assets.
 
-  The firm manages [Etesia Multistrat](https://docs.etesiar.com/multistrat), which trades perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). It also offers [separately managed accounts](https://docs.etesiar.com/sma), where a client's money stays in the client's own exchange or custody accounts.
+  The firm manages Etesia Multistrat, which [runs several strategies](https://docs.etesiar.com/multistrat) in perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). It also offers [separately managed accounts](https://docs.etesiar.com/sma), where a client's money stays in the client's own exchange or custody accounts.
 
-  The operating company, Etesia Research Inc., states that it is [not a regulated asset manager](https://docs.etesiar.com/regional-availability).
+  The operating company, Etesia Research Inc., is [not a regulated asset manager](https://docs.etesiar.com/regional-availability).
 twitter: etesiaresearch
 
 # No LinkedIn page or working RSS feed was found on the official website.

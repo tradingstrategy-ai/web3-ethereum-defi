@@ -1246,7 +1246,9 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     #: futures and rebalances equal-dollar long and short baskets drawn from
     #: the top and bottom fifths of the ranking.
     #: Reviewed: 2027-01-01. Version 2 ranks real-world asset markets
-    #: instead and rebalances weekly; the categories are unchanged.
+    #: instead and rebalances weekly. Its signals and hedge ratios are not
+    #: published, so the long-short and delta-neutral tags rest on the
+    #: statistical arbitrage label and on version 1.
     #: Sources:
     #: - https://www.sigmalabs.fi/products
     #: - https://www.sigmalabs.fi/vault/0x0f30d4cc24024e51bee5e7805bc7f3e6a88ea59f
@@ -1778,7 +1780,7 @@ CHAIN_STRATEGY_TAGS: dict[tuple[int, str], set[StrategyTag]] = {
     (999, "0xc723add84ee4646044ff28e552808e0a3ac48b54"): {StrategyTag.algorithmic_trading, StrategyTag.multistrategy},
     #: Vault: Master Vault on Arbitrum.
     #: Added: 2027-01-01.
-    #: A weekly algorithmic ranking by monthly return allocates across
+    #: A weekly algorithmic ranking by 32-day return allocates across
     #: stablecoin vaults, including lending and exchange counterparty vaults.
     #: Sources:
     #: - https://tradingstrategy.ai/strategies/master-vault/description

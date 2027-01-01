@@ -505,6 +505,7 @@ def refresh_lagoon_fallback_record(record: dict, row: VaultRow) -> None:
         other_data=other_data,
         description=row.get("_description"),
         short_description=row.get("_short_description"),
+        strategy_tags=sorted(StrategyTag(tag).value for tag in row["_strategy_tags"]) if row.get("_strategy_tags") else record.get("strategy_tags"),
         deposits_open=row.get("_deposits_open"),
         deposit_closed_reason=row.get("_deposit_closed_reason"),
         redemption_closed_reason=row.get("_redemption_closed_reason"),

@@ -235,7 +235,7 @@ How to read the figures:
 
 ### Excellion USDC Vault (Avalanche)
 
-`0xb8a14b03900828f863aedd9dd905363863bc31f4`, flag `illiquid` with the Stream xUSD note. TVL $14,364.
+`0xb8a14b03900828f863aedd9dd905363863bc31f4`, flag `illiquid` with the Stream xUSD note until this review. TVL $14,364.
 
 **When and why.** Added 13 January 2026 in commit `7548338ec`, [PR #622](https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/622). That PR is about a different vault, Euler MEV Capital USDC. Neither its description nor its commit message mentions Excellion or any xUSD evidence.
 
@@ -253,7 +253,7 @@ How to read the figures:
 
 On 1 January 2027 Lagoon reported nearly all holdings in one AUSD market on Silo ([holdings](https://app.lagoon.finance/api/vault-composition?chainId=43114&address=0xb8a14b03900828f863aedd9dd905363863bc31f4)). Whether that market had xUSD exposure was not checked.
 
-**Outcome: flag kept.** `flag.py` now records these figures and states that xUSD exposure is unproven. The vault looks abandoned, and its current liquidity was not tested.
+**Outcome: flag kept.** `flag.py` now records these figures. The public note no longer blames xUSD and describes the stale price and the unexplained loss instead. The vault looks abandoned, and its current liquidity was not tested.
 
 
 ## Vaults unknown to Lagoon, and broken prices
@@ -297,12 +297,12 @@ On 1 January 2027 Lagoon reported nearly all holdings in one AUSD market on Silo
 
 **Outcome: no manual flag.** The volatility and drawdown figures are distorted and the vault looks retired.
 
-### DAMM Stablecoin Fund, second deployment (Arbitrum)
+### DAMM Stablecoin Fund, abandoned first deployment (Arbitrum)
 
 `0xc55c9be465a44717062669d9ebef4a7785cfc2a3`. Hidden on Lagoon. First price 12 August 2025.
 
 - **It looks like an abandoned first attempt at DAMM Capital's public vault.** It was created on 11 August 2025 at 23:06. The public vault, `0xe5d6eb448ac5a762c1ebe8cd1692b9cd08025176`, followed on 12 August at 14:13 with the same name and symbol. Their Safes share three of four signers.
-- **The price is a set-up fault.** Total assets were set to $1,090,955 while only 0.000001 shares existed, giving 545 billion per share. Nothing has changed since.
+- **The price is a set-up fault.** Total assets were set to $1,090,955 while only 0.000001 shares existed, giving 545 billion per share. Lagoon's formula adds 0.000001 virtual shares to the supply, which halves the plain ratio. Nothing has changed since.
 - **The TVL is not backed.** The Safe and the vault hold no USD₮0, and Lagoon reports a Safe balance of 0. Assets held elsewhere cannot be ruled out.
 - Sources: [this vault](https://app.lagoon.finance/api/vault?chainId=42161&address=0xc55c9be465a44717062669d9ebef4a7785cfc2a3), [public vault](https://app.lagoon.finance/api/vault?chainId=42161&address=0xe5d6eb448ac5a762c1ebe8cd1692b9cd08025176).
 
@@ -312,7 +312,7 @@ On 1 January 2027 Lagoon reported nearly all holdings in one AUSD market on Silo
 
 `0x4bffc9c90bd68b60886bbab59d9bfad89f426776`, symbol TL. Hidden on Lagoon. Created 22 December 2025, first price 20 September 2026.
 
-- Same fault: $20,010 of assets against 0.0000048 shares, or 3.44 billion per share. It has never changed.
+- Same fault: $20,010 of assets against 0.0000048 shares, or 3.44 billion per share with the 0.000001 virtual shares included. It has never changed.
 - The Safe holds $11.50 of USD₮0. It has one signer, and two events are recorded.
 - The name and activity suggest a test. Who runs it: not found.
 - Source: [Lagoon API](https://app.lagoon.finance/api/vault?chainId=42161&address=0x4bffc9c90bd68b60886bbab59d9bfad89f426776).

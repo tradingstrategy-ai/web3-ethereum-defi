@@ -117,7 +117,7 @@ Identify Lagoon the same way everywhere. Older rows can say `Lagoon` instead of 
 
 The automatic checks still add their flag, plus a red entry in `vault_display_flags`. Their note must not replace a manual one, as the price, TVL and volatility checks do today. For Lagoon, keep the manual note first and use the automatic note only when there is none. Other protocols do not change; 39 of their vaults ($19.6M) are blacklisted by a pause alone.
 
-Two Lagoon vaults become visible with a broken-price warning: DAMM Stablecoin Fund's second deployment (`0xc55c9be4…`, $1.1M) and TetLAg (`0x4bffc9c9…`, $20k). Two stay blacklisted by hand: Tulipa USDC and Excellion USDC Vault.
+Two Lagoon vaults become visible with a broken-price warning: DAMM Stablecoin Fund's abandoned first deployment (`0xc55c9be4…`, $1.1M) and TetLAg (`0x4bffc9c9…`, $20k). Two stay blacklisted by hand: Tulipa USDC and Excellion USDC Vault.
 
 ### 5. Hidden vaults are ranked; paused and broken ones are not
 
