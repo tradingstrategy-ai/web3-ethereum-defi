@@ -27,7 +27,8 @@ def isolated_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(metadata, "_cached_vaults", {})
     monkeypatch.setattr(metadata, "_request_locks", {})
-    monkeypatch.setattr(metadata, "LAGOON_PRIVATE_VAULT_ALLOWLIST", frozenset())
+    monkeypatch.setattr(metadata, "_monotonic", lambda: 0.0)
+    monkeypatch.setattr(metadata, "LAGOON_REVIEWED_HIDDEN_VAULTS", frozenset())
     monkeypatch.setattr(metadata, "_fetch_vault_listing_page", lambda *args, **kwargs: {"vaults": [], "hasNextPage": False})
 
     def unexpected_http(*args: object, **kwargs: object) -> None:
@@ -316,7 +317,7 @@ def test_failed_refresh_retains_last_good_payload(tmp_path: Path, monkeypatch: p
 
 def test_forced_bulk_refresh_respects_failure_deadlines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Explicit freshness overrides cannot hammer a rate-limited deployment."""
-    monkeypatch.setattr(metadata, "LAGOON_PRIVATE_VAULT_ALLOWLIST", frozenset({(1, ADDRESS)}))
+    monkeypatch.setattr(metadata, "LAGOON_REVIEWED_HIDDEN_VAULTS", frozenset({(1, ADDRESS)}))
     calls = provider(monkeypatch, None, "unavailable", 7200)
     fetch(tmp_path)
     metadata.fetch_lagoon_vaults_for_chain(1, cache_path=tmp_path, now_=NOW, max_cache_duration=datetime.timedelta(0))
@@ -325,13 +326,55 @@ def test_forced_bulk_refresh_respects_failure_deadlines(tmp_path: Path, monkeypa
 
 def test_bulk_custom_success_freshness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Retain the public bulk caller's explicit cache-age override."""
-    monkeypatch.setattr(metadata, "LAGOON_PRIVATE_VAULT_ALLOWLIST", frozenset({(1, ADDRESS)}))
+    monkeypatch.setattr(metadata, "LAGOON_REVIEWED_HIDDEN_VAULTS", frozenset({(1, ADDRESS)}))
     calls = provider(monkeypatch, raw_detail())
     metadata.fetch_lagoon_vaults_for_chain(1, cache_path=tmp_path, now_=NOW)
     metadata.fetch_lagoon_vaults_for_chain(1, cache_path=tmp_path, now_=NOW + datetime.timedelta(hours=25), max_cache_duration=datetime.timedelta(days=2))
     assert calls == [ADDRESS]
     metadata.fetch_lagoon_vaults_for_chain(1, cache_path=tmp_path, now_=NOW + datetime.timedelta(days=2), max_cache_duration=datetime.timedelta(days=2))
     assert calls == [ADDRESS, ADDRESS]
+
+
+def test_listing_answer_outlives_removal_and_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retained description must not bring back an outdated "visible"."""
+    provider(monkeypatch, raw_detail() | {"isVisible": True})
+    assert fetch(tmp_path).resolve_listing() == "visible"
+    provider(monkeypatch, None, "not_found")
+    assert fetch(tmp_path, now=NOW + datetime.timedelta(days=1)).resolve_listing() == "not_found"
+    provider(monkeypatch, None, "unavailable")
+    result = fetch(tmp_path, now=NOW + datetime.timedelta(days=2))
+    assert result.metadata["is_visible"] is True
+    assert result.resolve_listing() == "not_found"
+
+
+def test_closed_visible_vault_is_listed_outside_catalogue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lagoon's catalogue drops a closed vault that its app still shows."""
+    provider(monkeypatch, raw_detail(closed=True) | {"isVisible": True})
+    result = fetch(tmp_path)
+    assert result.listed is False
+    assert result.resolve_listing() == "visible"
+    assert result.resolve_state() == "closed"
+    # A known closure stands while the provider is down. An old "open" does not.
+    provider(monkeypatch, None, "unavailable")
+    assert fetch(tmp_path, now=NOW + datetime.timedelta(days=7)).resolve_state() == "closed"
+
+
+@pytest.mark.parametrize("rate_limited", [False, True])
+def test_old_record_without_listing_is_refreshed_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, rate_limited: bool) -> None:
+    """A fresh record from an earlier release is due at once, unless rate limited."""
+    provider(monkeypatch, raw_detail(closed=True))
+    fetch(tmp_path)
+    file = metadata._get_cache_file(tmp_path, 1)
+    data = json.loads(file.read_text())
+    del data["details"][ADDRESS]["listing"]
+    if rate_limited:
+        data["provider_retry_at"] = (NOW + datetime.timedelta(hours=1)).isoformat()
+    file.write_text(json.dumps(data))
+    monkeypatch.setattr(metadata, "_cached_vaults", {})
+    calls = provider(monkeypatch, raw_detail(closed=True) | {"isVisible": False})
+    for _ in range(2):
+        fetch(tmp_path, now=NOW + datetime.timedelta(minutes=1))
+    assert calls == ([] if rate_limited else [ADDRESS])
 
 
 def test_legacy_file_is_read_only_for_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,7 +408,7 @@ def test_nullable_curators_do_not_hide_valid_text(tmp_path: Path, monkeypatch: p
 
 def test_rate_limit_defers_other_addresses_on_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One 429 stops the rest of a bulk pass, including forced refreshes."""
-    monkeypatch.setattr(metadata, "LAGOON_PRIVATE_VAULT_ALLOWLIST", frozenset({(1, ADDRESS), (1, SECOND)}))
+    monkeypatch.setattr(metadata, "LAGOON_REVIEWED_HIDDEN_VAULTS", frozenset({(1, ADDRESS), (1, SECOND)}))
     calls = []
     response = Response()
     response.status_code = 429
@@ -386,6 +429,37 @@ def test_rate_limit_defers_other_addresses_on_chain(tmp_path: Path, monkeypatch:
     assert len(calls) == 1
     provider(monkeypatch, raw_detail(SECOND))
     assert fetch(tmp_path, SECOND, NOW + datetime.timedelta(hours=2)).metadata is not None
+
+
+def test_rate_limit_stops_other_workers_before_the_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Share a short wait at once, and honour a longer one reported meanwhile."""
+    clock = [0.0]
+    requested, sleeps = [], []
+    limited = metadata.LagoonDetailResponse(retry_after=10, rate_limited=True)
+
+    def answer(_chain_id: int, address: str, _api_base_url: str) -> metadata.LagoonDetailResponse:
+        """Refuse the first request, half a minute after the lookup began."""
+        requested.append((address, clock[0]))
+        if len(requested) == 1:
+            clock[0] += 30
+            return limited
+        return metadata.LagoonDetailResponse(raw_detail(address), "success")
+
+    def sleep(seconds: float) -> None:
+        """Let a second worker look up another vault while the first one waits."""
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            assert fetch(tmp_path, SECOND, NOW + datetime.timedelta(seconds=clock[0])).outcome == "unavailable"
+            metadata._publish_provider_wait(metadata._get_cache_file(tmp_path, 1), 1, NOW + datetime.timedelta(seconds=clock[0] + 25))
+        clock[0] += seconds
+
+    monkeypatch.setattr(metadata, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(metadata, "_fetch_detail_response", answer)
+    monkeypatch.setattr(metadata.time, "sleep", sleep)
+    result = metadata.fetch_lagoon_metadata_snapshot(1, ADDRESS, NOW, tmp_path, refresh_listing=False, attempts=2)
+    assert result.outcome == "success"
+    assert requested == [(ADDRESS, 0.0), (ADDRESS, 55.0)]
+    assert sleeps == [10, 15]
 
 
 def test_valid_global_listing_can_remove_last_vault_on_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -61,7 +61,7 @@ from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.hyperliquid.constants import HYPERCORE_CHAIN_ID
 from eth_defi.research.vault_metrics import USDollarAmount, _get_trading_strategy_chain_link, _get_trading_strategy_protocol_link
 from eth_defi.types import Percent
-from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_vault_special_flags
+from eth_defi.vault.flag import BAD_FLAGS, VaultFlag, get_vault_special_flags, is_vault_rankable
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
 
@@ -121,9 +121,6 @@ AMM_POOL_FEATURE = ERC4626Feature.amm_pool_like.value
 
 #: Vault flag for tokenised funds, such as money market and treasury funds
 TOKENISED_FUND_FLAG = VaultFlag.tokenised_fund.value
-
-#: Vault flag for lending markets whose borrower has defaulted
-DELINQUENT_MARKETS_FLAG = VaultFlag.delinquent_markets.value
 
 #: Protocol slugs that mean the vault's protocol has not been identified yet: generic ERC-4626 and
 #: ERC-7540 vaults and placeholders. The same set as the website's ``isUnknownVaultProtocol()``
@@ -461,9 +458,10 @@ def filter_eligible_vaults(
       or a return for the edition's ranking period, which cannot be ranked
     - stale vaults whose ``end_date`` is more than
       :py:attr:`ReportCriteria.max_data_age` before ``data_end_at``
-    - lending markets whose borrower has defaulted, flagged
-      ``delinquent_markets``, because their share price keeps rising with
-      penalty interest that may never be paid
+    - vaults with a bad flag that are not blacklisted, such as a paused Lagoon
+      vault, see :py:func:`eth_defi.vault.flag.is_vault_rankable`. This also
+      covers lending markets whose borrower has defaulted, because their share
+      price keeps rising with penalty interest that may never be paid
 
     Staleness is measured against the report data date, the newest
     ``end_date`` in the export, not the wall clock, so regenerating an old
@@ -485,8 +483,8 @@ def filter_eligible_vaults(
         Filtered vault metrics, the same columns.
     """
     stale_before = pd.Timestamp(data_end_at - criteria.max_data_age)
-    defaulted = vaults_df["flags"].apply(lambda flags: isinstance(flags, list) and DELINQUENT_MARKETS_FLAG in flags)
-    mask = ~is_blacklisted(vaults_df) & ~defaulted & vaults_df["current_nav"].notna() & vaults_df[criteria.ranking_return].notna() & (vaults_df["end_date"] >= stale_before)
+    rankable = vaults_df["flags"].apply(lambda flags: is_vault_rankable(flags if isinstance(flags, list) else None)).astype(bool)
+    mask = ~is_blacklisted(vaults_df) & rankable & vaults_df["current_nav"].notna() & vaults_df[criteria.ranking_return].notna() & (vaults_df["end_date"] >= stale_before)
     eligible = select_centrifuge_share_token_routes(vaults_df.loc[mask])
     logger.info("Eligible vaults for the report: %d out of %d", len(eligible), len(vaults_df))
     return eligible
@@ -1491,7 +1489,8 @@ def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     Unlike the rankings, stale vaults, unidentified protocols, AMM pools and
     vaults with withdrawal warnings or investability exclusions are kept: the TVL charts report
     where money is, not where to invest, and a stale vault still has a
-    history up to when it stopped.
+    history up to when it stopped. A vault flagged ``abnormal_tvl`` is left out
+    even when it is not blacklisted, because its balance is not real.
 
     :param vaults_df:
         All vault metrics, :py:attr:`eth_defi.vault_report.data.VaultReportData.vaults_df`.
@@ -1499,7 +1498,8 @@ def select_tvl_history_vaults(vaults_df: pd.DataFrame) -> pd.DataFrame:
     :return:
         Vaults to include.
     """
-    return select_centrifuge_share_token_routes(vaults_df.loc[~is_blacklisted(vaults_df)])
+    broken_tvl = pd.Series([isinstance(flags, list) and VaultFlag.abnormal_tvl in flags for flags in vaults_df["flags"]], index=vaults_df.index, dtype=bool) if "flags" in vaults_df else False
+    return select_centrifuge_share_token_routes(vaults_df.loc[~is_blacklisted(vaults_df) & ~broken_tvl])
 
 
 def _group_tvl_history(tvl_history: pd.DataFrame, groups: pd.Series, top_n: int, excluded: str | None = None) -> pd.DataFrame:

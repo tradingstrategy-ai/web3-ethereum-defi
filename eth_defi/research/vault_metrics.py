@@ -34,6 +34,7 @@ from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.tags import get_strategy_tags as get_arcus_strategy_tags
 from eth_defi.erc_4626.vault_protocol.infinit.cleaning import apply_period_gap_exclusions, mask_infinit_gap_returns, mask_infinit_source_gaps
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_PROTOCOL_NAME, LAGOON_PROTOCOL_NAMES
 from eth_defi.erc_4626.vault_protocol.morpho.flag_analytics import MorphoFlagAnalytics, analyze_morpho_flags
 from eth_defi.erc_4626.vault_protocol.pear.constants import PEAR_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.tori.disclosures import append_tori_disclosure
@@ -55,6 +56,8 @@ from eth_defi.vault.flag import (
     NOT_IN_MORPHO_API,
     VaultFlag,
     get_notes,
+    get_vault_special_flags,
+    is_vault_rankable,
 )
 from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.risk import VAULT_SPECIFIC_RISK, VaultTechnicalRisk, get_vault_risk
@@ -2921,6 +2924,53 @@ def apply_bad_flag_check(
     return risk, notes, flags
 
 
+def resolve_lagoon_warnings(
+    vault_address: HexAddress | str,
+    chain_id: int,
+    notes: str | None,
+    flags: set[VaultFlag],
+    display_flags: list[dict[str, str]],
+) -> tuple[VaultTechnicalRisk | None, str | None, list[dict[str, str]]]:
+    """Blacklist a Lagoon vault only through a manual entry.
+
+    Lagoon curators hide, close and pause genuine vaults, so automatic checks
+    warn instead of blacklisting. Several of those checks set the blacklist
+    themselves, so correct the result once, after all of them, rather than
+    exempting Lagoon from each. Any stored ``_risk`` is ignored, because it can
+    predate this rule.
+
+    The warnings also go to the display list, where a user interface can show
+    them even when a manual note replaces the automatic one.
+
+    Used for freshly calculated rows by :py:func:`calculate_vault_record` and
+    for replayed rows by
+    :py:func:`eth_defi.vault.top_vaults_json.refresh_lagoon_fallback_record`.
+
+    :param vault_address: Vault address in any casing.
+    :param chain_id: EVM chain ID.
+    :param notes: Note after the automatic checks.
+    :param flags: Flags after the automatic checks. Not changed.
+    :param display_flags: Warnings already listed for display. Not changed.
+    :return: Risk from the manual tables, the manual note or ``notes``, and the
+        extended display list.
+    """
+    manual_flags = get_vault_special_flags(vault_address, LAGOON_PROTOCOL_NAME)
+    notes = get_notes(vault_address, chain_id=chain_id, protocol_name=LAGOON_PROTOCOL_NAME, include_defaults=False) or notes
+    listed_types = {entry["type"] for entry in display_flags}
+    automatic = {flag for flag in flags if flag.value not in listed_types}
+    data_quality = (automatic & BAD_FLAGS) - manual_flags - {VaultFlag.paused}
+    display_flags = [
+        *display_flags,
+        *make_vault_display_flags(
+            red_flags=[VaultFlag.paused.value] if VaultFlag.paused in automatic else [],
+            yellow_flags=[flag.value for flag in (VaultFlag.unlisted, VaultFlag.deposits_closed) if flag in automatic],
+            source="lagoon",
+        ),
+        *make_vault_display_flags(red_flags=sorted(flag.value for flag in data_quality), yellow_flags=[], source="data_quality"),
+    ]
+    return get_vault_risk(LAGOON_PROTOCOL_NAME, vault_address), notes, display_flags
+
+
 def format_bad_flag_note(bad_flags: set[VaultFlag]) -> str:
     """Create a generic note for vaults that carry bad scan flags.
 
@@ -3426,7 +3476,7 @@ def _calculate_vault_record_from_arrays(
 
     protocol = vault_metadata["Protocol"]
     vault_address = vault_metadata["Address"]
-    is_lagoon = protocol in ("Lagoon Finance", "Lagoon")
+    is_lagoon = protocol in LAGOON_PROTOCOL_NAMES
     fee_data: FeeData | None = vault_metadata.get("_fees")
 
     if fee_data is None:
@@ -4049,6 +4099,9 @@ def _calculate_vault_record_from_arrays(
             source="stablecoin",
         )
 
+    if is_lagoon:
+        risk, notes, other_data["vault_display_flags"] = resolve_lagoon_warnings(vault_address, int(chain_id), notes, flags, other_data["vault_display_flags"])
+
     notes = extend_notes_with_vault_scan_cycle(notes, vault_poll_frequency)
     # Product disclosures supplement the final incident/scan warning. They
     # must not enter the manual-override resolver and mask Morpho warnings.
@@ -4459,6 +4512,10 @@ def calculate_vault_rankings(
     # function for large vault counts.
     period_results_col = results_df["period_results"].tolist()
     risk_col = results_df["risk"].tolist()
+    # A bad flag keeps a vault out of the rankings even without a blacklist,
+    # because Lagoon vaults that are paused or misreport stay visible.
+    flags_col = results_df["flags"].tolist() if "flags" in results_df.columns else [None] * len(results_df)
+    excluded_col = [risk == VaultTechnicalRisk.blacklisted or not is_vault_rankable(flags) for risk, flags in zip(risk_col, flags_col, strict=True)]
     protocol_col = results_df["protocol"].tolist() if "protocol" in results_df.columns else [None] * len(results_df)
     deposit_closed_col = results_df["deposit_closed_reason"].tolist() if "deposit_closed_reason" in results_df.columns else [None] * len(results_df)
     chain_col = results_df["chain"]
@@ -4483,7 +4540,7 @@ def calculate_vault_rankings(
             cagr = pm.cagr_net if pm.cagr_net is not None else pm.cagr_gross
 
             # Apply exclusion criteria (common checks)
-            is_blacklisted = risk_col[i] == VaultTechnicalRisk.blacklisted
+            is_excluded = excluded_col[i]
             deposit_closed_reason = deposit_closed_col[i]
             is_disabled_gmx = protocol_col[i] == "GMX" and pd.notna(deposit_closed_reason) and bool(deposit_closed_reason)
             tvl = pm.tvl_end if pd.notna(pm.tvl_end) else 0
@@ -4495,16 +4552,16 @@ def calculate_vault_rankings(
             overall_threshold = override if override is not None else min_tvl_overall
 
             # Chain/protocol rankings use lower TVL threshold.
-            if not (is_blacklisted or is_disabled_gmx or tvl < chain_protocol_threshold or has_no_cagr):
+            if not (is_excluded or is_disabled_gmx or tvl < chain_protocol_threshold or has_no_cagr):
                 cagr_values_chain_protocol[i] = cagr
 
             # Curator rankings include smaller vaults, but still omit unknown
             # curators because there is no meaningful comparison group.
-            if not (is_blacklisted or is_disabled_gmx or tvl < curator_threshold or has_no_cagr):
+            if not (is_excluded or is_disabled_gmx or tvl < curator_threshold or has_no_cagr):
                 cagr_values_curator[i] = cagr
 
             # Overall rankings use higher TVL threshold
-            if not (is_blacklisted or is_disabled_gmx or tvl < overall_threshold or has_no_cagr):
+            if not (is_excluded or is_disabled_gmx or tvl < overall_threshold or has_no_cagr):
                 cagr_values_overall[i] = cagr
 
         cagr_series_chain_protocol = pd.Series(cagr_values_chain_protocol, index=results_df.index)

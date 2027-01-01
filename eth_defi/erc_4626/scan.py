@@ -6,6 +6,7 @@ import os
 import threading
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import TypeVar
 
 from eth_abi.exceptions import DecodingError
@@ -18,6 +19,7 @@ from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.classification import create_vault_instance, get_vault_class
 from eth_defi.erc_4626.core import get_vault_protocol_name, is_lending_protocol, uses_hyperevm_latest_nav
 from eth_defi.erc_4626.discovery_base import ERC4262VaultDetection
+from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LagoonMetadataSnapshot
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v1 import MorphoV1Vault
 from eth_defi.erc_4626.vault_protocol.morpho.vault_v2 import MorphoV2Vault
@@ -427,6 +429,7 @@ def create_vault_scan_record(
     metadata_snapshot: dict | None = None,
     slow_metadata_cache: VaultRow | None = None,
     force_slow_metadata_refresh: bool = False,
+    lagoon_snapshot: LagoonMetadataSnapshot | None = None,
 ) -> dict:
     """Read adapter metadata and assemble one vault catalogue row.
 
@@ -446,6 +449,8 @@ def create_vault_scan_record(
     :param slow_metadata_cache: Previous catalogue row for the 30-day tier, or
         an empty dict for a first observation. ``None`` reads without updating the tier.
     :param force_slow_metadata_refresh: Bypass the 30-day deadline for a live repair.
+    :param lagoon_snapshot: Lagoon answer to use instead of the shared cache.
+        Ignored for other protocols.
     :return:
         Human-readable table fields and private fields prefixed with an underscore.
         _detection_data retains the typed candidate for catalogue persistence.
@@ -519,7 +524,7 @@ def create_vault_scan_record(
 
     try:
         if isinstance(vault, LagoonVault):
-            vault.fetch_metadata_snapshot_for_scan()
+            vault.fetch_metadata_snapshot_for_scan(lagoon_snapshot)
         try:
             fees = vault.get_fee_data(block_identifier=block_identifier) if isinstance(vault, (MorphoV1Vault, MorphoV2Vault)) and type(vault).get_fee_data is VaultBase.get_fee_data else vault.get_fee_data()
         except (NotImplementedError, ValueError):
@@ -663,6 +668,7 @@ def create_vault_scan_record(
     finally:
         if isinstance(vault, LagoonVault):
             vault.__dict__.pop("_lagoon_scan_snapshot", None)
+            vault.__dict__.pop("_lagoon_scan_paused", None)
 
 
 #: Connections and token caches are local to each worker thread (and therefore
@@ -679,6 +685,8 @@ def fetch_vault_scan_record_in_worker(
     current_state: bool = False,
     slow_metadata_cache: VaultRow | None = None,
     force_slow_metadata_refresh: bool = False,
+    lagoon_snapshot: LagoonMetadataSnapshot | None = None,
+    token_cache_path: Path | None = None,
 ) -> dict:
     """Read one metadata candidate using a reusable worker connection.
 
@@ -699,6 +707,10 @@ def fetch_vault_scan_record_in_worker(
     :param slow_metadata_cache: Previous catalogue row for the live 30-day tier,
         or an empty dict for a first observation.
     :param force_slow_metadata_refresh: Bypass the 30-day deadline for this read.
+    :param lagoon_snapshot: Lagoon answer from
+        ``scripts/lagoon/rescan-lagoon-vaults.py``, used instead of the shared cache.
+    :param token_cache_path: Token cache file. ``None`` uses the shared default;
+        a preview passes a temporary file.
     :return: Metadata row from :py:func:`create_vault_scan_record`.
     """
 
@@ -730,8 +742,9 @@ def fetch_vault_scan_record_in_worker(
 
     try:
         token_cache = getattr(_metadata_worker_cache, "token_cache", None)
-        if token_cache is None:
-            token_cache = _metadata_worker_cache.token_cache = TokenDiskCache()
+        if token_cache is None or getattr(_metadata_worker_cache, "token_cache_path", None) != token_cache_path:
+            token_cache = _metadata_worker_cache.token_cache = TokenDiskCache(token_cache_path) if token_cache_path else TokenDiskCache()
+            _metadata_worker_cache.token_cache_path = token_cache_path
         source_block: BlockIdentifier = block_number
         if current_state and uses_hyperevm_latest_nav(detection.chain, detection.address, detection.features):
             # Use the same HyperCore valuation rule as the point-in-time price pass.
@@ -749,6 +762,7 @@ def fetch_vault_scan_record_in_worker(
             token_cache=token_cache,
             **({"metadata_snapshot": metadata_snapshot} if metadata_snapshot is not None else {}),
             **slow_metadata_options,
+            **({"lagoon_snapshot": lagoon_snapshot} if lagoon_snapshot is not None else {}),
         )
     finally:
         if callable(set_rpc_request_stats):

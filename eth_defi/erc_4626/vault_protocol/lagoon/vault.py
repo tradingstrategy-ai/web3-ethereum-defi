@@ -17,6 +17,7 @@ ABI provenance in :file:`eth_defi/abi/lagoon/README.md`.
 import datetime
 import enum
 import logging
+from collections.abc import Iterable
 from dataclasses import asdict
 from decimal import Decimal
 from functools import cached_property
@@ -37,7 +38,8 @@ from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from eth_defi.abi import ZERO_ADDRESS_STR, encode_function_call, fetch_eip1967_implementation, get_deployed_contract, get_function_abi_by_name, get_function_selector, present_solidity_args
 from eth_defi.erc_4626.core import ERC4626Feature
 from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_VERIFIED_OPERATOR_SITES
-from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import PRIVATE_LAGOON_VAULT_NOTE, LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot, is_lagoon_private_vault_allowlisted
+from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LagoonMetadataSnapshot, LagoonVaultMetadata, fetch_lagoon_metadata_snapshot
+from eth_defi.erc_4626.vault_protocol.lagoon.status import LagoonStatus, resolve_lagoon_status
 from eth_defi.erc_4626.vault_protocol.lagoon.tags import lookup_lagoon_strategy_tags
 from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.event_reader.multicall_batcher import EncodedCall
@@ -51,7 +53,7 @@ from eth_defi.vault.cost_status import DIRECTIONS, VaultCostStatus
 from eth_defi.vault.deposit_redeem import VaultDepositManagerCapability
 from eth_defi.vault.exception import UnsupportedVaultVersion
 from eth_defi.vault.fee import FeeData, HighWaterMark
-from eth_defi.vault.flag import MISSING_IN_PROTOCOL_FRONTEND, UNCONFIRMED_PROTOCOL_LISTING, VaultFlag
+from eth_defi.vault.flag import VaultFlag
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
 from eth_defi.vault.strategy_tag import StrategyTag
 
@@ -746,15 +748,18 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         """
         return self.fetch_version()
 
-    def fetch_metadata_snapshot_for_scan(self) -> None:
+    def fetch_metadata_snapshot_for_scan(self, snapshot: LagoonMetadataSnapshot | None = None) -> None:
         """Freeze one offchain observation for all accessors in a scanner row.
 
         A later scan replaces this snapshot. Ordinary standalone accesses use
         the shared expiring cache instead of a permanent cached-property miss.
 
+        :param snapshot: Observation the caller already made, such as the manual
+            rescan's forced read. ``None`` uses the shared cache.
         :return: None after capturing metadata, membership and provenance.
         """
-        self.__dict__["_lagoon_scan_snapshot"] = fetch_lagoon_metadata_snapshot(self.chain_id, self.vault_address)
+        self.__dict__.pop("_lagoon_scan_paused", None)
+        self.__dict__["_lagoon_scan_snapshot"] = snapshot or fetch_lagoon_metadata_snapshot(self.chain_id, self.vault_address)
 
     @property
     def lagoon_metadata_snapshot(self) -> LagoonMetadataSnapshot:
@@ -780,14 +785,23 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         return self.lagoon_metadata_snapshot.metadata
 
     def fetch_scan_record_extra_data(self) -> dict[str, object]:
-        """Carry detail provenance to the persisted-description merge.
+        """Carry observations and their provenance to the metadata merge.
 
-        The scanner must preserve existing text after empty or failed reads.
+        The merge must preserve existing text and warnings after empty or failed
+        reads, see :py:func:`~eth_defi.erc_4626.vault_protocol.lagoon.status.retain_lagoon_observations`.
+        ``None`` means this scan does not know.
 
-        :return: Private source outcome and last-success timestamp fields.
+        :return: Private source outcome, last-success timestamp, listing, state
+            and pause fields.
         """
         snapshot = self.lagoon_metadata_snapshot
-        return {"_lagoon_metadata_outcome": snapshot.outcome, "_lagoon_metadata_fetched_at": snapshot.fetched_at}
+        return {
+            "_lagoon_metadata_outcome": snapshot.outcome,
+            "_lagoon_metadata_fetched_at": snapshot.fetched_at,
+            "_lagoon_listing": snapshot.resolve_listing(),
+            "_lagoon_state": snapshot.resolve_state(),
+            "_lagoon_paused": self._fetch_paused(),
+        }
 
     @property
     def description(self) -> str | None:
@@ -845,46 +859,63 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         """Return the reviewed website for this exact chain and address."""
         return LAGOON_VERIFIED_OPERATOR_SITES.get((self.chain_id, HexAddress(self.vault_address.lower())))
 
-    def get_flags(self) -> set[VaultFlag]:
-        """Get vault flags, auto-flagging vaults missing from Lagoon's frontend.
+    def _fetch_paused(self) -> bool | None:
+        """Read ``paused()`` once per scan row.
 
-        - Unlisted or unconfirmed deployments are flagged as ``unofficial``
-        - Reviewed private deployments can bypass this dynamic flag through an
-          explicit chain-address allowlist
-        - Independently verified operator sites also satisfy the identity check
-        - Manual flags from :py:data:`~eth_defi.vault.flag.VAULT_FLAGS_AND_NOTES` take precedence
+        Flags, notes and status must agree, so they share one observation while
+        the scanner has the row pinned. Standalone reads stay live.
+
+        :return: Pause status, or ``None`` when the read failed.
         """
-        flags = super().get_flags()
-        if flags or self._get_verified_operator_site():
-            return flags
-        if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
-            return flags
-        if self.lagoon_metadata_snapshot.listed is not True:
-            return {VaultFlag.unofficial}
-        return flags
+        if "_lagoon_scan_snapshot" not in self.__dict__:
+            return super()._fetch_paused()
+        if "_lagoon_scan_paused" not in self.__dict__:
+            self.__dict__["_lagoon_scan_paused"] = super()._fetch_paused()
+        return self.__dict__["_lagoon_scan_paused"]
+
+    def fetch_lagoon_status(self, flags: Iterable[VaultFlag] = ()) -> LagoonStatus:
+        """Combine Lagoon's app, lifecycle and pause status.
+
+        :param flags: Flags to keep alongside the ones resolved here.
+        :return: Flags, note and availability, see :py:func:`resolve_lagoon_status`.
+        """
+        snapshot = self.lagoon_metadata_snapshot
+        return resolve_lagoon_status(self.chain_id, self.vault_address, flags, snapshot.resolve_listing(), snapshot.resolve_state(), self._fetch_paused())
+
+    def get_flags(self) -> set[VaultFlag]:
+        """Combine manual flags with the vault's pause, closure and listing.
+
+        - ``paused`` when the contract is paused
+        - ``deposits_closed`` when the vault is closing or closed
+        - ``unlisted`` when Lagoon's app does not show the vault and we have no
+          evidence of who runs it
+        - ``unofficial`` only from :py:data:`~eth_defi.vault.flag.VAULT_FLAGS_AND_NOTES`
+        """
+        if self.lagoon_metadata_snapshot.resolve_listing() is None:
+            logger.warning("No Lagoon listing observation for %s on chain %s", self.vault_address, self.chain_id)
+        return self.fetch_lagoon_status(super().get_flags()).flags
 
     def get_notes(self) -> str | None:
-        """Get notes for this vault.
+        """Get the manual note, else pause and listing warnings, else the description.
 
-        - Returns manual notes from the vault flags if set
-        - Reviewed private deployments return their description or private note
-        - Independently verified deployments return their description
-        - Unlisted or unconfirmed catalogue membership receives a distinct note
-        - Otherwise falls back to the full description from Lagoon's offchain metadata
+        The scanner drops a note that only repeats the description. A closed
+        vault has no note, because its page already shows the status.
         """
-        manual_notes = super().get_notes()
-        if manual_notes:
-            return manual_notes
-        if self._get_verified_operator_site():
-            return self.description
-        if is_lagoon_private_vault_allowlisted(self.chain_id, self.vault_address):
-            return self.description or PRIVATE_LAGOON_VAULT_NOTE
-        membership = self.lagoon_metadata_snapshot.listed
-        if membership is False:
-            return MISSING_IN_PROTOCOL_FRONTEND
-        if membership is None:
-            return UNCONFIRMED_PROTOCOL_LISTING
-        return self.description
+        return self.fetch_lagoon_status().note or self.description
+
+    def fetch_deposit_open(self) -> bool | None:
+        """Report a pause or closure. An open contract can still refuse an account.
+
+        :return: ``False`` when paused, closing or closed, otherwise ``None``.
+        """
+        return self.fetch_lagoon_status().deposits_open
+
+    def fetch_redemption_closed_reason(self) -> str | None:
+        """Report a pause, the only status that stops holders from withdrawing.
+
+        :return: Reason while paused, otherwise the base assessment.
+        """
+        return self.fetch_lagoon_status().redemption_closed_reason or super().fetch_redemption_closed_reason()
 
     def get_withdrawal_period(self) -> WithdrawalPeriod | None:
         """Return Lagoon's non-binding curator settlement estimate for backtesting.
@@ -1597,12 +1628,15 @@ class LagoonVault(ERC7540Vault, AutomatedSafe):  # noqa: PLR0904 - Protocol adap
         return max(0, cap - accepted - pending)
 
     def fetch_deposit_closed_reason(self) -> str | None:
-        """Report an exhausted cap without treating an empty claim as a deposit closure.
+        """Report a closure, pause or exhausted cap.
 
-        :meth:`fetch_deposit_capacity` includes deposits still waiting for settlement.
+        An empty claim is not a deposit closure. :meth:`fetch_deposit_capacity`
+        includes deposits still waiting for settlement.
 
-        :return: Closure reason at zero remaining capacity, otherwise the base assessment.
+        :return: Closure reason, otherwise the base assessment.
         """
+        if reason := self.fetch_lagoon_status().deposit_closed_reason:
+            return reason
         if self.fetch_deposit_capacity() == 0:
             return "Lagoon maxCap reached, including pending deposits"
         return super().fetch_deposit_closed_reason()
