@@ -2002,9 +2002,15 @@ class ERC4626Vault(VaultBase):
         except Exception:
             return None  # Cannot determine, assume open
 
-    def get_flags(self) -> set[VaultFlag]:
-        flags = super().get_flags()
+    def _fetch_paused(self) -> bool | None:
+        """Read OpenZeppelin's ``paused()``.
 
+        Most vaults do not implement it, so a failed read is not evidence of a
+        pause. Adapters whose contracts always implement it can use ``None`` to
+        tell a provider failure from an unpaused vault.
+
+        :return: Pause status, or ``None`` when the contract gave no answer.
+        """
         block_identifier = self._get_block_identifier()
 
         # OpenZeppelin pausable
@@ -2019,7 +2025,7 @@ class ERC4626Vault(VaultBase):
         try:
             result = self._get_metadata_input("paused", block_identifier)
             if result is None and self._get_metadata_snapshot(block_identifier).get("paused_reverted"):
-                result = bytes(32)
+                return None
             if result is None:
                 result = paused_call.call(
                     self.web3,
@@ -2030,11 +2036,12 @@ class ERC4626Vault(VaultBase):
                     retry_sleep=1.0,
                     retry_exceptions={ReadTimeout},
                 )
-            paused = convert_int256_bytes_to_int(result) != 0
+            return convert_int256_bytes_to_int(result) != 0 if result else None
         except (ValueError, BadFunctionCallOutput, BadAddressError, ProbablyNodeHasNoBlock):
-            paused = False
+            return None
 
-        if paused:
+    def get_flags(self) -> set[VaultFlag]:
+        flags = super().get_flags()
+        if self._fetch_paused():
             flags = flags | {VaultFlag.paused}
-
         return flags

@@ -48,7 +48,7 @@ from web3 import Web3
 from eth_defi.erc_4626.classification import create_vault_instance
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature
 from eth_defi.erc_4626.scan import fetch_deposit_permission
-from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LAGOON_PRIVATE_VAULT_ALLOWLIST, PRIVATE_LAGOON_VAULT_NOTE
+from eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata import LAGOON_REVIEWED_HIDDEN_VAULTS, PRIVATE_LAGOON_VAULT_NOTE
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
 from eth_defi.provider.env import read_json_rpc_url
 from eth_defi.provider.multi_provider import create_multi_provider_web3
@@ -168,7 +168,7 @@ def get_reviewed_specs() -> tuple[VaultSpec, ...]:
         Eight reviewed private Lagoon vault specifications.
     """
 
-    if not REVIEWED_PRIVATE_LAGOON_VAULTS.issubset(LAGOON_PRIVATE_VAULT_ALLOWLIST):
+    if not REVIEWED_PRIVATE_LAGOON_VAULTS.issubset(LAGOON_REVIEWED_HIDDEN_VAULTS):
         message = "Private Lagoon migration scope contains a vault removed from the reviewed listing allowlist"
         raise RuntimeError(message)
     return tuple(VaultSpec(chain_id, address) for chain_id, address in sorted(REVIEWED_PRIVATE_LAGOON_VAULTS))

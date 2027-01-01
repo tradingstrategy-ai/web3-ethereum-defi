@@ -20,19 +20,41 @@ for calls and storage fields covered by its Base integration test. Vault
 deployment remains pinned to the repository's v0.5 artefacts; v1 deployment
 and upgrade support are not provided.
 
-Reviewed private deployments remain excluded by default unless their chain and
-address are explicitly allowlisted. Kamui's Stable, Balanced and Boosted vaults
-are approved through this mechanism. Their v0.6 contracts report whitelisted
-deposits onchain, and their asynchronous flow history bypasses the generic
-vault-local ``Deposit`` event threshold used to suppress inactive contracts.
+Listing and status
+~~~~~~~~~~~~~~~~~~
+
+Curators can hide a vault from Lagoon's app, close it or pause it. None of these
+blacklists the vault. The adapter sets warnings instead:
+
+- ``unlisted`` when the app does not show the vault and we have no evidence of
+  who runs it. Chain-address entries in ``LAGOON_REVIEWED_HIDDEN_VAULTS``, and
+  vaults their operator's own site identifies, do not get it.
+- ``deposits_closed`` while a vault is closing, and after it has closed. Holders
+  of a closed vault can still withdraw.
+- ``paused`` when the contract is paused. Pausing blocks deposits, withdrawals
+  and share transfers.
+
+Hidden and closed vaults stay in the performance rankings. Paused vaults, and
+vaults with a broken share price, TVL or volatility, do not. Only a manual entry in
+:py:mod:`eth_defi.vault.flag` blacklists a Lagoon vault.
+
+An outage never clears a stored warning. The next successful read does.
+
+``scripts/lagoon/rescan-lagoon-vaults.py`` asks Lagoon about every stored vault
+again and checks its descriptions and status.
+
+Kamui's Stable, Balanced and Boosted vaults are hidden and reviewed. Their v0.6
+contracts report whitelisted deposits onchain, and their asynchronous flow
+history bypasses the generic vault-local ``Deposit`` event threshold used to
+suppress inactive contracts.
 
 Offchain metadata
 ~~~~~~~~~~~~~~~~~
 
 Known deployments can fetch descriptions from Lagoon's exact-address API even
-when omitted from its public catalogue. Detail availability never approves a
-private or closed vault for public listing. Public membership and the reviewed
-private allowlist remain independent eligibility inputs.
+when omitted from its public catalogue. That answer also says whether the app shows
+the vault, and whether it is open, closing or closed. It takes precedence over
+the catalogue, which drops closed vaults that the app still shows.
 
 The versioned cache under ``~/.tradingstrategy/cache/lagoon`` preserves historical
 payloads in ``lagoon_metadata_chain_{id}_v2.json`` and reads legacy
@@ -99,6 +121,8 @@ Tutorials
    eth_defi.erc_4626.vault_protocol.lagoon.constants
    eth_defi.erc_4626.vault_protocol.lagoon.funding
    eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata
+   eth_defi.erc_4626.vault_protocol.lagoon.status
+   eth_defi.erc_4626.vault_protocol.lagoon.rescan
    eth_defi.erc_4626.vault_protocol.lagoon.tags
    eth_defi.lagoon.cowswap
    eth_defi.lagoon.config

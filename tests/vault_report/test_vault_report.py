@@ -175,6 +175,14 @@ def test_filter_and_group_sections(vaults_df: pd.DataFrame):
     assert list(by_chain["address"]) == ["0x22", "0x33", "0x11"]
 
 
+def test_warned_vaults_in_rankings_and_totals(vault_records: list[dict]) -> None:
+    """Rank a hidden vault, and count a paused vault's TVL but not a broken one."""
+    flags = {"0x81": ["unlisted"], "0x82": ["paused"], "0x83": ["abnormal_tvl"]}
+    vaults_df = prepare_vault_metrics([*vault_records, *(make_vault_record(address, protocol="Lagoon Finance", protocol_slug="lagoon-finance", flags=value) for address, value in flags.items())])
+    assert set(filter_eligible_vaults(vaults_df, DATA_END_AT, ReportCriteria())["address"]) & set(flags) == {"0x81"}
+    assert set(select_tvl_history_vaults(vaults_df)["address"]) & set(flags) == {"0x81", "0x82"}
+
+
 def test_amm_pools(vault_records: list[dict]):
     """GMX and Curve AMM pools, identified by the amm_pool_like feature, get their own section with a $1M TVL minimum and are left out of other rankings by default."""
     records = [

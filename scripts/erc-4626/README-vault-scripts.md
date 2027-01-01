@@ -2101,7 +2101,62 @@ updates saved Lagoon vaults to `internalised_minting`. Follow the
 [production migration runbook](../../.claude/docs/migration-scripts.md#production-runbook)
 for the metadata refresh and subsequent export.
 
+### rescan-lagoon-vaults.py
+
+[`scripts/lagoon/rescan-lagoon-vaults.py`](../lagoon/rescan-lagoon-vaults.py)
+asks [Lagoon](https://app.lagoon.finance/) about every stored vault again and
+runs the normal metadata scan on it. It prints each vault's listing, status,
+blacklist, warnings and descriptions before and after, and lists the ones that
+fail a check. Run it after a Lagoon migration, or when a vault page looks wrong.
+
+It is not a repair script. If a migration missed or broke a row, add a corrected
+[numbered migration](../../.claude/docs/migration-scripts.md).
+
+A preview saves only its report, so it can run while the scanner does. All
+714 vaults take about five minutes:
+
+```shell
+source .local-test.env && poetry run python scripts/lagoon/rescan-lagoon-vaults.py
+```
+
+After an export, also check what the website receives:
+
+```shell
+source .local-test.env && \
+TOP_VAULTS_JSON=~/.tradingstrategy/top_vaults_by_chain.json \
+poetry run python scripts/lagoon/rescan-lagoon-vaults.py
+```
+
+To save in production, stop the looped scanner and use its image, mounts and
+`HOME`:
+
+```shell
+source ../vault-rpc.env && docker compose run --rm --no-deps -e DRY_RUN=false --entrypoint python vault-scanner-oneshot scripts/lagoon/rescan-lagoon-vaults.py
+```
+
+Saving takes the scanner guard and the writer lock, backs up the database as
+`vault-metadata-db.pickle.bak-lagoon-rescan-<time>` and writes it once. Vaults
+that could not be checked keep their stored row. Prices, reader state,
+timestamps and scanner queues are not touched.
+
+The script exits with status 1 if a vault could not be checked or a check failed.
+Missing descriptions are reported but are not failures.
+
+| Variable | Description |
+|----------|-------------|
+| `DRY_RUN` | Optional. Report without saving. Default: true. |
+| `CHAIN_ID` | Optional. Limit to one chain. |
+| `VAULT_IDS` | Optional. Comma-separated `chain-address` IDs. |
+| `VAULT_DB_PATH` | Optional. A copy of the database in its own directory. Default: the production database, which follows `PIPELINE_DATA_DIR`. |
+| `TOP_VAULTS_JSON` | Optional. Published file to check as well. |
+| `OUTPUT_DIR` | Optional. Directory for the CSV and Markdown reports. Default: a temporary directory. |
+| `MAX_WORKERS` | Optional. Parallel reads. Default: 4. |
+| `JSON_RPC_<CHAIN>` | Required for every scanned chain. |
+
 ### migrate-lagoon-private-vaults.py
+
+Superseded by [migration 160](../../migration/scripts/160-lagoon-listing-status.py),
+which covers every Lagoon vault. Kept for reference.
 
 Repair the exact eight reviewed private Lagoon rows after their public-listing
 allowlist and corrected onchain deposit-policy reads are deployed. The script
@@ -3179,6 +3234,7 @@ OUTPUT_JSON=/tmp/top-vaults.json VAULT_EXPORT_STATE_PATH=/tmp/vault-export-state
 | `R2_VAULT_METADATA_PUBLIC_URL` | Optional. Public base URL for curator logo URLs in the export. |
 | `VAULT_EXPORT_STATE_PATH` | Optional. Explicit sticky export state path for scratch or alternate-pipeline runs. Defaults to `vault-export-state.json` under the data directory. |
 | `VAULT_METRICS_STATE_PATH` | Optional. Explicit metric freshness state path for scratch runs. Defaults to `vault-metrics-state.json` under the data directory. |
+| `FORCE_EXPORT_PROTOCOLS` | Optional. Comma-separated protocol slugs, such as `lagoon-finance`, whose vaults are all recalculated in this export. Use it for the first export after a migration that changes curators, manual notes or manual blacklists, because low-TVL vaults otherwise keep the old values for days. An unknown slug stops the export. Compose does not pass it on from the shell, so give it to one run with `docker compose run --rm --no-deps -e FORCE_EXPORT_PROTOCOLS=lagoon-finance --entrypoint python vault-scanner-oneshot scripts/erc-4626/vault-analysis-json.py`. Default: none. |
 | `LOG_LEVEL` | Optional. Standalone log level. Defaults to `info`. |
 | `STICKY_STALE_WARNING_AGE_DAYS` | Optional. Age in days after which stale annotations and warnings are emitted. Default: 14. |
 

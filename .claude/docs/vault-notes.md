@@ -39,8 +39,12 @@ constants.
 
 Examples:
 
-- IPOR, Lagoon, Ember and Royco call `super().get_notes()` first, then fall back
+- IPOR, Ember and Royco call `super().get_notes()` first, then fall back
   to the protocol offchain description or missing-frontend note.
+- Lagoon uses the manual note, then warnings for a paused vault and for one that
+  Lagoon's app does not show, then the description. These warnings never
+  blacklist the vault; only a manual entry does. See
+  [status.py](../../eth_defi/erc_4626/vault_protocol/lagoon/status.py).
 - Morpho V1/V2 call `super().get_notes()` first, then generate notes from Morpho
   API warnings.
 - D2 Finance keeps D2 strategy-page and D2-authored article links in

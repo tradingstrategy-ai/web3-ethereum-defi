@@ -47,25 +47,26 @@ the exact-address primary sources and decision material in the Lagoon strategy t
 where unrelated deployments reuse a contract address on different chains are resolved by chain ID
 and address together, preventing one vault's mandate from leaking to the other deployment.
 
-Private vault listing
-~~~~~~~~~~~~~~~~~~~~~
+Hidden, closed and paused vaults
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Lagoon's paginated catalogue omits private deployments whose ``isVisible`` field is false, even
-though their exact-address detail endpoint remains available. The scanner includes economically
-material private vaults only after a manual plausibility review and records each approved chain and
-contract address in an explicit allowlist. Allowlisting removes the dynamic ``unofficial`` flag and
-fetches the private vault's available Lagoon metadata without inventing a curator or strategy when
-the public record does not disclose one.
+A curator can hide a vault from `Lagoon's app <https://app.lagoon.finance/>`__. The paginated
+catalogue then omits it, but the exact-address detail endpoint still reports its ``isVisible`` and
+lifecycle state. The scanner turns these, and the contract's ``paused()``, into warnings:
 
-Hidden deployments are not admitted automatically. Unreviewed contracts continue to receive the
-``unofficial`` flag, and implausible balances, share prices, token metadata or stale deployments are
-grounds for exclusion. This keeps the public listing open to credible permissioned products without
-treating every discoverable Lagoon contract as endorsed.
+- ``unlisted``: Lagoon's app hides the vault or does not know it. Vaults whose operator has been
+  verified carry no such warning.
+- ``deposits_closed``: the curator is closing the vault or has closed it. Holders can still withdraw.
+- ``paused``: the contract refuses deposits and withdrawals. A paused vault is left out of rankings.
 
-Private catalogue visibility is independent of investor admission. A vault can be hidden from
+None of these blacklists a vault. Only a manual entry in :py:mod:`eth_defi.vault.flag` does, and
+unreviewed hidden vaults are ranked like any other. When a read fails, the stored warning stays. See
+:py:mod:`eth_defi.erc_4626.vault_protocol.lagoon.status` for the rules.
+
+Visibility is independent of investor admission. A vault can be hidden from
 Lagoon's paginated catalogue while its deployed access policy remains permissionless, or it can
 require an explicit account whitelist. The scanner derives ``deposit_permission`` from the current
-contract policy and does not infer it from ``isVisible`` or from the listing allowlist.
+contract policy and does not infer it from ``isVisible``.
 
 Withdrawal timing metadata
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -104,6 +105,8 @@ Links
    eth_defi.erc_4626.vault_protocol.lagoon.cowswap
    eth_defi.erc_4626.vault_protocol.lagoon.lagoon_compatibility
    eth_defi.erc_4626.vault_protocol.lagoon.offchain_metadata
+   eth_defi.erc_4626.vault_protocol.lagoon.rescan
+   eth_defi.erc_4626.vault_protocol.lagoon.status
    eth_defi.erc_4626.vault_protocol.lagoon.tags
    eth_defi.erc_4626.vault_protocol.lagoon.testing
    eth_defi.erc_4626.vault_protocol.lagoon.velora

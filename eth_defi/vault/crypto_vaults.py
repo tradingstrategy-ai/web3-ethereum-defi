@@ -28,6 +28,7 @@ from eth_defi.compat import native_datetime_utc_now
 from eth_defi.currency_api.cleaning import KNOWN_BAD_RATES
 from eth_defi.currency_api.constants import SOURCE_NAME
 from eth_defi.erc_4626.vault_protocol.d2.vault import refresh_d2_export_metadata
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_PROTOCOL_NAMES
 from eth_defi.feed.stablecoin_rate import StablecoinRateFeeder
 from eth_defi.research.metrics_freshness import (
     CRYPTO_METRICS_STATE_FILENAME,
@@ -71,7 +72,7 @@ from eth_defi.vault.denomination import (
     get_denomination_wrapper_kind,
 )
 from eth_defi.vault.publication_state import publish_verified_parquet
-from eth_defi.vault.top_vaults_json import build_export_metadata, validate_strict_json_serialisable
+from eth_defi.vault.top_vaults_json import build_export_metadata, refresh_lagoon_fallback_record, validate_strict_json_serialisable
 from eth_defi.vault.vaultdb import VaultDatabase, VaultRow
 from eth_defi.vault.withdrawal_capacity import configured_capacity_threshold, enrich_withdrawal_capacity
 
@@ -1084,6 +1085,8 @@ def build_crypto_vault_metadata(  # noqa: PLR0914 - this coordinator keeps the i
         record = previous_records[vault_id]
         if record.get("protocol_slug") == "d2-finance":
             refresh_d2_export_metadata(record, VaultSpec.parse_string(vault_id, separator="-"))
+        elif record.get("protocol") in LAGOON_PROTOCOL_NAMES:
+            refresh_lagoon_fallback_record(record, vault_db.rows[VaultSpec.parse_string(vault_id, separator="-")])
         selected_records.append(record)
         current_ids.add(vault_id)
 

@@ -56,7 +56,7 @@ from eth_defi.types import Percent
 from eth_defi.utils import setup_console_logging
 from eth_defi.vault import vaultdb
 from eth_defi.vault.fee import FeeData, VaultFeeMode
-from eth_defi.vault.flag import BAD_FLAGS, get_vault_special_flags
+from eth_defi.vault.flag import BAD_FLAGS, get_vault_special_flags, is_vault_rankable
 from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault_report.benchmarks import fetch_treasury_bill_yields, get_latest_yield
 from eth_defi.vault_report.branding import CHART_SCALE, PANEL_WIDTH, compose_chart_panel
@@ -509,8 +509,7 @@ def calculate_protocol_profit(prices_path: Path, vaults: pd.DataFrame, rates: pd
     :return: Average fractional CAGR (descending) indexed by protocol name,
         with selected and eligible vault counts.
     """
-    flagged = vaults["flags"].apply(lambda flags: bool(BAD_FLAGS.intersection(flags or ())))
-    eligible = vaults["protocol_identified"] & ~is_blacklisted(vaults) & ~flagged & (vaults.index != AQRU_POOL_ID)
+    eligible = vaults["protocol_identified"] & ~is_blacklisted(vaults) & vaults["flags"].apply(is_vault_rankable) & (vaults.index != AQRU_POOL_ID)
     criteria = ReportCriteria()
     candidates = exclude_chart_risks(vaults.loc[eligible], criteria)
     candidates = exclude_withdrawal_capacity_warnings(candidates)
