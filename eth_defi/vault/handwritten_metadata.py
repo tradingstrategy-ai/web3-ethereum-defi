@@ -1497,6 +1497,16 @@ Systematic [carry trade](https://tradingstrategy.ai/glossary/carry-trade) funded
 Policy changes or currency intervention can strengthen the yen abruptly, causing losses on the funding leg that exceed the carry earned. Leverage magnifies those losses.""",
         link="https://tradingstrategy.ai/vaults/cassa-yen-carry-divergence-trade",
     ),
+    (42161, HexAddress("0x28d6ca1fb1559ebe3023d668979aad1d477f0777")): HandwrittenVaultMetadata(
+        name="Working USDC",
+        short_description="Yield farming",
+        description="""#### Vault's trading strategy
+
+Farm Goldstein LP rewards on Robinhood. Deposits are bridged into USDG and paired with gAIX, gHOOD, gsAIX and gsHOOD in concentrated liquidity positions on [Uniswap v4](https://developers.uniswap.org/docs/protocols/v4/deployments#robinhood-chain-4663).
+
+Positions are staked for GLDSTN incentives, and rewards are sold for USDG. See the [Goldstein G-fund documentation](https://goldsteingroup.mintlify.app/funds/what-is-a-g-fund), [LP reward terms](https://goldsteingroup.mintlify.app/liquidity/fees-vs-rewards) and [reward programme contracts](https://goldsteingroup.mintlify.app/reference/contracts).""",
+        link="https://tradingstrategy.ai/vaults/working-usdc",
+    ),
     (42161, HexAddress("0x647b5ad322c9173a8d3bdf8041b8bddfc456ddc4")): HandwrittenVaultMetadata(
         name="TID Capital Arbitrum Yield",
         short_description="Leveraged yield farming balanced with lending, sized to keep liquidity for withdrawals",
