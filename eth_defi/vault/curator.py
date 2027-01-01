@@ -485,6 +485,13 @@ PROTOCOL_MANAGER_YAML_FIELDS: dict[str, str] = {
     "symbiotic": "symbiotic-curator",
 }
 
+#: Curators never inferred from a Lagoon vault name.
+#:
+#: Lagoon strategies are often named after the venue they trade on, such as
+#: Lighter or Stake DAO, and "CAP" also abbreviates Capital. Exact addresses and the curator
+#: names that Lagoon publishes still match these curators.
+LAGOON_NAME_EXCLUDED_CURATOR_SLUGS: set[str] = ALL_PROTOCOL_CURATOR_SLUGS | {"cap", "stake-dao"}
+
 #: Exact vault address to curator overrides from reviewed primary sources.
 #:
 #: Used when the public vault display name does not carry the curator brand, or
@@ -1045,6 +1052,39 @@ CURATOR_ADDRESS_OVERRIDES: dict[tuple[int, str], str] = {
     (1, "0x99351baed3d8ab544ccb08af96a105910fda71e7"): "morini-capital",
     (1, "0x827ce7e8e35861d9ac7fe002755767b695a5594a"): "morini-capital",
     (1, "0x2bf11d2e04bc40daa95c24b8b90ec4f5c57dd326"): "morini-capital",
+    #: Lagoon vaults reviewed 2027-01-01. Lagoon records no curator for these
+    #: deployments and their names alone do not match a curator profile. Full
+    #: evidence: docs/protocol-research/lagoon-curator-coverage-2027-01-01.md
+    #:
+    #: These share their owner, fee receiver and valuation manager with Moon
+    #: Digital AM USDC, which Lagoon publishes as Odyssey Digital AM.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0xa00f63e85b3d242568a9edecb48f5e2cf879b07b
+    (1, "0xfd104766499a3ff60ea85b5c6015ba9e32b8c891"): "odyssey-digital-am",  # Odyssey Stablecoins Discretionary
+    (1, "0xd167e1362d97f5ca0cb87b2e08c1fb231f574c52"): "odyssey-digital-am",  # Odyssey USDC
+    (1, "0xbc61b1398d2eefa0bc5c3e34511d67606551a6bf"): "odyssey-digital-am",  # Odyssey EURC
+    (1, "0x06940f2a8db4d579eebbc03f8dfa2abf46d64a41"): "odyssey-digital-am",  # Odyssey Stablecoins Systematic
+    (1, "0x128272086dde4bd54b5a85110f97f07559bf7331"): "odyssey-digital-am",  # Odyssey Altcoins
+    (1, "0xea5e87d05c883fb51c2437466e003811001a2e25"): "odyssey-digital-am",  # Odyssey Stablecoins Discretionary
+    #: Ellen Capital's own application lists these exact addresses.
+    #: https://www.ellen.capital/
+    (1, "0xa65bb6b69427fc3bc00d3479e358efd9c60cdc4b"): "ellen-capital",  # gsmartDCA
+    (1, "0xeee210457620c065a23ead4ade27d54234d2d43e"): "ellen-capital",  # fsmartDCA
+    (1, "0xbe4e5fc9f717ab9d235dd10704350ff42b1c2f71"): "ellen-capital",  # ffsmartDCA
+    (1, "0x6c8dc1bf9b5945543bcb046b1e6ab258e57b33d2"): "ellen-capital",  # esmartBTC
+    (1, "0x29bac08f328f03d7ab36b8ba7aed48153d3afe5c"): "ellen-capital",  # ismartDCA
+    #: An older Flint contract. Its fee receiver is used by eight vaults that
+    #: Lagoon publishes as 9Summits, and its valuation manager by four of them.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0xe5185818dc3c7deb3327fa7f594026e66cfbaae7
+    (1, "0xe5185818dc3c7deb3327fa7f594026e66cfbaae7"): "9summits",  # Flint EUR
+    #: Same owner as Autonomous Liquidity USD, which is mapped to Almanak.
+    #: Lagoon's text for Plus also says it is built with Almanak's AI Swarm.
+    #: https://app.lagoon.finance/api/vault?chainId=1&address=0x5a97b0b97197299456af841f8605543b13b12ee3
+    #: https://app.lagoon.finance/api/vault?chainId=8453&address=0xb523eee5d77fa3e5a03e4fcd45cdd2b2c762be58
+    (1, "0x5a97b0b97197299456af841f8605543b13b12ee3"): "almanak",  # Autonomous Liquidity Plus
+    (8453, "0xb523eee5d77fa3e5a03e4fcd45cdd2b2c762be58"): "almanak",  # Based Autonomous Liquidity USD
+    #: Etesia lists this contract as Etesia Trend Following.
+    #: https://docs.etesiar.com/addresses
+    (999, "0xb718bdaa857d5ab82c09c7f0c75bfba2f831090a"): "etesia-research",  # Onchain name: Etesia Multistrat
 }
 
 
@@ -1573,6 +1613,8 @@ def identify_curator(  # noqa: PLR0917
     # ARC is an Arbitrum curator label. The Arc chain name does not
     # identify a curator when it appears in a vault name.
     name_exclusions = PROTOCOL_BOUND_CURATOR_SLUGS | ({"arc"} if chain_id == 5042 else set())
+    if protocol_slug == "lagoon-finance":
+        name_exclusions |= LAGOON_NAME_EXCLUDED_CURATOR_SLUGS
 
     # 8. Ordinary vault-name fuzzy matching. Protocol-bound curators must have
     #    already matched by protocol slug and cannot be inferred from an asset.

@@ -1,0 +1,23 @@
+# Identity and source evidence reviewed 2027-01-01.
+feeder-id: etesia-research
+name: Etesia Research
+role: curator
+lagoon-curator: Etesia Research
+website: https://www.etesiar.com
+short_description: Etesia Research runs automated trading strategies in crypto, commodity and equity index perpetual futures.
+long_description: |
+  [Etesia Research](https://www.etesiar.com) is a systematic trading firm: [computer models generate its trades, and no person approves them](https://docs.etesiar.com/). Its strategies include following price trends, trading against overextended moves and [statistical arbitrage](https://tradingstrategy.ai/glossary/statistical-arbitrage), which trades price differences between related assets.
+
+  The firm manages two vaults that trade perpetual futures on [Hyperliquid](https://hyperliquid.xyz/): [Etesia Multistrat](https://tradingstrategy.ai/vaults/etesia-multistrat-4), which [runs several strategies](https://docs.etesiar.com/multistrat), and [Etesia Trend Following](https://tradingstrategy.ai/vaults/etesia-multistrat-2). It also offers [separately managed accounts](https://docs.etesiar.com/sma), where a client's money stays in the client's own exchange or custody accounts.
+
+  The operating company, Etesia Research Inc., is [not a regulated asset manager](https://docs.etesiar.com/regional-availability).
+twitter: etesiaresearch
+
+# No LinkedIn page or working RSS feed was found on the official website.
+other-links:
+  - title: Lagoon Finance vault API - Etesia Multistrat on HyperEVM lists Etesia Research as curator
+    url: https://app.lagoon.finance/api/vault?chainId=999&address=0xf38760cf03b1271746bdc4628e811d8e9c4eb09e
+  - title: Etesia Research contract addresses - Etesia Multistrat and Etesia Trend Following vaults
+    url: https://docs.etesiar.com/addresses
+  - title: Lagoon Finance curators API - Etesia Research registered curator profile
+    url: https://app.lagoon.finance/api/curators

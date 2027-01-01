@@ -39,6 +39,7 @@ Scanner adapters and the public JSON exporter normalise the fields, including ca
 | Systemic Strategies L/S Grids | [Mandate and sources](protocol-research/systemic-strategies-vault-research.md) and [migration 042](../migration/scripts/042-systemic-strategies-description.py). |
 | RockawayX Liminal USDC | [Migration 058](../migration/scripts/058-rockawayx-liminal-metadata.py) covers the description and lending tags for the HyperEVM deployment. |
 | Lagoon curator vaults | The [November deployment review](protocol-research/lagoon-curator-onboarding-2026-11-10.md) identified evidence for 25 of 34 vaults. [Migration 061](../migration/scripts/061-lagoon-curator-descriptions.py) targets those 25. The other nine use the normal provider fallback. |
+| Lagoon vaults, January 2027 | The [January review](protocol-research/lagoon-descriptions-2027-01-01.md) covers the 146 exported Lagoon vaults without reviewed copy, or with copy that needed checking. [Migration 162](../migration/scripts/162-lagoon-reviewed-metadata.py) refreshes 49 of them. |
 
 ## Veranta individual vault description
 

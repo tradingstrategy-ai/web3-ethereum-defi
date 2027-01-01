@@ -1,8 +1,10 @@
 # Lagoon listing, status and description fixes
 
-Status: PR 1 is implemented on `fix/lagoon-listing-status`, and PR 2 on a branch stacked on it. Neither has reached production. Reviewed with Codex CLI (`gpt-6.3-astra`) in four rounds on 1 January 2027. The last verdict was "ready with changes", and those changes are included but were not reviewed again.
+Status: PR 1 is implemented on `fix/lagoon-listing-status`, and PR 2 on `feat/lagoon-curators-descriptions`, stacked on it. Neither has reached production. Reviewed with Codex CLI (`gpt-6.3-astra`) in four rounds on 1 January 2027. The last verdict was "ready with changes", and those changes are included but were not reviewed again.
 
-The early-history check in PR 1 found 39 newly visible vaults with a gap, so [migration 161](../../migration/scripts/161-lagoon-early-price-history.py) backfills them. PR 2 therefore starts at migration 162.
+The early-history check in PR 1 found 39 newly visible vaults with a gap, so [migration 161](../../migration/scripts/161-lagoon-early-price-history.py) backfills them. PR 2 therefore uses [migration 162](../../migration/scripts/162-lagoon-reviewed-metadata.py).
+
+PR 2 recorded its findings in three documents: [reviewed vaults and manual flags](../protocol-research/lagoon-reviewed-vaults-2027-01-01.md), [curator coverage](../protocol-research/lagoon-curator-coverage-2027-01-01.md) and [descriptions](../protocol-research/lagoon-descriptions-2027-01-01.md). Stored curator names needed no repair: one of them differed from Lagoon, and the next scan refreshes it.
 
 [Lagoon](https://app.lagoon.finance/) lets a curator hide a vault from its public app. We treat a hidden vault as `unofficial`, which blacklists it. This plan stops that, reports closed and paused vaults correctly, keeps the blacklist for manual decisions, and refreshes the hand-reviewed list, descriptions and curators.
 
@@ -115,7 +117,7 @@ Identify Lagoon the same way everywhere. Older rows can say `Lagoon` instead of 
 
 The automatic checks still add their flag, plus a red entry in `vault_display_flags`. Their note must not replace a manual one, as the price, TVL and volatility checks do today. For Lagoon, keep the manual note first and use the automatic note only when there is none. Other protocols do not change; 39 of their vaults ($19.6M) are blacklisted by a pause alone.
 
-Two Lagoon vaults become visible with a broken-price warning: DAMM Stablecoin Fund's second deployment (`0xc55c9be4…`, $1.1M) and TetLAg (`0x4bffc9c9…`, $20k). Two stay blacklisted by hand: Tulipa USDC and Excellion USDC Vault.
+Two Lagoon vaults become visible with a broken-price warning: DAMM Stablecoin Fund's abandoned first deployment (`0xc55c9be4…`, $1.1M) and TetLAg (`0x4bffc9c9…`, $20k). Two stay blacklisted by hand: Tulipa USDC and Excellion USDC Vault.
 
 ### 5. Hidden vaults are ranked; paused and broken ones are not
 
