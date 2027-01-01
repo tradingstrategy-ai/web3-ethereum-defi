@@ -87,7 +87,7 @@ The two MSA vaults publish the same pair but export different curators. An addre
 
 | Contract | What Etesia calls it | Note |
 | --- | --- | --- |
-| HyperEVM `0xf38760cf03b1271746bdc4628e811d8e9c4eb09e` | Etesia Multistrat, current | In our data, $93k. Resolves through `lagoon-curator` |
+| HyperEVM `0xf38760cf03b1271746bdc4628e811d8e9c4eb09e` | Etesia Multistrat, current | In our data, $93k. Resolves through `lagoon-curator`. Its page was not found at tradingstrategy.ai/vaults/etesia-multistrat (404), so the curator profile names it without a link |
 | HyperEVM `0xb718bdaa857d5ab82c09c7f0c75bfba2f831090a` | **Etesia Trend Following** | In our data, $5k. Hidden, no published curator, and its onchain name is Etesia Multistrat. Mapped by address, with its own description |
 | HyperEVM `0xe6b30da13c2c97aacd8ba3df4e97977725847fca` | Previous Multistrat, retired | Not in our 179 rows |
 | Hyperliquid native `0x4b891614af47c62fe740c72811893b0a5ae6d7a6` | Hyperliquid Native Vault, named "Etesia CTA Tide" there | Its leader is the admin wallet in Etesia's docs. Optional override under chain 9999 |

@@ -497,6 +497,9 @@ def refresh_lagoon_fallback_record(record: dict, row: VaultRow) -> None:
         manager_name=row.get("_manager_name") or "",
         declared_curator_slug=row.get("_curator_slug"),
     )
+    # Rows can hold a tag that no longer exists, so do not convert to the enum.
+    stored_tags = row.get("_strategy_tags")
+    strategy_tags = record.get("strategy_tags") if stored_tags is None else sorted(tag.value if isinstance(tag, StrategyTag) else str(tag) for tag in stored_tags)
     record.update(
         risk=risk.get_risk_level_name() if risk else None,
         risk_numeric=risk.value if risk else None,
@@ -505,7 +508,7 @@ def refresh_lagoon_fallback_record(record: dict, row: VaultRow) -> None:
         other_data=other_data,
         description=row.get("_description"),
         short_description=row.get("_short_description"),
-        strategy_tags=sorted(StrategyTag(tag).value for tag in row["_strategy_tags"]) if row.get("_strategy_tags") else record.get("strategy_tags"),
+        strategy_tags=strategy_tags,
         deposits_open=row.get("_deposits_open"),
         deposit_closed_reason=row.get("_deposit_closed_reason"),
         redemption_closed_reason=row.get("_redemption_closed_reason"),

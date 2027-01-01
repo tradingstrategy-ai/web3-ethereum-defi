@@ -312,7 +312,7 @@ On 1 January 2027 Lagoon reported nearly all holdings in one AUSD market on Silo
 
 `0x4bffc9c90bd68b60886bbab59d9bfad89f426776`, symbol TL. Hidden on Lagoon. Created 22 December 2025, first price 20 September 2026.
 
-- Same fault: $20,010 of assets against 0.0000048 shares, or 3.44 billion per share with the 0.000001 virtual shares included. It has never changed.
+- Same fault: $20,010 of assets against 0.0000048 shares, or about 3.4 billion per share with the 0.000001 virtual shares included. It has never changed.
 - The Safe holds $11.50 of USD₮0. It has one signer, and two events are recorded.
 - The name and activity suggest a test. Who runs it: not found.
 - Source: [Lagoon API](https://app.lagoon.finance/api/vault?chainId=42161&address=0x4bffc9c90bd68b60886bbab59d9bfad89f426776).

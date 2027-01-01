@@ -1069,13 +1069,13 @@ The individual venues and the split between lending interest, swap fees and ince
         short_description="Actively managed stablecoin lending on Morpho with Merkl incentives and opportunistic looping",
         description="""#### Vault's trading strategy
 
-Actively managed US dollar stablecoin [allocation across Morpho curated vaults and markets](https://app.detrade.fund/vault/8453/0x8092ca384d44260ea4feaf7457b629b8dc6f88f0), with further deployment on [Aave](https://aave.com/) and [Pendle](https://pendle.finance/) as opportunities change. From September to December 2026, part of the portfolio was held in [Sentora Protected RWA](https://docs.upshift.finance/contracts/addresses), a real-world asset vault on Upshift. Returns combine borrower interest with incentive tokens distributed through [Merkl](https://merkl.xyz/), which are compounded.
+Actively managed US dollar stablecoin [allocation across Morpho curated vaults and markets](https://app.detrade.fund/vault/8453/0x8092ca384d44260ea4feaf7457b629b8dc6f88f0), with further deployment on [Aave](https://aave.com/) and [Pendle](https://pendle.finance/) as opportunities change. From September to December 2026, part of the portfolio was held in Sentora Protected RWA, a vault on Upshift with [leveraged positions in the credit tokens PRIME and PST](https://app.upshift.finance/pools/1/0xd000E6BcAd5457E8F4de67eDdeFe50BCC4B3d743). PRIME is backed by US home equity credit lines, and PST is issued by [Huma](https://huma.finance/). Returns combine borrower interest with incentive tokens distributed through [Merkl](https://merkl.xyz/), which are compounded.
 
 Allocation is discretionary. [Recursive looping](https://tradingstrategy.ai/glossary/recursive-looping) is used when the carry over borrowing costs justifies the added [leverage](https://tradingstrategy.ai/glossary/leverage). Positions are held on Base and selectively on Ethereum.
 
 #### Risks
 
-A rise in borrowing rates can turn looped positions negative, and a fall in collateral value can trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation). Allocation through third-party curated vaults adds exposure to the market selection of those curators. Real-world assets add credit and valuation risk that is not visible onchain.""",
+A rise in borrowing rates can turn looped positions negative, and a fall in collateral value can trigger [liquidation](https://tradingstrategy.ai/glossary/liquidation). Allocation through third-party curated vaults adds exposure to the market selection of those curators. Credit tokens add the default risk of offchain borrowers, which leverage magnifies.""",
         link="https://tradingstrategy.ai/vaults/detrade-core-usdc",
     ),
     (8453, HexAddress("0x9b97bfdfe44d1b113ecd4bf2f243ed36aca34523")): HandwrittenVaultMetadata(
@@ -1686,7 +1686,7 @@ The ranking signals, instrument list and hedge ratios of the current version are
 
 #### Risks
 
-Losses arise when related prices keep diverging instead of returning to their usual relationship. Leveraged positions can face [liquidation](https://tradingstrategy.ai/glossary/liquidation).""",
+Losses arise when the statistical signals stop working or relative prices move against the positions. Leveraged positions can face [liquidation](https://tradingstrategy.ai/glossary/liquidation).""",
         link="https://tradingstrategy.ai/vaults/cross-sectional-statistical-arbitrage",
     ),
     (1, HexAddress("0x7d2bd5eb7066957c135585f0f055443451baadad")): HandwrittenVaultMetadata(
