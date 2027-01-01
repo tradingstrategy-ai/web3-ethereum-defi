@@ -847,7 +847,7 @@ LIQUITY_V2_WETH_STABILITY_POOL_ILLIQUID = "Liquity V2 WETH Stability Pool vault 
 ODINS_RESERVE_ILLIQUID = "Odins Reserve vault is illiquid"
 
 #: Euler Earn on Sonic. The main Silo position cannot fund withdrawals.
-ABRC_ILLIQUID = "Only **589 USDC** of 41,542 USDC was available to withdraw on 13 December 2026. Most deposits were tied up in [Silo market 111](https://sonicscan.org/address/0xae79b0d94e1c53cd2e8160899b8d58ec138d341f)."
+ABRC_ILLIQUID = "Only 589 USDC of 41,542 USDC was available to withdraw on 13 December 2026. Most deposits were tied up in Silo market 111."
 
 #: Euler Earn on Avalanche. Neither underlying Silo position could be redeemed.
 ASY_ILLIQUID = "**No USDC was available to withdraw** on 13 December 2026. Almost all 30,891 USDC was tied up in [Silo market 138](https://snowtrace.io/address/0x20abecf84ce707c3650b4e8afcf7ea1e22bbcd0c)."
