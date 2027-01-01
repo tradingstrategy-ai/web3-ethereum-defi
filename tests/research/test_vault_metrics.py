@@ -61,12 +61,18 @@ from eth_defi.token import USDC_NATIVE_TOKEN
 from eth_defi.types import Percent
 from eth_defi.vault.base import VaultSpec, WithdrawalDelayType, WithdrawalPeriod
 from eth_defi.vault.fee import FeeData, HighWaterMark, VaultFeeMode
-from eth_defi.vault.flag import CHAIN_SCOPED_VAULT_NOTES, NOT_IN_MORPHO_API, PROTOCOL_FLAGS_AND_NOTES, PROTOCOL_NOTES, SUMMER_FI_ILLIQUID, VAULT_FLAGS_AND_NOTES, VAULT_NOTES, VaultFlag
+from eth_defi.vault.flag import ABNORMAL_SHARE_PRICE, CHAIN_SCOPED_VAULT_NOTES, NOT_IN_MORPHO_API, PROTOCOL_FLAGS_AND_NOTES, PROTOCOL_NOTES, SUMMER_FI_ILLIQUID, VAULT_FLAGS_AND_NOTES, VAULT_NOTES, VaultFlag, get_notes
 from eth_defi.vault.handwritten_metadata import VERANTA_VAULT_METADATA
 from eth_defi.vault.price_source import PriceSource
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
+
+#: A Lagoon vault without a manual entry.
+UNKNOWN_LAGOON_VAULT = "0x1111111111111111111111111111111111111111"
+
+#: Tulipa USDC, blacklisted by hand.
+BLACKLISTED_LAGOON_VAULT = "0xce0b790ae0d8cf91e01f3fb69025e14569b574f3"
 
 
 def test_sparse_share_prices_are_regularised_once_for_daily_risk_metrics() -> None:
@@ -1005,6 +1011,20 @@ def test_calculate_vault_rankings_excludes_disabled_gmx_products() -> None:
     assert disabled.ranking_chain is None
     assert disabled.ranking_protocol is None
     assert disabled.ranking_curator is None
+
+
+def test_rankings_keep_hidden_vaults_and_drop_bad_flags() -> None:
+    """Rank a hidden Lagoon vault, but not a paused or misreporting one."""
+    flags = {"hidden": {VaultFlag.unlisted}, "closed": {VaultFlag.deposits_closed}, "paused": {VaultFlag.paused, VaultFlag.unlisted}, "broken": {VaultFlag.abnormal_share_price}}
+    periods = {name: PeriodMetrics(period="1W", cagr_net=0.10, tvl_end=100_000) for name in flags}
+    frame = pd.DataFrame(
+        {"chain": "Ethereum", "protocol_slug": "lagoon-finance", "curator_slug": "alpha", "risk": VaultTechnicalRisk.low, "flags": list(flags.values()), "period_results": [[period] for period in periods.values()]},
+        index=list(flags),
+    )
+    vault_metrics.calculate_vault_rankings(frame)
+    for name, period in periods.items():
+        expected = 1 if name in {"hidden", "closed"} else None
+        assert (period.ranking_overall, period.ranking_chain, period.ranking_protocol, period.ranking_curator) == (expected,) * 4, name
 
 
 def test_calculate_vault_rankings_hyperliquid_lower_chain_protocol_threshold() -> None:
@@ -2367,7 +2387,8 @@ def test_calculate_lifetime_metrics_exports_nova_nlp_protocol_curator(
 
     :param vault_db: Sample scanner metadata database.
     :param price_df: Sample hourly prices remapped to the NLP deployment.
-    :param cached_risk: Previous scan rating, including a stricter blacklist.
+    :param cached_risk: Previous scan rating. A stored blacklist predates the
+        rule that only manual entries blacklist Lagoon vaults, so it is ignored.
     :return: ``None`` after validating the serialised public vault record.
     """
     source_id = "43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f"
@@ -2400,9 +2421,67 @@ def test_calculate_lifetime_metrics_exports_nova_nlp_protocol_curator(
     assert exported["curator_slug"] == "nova-markets"
     assert exported["curator_name"] == "Nova Markets"
     assert exported["protocol_curator"] is True
-    expected_risk = max(cached_risk, VaultTechnicalRisk.dangerous, key=lambda level: level.value)
-    assert exported["risk"] == expected_risk.get_risk_level_name()
-    assert exported["risk_numeric"] == expected_risk.value
+    assert exported["risk"] == VaultTechnicalRisk.dangerous.get_risk_level_name()
+    assert exported["risk_numeric"] == VaultTechnicalRisk.dangerous.value
+
+
+@pytest.mark.parametrize(
+    ("protocol", "address", "stored_flags", "stored_note", "price", "denomination", "expected_flags", "blacklisted", "note"),
+    [
+        ("Lagoon Finance", UNKNOWN_LAGOON_VAULT, {VaultFlag.unlisted}, "Not shown.", 1.0, "USDC", ["unlisted"], False, "Not shown."),
+        ("Lagoon", UNKNOWN_LAGOON_VAULT, {VaultFlag.paused, VaultFlag.deposits_closed}, "Paused.", 1.0, "USDC", ["deposits_closed", "paused"], False, "Paused."),
+        ("Lagoon Finance", UNKNOWN_LAGOON_VAULT, {VaultFlag.unlisted}, "Not shown.", 1e9, "USDC", ["abnormal_share_price", "unlisted"], False, ABNORMAL_SHARE_PRICE),
+        ("Lagoon Finance", UNKNOWN_LAGOON_VAULT, set(), None, 1.0, "BEAN", ["depegged_denomination_token"], False, "Denomination stablecoin BEAN is marked as depegged"),
+        ("Lagoon Finance", BLACKLISTED_LAGOON_VAULT, {VaultFlag.misleading_valuation}, None, 1e9, "USDC", ["abnormal_share_price", "misleading_valuation"], True, get_notes(BLACKLISTED_LAGOON_VAULT, chain_id=1, protocol_name="Lagoon Finance")),
+        ("Ember", UNKNOWN_LAGOON_VAULT, set(), None, 1e9, "USDC", ["abnormal_share_price"], True, ABNORMAL_SHARE_PRICE),
+    ],
+    ids=["hidden", "paused-closed-old-label", "broken-price", "depegged", "manual-entry", "other-protocol"],
+)
+def test_lagoon_warnings_blacklist_only_manual_entries(
+    vault_db: VaultDatabase,
+    price_df: pd.DataFrame,
+    protocol: str,
+    address: str,
+    stored_flags: set[VaultFlag],
+    stored_note: str | None,
+    price: float,
+    denomination: str,
+    expected_flags: list[str],
+    blacklisted: bool,
+    note: str,
+) -> None:
+    """Publish automatic Lagoon findings as warnings, and keep a manual note.
+
+    Every row starts with a stored blacklist, as rows from earlier releases do.
+    The same broken price still blacklists another protocol.
+    """
+    source_id = "43111-0x614eb485de3c6c49701b40806ac1b985ad6f0a2f"
+    spec = VaultSpec(1, address)
+    row = dict(vault_db.rows[VaultSpec.parse_string(source_id)])
+    row.update(
+        {
+            "Name": "Example",
+            "Address": address,
+            "Protocol": protocol,
+            "protocol_slug": None,
+            "Denomination": denomination,
+            "_denomination_token": None,
+            "_flags": set(stored_flags),
+            "_notes": stored_note,
+            "_risk": VaultTechnicalRisk.blacklisted if protocol.startswith("Lagoon") else None,
+            "_detection_data": replace(row["_detection_data"], chain=1, address=address, features={ERC4626Feature.erc_7540_like}),
+        }
+    )
+    prices = price_df.loc[price_df["id"] == source_id].assign(id=spec.as_string_id(), chain=1, address=address)
+    prices["share_price"] *= price
+    exported = json.loads(json.dumps(export_lifetime_row(calculate_lifetime_metrics(prices, {spec: row}).iloc[0])))
+
+    assert exported["flags"] == expected_flags
+    assert (exported["risk"] == "Blacklisted") is blacklisted
+    assert exported["notes"].startswith(note)
+    if protocol.startswith("Lagoon"):
+        shown = {entry["type"] for entry in exported["other_data"]["vault_display_flags"]}
+        assert set(expected_flags) - {"misleading_valuation"} <= shown
 
 
 def test_calculate_lifetime_metrics_uses_declared_curator_slug(

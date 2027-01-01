@@ -15,12 +15,13 @@ import datetime
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 import requests
 from atomicwrites import atomic_write
@@ -35,6 +36,9 @@ from eth_defi.utils import wait_other_writers
 #: Where we cache fetched Lagoon metadata files
 DEFAULT_CACHE_PATH = DEFAULT_CACHE_ROOT / "lagoon"
 
+#: Clock for the time spent in a lookup. A separate name lets tests replace it.
+_monotonic = time.monotonic
+
 #: Lagoon web app API base URL, reverse-engineered from their Next.js frontend
 DEFAULT_API_BASE_URL = "https://app.lagoon.finance/api"
 
@@ -44,12 +48,15 @@ DEFAULT_CACHE_DURATION = datetime.timedelta(days=1)
 #: Prevent one failed refresh from being retried for every vault in the same scan.
 FAILED_REFRESH_RETRY_DELAY = datetime.timedelta(hours=1)
 
-#: Hidden Lagoon deployments reviewed for inclusion in the public vault
-#: catalogue. Lagoon's detail API recognises these addresses, but its paginated
-#: listing endpoint omits them because ``isVisible`` is false. Chain IDs are
-#: part of the key so an address reused on another chain is never implicitly
-#: included.
-LAGOON_PRIVATE_VAULT_ALLOWLIST: frozenset[tuple[int, HexAddress]] = (
+#: Hidden Lagoon deployments we have reviewed.
+#:
+#: Membership means we have evidence of who runs the vault and its figures are
+#: plausible, so it does not need the ``unlisted`` warning. It does not decide
+#: whether a vault is published or ranked. Lagoon hides these from its app
+#: (``isVisible`` is false), which also leaves them out of the paginated listing.
+#: Chain IDs are part of the key so an address reused on another chain is never
+#: implicitly included.
+LAGOON_REVIEWED_HIDDEN_VAULTS: frozenset[tuple[int, HexAddress]] = (
     frozenset(
         {
             #: Der base USDC, about $5.1m TVL when reviewed on 2026-09-28.
@@ -73,20 +80,35 @@ LAGOON_PRIVATE_VAULT_ALLOWLIST: frozenset[tuple[int, HexAddress]] = (
     | KAMUI_LAGOON_VAULTS
 )
 
-#: Explanation persisted for private Lagoon deployments that have no public
-#: strategy description.
+#: Retired note, no longer written. Kept because numbered migration 160 and the
+#: legacy ``migrate-lagoon-private-vaults.py`` match it in stored rows.
 PRIVATE_LAGOON_VAULT_NOTE = "Private Lagoon vault reviewed and included through an address-specific allowlist; public strategy metadata is not available."
+
+#: Whether Lagoon's app shows a vault. ``hidden`` means the detail API knows the
+#: vault but ``isVisible`` is false. ``not_found`` means Lagoon has no record.
+LagoonListing = Literal["visible", "hidden", "not_found"]
+
+#: Lifecycle state from the detail API, lowercased. Closing can still return to
+#: open in Lagoon v0.5.2; closed is permanent.
+LagoonVaultState = Literal["open", "closing", "closed"]
+
+#: Detail API spellings of each lifecycle state.
+_LAGOON_STATES: dict[str, LagoonVaultState] = {"Open": "open", "Closing": "closing", "Closed": "closed"}
+
+#: Responses that definitely answer whether Lagoon knows a vault.
+DEFINITE_OUTCOMES = frozenset({"success", "not_found"})
+
+#: Longest provider-requested wait a retrying caller sleeps through.
+MAX_RETRY_WAIT_SECONDS = 60
 
 logger = logging.getLogger(__name__)
 
 
-def is_lagoon_private_vault_allowlisted(chain_id: int, vault_address: HexAddress | str) -> bool:
-    """Check whether a hidden Lagoon deployment is approved for listing.
+def is_lagoon_hidden_vault_reviewed(chain_id: int, vault_address: HexAddress | str) -> bool:
+    """Check whether a hidden Lagoon deployment has been reviewed.
 
-    Lagoon's public catalogue omits private deployments even when its
-    exact-address detail endpoint recognises them. This explicit chain-aware
-    allowlist permits reviewed, economically material deployments without
-    weakening the default treatment of every other hidden contract.
+    Reviewed vaults do not carry the ``unlisted`` warning. Every other hidden
+    vault stays published and ranked, with the warning.
 
     :param chain_id:
         EVM chain ID of the Lagoon deployment.
@@ -98,7 +120,7 @@ def is_lagoon_private_vault_allowlisted(chain_id: int, vault_address: HexAddress
         ``True`` only for an explicitly reviewed chain-address pair.
     """
 
-    return (chain_id, HexAddress(vault_address.lower())) in LAGOON_PRIVATE_VAULT_ALLOWLIST
+    return (chain_id, HexAddress(vault_address.lower())) in LAGOON_REVIEWED_HIDDEN_VAULTS
 
 
 def _get_cache_file(cache_path: Path, chain_id: int) -> Path:
@@ -180,6 +202,12 @@ class LagoonVaultMetadata(TypedDict):
     #: List of curators managing this vault
     curators: list[LagoonCuratorMetadata]
 
+    #: Whether Lagoon's app shows the vault, or None when the API does not say
+    is_visible: NotRequired[bool | None]
+
+    #: Lifecycle state, or None when missing or unrecognised
+    state: NotRequired[LagoonVaultState | None]
+
 
 def _parse_curator(raw: dict) -> LagoonCuratorMetadata:
     """Normalise one curator object from the Lagoon detail API.
@@ -199,6 +227,22 @@ def _parse_curator(raw: dict) -> LagoonCuratorMetadata:
     )
 
 
+def _parse_state(raw: dict) -> LagoonVaultState | None:
+    """Read the lifecycle state, keeping an unrecognised value unknown.
+
+    A new provider state must not be mistaken for an open vault, because that
+    would clear a stored closure.
+
+    :param raw: Validated JSON object from the detail endpoint.
+    :return: Known state, or ``None`` with a warning for an unrecognised value.
+    """
+    value = (raw.get("state") or {}).get("state")
+    state = _LAGOON_STATES.get(value) if isinstance(value, str) else None
+    if state is None and value is not None:
+        logger.warning("Unrecognised Lagoon state %r for %s", value, raw.get("address"))
+    return state
+
+
 def _parse_vault_detail(raw: dict) -> LagoonVaultMetadata:
     """Parse vault metadata from the detail API response.
 
@@ -207,7 +251,7 @@ def _parse_vault_detail(raw: dict) -> LagoonVaultMetadata:
     Source: https://app.lagoon.finance/api/vault.
 
     :param raw: Validated JSON object from the detail endpoint.
-    :return: Internal vault metadata, without changing listing eligibility.
+    :return: Internal vault metadata, including visibility and lifecycle state.
     """
     return LagoonVaultMetadata(
         name=raw.get("name") or "",
@@ -217,6 +261,8 @@ def _parse_vault_detail(raw: dict) -> LagoonVaultMetadata:
         transparency_url=raw.get("transparencyUrl"),
         average_settlement=raw.get("averageSettlement"),
         curators=[_parse_curator(curator) for curator in (raw.get("curators") or [])],
+        is_visible=raw.get("isVisible"),
+        state=_parse_state(raw),
     )
 
 
@@ -272,7 +318,8 @@ class LagoonDetailResponse:
     outcome: Literal["success", "not_found", "unavailable"] = "unavailable"
     #: Optional bounded provider retry delay in seconds.
     retry_after: float = 3600
-    #: A provider 429 defers all other detail requests on this chain.
+    #: A provider 429, or a 503 with Retry-After, defers all other detail
+    #: requests on this chain.
     rate_limited: bool = False
 
 
@@ -293,6 +340,39 @@ class LagoonMetadataSnapshot:
     fetched_at: str | None
     #: Earliest next exact-address attempt, including provider throttling.
     retry_at: str | None = None
+    #: Latest definite exact-address listing answer. Survives later failures, and
+    #: is None before the first answer.
+    listing: LagoonListing | None = None
+    #: Naive UTC time of the last exact-address attempt, successful or not.
+    attempted_at: str | None = None
+
+    def resolve_listing(self) -> LagoonListing | None:
+        """Resolve visibility from the best evidence available.
+
+        The exact-address answer comes first, because the catalogue drops closed
+        vaults that the app still shows. Catalogue membership is a fallback for
+        a vault whose detail was never read.
+
+        :return: Listing answer, or ``None`` when Lagoon was never reached.
+        """
+        if self.listing is not None:
+            return self.listing
+        if self.listed is None:
+            return None
+        return "visible" if self.listed else "hidden"
+
+    def resolve_state(self) -> LagoonVaultState | None:
+        """Resolve the lifecycle state without guessing that a vault is open.
+
+        Only a successful read can report an open vault. After a failed read a
+        known closure still stands, but an old "open" is no longer evidence.
+
+        :return: Lifecycle state, or ``None`` when unknown.
+        """
+        state = (self.metadata or {}).get("state")
+        if self.outcome != "success" and state == "open":
+            return None
+        return state
 
 
 def _retry_after_seconds(value: str | None) -> float:
@@ -326,7 +406,7 @@ def _fetch_detail_response(chain_id: int, address: HexAddress | str, api_base_ur
         response = requests.get(f"{api_base_url}/vault", params={"chainId": chain_id, "address": address}, timeout=30)
         if response.status_code == 404:
             return LagoonDetailResponse(outcome="not_found", retry_after=86400)
-        if response.status_code == 429:
+        if response.status_code == 429 or (response.status_code == 503 and response.headers.get("Retry-After")):
             delay = _retry_after_seconds(response.headers.get("Retry-After"))
             logger.warning("Lagoon detail rate limited for %s on chain %s; retry after %s seconds", address, chain_id, delay)
             return LagoonDetailResponse(retry_after=delay, rate_limited=True)
@@ -343,10 +423,89 @@ def _fetch_detail_response(chain_id: int, address: HexAddress | str, api_base_ur
             raise ValueError("Invalid curator fields in detail response")
         if raw.get("state") is not None and not isinstance(raw["state"], dict):
             raise ValueError("Invalid state field in detail response")
+        if raw.get("isVisible") is not None and not isinstance(raw["isVisible"], bool):
+            raise ValueError("Invalid isVisible field in detail response")
         return LagoonDetailResponse(raw=raw, outcome="success")
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as error:
         logger.warning("Lagoon detail deferred for %s on chain %s: %s", address, chain_id, error)
         return LagoonDetailResponse()
+
+
+def _start_clock(now_: datetime.datetime) -> Callable[[], datetime.datetime]:
+    """Start a clock at the caller's time and let it run.
+
+    One lookup can wait for catalogue pages, other workers and retries. A rate
+    limit counts from the response, so a fixed start time would end it early.
+
+    :param now_: Current naive UTC time.
+    :return: Function giving the current naive UTC time.
+    """
+    started = _monotonic()
+    return lambda: now_ + datetime.timedelta(seconds=_monotonic() - started)
+
+
+def _publish_provider_wait(file: Path, chain_id: int, retry_at: datetime.datetime) -> None:
+    """Tell every worker on the chain that Lagoon asked us to wait.
+
+    :param file: Chain cache file.
+    :param chain_id: Chain identifier.
+    :param retry_at: Earliest next request, naive UTC. Never shortens a longer wait.
+    """
+
+    def merge(data: dict) -> None:
+        """Keep the later of the stored and the new deadline."""
+        data["provider_retry_at"] = max(data.get("provider_retry_at") or "", retry_at.isoformat())
+
+    _commit_cache(file, chain_id, merge)
+
+
+def _wait_for_provider(file: Path, chain_id: int, now: Callable[[], datetime.datetime]) -> bool:
+    """Sit out a short rate limit, including one that another worker reported.
+
+    :param file: Chain cache file.
+    :param chain_id: Chain identifier.
+    :param now: Current naive UTC time.
+    :return: False if the wait exceeds :data:`MAX_RETRY_WAIT_SECONDS`.
+    """
+    while not _is_due(retry_at := _read_cache(file, chain_id).get("provider_retry_at"), now()):
+        delay = (datetime.datetime.fromisoformat(retry_at) - now()).total_seconds()
+        if delay > MAX_RETRY_WAIT_SECONDS:
+            logger.error("Lagoon asked for a %.0f second wait on chain %s; giving up", delay, chain_id)
+            return False
+        time.sleep(max(0.0, delay))
+    return True
+
+
+def _fetch_detail_with_retries(chain_id: int, address: HexAddress | str, file: Path, now: Callable[[], datetime.datetime], api_base_url: str, attempts: int) -> tuple[LagoonDetailResponse, datetime.datetime]:
+    """Repeat a failed exact-address read before its failure reaches the cache.
+
+    The cache defers a failed address for an hour, which is right for the
+    scanner but too long for a migration or rescan that needs every answer.
+    Honour a provider wait of up to :data:`MAX_RETRY_WAIT_SECONDS` and give up
+    on a longer one. Other failures wait two seconds, then four. A rate limit is
+    published before the wait, so that parallel workers stop asking as well.
+
+    :param chain_id: Requested chain identifier.
+    :param address: Requested contract address.
+    :param file: Chain cache file, which holds the shared wait.
+    :param now: Current naive UTC time.
+    :param api_base_url: Public API base URL.
+    :param attempts: Maximum number of requests.
+    :return: First definite answer, or the last failure, and when it arrived.
+    """
+    for attempt in range(1, attempts + 1):
+        response = _fetch_detail_response(chain_id, address, api_base_url)
+        answered_at = now()
+        if response.rate_limited:
+            _publish_provider_wait(file, chain_id, answered_at + datetime.timedelta(seconds=response.retry_after))
+        if response.outcome in DEFINITE_OUTCOMES or attempt == attempts:
+            break
+        logger.warning("Retrying Lagoon detail for %s on chain %s, attempt %d of %d", address, chain_id, attempt + 1, attempts)
+        if not response.rate_limited:
+            time.sleep(2**attempt)
+        if not _wait_for_provider(file, chain_id, now):
+            break
+    return response, answered_at
 
 
 def _fetch_vault_detail(chain_id: int, address: HexAddress, api_base_url: str = DEFAULT_API_BASE_URL) -> dict | None:
@@ -389,7 +548,7 @@ def _read_cache(file: Path, chain_id: int) -> dict:
     payloads never confer membership. Corruption must not erase cached text.
 
     :param file: Cache path.
-    :param chain_id: Chain used to interpret the reviewed private allowlist.
+    :param chain_id: Chain used to interpret the reviewed hidden vaults.
     :return: Shared read-only envelope. Writers must copy inside the lock.
     :raises RuntimeError: For invalid or unsupported cache content.
     """
@@ -417,7 +576,7 @@ def _read_cache(file: Path, chain_id: int) -> dict:
             observed_at = native_datetime_utc_fromtimestamp(stat.st_mtime)
             fetched_at = observed_at.isoformat()
             retry_at = (observed_at + DEFAULT_CACHE_DURATION).isoformat()
-            listed = [address.lower() for address in data if not is_lagoon_private_vault_allowlisted(chain_id, address)]
+            listed = [address.lower() for address in data if not is_lagoon_hidden_vault_reviewed(chain_id, address)]
             data = {"schema_version": 2, "listed": listed, "listing_fetched_at": fetched_at, "listing_attempt_at": fetched_at, "listing_retry_at": retry_at, "legacy": True, "details": {address.lower(): {"metadata": metadata, "fetched_at": fetched_at, "attempt_at": fetched_at, "retry_at": retry_at, "outcome": "success"} for address, metadata in data.items()}}
         if data["schema_version"] != 2 or not isinstance(data["details"], dict) or (data["listed"] is not None and (not isinstance(data["listed"], list) or any(not Web3.is_address(a) for a in data["listed"]))):
             raise ValueError("Unsupported Lagoon cache envelope")
@@ -428,6 +587,8 @@ def _read_cache(file: Path, chain_id: int) -> dict:
         for address, record in data["details"].items():
             if not Web3.is_address(address) or address != address.lower():
                 raise ValueError("Invalid cached detail address")
+            if isinstance(record, dict) and record.get("listing") not in {None, "visible", "hidden", "not_found"}:
+                raise ValueError("Invalid cached listing answer")
             if not isinstance(record, dict) or record.get("outcome") not in {"success", "not_found", "unavailable"} or (record.get("metadata") is not None and not isinstance(record["metadata"], dict)):
                 raise ValueError("Invalid detail record")
             for field in ("attempt_at", "retry_at"):
@@ -544,30 +705,43 @@ def _refresh_catalogue(chain_id: int, file: Path, now_: datetime.datetime, api_b
         _commit_cache(file, chain_id, merge)
 
 
-def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.datetime, api_base_url: str, force: bool = False) -> None:
+def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.datetime, now: Callable[[], datetime.datetime], api_base_url: str, force: bool = False, attempts: int = 1) -> None:
     """Refresh a requested known deployment even when catalogue access fails.
 
     Success, absence and retryable failure have independent per-address clocks.
-    A failed request never deletes the last successful payload.
+    A failed request never deletes the last successful payload, nor the last
+    definite listing answer. The answer is stored apart from the payload because
+    the payload outlives a 404, which would bring back an outdated "visible".
+
+    Successes cached before the listing answer was recorded are due at once, or
+    a closed vault would keep its wrong answer for up to seven days. They still
+    respect a provider backoff.
 
     :param chain_id: Requested chain.
     :param address: Lowercase requested address.
     :param file: Chain cache path.
-    :param now_: Current naive UTC time.
+    :param now_: Naive UTC time of the caller's lookup.
+    :param now: Clock running since ``now_``, see :func:`_start_clock`.
     :param api_base_url: Provider endpoint.
-    :param force: Refresh successful observations early; failure and provider
+    :param force: Repeat a definite answer early; failure and provider
         backoff deadlines still apply.
+    :param attempts: Maximum requests before recording a failure.
     :return: ``None`` after refreshing or deferring this request.
     """
     with _request_lock(file, address):
         data = _read_cache(file, chain_id)
         previous = data["details"].get(address, {})
         if not _is_due(previous.get("retry_at"), now_):
-            if not force or previous.get("outcome") != "success":
+            lacks_listing = previous.get("outcome") == "success" and "listing" not in previous
+            if not lacks_listing and (not force or previous.get("outcome") not in DEFINITE_OUTCOMES):
                 return
-        if not _is_due(data.get("provider_retry_at"), now_):
+        # A scan moves on at once. A caller that needs every answer waits.
+        if not (_wait_for_provider(file, chain_id, now) if attempts > 1 else _is_due(data.get("provider_retry_at"), now())):
             return
-        response = _fetch_detail_response(chain_id, address, api_base_url)
+        response, answered_at = _fetch_detail_with_retries(chain_id, address, file, now, api_base_url, attempts)
+        # A rate limit counts from the response. Everything else counts from the
+        # lookup, so that a daily scan does not find yesterday's answer fresh.
+        base_time = answered_at if response.rate_limited else now_
         delay = datetime.timedelta(seconds=response.retry_after)
         if response.outcome == "success":
             raw = response.raw
@@ -576,15 +750,20 @@ def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.date
 
         def merge(data: dict) -> None:
             """Preserve newer results and merge a single exact deployment."""
-            if response.rate_limited:
-                data["provider_retry_at"] = max(data.get("provider_retry_at") or "", (now_ + delay).isoformat())
             records = data["details"]
             record = records.get(address, {})
             if record.get("attempt_at") and record["attempt_at"] > now_.isoformat():
                 return
-            record.update(outcome=response.outcome, attempt_at=now_.isoformat(), retry_at=(now_ + delay).isoformat())
+            record.update(outcome=response.outcome, attempt_at=now_.isoformat(), retry_at=(base_time + delay).isoformat())
             if response.outcome == "success":
-                record.update(metadata=_parse_vault_detail(response.raw), fetched_at=now_.isoformat())
+                metadata = _parse_vault_detail(response.raw)
+                visible = metadata["is_visible"]
+                # A success that does not state visibility keeps the previous
+                # answer. Store the key either way, so it is not due again.
+                listing = record.get("listing") if visible is None else ("visible" if visible else "hidden")
+                record.update(metadata=metadata, fetched_at=now_.isoformat(), listing=listing)
+            elif response.outcome == "not_found":
+                record["listing"] = "not_found"
             records[address] = record
             cutoff = (now_ - datetime.timedelta(days=30)).isoformat()
             data["details"] = {a: r for a, r in records.items() if r.get("metadata") is not None or r["attempt_at"] >= cutoff}
@@ -592,11 +771,12 @@ def _refresh_detail(chain_id: int, address: str, file: Path, now_: datetime.date
         _commit_cache(file, chain_id, merge)
 
 
-def fetch_lagoon_metadata_snapshot(chain_id: int, vault_address: HexAddress | str, now_: datetime.datetime | None = None, cache_path: Path = DEFAULT_CACHE_PATH, api_base_url: str = DEFAULT_API_BASE_URL, refresh_listing: bool = True) -> LagoonMetadataSnapshot:
+def fetch_lagoon_metadata_snapshot(chain_id: int, vault_address: HexAddress | str, now_: datetime.datetime | None = None, cache_path: Path = DEFAULT_CACHE_PATH, api_base_url: str = DEFAULT_API_BASE_URL, refresh_listing: bool = True, force: bool = False, attempts: int = 1) -> LagoonMetadataSnapshot:
     """Fetch a coherent metadata and membership observation for one known vault.
 
     Exact-address detail is independent of catalogue visibility. This does not
-    discover vaults or approve a private deployment for public export.
+    discover vaults. Compare ``attempted_at`` with the start of a run to tell a
+    fresh answer from a cached one.
     Source: https://app.lagoon.finance/api/vault.
 
     :param chain_id: Verified chain identifier.
@@ -605,27 +785,46 @@ def fetch_lagoon_metadata_snapshot(chain_id: int, vault_address: HexAddress | st
     :param cache_path: Cache root; migrations must use temporary storage.
     :param api_base_url: Public API URL, overridable for tests.
     :param refresh_listing: False for an exact-address-only migration.
+    :param force: Ask again even when the cached answer is fresh. Rate limits
+        and failure deadlines still apply.
+    :param attempts: Maximum requests before a failure is recorded, see
+        :func:`_fetch_detail_with_retries`.
     :return: Parsed payload, source outcome and independent listing observation.
     """
     assert Web3.is_address(vault_address), f"Invalid Lagoon address: {vault_address}"
     now_ = now_ or native_datetime_utc_now()
+    now = _start_clock(now_)
     cache_path.mkdir(parents=True, exist_ok=True)
     file = _get_cache_file(cache_path, chain_id)
     if refresh_listing:
         _refresh_catalogue(chain_id, file, now_, api_base_url)
     address = vault_address.lower()
-    _refresh_detail(chain_id, address, file, now_, api_base_url)
+    _refresh_detail(chain_id, address, file, now_, now, api_base_url, force, attempts)
     data = _read_cache(file, chain_id)
     record = data["details"].get(address, {})
     outcome = record.get("outcome", "unavailable")
     retry_at = record.get("retry_at")
-    if _is_due(retry_at, now_) and not _is_due(data.get("provider_retry_at"), now_):
-        outcome, retry_at = "unavailable", data["provider_retry_at"]
-    return LagoonMetadataSnapshot(copy.deepcopy(record.get("metadata")), address in data["listed"] if data["listed"] is not None else None, outcome, record.get("fetched_at"), retry_at)
+    provider_retry_at = data.get("provider_retry_at")
+    if _is_due(retry_at, now()) and not _is_due(provider_retry_at, now()):
+        outcome = "unavailable"
+    if outcome == "unavailable":
+        # The caller may ask again only after both waits.
+        retry_at = max(filter(None, (retry_at, provider_retry_at)), default=None)
+    # Records written before the listing answer existed still prove a 404.
+    listing = record.get("listing") or ("not_found" if record.get("outcome") == "not_found" else None)
+    return LagoonMetadataSnapshot(
+        metadata=copy.deepcopy(record.get("metadata")),
+        listed=address in data["listed"] if data["listed"] is not None else None,
+        outcome=outcome,
+        fetched_at=record.get("fetched_at"),
+        retry_at=retry_at,
+        listing=listing,
+        attempted_at=record.get("attempt_at"),
+    )
 
 
 def fetch_lagoon_vaults_for_chain(chain_id: int, cache_path: Path = DEFAULT_CACHE_PATH, api_base_url: str = DEFAULT_API_BASE_URL, now_: datetime.datetime | None = None, max_cache_duration: datetime.timedelta = DEFAULT_CACHE_DURATION) -> dict[HexAddress, LagoonVaultMetadata]:
-    """Refresh the public catalogue and reviewed private details, retaining history.
+    """Refresh the public catalogue and reviewed hidden details, retaining history.
 
     Historical unlisted payloads are returned but refreshed only on demand.
     See https://app.lagoon.finance/api/vaults for the source inventory.
@@ -639,6 +838,7 @@ def fetch_lagoon_vaults_for_chain(chain_id: int, cache_path: Path = DEFAULT_CACH
     :return: Checksummed address-to-payload map, including retained history.
     """
     now_ = now_ or native_datetime_utc_now()
+    now = _start_clock(now_)
     cache_path.mkdir(parents=True, exist_ok=True)
     file = _get_cache_file(cache_path, chain_id)
     force = max_cache_duration <= datetime.timedelta(0)
@@ -650,10 +850,10 @@ def fetch_lagoon_vaults_for_chain(chain_id: int, cache_path: Path = DEFAULT_CACH
         force = True
     _refresh_catalogue(chain_id, file, now_, api_base_url, force)
     data = _read_cache(file, chain_id)
-    targets = set(data["listed"] or ()) | {a.lower() for c, a in LAGOON_PRIVATE_VAULT_ALLOWLIST if c == chain_id}
+    targets = set(data["listed"] or ()) | {a.lower() for c, a in LAGOON_REVIEWED_HIDDEN_VAULTS if c == chain_id}
     for address in sorted(targets):
         logger.info("Refreshing Lagoon detail %s on chain %s", address, chain_id)
-        _refresh_detail(chain_id, address, file, now_, api_base_url, force)
+        _refresh_detail(chain_id, address, file, now_, now, api_base_url, force)
     return _load_cached_vaults(file, chain_id)
 
 

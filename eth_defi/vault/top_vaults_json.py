@@ -51,6 +51,8 @@ from eth_defi.core3.database import Core3Database
 from eth_defi.core3.vault_protocol import build_core3_protocols_for_export
 from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_MIN_TVL_USD
 from eth_defi.erc_4626.vault_protocol.d2.vault import refresh_d2_export_metadata
+from eth_defi.erc_4626.vault_protocol.lagoon.constants import LAGOON_PROTOCOL_NAME, LAGOON_PROTOCOL_NAMES
+from eth_defi.erc_4626.vault_protocol.lagoon.status import LAGOON_AUTOMATIC_FLAGS
 from eth_defi.feed.database import DEFAULT_VAULT_POST_DATABASE, VaultPostDatabase
 from eth_defi.neutral_trade.constants import SOLANA_DATASET_CHAIN_ID
 from eth_defi.neutral_trade.constants import is_public_metadata as is_neutral_trade_public_metadata
@@ -73,6 +75,8 @@ from eth_defi.research.vault_metrics import (
     calculate_lifetime_metrics,
     cross_check_data,
     export_lifetime_row,
+    extend_notes_with_vault_scan_cycle,
+    resolve_lagoon_warnings,
     slugify_protocol,
 )
 from eth_defi.token import is_stablecoin_like, normalise_token_symbol
@@ -80,13 +84,15 @@ from eth_defi.utils import setup_console_logging
 from eth_defi.vault.base import VaultSpec, normalise_vault_description, normalise_vault_short_description
 from eth_defi.vault.cost_simulation import VaultCostCandidate, get_cost_simulation_adapter
 from eth_defi.vault.cost_worker import make_candidates, read_observations
+from eth_defi.vault.curator import get_curator_name, identify_curator, is_protocol_curator
 from eth_defi.vault.curator_export import build_curators_for_export
 from eth_defi.vault.denomination import DenominationFamily
 from eth_defi.vault.export_post_processing import run_vault_export_post_processors
+from eth_defi.vault.flag import ABNORMAL_SHARE_PRICE, ABNORMAL_TVL, ABNORMAL_VOLATILITY, VaultFlag, is_vault_rankable
 from eth_defi.vault.monad_native import monad_native_price_holds
 from eth_defi.vault.risk import VaultTechnicalRisk
 from eth_defi.vault.strategy_tag import BASIS_TRADE_ALIAS, STRATEGY_TAG_METADATA, StrategyTag
-from eth_defi.vault.vaultdb import VaultDatabase, get_pipeline_data_dir
+from eth_defi.vault.vaultdb import VaultDatabase, VaultRow, get_pipeline_data_dir
 from eth_defi.vault.withdrawal_capacity import configured_capacity_threshold, enrich_withdrawal_capacity
 from eth_defi.version_info import VersionInfo
 
@@ -144,6 +150,15 @@ def resolve_export_threshold_tvl(record: dict, default_threshold: float) -> floa
     """
     return PROTOCOL_MIN_TVL_OVERRIDES.get(record.get("protocol_slug"), default_threshold)
 
+
+#: Warnings that only the export adds, in the order it applies them. A later
+#: broken-metric note replaces an earlier one, and the depeg note is appended.
+DATA_QUALITY_FLAG_NOTES: dict[VaultFlag, str] = {
+    VaultFlag.abnormal_tvl: ABNORMAL_TVL,
+    VaultFlag.abnormal_share_price: ABNORMAL_SHARE_PRICE,
+    VaultFlag.abnormal_volatility: ABNORMAL_VOLATILITY,
+    VaultFlag.depegged_denomination_token: "Denomination stablecoin {denomination} is marked as depegged",
+}
 
 #: Default output filename when no ``output_path`` is passed to :py:func:`main`.
 #: Standalone calls may override it with ``OUTPUT_JSON``.
@@ -352,6 +367,11 @@ def _find_stale_post_processed_vault_ids(
     persisted export records so low-TVL freshness gates cannot replay old
     curator names or descriptions. Already-corrected rows keep their cadence.
 
+    Every Lagoon row is checked, because its visibility and lifecycle change
+    outside our control. Only descriptions and the flags the scanner stores are
+    compared. Flags that only the export adds, such as a broken share price,
+    would otherwise force the same row on every export.
+
     :param vault_db:
         Cleaned in-memory vault metadata database.
     :param changed_vault_ids:
@@ -365,7 +385,8 @@ def _find_stale_post_processed_vault_ids(
     stale_ids: set[str] = set()
     state_vaults = sticky_state.get("vaults", {})
     native_ids = {spec.as_string_id() for spec, row in vault_db.rows.items() if spec.chain_id == SOLANA_DATASET_CHAIN_ID and row.get("Protocol") == "Neutral Trade"}
-    for vault_id in changed_vault_ids | native_ids:
+    lagoon_ids = {spec.as_string_id() for spec, row in vault_db.rows.items() if row.get("Protocol") in LAGOON_PROTOCOL_NAMES}
+    for vault_id in changed_vault_ids | native_ids | lagoon_ids:
         state_entry = state_vaults.get(vault_id)
         if not isinstance(state_entry, dict):
             continue
@@ -387,6 +408,13 @@ def _find_stale_post_processed_vault_ids(
             if native_copy != previous_copy:
                 stale_ids.add(vault_id)
             continue
+        if vault_id in lagoon_ids:
+            stored = (row.get("_description") or None, row.get("_short_description") or None, {flag.value for flag in LAGOON_AUTOMATIC_FLAGS if flag in (row.get("_flags") or ())})
+            exported = (last_record.get("description") or None, last_record.get("short_description") or None, {flag.value for flag in LAGOON_AUTOMATIC_FLAGS if flag in (last_record.get("flags") or ())})
+            if stored != exported:
+                stale_ids.add(vault_id)
+            if stored != exported or vault_id not in changed_vault_ids:
+                continue
         detection = row.get("_detection_data")
         expected_features = sorted(feature.name for feature in getattr(detection, "features", set()))
         current_attribution = (
@@ -406,6 +434,84 @@ def _find_stale_post_processed_vault_ids(
         if current_attribution != previous_attribution:
             stale_ids.add(vault_id)
     return stale_ids
+
+
+def resolve_forced_protocol_vault_ids(vault_db: VaultDatabase) -> set[str]:
+    """Select the vaults of the protocols named in ``FORCE_EXPORT_PROTOCOLS``.
+
+    An operator sets this for the first export after a numbered migration. The
+    stale-record comparison cannot see a changed curator mapping, manual note or
+    manual blacklist, so low-TVL rows would keep the old values for days.
+
+    :param vault_db: Loaded metadata database.
+    :return: Vault IDs to recalculate, empty when the setting is unset.
+    :raises ValueError: If a named protocol has no vaults, which means a typo.
+    """
+    slugs = {slug.strip().lower() for slug in os.getenv("FORCE_EXPORT_PROTOCOLS", "").split(",") if slug.strip()}
+    forced: set[str] = set()
+    for slug in sorted(slugs):
+        # Older Lagoon rows carry the short label, which has another slug.
+        vault_ids = {spec.as_string_id() for spec, row in vault_db.rows.items() if slugify_protocol(LAGOON_PROTOCOL_NAME if row.get("Protocol") in LAGOON_PROTOCOL_NAMES else row.get("Protocol") or "") == slug}
+        if not vault_ids:
+            raise ValueError(f"FORCE_EXPORT_PROTOCOLS names a protocol without vaults: {slug}")
+        logger.info("FORCE_EXPORT_PROTOCOLS: recalculating up to %d vaults of %s", len(vault_ids), slug)
+        forced |= vault_ids
+    return forced
+
+
+def refresh_lagoon_fallback_record(record: dict, row: VaultRow) -> None:
+    """Refresh the warnings of a Lagoon record replayed from an earlier export.
+
+    A vault without current price rows, or one whose low TVL defers its
+    metrics, is republished from its last exported record. That record can
+    still carry a blacklist, flags or copy that the database has since
+    corrected. Refresh those from the database, and keep the historical metrics,
+    the stale markers and the data-quality warnings found by that export.
+
+    :param record: Replayed JSON record, updated in place.
+    :param row: Current metadata row of the same vault.
+    """
+    stored_flags = {VaultFlag(flag) for flag in row.get("_flags") or ()}
+    kept_flags = {flag for flag in DATA_QUALITY_FLAG_NOTES if flag in (record.get("flags") or ())}
+    notes = row.get("_notes")
+    for flag, warning in DATA_QUALITY_FLAG_NOTES.items():
+        if flag not in kept_flags:
+            continue
+        if flag is VaultFlag.depegged_denomination_token:
+            warning = warning.format(denomination=record.get("normalised_denomination") or record.get("denomination"))
+            notes = f"{notes}; {warning}" if notes else warning
+        else:
+            notes = warning
+
+    flags = stored_flags | kept_flags
+    other_data = dict(record.get("other_data") or {})
+    other_warnings = [entry for entry in other_data.get("vault_display_flags") or [] if entry.get("source") not in {"lagoon", "data_quality"}]
+    chain_id, address = int(record["chain_id"]), record["address"]
+    risk, notes, other_data["vault_display_flags"] = resolve_lagoon_warnings(address, chain_id, notes, flags, other_warnings)
+    curator_slug = identify_curator(
+        chain_id=chain_id,
+        vault_token_symbol=row.get("Share token") or "",
+        vault_name=row.get("Name") or "",
+        vault_address=address,
+        protocol_slug=record.get("protocol_slug"),
+        manager_name=row.get("_manager_name") or "",
+        declared_curator_slug=row.get("_curator_slug"),
+    )
+    record.update(
+        risk=risk.get_risk_level_name() if risk else None,
+        risk_numeric=risk.value if risk else None,
+        flags=sorted(flag.value for flag in flags),
+        notes=extend_notes_with_vault_scan_cycle(notes, record.get("vault_poll_frequency")),
+        other_data=other_data,
+        description=row.get("_description"),
+        short_description=row.get("_short_description"),
+        deposits_open=row.get("_deposits_open"),
+        deposit_closed_reason=row.get("_deposit_closed_reason"),
+        redemption_closed_reason=row.get("_redemption_closed_reason"),
+        curator_slug=curator_slug,
+        curator_name=get_curator_name(curator_slug) if curator_slug else None,
+        protocol_curator=is_protocol_curator(curator_slug) if curator_slug else None,
+    )
 
 
 def resolve_sticky_export_state_path(data_dir: Path) -> Path:
@@ -1166,7 +1272,9 @@ def build_strategy_categories_for_export(vaults: list[dict]) -> dict[str, Strate
     if no current exported vault uses it, so consumers have a stable category
     catalogue. A vault contributes its full current USD TVL to each of its
     additive tags. Category aggregates exclude blacklisted and stale vaults as
-    well as broken TVL values; the annualised one-month return is weighted only
+    well as broken TVL values. A vault whose flags keep it out of the rankings,
+    such as a paused Lagoon vault, counts towards TVL but not the average return;
+    the annualised one-month return is weighted only
     by eligible vaults with at least 28 days of bounded one-month observations.
     Net annualised return is used when known, with gross return as the
     documented fallback.
@@ -1220,7 +1328,7 @@ def build_strategy_categories_for_export(vaults: list[dict]) -> dict[str, Strate
         one_month_cagr = one_month_cagr_net if one_month_cagr_net is not None else vault.get("one_month_cagr")
         valid_one_month_cagr = isinstance(one_month_cagr, (int, float)) and not isinstance(one_month_cagr, bool)
         one_month_apy = float(one_month_cagr) if valid_one_month_cagr else None
-        has_complete_one_month_metric = _has_complete_bounded_one_month_metric(vault, one_month_apy)
+        has_complete_one_month_metric = is_vault_rankable(vault.get("flags")) and _has_complete_bounded_one_month_metric(vault, one_month_apy)
 
         for tag in tags:
             category = categories.get(tag.value)
@@ -1483,7 +1591,7 @@ def main(
         export_threshold_by_id,
         now,
     )
-    forced_vault_ids = (_find_stale_post_processed_vault_ids(vault_db, changed_vault_ids, sticky_state) | (force_vault_ids or set())) & seen_vault_ids
+    forced_vault_ids = (_find_stale_post_processed_vault_ids(vault_db, changed_vault_ids, sticky_state) | (force_vault_ids or set()) | resolve_forced_protocol_vault_ids(vault_db)) & seen_vault_ids
     due_vault_ids.update(forced_vault_ids)
     skipped_vault_ids.difference_update(forced_vault_ids)
     if forced_vault_ids:
@@ -1559,6 +1667,11 @@ def main(
         threshold_tvl=THRESHOLD_TVL,
         stale_warning_age_days=stale_warning_age_days,
     )
+    for record in sticky_result.vaults:
+        if record.get("stale_export") and record.get("protocol") in LAGOON_PROTOCOL_NAMES:
+            row = vault_db.rows.get(VaultSpec.parse_string(make_vault_export_state_key_from_record(record), separator="-"))
+            if row is not None:
+                refresh_lagoon_fallback_record(record, row)
     cost_candidates = make_candidates(sticky_result.vaults, usd_vaults_by_id)
     if simulation_candidates is not None:
         simulation_candidates.extend(cost_candidates)

@@ -9,6 +9,31 @@ LAGOON_VERIFIED_OPERATOR_SITES: dict[tuple[int, HexAddress], str] = {
     (8453, HexAddress("0x87b433543660001cf64ad50afc51cc2a27e73e1d")): "https://regimevault.com",
 }
 
+#: Canonical Lagoon label, used by the manual flag and risk tables.
+LAGOON_PROTOCOL_NAME = "Lagoon Finance"
+
+#: Protocol labels of stored Lagoon rows. Older rows use the short form.
+LAGOON_PROTOCOL_NAMES: frozenset[str] = frozenset({LAGOON_PROTOCOL_NAME, "Lagoon"})
+
+#: Public note for a vault its curator has hidden from Lagoon's app.
+LAGOON_HIDDEN_NOTE = "Not shown in the [Lagoon app](https://app.lagoon.finance/). Confirm who manages the vault and who it is intended for before depositing."
+
+#: Public note for a Lagoon contract that Lagoon has no record of.
+LAGOON_NOT_FOUND_NOTE = "Uses Lagoon's contracts, but the [Lagoon app](https://app.lagoon.finance/) has no record of it. Confirm who manages the vault before depositing."
+
+#: Public note for a paused vault. Pausing blocks deposit and redemption
+#: requests, claims and share transfers in every Lagoon version reviewed, from
+#: v0.2.0 to v1.0.0: https://github.com/hopperlabsxyz/lagoon-v0
+LAGOON_PAUSED_NOTE = "**Deposits, withdrawals and share transfers are paused.**"
+
+#: Deposit reason while the owner winds the vault down. New deposit and
+#: redemption requests are refused.
+LAGOON_CLOSING_REASON = "Vault closing"
+
+#: Deposit reason after the final settlement. Holders can still withdraw at the
+#: final share price.
+LAGOON_CLOSED_REASON = "Vault closed permanently"
+
 #: Kamui's three permissioned Ethereum Lagoon vaults.
 #:
 #: These vaults are absent from Lagoon's paginated public catalogue and their

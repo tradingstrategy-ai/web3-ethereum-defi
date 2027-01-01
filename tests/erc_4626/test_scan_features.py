@@ -556,13 +556,14 @@ def test_existing_unlisted_lagoon_text_reaches_scan_and_json(tmp_path: Path, mon
     real_fetch = offchain_metadata.fetch_lagoon_metadata_snapshot
     monkeypatch.setattr(lagoon, "fetch_lagoon_metadata_snapshot", lambda chain, address: real_fetch(chain, address, clock, tmp_path))
     monkeypatch.setattr(scan_module, "LagoonVault", _FakeVault)
-    for name in ("fetch_metadata_snapshot_for_scan", "lagoon_metadata_snapshot", "lagoon_metadata", "description", "short_description", "manager_name", "fetch_scan_record_extra_data"):
+    for name in ("fetch_metadata_snapshot_for_scan", "lagoon_metadata_snapshot", "lagoon_metadata", "description", "short_description", "manager_name", "fetch_scan_record_extra_data", "fetch_lagoon_status"):
         monkeypatch.setattr(_FakeVault, name, lagoon.LagoonVault.__dict__[name], raising=False)
     monkeypatch.setattr(_FakeVault, "get_high_water_mark", lagoon.LagoonVault.get_high_water_mark)
     monkeypatch.setattr(_FakeVault, "high_water_mark", lagoon.LagoonVault.high_water_mark, raising=False)
     monkeypatch.setattr(_FakeVault, "chain_id", 42161, raising=False)
     monkeypatch.setattr(_FakeVault, "vault_address", detection.address, raising=False)
-    monkeypatch.setattr(_FakeVault, "get_flags", lambda self: {VaultFlag.unofficial})
+    monkeypatch.setattr(_FakeVault, "get_flags", lambda self: self.fetch_lagoon_status().flags)
+    monkeypatch.setattr(_FakeVault, "_fetch_paused", lambda self: False, raising=False)
     vault = _FakeVault()
     monkeypatch.setattr(scan_module, "create_vault_instance", lambda *args, **kwargs: vault)
     old_row = {"Name": "Existing", "features": detection.features, "_description": None, "_short_description": None}
@@ -571,14 +572,14 @@ def test_existing_unlisted_lagoon_text_reaches_scan_and_json(tmp_path: Path, mon
     record = scan_module.create_vault_scan_record(None, detection, 1, token_cache={})
     database._merge_rows({detection.get_spec(): record})
     assert record["_manager_name"] == "Example Manager"
-    assert record["_flags"] == {VaultFlag.unofficial}
+    assert record["_flags"] == {VaultFlag.unlisted}
     prices = pd.DataFrame({"id": detection.get_spec().as_string_id(), "chain": 42161, "address": detection.address, "block_number": [1, 2, 3], "share_price": [1.0, 1.01, 1.02], "total_assets": 100.0, "total_supply": 100.0, "event_count": 1, "returns_1h": [0.0, 0.01, 0.00990099]}, index=pd.date_range("2026-11-01", periods=3, freq="D"))
     exported = export_lifetime_row(calculate_lifetime_metrics(prices, database).iloc[0])
     parsed = json.loads(json.dumps(exported, allow_nan=False))
     assert parsed["high_water_mark"] == "vault_shared"
     assert parsed["short_description"] == "New summary."
     assert parsed["description"] == "First paragraph.\n\nSecond paragraph."
-    assert "unofficial" in parsed["flags"]
+    assert parsed["flags"] == ["unlisted"]
     assert "_lagoon_scan_snapshot" not in vault.__dict__
     raw["description"] = "Later strategy."
     clock += datetime.timedelta(days=1)

@@ -38,6 +38,7 @@ scan, see :class:`VaultFlag`.
 """
 
 import enum
+from collections.abc import Iterable
 
 from eth_typing import HexAddress
 
@@ -68,8 +69,11 @@ class VaultFlag(str, enum.Enum):
     #: We can deposit now
     deposit = "deposit"
 
-    #: Lighter's exporter treats public deposits as closed despite API status.
-    #: Other adapters do not currently interpret this manual access override.
+    #: The vault does not take new deposits.
+    #:
+    #: Lagoon sets this automatically while a vault is closing or closed.
+    #: Lighter's exporter reads it as a manual override that treats public
+    #: deposits as closed despite API status. Other adapters do not interpret it.
     #: This access restriction does not exclude the vault from the catalogue.
     deposits_closed = "deposits_closed"
 
@@ -136,6 +140,16 @@ class VaultFlag(str, enum.Enum):
     #: ``0x254bd33e2f62713f893f0842c99e68f855cda315`` is absent from Yearn's
     #: frontend and is therefore ``unofficial``.
     unofficial = "unofficial"
+
+    #: The protocol does not show this vault in its public app.
+    #:
+    #: The contracts are genuine, but the curator has hidden the vault or the
+    #: protocol has no record of it, so depositors must confirm for themselves
+    #: who runs it. This warns without blacklisting: the vault stays visible and
+    #: ranked. Deliberately not in :py:data:`BAD_FLAGS`, unlike
+    #: :py:attr:`unofficial`, which marks a vault we believe is not genuine.
+    #: Set by the Lagoon adapter.
+    unlisted = "unlisted"
 
     #: Vault has abnormal price behaviour on low TVL
     abnormal_price_on_low_tvl = "abnormal_price_on_low_tvl"
@@ -249,6 +263,30 @@ BAD_FLAGS = {
     VaultFlag.depegged_denomination_token,
     VaultFlag.delinquent_markets,
 }
+
+
+def is_vault_rankable(flags: Iterable[VaultFlag | str] | None) -> bool:
+    """Check whether a vault's flags allow it into performance rankings.
+
+    Ranking is a separate decision from blacklisting. A Lagoon vault that is
+    paused or has a broken share price stays visible with a warning, but nobody
+    can enter or leave a paused vault and returns from a broken price are not
+    real. Neither belongs in a ranking. Access and listing warnings, such as
+    :py:attr:`VaultFlag.unlisted` and :py:attr:`VaultFlag.deposits_closed`, do
+    not affect ranking.
+
+    Used by :py:func:`eth_defi.research.vault_metrics.calculate_vault_rankings`,
+    :py:func:`eth_defi.vault_report.sections.filter_eligible_vaults` and the
+    protocol profitability chart. Callers check the blacklist separately.
+
+    :param flags:
+        Flags from the metadata database, or their string values from an
+        exported JSON record. Missing flags allow ranking.
+
+    :return:
+        ``False`` if any flag is in :py:data:`BAD_FLAGS`.
+    """
+    return not any(flag in BAD_FLAGS for flag in flags or ())
 
 
 _empty_set = set()

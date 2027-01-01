@@ -5,9 +5,7 @@ import pytest
 from eth_defi.erc_4626.vault_protocol.lagoon import offchain_metadata
 from eth_defi.erc_4626.vault_protocol.lagoon import vault as adapter
 from eth_defi.erc_4626.vault_protocol.lagoon.vault import LagoonVault
-from eth_defi.erc_7540.vault import ERC7540Vault
 from eth_defi.vault.base import VaultSpec
-from eth_defi.vault.flag import VaultFlag
 
 #: First sentence supplied by Lagoon for Coinshift's leveraged USPC vault.
 COINSHIFT_FIRST_SENTENCE = "Gami's Coinshift Leveraged USPC Vault targets 12%+ net annualized returns by applying fixed-rate leverage across the Coinshift ecosystem, including liquidity pools, yield monetization, and money market supply."
@@ -47,23 +45,6 @@ def test_lagoon_missing_descriptions(metadata: dict | None) -> None:
     vault.__dict__["_lagoon_scan_snapshot"] = offchain_metadata.LagoonMetadataSnapshot(metadata, True, "success", None)
     assert vault.description is None
     assert vault.short_description == ("" if metadata else None)
-
-
-@pytest.mark.parametrize("listed", [False, None])
-def test_lagoon_unlisted_detail_keeps_unofficial_flag(monkeypatch: pytest.MonkeyPatch, *, listed: bool | None) -> None:
-    """Detail metadata must not approve an unlisted or unconfirmed deployment.
-
-    Catalogue failures and real omission remain distinct for user-facing notes.
-    """
-
-    vault = LagoonVault.__new__(LagoonVault)
-    vault.spec = VaultSpec(1, "0x1111111111111111111111111111111111111111")
-    monkeypatch.setattr(ERC7540Vault, "get_flags", lambda _self: set())
-    monkeypatch.setattr(ERC7540Vault, "get_notes", lambda _self: None)
-    vault.__dict__["_lagoon_scan_snapshot"] = offchain_metadata.LagoonMetadataSnapshot({"description": "Known strategy.", "short_description": "Summary."}, listed, "success", None)
-    assert vault.description == "Known strategy."
-    assert vault.get_flags() == {VaultFlag.unofficial}
-    assert ("could not be verified" in vault.get_notes()) is (listed is None)
 
 
 def test_lagoon_long_lived_adapter_recovers_and_freezes_each_scan(monkeypatch: pytest.MonkeyPatch) -> None:

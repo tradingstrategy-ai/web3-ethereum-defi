@@ -22,6 +22,7 @@ from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.cost_simulation import ROUTE_REVISION, VaultCostStatus
 from eth_defi.vault.cost_worker import DATABASE, open_store
 from eth_defi.vault.handwritten_metadata import get_handwritten_vault_metadata
+from eth_defi.vault.flag import ABNORMAL_TVL, VaultFlag
 from eth_defi.vault.strategy_tag import STRATEGY_TAG_METADATA, StrategyTag
 from eth_defi.vault.vaultdb import VaultDatabase
 from eth_defi.version_info import VersionInfo
@@ -189,6 +190,63 @@ def test_export_closes_detrade_on_valuation_refusal(tmp_path: Path, monkeypatch:
     assert reopened["deposit_closed_reason"] is None
 
 
+#: A Lagoon vault without a manual entry or a reviewed curator.
+LAGOON_VAULT = VaultSpec(1, HexAddress("0x1111111111111111111111111111111111111111"))
+
+
+def make_lagoon_row(**fields: object) -> dict:
+    """Build a repaired Lagoon metadata row.
+
+    :param fields: Values to override.
+    :return: Row for :data:`LAGOON_VAULT`.
+    """
+    return {"Name": "Example", "Denomination": "USDC", "Protocol": "Lagoon Finance", "features": {ERC4626Feature.lagoon_like}, "_detection_data": SimpleNamespace(chain=1, address=LAGOON_VAULT.vault_address), "_flags": {VaultFlag.unlisted}, "_notes": "Not shown.", "_description": "New text."} | fields
+
+
+def test_lagoon_fallback_record_takes_repaired_status() -> None:
+    """Replace the old blacklist, and keep metrics, stale marker and bad TVL.
+
+    The broken TVL was found by the earlier export, so the database has no
+    record of it.
+    """
+    record = {"chain_id": 1, "address": LAGOON_VAULT.vault_address, "protocol_slug": "lagoon-finance", "risk": "Blacklisted", "risk_numeric": 999, "flags": ["abnormal_tvl", "unofficial"], "notes": "Old", "description": "Old text.", "curator_slug": "wrong", "stale_export": True, "peak_nav": 123.0, "other_data": {"vault_display_flags": [{"type": "unofficial", "source": "lagoon"}]}}
+    top_vaults_json.refresh_lagoon_fallback_record(record, make_lagoon_row(_manager_name="Gauntlet"))
+    assert record["risk"] != "Blacklisted"
+    assert record["flags"] == ["abnormal_tvl", "unlisted"]
+    assert record["notes"] == ABNORMAL_TVL
+    assert record["description"] == "New text."
+    assert record["curator_slug"] == "gauntlet"
+    assert (record["stale_export"], record["peak_nav"]) == (True, 123.0)
+    assert {entry["type"] for entry in record["other_data"]["vault_display_flags"]} == {"abnormal_tvl", "unlisted"}
+
+
+def test_changed_lagoon_row_is_recalculated_once() -> None:
+    """Stop recalculating once the export shows the stored flags and text.
+
+    ``abnormal_tvl`` exists only in the export, so it must not count as a change.
+    """
+    vault_id = LAGOON_VAULT.as_string_id()
+    database = VaultDatabase(rows={LAGOON_VAULT: make_lagoon_row()})
+    record = {"description": "New text.", "short_description": None, "flags": ["unofficial"]}
+    state = {"vaults": {vault_id: {"last_exported_record": record}}}
+    assert top_vaults_json._find_stale_post_processed_vault_ids(database, set(), state) == {vault_id}
+    record["flags"] = ["abnormal_tvl", "unlisted"]
+    assert top_vaults_json._find_stale_post_processed_vault_ids(database, set(), state) == set()
+    record["description"] = "Old text."
+    assert top_vaults_json._find_stale_post_processed_vault_ids(database, set(), state) == {vault_id}
+
+
+def test_forced_protocol_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select every vault of the named protocol, and reject a typo."""
+    database = VaultDatabase(rows={LAGOON_VAULT: make_lagoon_row(Protocol="Lagoon"), VaultSpec(1, "0x2222222222222222222222222222222222222222"): {"Protocol": "Morpho"}})
+    assert top_vaults_json.resolve_forced_protocol_vault_ids(database) == set()
+    monkeypatch.setenv("FORCE_EXPORT_PROTOCOLS", "lagoon-finance")
+    assert top_vaults_json.resolve_forced_protocol_vault_ids(database) == {LAGOON_VAULT.as_string_id()}
+    monkeypatch.setenv("FORCE_EXPORT_PROTOCOLS", "lagoon-finanse")
+    with pytest.raises(ValueError, match="lagoon-finanse"):
+        top_vaults_json.resolve_forced_protocol_vault_ids(database)
+
+
 def test_d2_replay_preserves_routes_and_uses_catalogue_names() -> None:
     """Refresh historical D2 records even when no metrics were recomputed."""
     now = datetime.datetime.fromisoformat("2026-12-26T00:00:00")
@@ -323,6 +381,16 @@ def test_strategy_category_export_excludes_blacklisted_and_invalid_tvl() -> None
     assert categories["lending"]["vault_count"] == 1
     assert categories["lending"]["tvl_usd"] == valid_tvl
     assert categories["lending"]["one_month_apy"] == valid_return
+
+
+def test_strategy_category_export_averages_only_rankable_vaults() -> None:
+    """Count a paused vault's TVL, but not its return."""
+    period = {"strategy_tags": ["lending"], "current_nav": 100.0, "one_month_start": "2026-08-01T00:00:00Z", "one_month_end": "2026-09-01T00:00:00Z", "one_month_samples": 31}
+    vaults = [period | {"one_month_cagr_net": 0.10, "flags": ["unlisted"]}, period | {"one_month_cagr_net": 0.50, "flags": ["paused"]}]
+    category = top_vaults_json.build_strategy_categories_for_export(vaults)["lending"]
+    assert category["vault_count"] == 2
+    assert category["tvl_usd"] == 200.0
+    assert category["one_month_apy"] == pytest.approx(0.10)
 
 
 def test_strategy_category_export_requires_complete_bounded_one_month_metric() -> None:

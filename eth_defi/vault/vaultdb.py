@@ -18,6 +18,7 @@ from eth_typing import HexAddress
 from eth_defi.compat import native_datetime_utc_now
 from eth_defi.erc_4626.core import ERC4262VaultDetection, ERC4626Feature, get_vault_protocol_name
 from eth_defi.erc_4626.discovery_base import PotentialVaultMatch
+from eth_defi.erc_4626.vault_protocol.lagoon.status import retain_lagoon_observations
 from eth_defi.erc_4626.vault_protocol.morpho.flag_analytics import analyze_morpho_flags
 from eth_defi.vault.base import VaultSpec, WithdrawalPeriod
 from eth_defi.vault.fee import HighWaterMark
@@ -448,6 +449,7 @@ class VaultDatabase:
                             new_row.get("_lagoon_metadata_outcome", "unavailable"),
                             age,
                         )
+                retain_lagoon_observations(spec, new_row, existing)
 
             if existing is not None and new_row.get("_morpho_api_status") == "transient_error":
                 # A provider cooldown is not evidence that a previously flagged

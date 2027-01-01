@@ -19,6 +19,7 @@ numbered migration and execute it through the unified runner.
    eth_defi.vault_protocols.repairs.flying_tulip
    eth_defi.vault_protocols.repairs.nova
    eth_defi.vault_protocols.repairs.gtrade
+   eth_defi.vault_protocols.repairs.lagoon
    eth_defi.vault_protocols.repairs.alphaping
    eth_defi.vault_protocols.repairs.arcadia
    eth_defi.vault_protocols.repairs.strategy_tags
