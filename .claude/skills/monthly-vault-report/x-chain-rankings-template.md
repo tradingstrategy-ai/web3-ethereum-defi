@@ -2,7 +2,7 @@
 
 Use the format below for annual chain rankings. Attach the chain's performance chart, with cumulative returns on the axis and annualised returns in the legend. Keep the snapshot date, canonical vault URLs and evidence for the ranking in the PR and CSV.
 
-For HyperEVM, Base, BNB Chain, Morpho, IPOR and Euler 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `bnb`, `morpho`, `ipor` or `euler`. For other editions, fill in the chain, year and ranked vaults below.
+For HyperEVM, Base, BNB Chain, Morpho, IPOR, Euler and Lagoon 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `bnb`, `morpho`, `ipor`, `euler` or `lagoon`. For other editions, fill in the chain, year and ranked vaults below.
 
 Use up to eight eligible vaults in CSV order, even when rounded returns tie. Display signed annualised percentages to one decimal place. Verify each X handle, use the same handle once per row when curator and protocol are the same, and use the organisation name if the handle cannot be verified. For duplicate vault names, add the deposit token in brackets, or a short contract identifier if the token is also the same, as shown in the chart.
 
@@ -10,7 +10,7 @@ Vaults with closed deposit or redemption windows remain eligible when they meet 
 
 Count listings of the same portfolio once, for example a wrapper and the vault it holds. Record the omitted listing and the reason in the renderer.
 
-For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo, or the chain logo for a chain ranking. If the snapshot lists a vault under the wrong protocol, set `protocol_corrections` for the edition.
+For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo, or the chain logo for a chain ranking. If the snapshot lists a vault under the wrong protocol, set `protocol_corrections` for the edition. If its name differs from the protocol's own listing, set `name_corrections`.
 
 New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. The review below can keep a warned vault. Editions published before these defaults keep their own rules.
 
@@ -24,6 +24,8 @@ Accept a lending vault whose collateral is little known, has no DEX market or wa
 4. **Exit:** at least 10% of the vault can be withdrawn at once, or at least 25% of it was withdrawn in the past 30 days.
 
 A withdrawal warning means that less than 15% of the vault was withdrawable at once. It does not mean that the vault is illiquid. If a warned vault passes the review, add it to `accepted_warnings` with the evidence. If a vault fails, add it to `excluded_vaults` with the check it failed. A `review_needed` entry in `flag.py` is a question to answer with these checks, not a reason to exclude.
+
+Vaults with queued redemptions, such as Lagoon, have no instant capacity to measure. Check onchain that the manager settles redemption requests, how long they wait, and whether ranked vaults share one portfolio.
 
 Leave out a vault with no loans outstanding, because it has stopped earning. Say in the short description when the collateral comes from the vault's own curator. Record borrower concentration and unverified backing in the PR.
 

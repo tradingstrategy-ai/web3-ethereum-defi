@@ -1,5 +1,6 @@
 # 1.2
 
+- feat: Chart 2026 Lagoon stablecoin vault returns across all chains (2027-01-01).
 - fix: Retry Derive v3 vault requests after the wait Derive asks for when it reports its rate limit inside a successful HTTP response (2026-12-31).
 
 - feat: Chart 2026 Euler and BNB Chain stablecoin vault returns, with a collateral and exit review that accepts less known collateral when it is well covered and redeemable (2026-12-30).

@@ -1,0 +1,29 @@
+BEST VAULTS ON LAGOON 2026
+
+Stablecoin vaults across all chains, ranked by annualised return, with at least $50k TVL and 180 days of observed price history.
+
+🥇 Syntropia Boosted by @syntropia_ai on Ethereum +15.2%
+Leveraged, highest-risk share of Syntropia's market-neutral portfolio.
+
+🥈 DACM LIT Strategy by @digiassetfund on Arbitrum +12.1%
+USDC in LLP, the liquidity vault behind the Lighter perpetuals exchange.
+
+🥉 DeltaUSD HyperLiquid USDN Funding Arb by @every_thing on Ethereum +11.3%
+Funding-rate arbitrage between perpetuals on SMARDEX and Hyperliquid.
+
+4️⃣ Syntropia USDC Core by @syntropia_ai on Ethereum +10.6%
+Unleveraged share of the same Syntropia portfolio.
+
+5️⃣ Gami USDC by @GamiLabs on Ethereum +9.8%
+USDC lending, fixed-rate positions, yield-bearing stablecoins and tokenised assets.
+
+6️⃣ 1212.Stable by 1212 Capital on Ethereum +9.2%
+Stablecoin liquidity provision, lending, arbitrage and tokenised assets.
+
+7️⃣ Rho X Liquidity Provider by @Rho_Labs on Ethereum +8.3%
+Market making on Rho, with income from trading fees and spreads.
+
+8️⃣ Syntropia USDC by @syntropia_ai on Ethereum +7.3%
+Lower-yield share of the same Syntropia portfolio, partly lent to its leveraged vault.
+
+👇 More 2026 top vaults in the thread below.

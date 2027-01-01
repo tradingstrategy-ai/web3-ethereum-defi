@@ -9,7 +9,7 @@ Run from the repository root with the matched production snapshot files::
     poetry run python scripts/erc-4626/plot-chain-vault-returns-2026.py
 
 `EDITION` selects one of :py:data:`EDITIONS`: `base`, `bnb`, `euler`,
-`hyperevm`, `ipor` or `morpho`.
+`hyperevm`, `ipor`, `lagoon` or `morpho`.
 The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
 override the shared report cache for Treasury yields and the chain logo.
 """
@@ -84,6 +84,9 @@ class RankingEdition:
 
     #: Vault IDs that the snapshot lists under the wrong protocol, mapped to the slug and name of the right one
     protocol_corrections: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    #: Vault IDs whose snapshot name differs from the protocol's own listing, mapped to the listed name
+    name_corrections: dict[str, str] = field(default_factory=dict)
 
     #: Measure returns from the first observation with at least this TVL in US dollars, or ``None`` for all observations.
     #: Share prices of an almost empty vault can swing by over 10% within hours.
@@ -255,6 +258,16 @@ EDITIONS = {
     # Bitcoin Dollar USDC held about $400 on its first day, when its share price
     # swung by over 10% within hours. Counting from launch would show a 21% return.
     "ipor": RankingEdition("IPOR", "ipor-vault-returns-2026", protocol_slug="ipor-fusion"),
+    # Lagoon redemptions are queued and settled by the manager, so there is no
+    # instant withdrawal capacity to screen. SettleRedeem events on 1 January 2027
+    # showed that all ranked vaults pay redemptions, usually within three days.
+    "lagoon": RankingEdition(
+        "Lagoon",
+        "lagoon-vault-returns-2026",
+        protocol_slug="lagoon-finance",
+        # https://app.lagoon.finance/vault/42161/0x018282d5b510f00dcacb8f4a81c3901d2fc9da51
+        name_corrections={"42161-0x018282d5b510f00dcacb8f4a81c3901d2fc9da51": "DACM LIT Strategy"},
+    ),
     "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS, **PUBLISHED_RULES),
 }
 
@@ -266,13 +279,16 @@ X_HANDLES = {
     "centrifuge": "@centrifuge",
     "clearstar-labs": "@ClearstarLabs",
     "d2-finance": "@D2_Finance",
+    "dacm": "@digiassetfund",
     "decentralized-usd": "@usddio",
     "detrade": "@DeTradeFund",
     "enzyme": "@enzymefinance",
     "euler": "@eulerfinance",
+    "everything": "@every_thing",
     "felix": "@felixprotocol",
     "fluid": "@0xfluid",
     "gains-network": "@gains_trade",
+    "gami": "@GamiLabs",
     "gauntlet": "@gauntlet_xyz",
     "harvest": "@harvest_finance",
     "hyperithm": "@hyperithm",
@@ -290,8 +306,11 @@ X_HANDLES = {
     "lista-dao": "@lista_dao",
     "morpho": "@Morpho",
     "reservoir": "@reservoir_xyz",
+    "rho-labs": "@Rho_Labs",
     "rockawayx": "@RockawayX",
     "steakhouse-financial": "@SteakhouseFi",
+    # https://docs.syntropia.ai links to this account
+    "syntropia": "@syntropia_ai",
     # TAU Labs operates through 628 Labs, https://www.628labs.xyz
     "tau": "@628Labs",
     "trust-wallet": "@TrustWallet",
@@ -315,9 +334,12 @@ CURATOR_FALLBACKS = {"opalaccess-liquidstone-2": "Opal Capital"}
 # and https://docs.gains.trade/liquidity-farming-pools/gtoken-vaults. The Morpho
 # entries summarise each vault's collateral on 29 December in the Morpho app. The
 # IPOR, Euler and BNB Chain entries summarise onchain allocations on 30 December.
+# The Lagoon entries shorten the strategies listed at https://app.lagoon.finance, and
+# the Syntropia ones follow its risk tranches at https://docs.syntropia.ai/risk.
 X_DESCRIPTIONS = {
     # Steakhouse High Yield Instant on Base has its address as the slug
     "0xbeeff7ae5e00aae3db302e4b0d8c883810a58100": "USDC lending against a wide range of collateral, including cbBTC and tokenised credit.",
+    "1212-stable": "Stablecoin liquidity provision, lending, arbitrage and tokenised assets.",
     "alphagrowth-base-2": "USDC lending against bitcoin, ether and AERO.",
     "alphagrowth-base-ai-6": "USDC lending market for VVV, VIRTUAL, ZRO, AERO and WETH.",
     "autopilot-usdc-base": "USDC lending spread automatically across yield strategies on Base.",
@@ -325,6 +347,7 @@ X_DESCRIPTIONS = {
     "clearstar-prime-4": "USDC lending against HYPE.",
     "clearstar-reactor": "USDC lending against FXRP, a token backed by XRP.",
     "clearstar-yield-6": "Lending in isolated markets for HYPE-related assets.",
+    "deltausd-hyperliquid-usdn-funding-arb": "Funding-rate arbitrage between perpetuals on SMARDEX and Hyperliquid.",
     "felix-usdc": "USDC lending against kHYPE, a liquid staking token for HYPE.",
     "felix-usdc-frontier": "USDC lending in Frontier markets on Morpho.",
     "felix-usde": "USDe lending against established crypto collateral.",
@@ -332,6 +355,7 @@ X_DESCRIPTIONS = {
     "felix-usdt0-frontier": "USDT0 lending against newer or more volatile collateral, with tighter risk limits.",
     "fluid-tether-usd-3": "USDT lending on Fluid, with interest paid by borrowers.",
     "fluid-usd-coin-6": "USDC lending on Fluid, with interest paid by borrowers.",
+    "gami-usdc": "USDC lending, fixed-rate positions, yield-bearing stablecoins and tokenised assets.",
     "gauntlet-usdc-2": "USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.",
     "gauntlet-usdc-frontier-4": "USDC lending against more volatile collateral, mainly cbXRP and cbBTC.",
     "gtrade-gains-network-usdc-3": "USDC liquidity backing leveraged trades, with income from trading fees and losses when traders profit.",
@@ -354,7 +378,12 @@ X_DESCRIPTIONS = {
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
     "pangolins-usdt-vault": "USDT lending against bitcoin.",
     "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
+    "rho-x-liquidity-provider": "Market making on Rho, with income from trading fees and spreads.",
+    "sandbox": "USDC in LLP, the liquidity vault behind the Lighter perpetuals exchange.",
     "savings-usdd-4": "Savings vault that pays interest on USDD, a dollar stablecoin.",
+    "syntropia-boosted": "Leveraged, highest-risk share of Syntropia's market-neutral portfolio.",
+    "syntropia-usdc": "Lower-yield share of the same Syntropia portfolio, partly lent to its leveraged vault.",
+    "syntropia-usdc-core": "Unleveraged share of the same Syntropia portfolio.",
     "tau-infinifi-pointsmax-2": "Holds siUSD, the yield-bearing dollar token from infiniFi.",
     "tau-yield-bond-etf-3": "USDC yield strategy, with almost all funds now waiting in a redemption queue.",
     "trust-wallet-venus-usdc": "USDC lending on Venus.",
@@ -588,6 +617,7 @@ def main() -> None:
     vaults = vaults.copy()
     for vault_id, (slug, name) in edition.protocol_corrections.items():
         vaults.loc[vaults.index == vault_id, ["protocol_slug", "protocol", "protocol_label"]] = [slug, name, name]
+    vaults["name"] = pd.Series(edition.name_corrections, dtype=object).reindex(vaults.index).fillna(vaults["name"])
     end_at = vaults["end_date"].max()
     if pd.isna(end_at) or not START_AT < end_at < STOP_AT:
         message = f"Expected a {edition.name} snapshot with a 2026 cutoff"
