@@ -10,8 +10,10 @@ Run from the repository root with the matched production snapshot files::
 
 `EDITION` selects one of :py:data:`EDITIONS`: `base`, `bnb`, `euler`,
 `hyperevm`, `ipor`, `lagoon` or `morpho`.
-The renderer writes a PNG, CSV and X draft for editorial review. Set `CACHE_DIR` to
-override the shared report cache for Treasury yields and the chain logo.
+The renderer writes a PNG, CSV and X draft for editorial review. It uses TVL
+and status from the supplied snapshot and caps the return window at the end
+of 2026. Set `CACHE_DIR` to override the shared report cache for Treasury yields
+and the chain logo.
 """
 
 import datetime
@@ -258,13 +260,16 @@ EDITIONS = {
     # Bitcoin Dollar USDC held about $400 on its first day, when its share price
     # swung by over 10% within hours. Counting from launch would show a 21% return.
     "ipor": RankingEdition("IPOR", "ipor-vault-returns-2026", protocol_slug="ipor-fusion"),
-    # Lagoon redemptions are queued and settled by the manager, so there is no
-    # instant withdrawal capacity to screen. SettleRedeem events on 1 January 2027
-    # showed that all ranked vaults pay redemptions, usually within three days.
+    # Lagoon redemptions are queued and settled by the manager. Review actual
+    # settlements and the evidence for reported holdings before publishing.
     "lagoon": RankingEdition(
         "Lagoon",
         "lagoon-vault-returns-2026",
         protocol_slug="lagoon-finance",
+        excluded_vaults={
+            # https://app.lagoon.finance/vault/42161/0x307139c61d3f884def18c8dc1676eb88e1ed7839
+            "42161-0x307139c61d3f884def18c8dc1676eb88e1ed7839": "USDC Yield has no identified operator or verified backing for its reported $368k, and settled only $3,390 in redemptions through year-end",
+        },
         # https://app.lagoon.finance/vault/42161/0x018282d5b510f00dcacb8f4a81c3901d2fc9da51
         name_corrections={"42161-0x018282d5b510f00dcacb8f4a81c3901d2fc9da51": "DACM LIT Strategy"},
     ),
@@ -355,6 +360,7 @@ X_DESCRIPTIONS = {
     "felix-usdt0-frontier": "USDT0 lending against newer or more volatile collateral, with tighter risk limits.",
     "fluid-tether-usd-3": "USDT lending on Fluid, with interest paid by borrowers.",
     "fluid-usd-coin-6": "USDC lending on Fluid, with interest paid by borrowers.",
+    "gami-d1": "Stake DAO stablecoin liquidity and Gami USDC exposure for the NVST community.",
     "gami-usdc": "USDC lending, fixed-rate positions, yield-bearing stablecoins and tokenised assets.",
     "gauntlet-usdc-2": "USDC lending against kHYPE, a liquid staking token for HYPE, and bitcoin.",
     "gauntlet-usdc-frontier-4": "USDC lending against more volatile collateral, mainly cbXRP and cbBTC.",
@@ -618,10 +624,11 @@ def main() -> None:
     for vault_id, (slug, name) in edition.protocol_corrections.items():
         vaults.loc[vaults.index == vault_id, ["protocol_slug", "protocol", "protocol_label"]] = [slug, name, name]
     vaults["name"] = pd.Series(edition.name_corrections, dtype=object).reindex(vaults.index).fillna(vaults["name"])
-    end_at = vaults["end_date"].max()
-    if pd.isna(end_at) or not START_AT < end_at < STOP_AT:
-        message = f"Expected a {edition.name} snapshot with a 2026 cutoff"
+    latest_observation = vaults["end_date"].max()
+    if pd.isna(latest_observation) or latest_observation <= START_AT:
+        message = f"Expected a {edition.name} snapshot with observations after the start of 2026"
         raise ValueError(message)
+    end_at = min(latest_observation, STOP_AT - pd.Timedelta(nanoseconds=1))
 
     ranked, prices = rank_vaults(vaults, data.prices_path, end_at, edition)
     leaders = ranked.head(CRITERIA.performance_chart_vaults)
