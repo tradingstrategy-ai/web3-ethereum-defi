@@ -5,25 +5,25 @@ Stablecoin vaults across all chains, ranked by annualised return, with at least 
 🥇 Syntropia Boosted by @syntropia_ai on Ethereum +15.2%
 Leveraged, highest-risk share of Syntropia's market-neutral portfolio.
 
-🥈 DACM LIT Strategy by @digiassetfund on Arbitrum +12.1%
+🥈 DACM LIT Strategy by @digiassetfund on Arbitrum +12.0%
 USDC in LLP, the liquidity vault behind the Lighter perpetuals exchange.
 
-🥉 DeltaUSD HyperLiquid USDN Funding Arb by @every_thing on Ethereum +11.3%
+🥉 DeltaUSD HyperLiquid USDN Funding Arb by @every_thing on Ethereum +11.2%
 Funding-rate arbitrage between perpetuals on SMARDEX and Hyperliquid.
 
 4️⃣ Syntropia USDC Core by @syntropia_ai on Ethereum +10.6%
 Unleveraged share of the same Syntropia portfolio.
 
-5️⃣ Gami USDC by @GamiLabs on Ethereum +9.8%
+5️⃣ Gami D1 by @GamiLabs on Ethereum +10.0%
+Stake DAO stablecoin liquidity and Gami USDC exposure for the NVST community.
+
+6️⃣ Gami USDC by @GamiLabs on Ethereum +9.7%
 USDC lending, fixed-rate positions, yield-bearing stablecoins and tokenised assets.
 
-6️⃣ 1212.Stable by 1212 Capital on Ethereum +9.2%
+7️⃣ 1212.Stable by 1212 Capital on Ethereum +9.1%
 Stablecoin liquidity provision, lending, arbitrage and tokenised assets.
 
-7️⃣ Rho X Liquidity Provider by @Rho_Labs on Ethereum +8.3%
+8️⃣ Rho X Liquidity Provider by @Rho_Labs on Ethereum +8.1%
 Market making on Rho, with income from trading fees and spreads.
-
-8️⃣ Syntropia USDC by @syntropia_ai on Ethereum +7.3%
-Lower-yield share of the same Syntropia portfolio, partly lent to its leveraged vault.
 
 👇 More 2026 top vaults in the thread below.
