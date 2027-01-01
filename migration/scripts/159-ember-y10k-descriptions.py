@@ -5,7 +5,7 @@ Purpose: Replace the provider summary and description with the reviewed strategy
 Scope: Only _short_description and _description for eY10K on Ethereum.
 Branch: notes/y10k-descriptions
 PR title: notes: update Y10K Capital and Ember Y10K descriptions
-PR: Pending assignment
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1952
 Preserves: Curator attribution, tags, notes, other metadata, prices and reader state.
 Expected: Up to two fields updated on one row. Missing rows are left for discovery.
 
