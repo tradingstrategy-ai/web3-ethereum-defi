@@ -603,7 +603,8 @@ def test_feature_detectors_pass_generic_greylist(recording_reader: Callable, mon
     :param recording_reader: ABI-backed transport recorder.
     :param monkeypatch: Replace protocol fixtures and synchronous task dispatch.
     :param single_vault: Select the private reader or public chunked feature path.
-    :return: None; assert three real encoded requests for the isolated target.
+    :return: None. Assert one request per encoded probe, including the
+        Chamber factory probe used in standalone detection.
     """
     reader, requests, _stats = recording_reader(chain=1, greylist=frozenset())
     inputs = calls_for([REGULAR] * 3)
@@ -616,12 +617,14 @@ def test_feature_detectors_pass_generic_greylist(recording_reader: Callable, mon
         return lambda tasks: (function(*args, **kwargs) for function, args, kwargs in tasks)
 
     monkeypatch.setattr(multicall_batcher, "Parallel", execute_locally)
+    expected_payloads = [call.data for call in inputs]
     if single_vault:
+        expected_payloads.append(Web3.keccak(text="factory()")[:4])
         assert classification.detect_vault_features(reader.web3, REGULAR, verbose=False, greylist=frozenset({REGULAR})) == set()
     else:
         probes = list(classification.probe_vaults(1, lambda: reader.web3, [REGULAR], BLOCK, max_workers=1, greylist=frozenset({REGULAR})))
         assert len(probes) == 1 and probes[0].address == REGULAR
-    assert [len(batch) for batch, _block in requests] == [1, 1, 1]
+    assert requests == [(((REGULAR.lower(), payload),), hex(BLOCK)) for payload in expected_payloads]
 
 
 @pytest.mark.parametrize("explicit_connection", [False, True])
