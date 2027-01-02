@@ -1,0 +1,37 @@
+name: Infinite Trading
+slug: infinite-trading
+short_description: Infinite Trading offers vaults that trade tokens automatically, earn lending interest or trading fees, or track baskets of tokens.
+long_description: |
+  [Infinite Trading](https://www.infinitetrading.io/) manages portfolios
+  through [Chamber](https://docs.chamberfi.com/build/overview). Some
+  portfolios switch between a token and USDC as market signals change.
+  Others earn interest by lending, collect fees by supplying tokens to
+  exchanges or rebalance a basket of tokens towards target weights.
+
+  Depositors receive shares in the portfolio. Each vault sets its own
+  deposit requirements. After the [waiting period](https://docs.chamberfi.com/deposit/lockup-withdrawals),
+  depositors can redeem their shares for a proportion of the assets held,
+  which may include several tokens.
+fee_description: |
+  Each vault sets its own [fees](https://docs.chamberfi.com/deposit/fees).
+  An entry fee reduces the shares received on deposit, and an exit fee
+  reduces the assets returned on withdrawal.
+
+  Chamber issues additional shares to collect management and performance
+  fees. This reduces each existing share's proportion of the portfolio.
+  Performance fees apply only to gains above the highest share price
+  previously used to charge the fee.
+links:
+  homepage: https://www.infinitetrading.io/
+  app: https://www.infinitetrading.io/app
+  twitter: https://x.com/InfiniteTradePr
+  github: https://github.com/InfiniteTradingProtocol/infinite-trading-protocol
+  documentation: https://www.infinitetrading.io/docs
+  defillama: https://defillama.com/protocol/infinite-trading-protocol
+  audits: https://docs.chamberfi.com/security/audits
+  fees: https://docs.chamberfi.com/deposit/fees
+  trading_strategy: https://tradingstrategy.ai/vaults/protocols/infinite-trading
+  integration_documentation: https://web3-ethereum-defi.readthedocs.io/vaults/infinite_trading/index.html
+example_smart_contracts:
+  - https://basescan.org/address/0xB1569Ec05aBa57fD9256bA3816Ae9221F23306Ee
+  - https://optimistic.etherscan.io/address/0xA2fFe6ed599E8F7aac8047F5Ee0De3D83De1B320

@@ -96,6 +96,9 @@ VAULT_PROTOCOL_RISK_MATRIX = {
     # Compatibility for cached metadata written under the former name.
     "Avantis": VaultTechnicalRisk.severe,
     "Infinit": VaultTechnicalRisk.dangerous,
+    # Chamber V2 has verified open-source contracts, public third-party
+    # audits and onchain positions. See docs/source/vaults/infinite_trading/index.rst.
+    "Infinite Trading": VaultTechnicalRisk.low,
     # Flying Tulip's reviewed sftUSD vault, wrapper and circuit breaker are
     # upgradeable and no public report-level audit covering these deployments
     # has been identified.

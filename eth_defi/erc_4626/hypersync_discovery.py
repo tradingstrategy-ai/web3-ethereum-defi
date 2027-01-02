@@ -1,19 +1,19 @@
-"""Find ERC-4626 vaults onchain using HyperSync.
+"""Find vaults onchain using Hypersync.
 
-- Use HyperSync's index to quickly get ERC-4626 identification events from the chain
-- We do not use raw JSON-RPC, because Etheruem JSON-RPC is badly designed piece of crap for reading data
-- Use tons of heurestics to figure out what's going on with vaults
-- This is because ERC-4626, like many other ERC standards, are very poorly designed, lacking proper identification events and interface introspection
-
+Identify potential vaults by ERC-4626 events and protocol-specific registry
+or factory evidence. Probe ambiguous contracts before catalogue publication.
 """
 
 import asyncio
 import logging
+from copy import copy
 
+import requests
 from eth_abi.exceptions import DecodingError
 from eth_typing import HexAddress, HexStr
 from tqdm_loggable.auto import tqdm
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from eth_defi.abi import get_topic_signature_from_event
 from eth_defi.chain import get_chain_name
@@ -21,12 +21,16 @@ from eth_defi.compat import native_datetime_utc_fromtimestamp
 from eth_defi.enzyme.blue_discovery import create_enzyme_blue_factory_candidate, fetch_enzyme_blue_dispatchers_for_chain, fetch_enzyme_blue_vault_deployed_event_topic, is_enzyme_blue_factory_log
 from eth_defi.enzyme.onyx_discovery import ENZYME_BASE_CHAIN_ID, create_enzyme_factory_candidate, decode_enzyme_deposit_handler_event, fetch_enzyme_deposit_handler_event_topics, fetch_enzyme_shares_deployed_event_topic, fetch_enzyme_shares_factories_for_chain, is_enzyme_factory_log
 from eth_defi.erc_4626.discovery_base import HardcodedVaultLeadSources, LeadScanReport, PotentialVaultMatch, VaultDiscoveryBase, add_enzyme_blue_factory_candidate_lead, add_enzyme_factory_candidate_lead, add_mellow_factory_candidate_lead, add_wildcat_market_candidate_lead, get_vault_discovery_events, get_vault_event_topic_map, is_configuration_event, is_deposit_event
+from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_CHAIN_ID, BUOY_CREATED_TOPICS
+from eth_defi.erc_4626.vault_protocol.buoy.discovery import fetch_buoy_factories, fetch_buoy_vaults
+from eth_defi.erc_4626.vault_protocol.infinite_trading.constants import FACTORIES as CHAMBER_FACTORIES
+from eth_defi.erc_4626.vault_protocol.infinite_trading.discovery import decode_created_pool, fetch_managed_pools, get_creation_topics, get_flow_topics
 from eth_defi.erc_4626.vault_protocol.wildcat.discovery import create_wildcat_market_candidate, fetch_wildcat_deployment, fetch_wildcat_market_added_event_topic, is_wildcat_registry_log
 from eth_defi.event_reader.web3factory import Web3Factory
 from eth_defi.hypersync.hypersync_timestamp import HypersyncFlaky, get_hypersync_block_height_with_retries, is_hypersync_next_block_range_error, is_hypersync_rate_limit_error, is_hypersync_retryable_runtime_error
-from eth_defi.erc_4626.vault_protocol.buoy.constants import BUOY_CHAIN_ID, BUOY_CREATED_TOPICS
-from eth_defi.erc_4626.vault_protocol.buoy.discovery import fetch_buoy_factories, fetch_buoy_vaults
 from eth_defi.mellow.discovery import create_mellow_factory_candidate, fetch_mellow_created_event_topic, fetch_mellow_factories_for_chain, is_mellow_factory_log
+from eth_defi.middleware import ProbablyNodeHasNoBlock, SomeCrappyRPCProviderException
+from eth_defi.provider.fallback import ExtraValueError
 
 try:
     import hypersync
@@ -86,7 +90,7 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
         :param client:
             HyperSync client used to scan lead event data
 
-        :parma recv_timeout:
+        :param recv_timeout:
             Hypersync core reading loop timeout.
 
         :param max_workers:
@@ -97,6 +101,9 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
         self.web3factory = web3factory
         self.client = client
         self.recv_timeout = recv_timeout
+        self.infinite_trading_pools: set[HexAddress] | None = None
+        self.chamber_creation_topics = get_creation_topics(web3) if web3.eth.chain_id in CHAMBER_FACTORIES else ()
+        self.chamber_flow_topics = get_flow_topics(web3) if self.chamber_creation_topics else ()
 
     def get_topic_signatures(self) -> list[HexStr]:
         """Get topic signatures that can seed vault leads.
@@ -110,15 +117,34 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
         """
         return [get_topic_signature_from_event(e) for e in get_vault_discovery_events(self.web3)]
 
+    def _chamber_logs(self, chain_id: int, pools: set[HexAddress]) -> list[hypersync.LogSelection]:
+        """Restrict manager discovery to the shared factory and registered pools."""
+        return [
+            hypersync.LogSelection(address=[CHAMBER_FACTORIES[chain_id].lower()], topics=[list(self.chamber_creation_topics)]),
+            hypersync.LogSelection(address=sorted(pools), topics=[list(self.chamber_flow_topics)]),
+        ]
+
     def build_query(self, start_block: int, end_block: int) -> hypersync.Query:
         """Create HyperSync query that extracts all potential lead events from the chain.
 
         See example here: https://github.com/enviodev/hypersync-client-python/blob/main/examples/all-erc20-transfers.py
         """
 
-        # [['0xdcbc1c05240f31ff3ad067ef1ee35ce4997762752e3a095284754544f4c709d7'], ['0xfbde797d201c681b91056529119e0b02407c7bb96a4a2c75c01fc9667232c8db']]
         log_selections = [hypersync.LogSelection(topics=[[sig]]) for sig in self.get_topic_signatures()]
-        if self.web3.eth.chain_id == BUOY_CHAIN_ID:
+        chain_id = self.web3.eth.chain_id
+        if chain_id in CHAMBER_FACTORIES:
+            # The catalogue tracks the earlier history of pools managed now.
+            # A DAO can take over a pool long after its factory creation.
+            try:
+                self.infinite_trading_pools = fetch_managed_pools(self.web3, chain_id, self.web3.eth.block_number)
+            except (BadFunctionCallOutput, ContractLogicError, ExtraValueError, ProbablyNodeHasNoBlock, SomeCrappyRPCProviderException, requests.RequestException):
+                # An unavailable registry cannot establish a transfer. Keep the
+                # pool cursors unchanged so the next successful scan repairs the gap.
+                logger.error("Chamber registry unavailable on chain %d, deferring Infinite Trading discovery", chain_id, exc_info=True)
+                self.infinite_trading_pools = None
+        if self.infinite_trading_pools:
+            log_selections.extend(self._chamber_logs(chain_id, self.infinite_trading_pools))
+        if chain_id == BUOY_CHAIN_ID:
             block = self.web3.eth.block_number
             self.buoy_factories = fetch_buoy_factories(self.web3, block)
             self.buoy_vaults = set(fetch_buoy_vaults(self.web3, block))
@@ -165,9 +191,9 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
 
         # The query to run
         query = hypersync.Query(
-            # start from block 0 and go to the end of the chain (we don't specify a toBlock).
+            # The stored cursor is inclusive. Hypersync excludes to_block.
             from_block=start_block,
-            to_block=end_block,
+            to_block=end_block + 1,
             # The logs we want. We will also automatically get transactions and blocks relating to these logs (the query implicitly joins them).
             logs=log_selections,
             # Select the fields we are interested in, notice topics are selected as topic0,1,2,3
@@ -382,6 +408,35 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
             return
 
         address_key = HexAddress(log.address.lower())
+        topic = log.topics[0]
+        if self.infinite_trading_pools:
+            factory = CHAMBER_FACTORIES[chain].lower()
+            is_creation = address_key == factory and topic in self.chamber_creation_topics
+            is_pool_flow = address_key in self.infinite_trading_pools and topic in self.chamber_flow_topics
+            if is_creation or is_pool_flow:
+                if is_creation:
+                    try:
+                        address_key = decode_created_pool(log.data)
+                    except (DecodingError, ValueError):
+                        logger.warning("Invalid Chamber pool creation in transaction %s", log.transaction_hash, exc_info=True)
+                        return
+                    if address_key not in self.infinite_trading_pools:
+                        return
+                lead = leads.get(address_key)
+                if lead is None:
+                    lead = PotentialVaultMatch(chain=chain, address=address_key, first_seen_at_block=log.block_number, first_seen_at=block_timestamp)
+                    leads[address_key] = lead
+                    report.new_leads += 1
+                lead.infinite_trading_last_block = log.block_number
+                if topic == self.chamber_flow_topics[0]:
+                    lead.deposit_count += 1
+                    report.deposits += 1
+                elif topic == self.chamber_flow_topics[1]:
+                    lead.withdrawal_count += 1
+                    report.withdrawals += 1
+                seen.add(address_key)
+                return
+
         lead = leads.get(address_key)
         first_seen_timestamp = None
 
@@ -520,6 +575,57 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
         logger.info("Building HyperSync query")
         query = self.build_query(start_block, end_block)
 
+        report = LeadScanReport(backend=self, old_leads=len(self.existing_leads), leads=self.existing_leads.copy())
+        if self.infinite_trading_pools is not None:
+            # The migration snapshot and event cursor may differ. Recount
+            # discontinuous histories, including pools newly acquired without
+            # a single deposit or withdrawal in this scan's range.
+            registered = self.infinite_trading_pools
+            known = {address for address, lead in report.leads.items() if getattr(lead, "infinite_trading_last_block", None) is not None}
+            report.former_infinite_trading_pools = known - registered
+            for address in report.former_infinite_trading_pools:
+                del report.leads[address]
+                self.cached_features.pop(address, None)
+
+            missing = set()
+            for address in registered:
+                lead = report.leads.get(address)
+                if getattr(lead, "infinite_trading_last_block", None) == start_block - 1:
+                    # Do not mutate the persisted counters if a stream fails and retries.
+                    report.leads[address] = copy(lead)
+                else:
+                    missing.add(address)
+                    report.leads.pop(address, None)
+            if missing and start_block > 1:
+                history = hypersync.Query(from_block=0, to_block=start_block, logs=self._chamber_logs(chain, missing), field_selection=query.field_selection)
+                await self._fetch_lead_events(history, report, topic_map, chain, display_progress)
+
+        await self._fetch_lead_events(query, report, topic_map, chain, display_progress)
+        if self.infinite_trading_pools is not None:
+            for address in self.infinite_trading_pools.intersection(report.leads):
+                report.leads[address].infinite_trading_last_block = end_block
+        return report
+
+    async def _fetch_lead_events(
+        self,
+        query: hypersync.Query,
+        report: LeadScanReport,
+        topic_map: dict[str, object],
+        chain: int,
+        display_progress: bool,  # noqa: FBT001 - Matches scan_potential_vaults.
+    ) -> None:
+        """Stream a single half-open range into the caller's cumulative lead report.
+
+        Reuse the same event decoding and retry boundary for both the
+        address-filtered Chamber history and the ordinary incremental range.
+
+        :param query: Hypersync selection with an exclusive upper bound.
+        :param report: Leads and activity counts accumulated in this attempt.
+        :param topic_map: ERC-4626 deposit and configuration event types.
+        :param chain: EVM chain identifier.
+        :param display_progress: Show a progress bar for the requested range.
+        """
+        start_block, end_block = query.from_block, query.to_block
         logger.info(
             "Hypersync stream open: chain %d, blocks %d-%d (%d blocks) [vault-lead-discovery]",
             chain,
@@ -549,9 +655,6 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
 
         last_synced = None
 
-        report = LeadScanReport(backend=self)
-        report.old_leads = len(self.existing_leads)
-        report.leads = self.existing_leads.copy()
         seen = set()
 
         while True:
@@ -601,5 +704,3 @@ class HypersyncVaultDiscover(VaultDiscoveryBase):
 
         if progress_bar is not None:
             progress_bar.close()
-
-        return report

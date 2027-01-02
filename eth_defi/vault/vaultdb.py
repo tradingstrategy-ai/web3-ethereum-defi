@@ -106,6 +106,9 @@ class VaultRow(TypedDict):
     #: Optional Buoy descriptive source availability; does not affect identity.
     _buoy_metadata_available: NotRequired[bool]
 
+    #: Whether a successful Chamber description response is available.
+    _infinite_trading_metadata_available: NotRequired[bool]
+
     _denomination_token: dict
 
     _lockup: datetime.timedelta | None
@@ -450,6 +453,14 @@ class VaultDatabase:
                             age,
                         )
                 retain_lagoon_observations(spec, new_row, existing)
+
+            if existing is not None and new_row.get("_infinite_trading_metadata_available") is False and existing.get("features") == new_row.get("features"):
+                # The API cache may be empty just after an isolated backfill.
+                # Preserve published text during the outage and accept newer onchain data.
+                new_row = new_row.copy()
+                for field in ("_description", "_short_description"):
+                    if new_row.get(field) is None and existing.get(field) is not None:
+                        new_row[field] = existing[field]
 
             if existing is not None and new_row.get("_morpho_api_status") == "transient_error":
                 # A provider cooldown is not evidence that a previously flagged

@@ -1888,8 +1888,89 @@ Returns depend on the bitcoin price and on the model. Purchases continue through
     ),
 }
 
+#: Infinite Trading Chamber pool descriptions reviewed on 2 January 2027.
+#: The manager's poolDetails records contain contradictory holdings, obsolete
+#: mandates or assurances of protection. Use the documented trading rules
+#: without treating a mandate as evidence of a current position.
+#: https://docs.chamberfi.com/build/data-api
+#: No individual Trading Strategy pages were available before onboarding.
+INFINITE_TRADING_VAULT_METADATA: Final[dict[tuple[int, HexAddress], HandwrittenVaultMetadata]] = {
+    (8453, HexAddress("0xb1569ec05aba57fd9256ba3816ae9221f23306ee")): HandwrittenVaultMetadata(
+        name="Bitcoin Yield",
+        short_description="Automated tBTC/cbBTC concentrated liquidity on Aerodrome Slipstream",
+        description="""#### Vault's trading strategy
+
+Two tokens representing bitcoin, tBTC and cbBTC, are paired in a narrow price range on [Aerodrome Slipstream](https://basescan.org/tx/0x02bd0ac70b898c4f6f9138b1d6ee0b238e9b4a9c53229dc5756f905cfbaddd98). Trades within the range generate fees. Rewards in AERO, Aerodrome's incentive token, are collected weekly and exchanged for cbBTC.
+
+Before the range is reset, prices averaged over two periods are checked to filter out brief price moves. If the two tokens diverge in value, the position can become concentrated in the weaker token.""",
+        link="",
+    ),
+    (8453, HexAddress("0x54db076bfac96c02e9a2a66410d69f35ac481fe6")): HandwrittenVaultMetadata(
+        name="Ethereum Yield",
+        short_description="Automated cbETH/WETH concentrated liquidity on PancakeSwap",
+        description="""#### Vault's trading strategy
+
+Coinbase's wrapped staked ether (cbETH) is paired with wrapped ether (WETH) on [PancakeSwap](https://basescan.org/tx/0xd09086ae882330fa619e5a42422757f6da405c493f4034054a7b4135dee2dc92). The cbETH position earns staking rewards, and trades within the selected price range generate fees.
+
+The price is checked automatically several times a day. When it moves outside the range, fees are collected and a new range is set. The position earns no trading fees while it is outside the range.""",
+        link="",
+    ),
+    (10, HexAddress("0xe51af0ba747b9c464057b9099040f4df0b29a7de")): HandwrittenVaultMetadata(
+        name="Bitcoin Yield",
+        short_description="Automated WBTC/tBTC concentrated liquidity on Velodrome",
+        description="""#### Vault's trading strategy
+
+Two tokens representing bitcoin, WBTC and tBTC, are paired in a [Velodrome liquidity pool](https://optimistic.etherscan.io/tx/0xf084bfc8a4d44fd3aaded0a503c79d63398636215752e3cbfd90d4a3ffcc0e96). Trading fees accrue while the exchange rate between the tokens stays within the selected range.
+
+The range is managed automatically. If one token falls in value against the other, the position can end up entirely in the weaker token.""",
+        link="",
+    ),
+    (10, HexAddress("0xd1fcc6cfa3053c148d1f84424e47cefab45e0b8c")): HandwrittenVaultMetadata(
+        name="Delta Neutral Strategy",
+        short_description="Lido wstETH staking with a partial hedge in an inverse ether token",
+        description="""#### Vault's trading strategy
+
+Staking rewards increase the amount of staked ether represented by each unit of [Lido's wrapped staked ether (wstETH)](https://docs.lido.fi/contracts/wsteth/). The number of wstETH tokens held stays the same. Additional trading fees can be earned by pairing wstETH with wrapped ether in a liquidity pool.
+
+An inverse ether token is used to offset part of the ether price exposure. Momentum signals can shift the balance towards a net long or short position. The trading venues for the liquidity pool and hedge are undisclosed.""",
+        link="",
+    ),
+    (137, HexAddress("0xc3ffa8d537e31ebf83e7f5f43b481c8101545352")): HandwrittenVaultMetadata(
+        name="USD Delta Neutral Yield",
+        short_description="WETH/USDC liquidity with a partial hedge in an inverse ether token",
+        description="""#### Vault's trading strategy
+
+Trading fees are earned by supplying [wrapped ether (WETH)](https://ethereum.org/en/wrapped-eth/) and USDC to a liquidity pool. The share of the position exposed to ether changes as trades alter the pool balances.
+
+An inverse ether token is used to offset part of that exposure. Momentum signals can leave the portfolio net long or short ether, and leveraged long positions are also permitted. The venues for the liquidity pool and hedge are undisclosed.""",
+        link="",
+    ),
+    (137, HexAddress("0xe8f78aaa6ac51db0ea5fe64340cbe724c2fa0079")): HandwrittenVaultMetadata(
+        name="HETHS",
+        short_description="Algorithmic trading in leveraged long and inverse ether tokens",
+        description="""#### Vault's trading strategy
+
+Exposure to ether is adjusted algorithmically through leveraged long and inverse tokens. Opposing positions can be held at the same time to reduce net exposure. Leverage magnifies losses when the price moves against the larger position.
+
+A separate discretionary allocation to SOL, the native token of Solana, is also described in the trading mandate. The execution venues and the rules for adjusting exposure are undisclosed.""",
+        link="",
+    ),
+    (137, HexAddress("0x31e109968aa38542c4d9efb9a2daa34b442efa44")): HandwrittenVaultMetadata(
+        name="DeFi 100X Gems",
+        short_description="DeFi token basket with threshold rebalancing through 1inch and KyberSwap",
+        description="""#### Vault's trading strategy
+
+Tokens linked to decentralised finance projects are selected at the manager's discretion. Target weights can change as projects deliver on their plans. When allocations drift far enough from their targets, overweight holdings are sold and underweight holdings are bought.
+
+Swaps have been routed through [1inch](https://polygonscan.com/tx/0x8eeee6628e937e7793bbf793e4e508622511b8c2d858eb49373dbede7df36ea6) and [KyberSwap](https://polygonscan.com/tx/0x6085e1cad7fb4be943800832354ff7379de070da8225e0edb4c14a5c406adec1). Rebalancing can increase exposure to a token that continues to fall.""",
+        link="",
+    ),
+}
+
+
 #: Ordered by lookup precedence for deployments covered by multiple catalogues.
 _HANDWRITTEN_CATALOGUES = (
+    INFINITE_TRADING_VAULT_METADATA,
     REGIME_VAULT_METADATA,
     EMBER_VAULT_METADATA,
     DERIVE_V3_VAULT_METADATA,

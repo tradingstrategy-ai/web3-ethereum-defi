@@ -59,7 +59,7 @@ Vault listing links go to the matching page in the
 Vault protocols
 ---------------
 
-Read data from 142 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the `Trading Strategy vaults section <https://tradingstrategy.ai/vaults/protocols>`__.
+Read data from 143 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the `Trading Strategy vaults section <https://tradingstrategy.ai/vaults/protocols>`__.
 
 .. list-table::
    :header-rows: 1
@@ -260,6 +260,9 @@ Read data from 142 vault protocols, and deposit to and redeem from many of them.
    * - |icon-vaults-infinit| Infinit
      - `Vaults <https://tradingstrategy.ai/vaults/protocols/infinit>`__
      - `Docs <vaults/infinit/index.html>`__
+   * - |icon-vaults-infinite-trading| Infinite Trading
+     - `Vaults <https://tradingstrategy.ai/vaults/protocols/infinite-trading>`__
+     - `Docs <vaults/infinite_trading/index.html>`__
    * - |icon-vaults-inverse-finance| Inverse Finance
      - `Vaults <https://tradingstrategy.ai/vaults/protocols/inverse-finance>`__
      - `Docs <vaults/inverse_finance/index.html>`__
@@ -1147,6 +1150,11 @@ Vault listing links go to each chain's page in the `Trading Strategy vaults sect
    :width: 20px
    :height: 20px
    :alt: Infinit
+
+.. |icon-vaults-infinite-trading| image:: _static/logos/vaults/infinite-trading.png
+   :width: 20px
+   :height: 20px
+   :alt: Infinite Trading
 
 .. |icon-vaults-inverse-finance| image:: _static/logos/vaults/inverse-finance.png
    :width: 20px

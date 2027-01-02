@@ -35,6 +35,7 @@ from eth_defi.provider.multi_provider import MultiProviderWeb3Factory, create_mu
 from eth_defi.provider.named import get_provider_name
 from eth_defi.provider.rpcdb import RPCRequestStats
 from eth_defi.token import TokenDiskCache
+from eth_defi.vault.base import VaultSpec
 from eth_defi.vault.deposit_redeem import VaultDepositPermission
 from eth_defi.vault.rpc_batch import prepare_metadata_batch
 from eth_defi.vault.rpc_scan_state import is_metadata_due, is_pending_metadata_current, load_rpc_scan_state, record_metadata_failure, save_rpc_scan_state
@@ -341,6 +342,14 @@ def scan_leads(
         minimum = max(start_block, last_scanned_block or 0)
         if report.end_block <= minimum:
             raise RuntimeError(f"Incomplete discovery range on chain {chain_id}: {report.end_block} <= {minimum}")
+        # A Chamber management transfer invalidates the old catalogue identity
+        # and its risk rating. Historical prices remain in the price store.
+        for address in report.former_infinite_trading_pools:
+            spec = VaultSpec(chain_id, address)
+            existing_db.leads.pop(spec, None)
+            classification_entries.pop(address, None)
+            if ERC4626Feature.infinite_trading_like in existing_db.rows.get(spec, {}).get("features", set()):
+                existing_db.rows.pop(spec)
         existing_db.update_leads_and_rows(chain_id, report.end_block, report.leads, {})
         existing_db.write(vault_db_file)
 

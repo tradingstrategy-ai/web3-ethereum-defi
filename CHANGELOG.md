@@ -1,5 +1,6 @@
 # 1.2
 
+- feat: Index Infinite Trading’s Chamber vaults on five chains with optional manager descriptions and historical USD share prices (2027-01-02).
 - feat: Chart 2026 Lighter vault returns after operator fees, and add the KIMCHI Capital curator with strategy tags and correct Candle Effect's website, X account and descriptions (2027-01-02).
 
 - feat: Add Working USDC vault descriptions covering Goldstein LP rewards on Robinhood Chain (2027-01-01).
