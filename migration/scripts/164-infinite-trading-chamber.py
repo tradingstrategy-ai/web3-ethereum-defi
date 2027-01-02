@@ -6,7 +6,7 @@ Scope: Ethereum, Optimism, Polygon, Base and Arbitrum registry and Hypersync dat
     reviewed on 2 January 2027 at the blocks recorded below.
 Branch: add-infinite-trading-vault-protocol
 PR title: feat: index Infinite Trading Chamber vaults
-PR: Pending
+PR: https://github.com/tradingstrategy-ai/web3-ethereum-defi/pull/1960
 Preserves: Unrelated metadata, existing price observations, reader state and caches.
 Expected: up to 68 metadata rows and 12 bounded early-history targets.
 
