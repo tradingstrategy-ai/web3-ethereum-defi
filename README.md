@@ -52,7 +52,7 @@ The [Polygon swap script](https://github.com/tradingstrategy-ai/web3-ethereum-de
 
 ### Vault protocols
 
-Read data from 142 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/protocols).
+Read data from 143 vault protocols, and deposit to and redeem from many of them. The vault listing links go to each protocol's page in the [Trading Strategy vaults section](https://tradingstrategy.ai/vaults/protocols).
 
 | Protocol | Vault listing | Documentation |
 | --- | --- | --- |
@@ -120,6 +120,7 @@ Read data from 142 vault protocols, and deposit to and redeem from many of them.
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/hypurrfi.png" width="20" height="20" alt=""> HypurrFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/hypurrfi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/hypurrfi/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/infinifi.png" width="20" height="20" alt=""> infiniFi | [Vaults](https://tradingstrategy.ai/vaults/protocols/infinifi) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinifi/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/infinit.png" width="20" height="20" alt=""> Infinit | [Vaults](https://tradingstrategy.ai/vaults/protocols/infinit) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinit/index.html) |
+| <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/infinite-trading.png" width="20" height="20" alt=""> Infinite Trading | [Vaults](https://tradingstrategy.ai/vaults/protocols/infinite-trading) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/infinite_trading/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/inverse-finance.png" width="20" height="20" alt=""> Inverse Finance | [Vaults](https://tradingstrategy.ai/vaults/protocols/inverse-finance) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/inverse_finance/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/ipor-fusion.png" width="20" height="20" alt=""> IPOR Fusion | [Vaults](https://tradingstrategy.ai/vaults/protocols/ipor-fusion) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/ipor/index.html) |
 | <img src="https://raw.githubusercontent.com/tradingstrategy-ai/web3-ethereum-defi/master/docs/source/_static/logos/vaults/k3.png" width="20" height="20" alt=""> K3 | [Vaults](https://tradingstrategy.ai/vaults/protocols/k3) | [Docs](https://web3-ethereum-defi.tradingstrategy.ai/vaults/k3/index.html) |

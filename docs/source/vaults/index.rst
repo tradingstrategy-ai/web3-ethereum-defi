@@ -257,6 +257,7 @@ Supported protocols
    term_finance/index
    threejane/index
    buoy/index
+   infinite_trading/index
    tori/index
    truefi/index
    umami/index

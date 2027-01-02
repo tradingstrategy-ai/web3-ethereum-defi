@@ -105,6 +105,9 @@ VAULT_PROTOCOL_FEE_MATRIX = {
     # and published API prices do not establish fee internalisation; see
     # eth_defi/abi/infinit/README.md.
     "Infinit": None,
+    # Chamber mints fee shares. tokenPrice() already accounts for accrued fees.
+    # https://docs.chamberfi.com/deposit/fees
+    "Infinite Trading": VaultFeeMode.internalised_minting,
     # Direct sftUSD/ssftUSD staking is fee-free, but both adapters model the
     # USDC -> ftUSD acquisition and ftUSD -> USDC redemption fees so its
     # investor-return fields are comparable with USDC-denominated vaults.

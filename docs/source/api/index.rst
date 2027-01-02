@@ -67,6 +67,7 @@ See :ref:`tutorials <tutorials>` for guides and examples on how to use the libra
    ondo/index
    nara/index
    buoy/index
+   infinite_trading/index
    tori/index
    nest/index
    franklin/index

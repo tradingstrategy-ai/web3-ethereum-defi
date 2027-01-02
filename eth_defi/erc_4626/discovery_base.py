@@ -166,6 +166,9 @@ class PotentialVaultMatch:
     #: Official Buoy factory creation; preserved across classification expiry.
     buoy_factory: HexAddress | None = None
 
+    #: Last inclusive block of Chamber activity for a registry-confirmed Infinite Trading pool.
+    infinite_trading_last_block: int | None = None
+
     def is_candidate(self) -> bool:
         if getattr(self, "buoy_factory", None) is not None:
             return True
@@ -646,6 +649,9 @@ class LeadScanReport:
     #: Exported vault-data as rows
     rows: dict[VaultSpec, dict] = dataclasses.field(default_factory=dict)
 
+    #: Pools confirmed to have left Infinite Trading management since the preceding scan.
+    former_infinite_trading_pools: set[HexAddress] = dataclasses.field(default_factory=set)
+
     #: Accounting / diagnostics
     old_leads: int = 0
     #: Accounting / diagnostics
@@ -858,17 +864,17 @@ def create_enzyme_blue_factory_detection(candidate: "EnzymeBlueVaultFactoryCandi
 def is_direct_registry_lead(lead: PotentialVaultMatch) -> bool:
     """Check whether a lead came from a registry event that skips probing.
 
-    Enzyme Blue ``VaultProxyDeployed`` and Wildcat ``MarketAdded`` events
-    identify a non-ERC-4626 vault without the generic feature probe.
+    Enzyme Blue, Wildcat and Infinite Trading registry evidence identifies
+    a non-ERC-4626 vault without the generic feature probe.
 
     :param lead:
         Lead, possibly unpickled from an older version without these slots.
     :return:
-        ``True`` for Enzyme Blue and Wildcat registry leads.
+        ``True`` when registry evidence identifies the protocol.
     """
 
     # Compatibility shim: older persisted lead objects may not have these slots; remove after reader state migration.
-    return getattr(lead, "enzyme_blue_factory_candidate", None) is not None or getattr(lead, "wildcat_market_candidate", None) is not None
+    return any(getattr(lead, field, None) is not None for field in ("enzyme_blue_factory_candidate", "wildcat_market_candidate", "infinite_trading_last_block"))
 
 
 def create_wildcat_potential_vault_match(candidate: "WildcatMarketCandidate") -> PotentialVaultMatch:
@@ -1107,6 +1113,18 @@ class VaultDiscoveryBase(abc.ABC):
         # generic ERC-4626 probes and also avoids repeatedly probing all
         # existing Enzyme leads on future scanner cycles.
         for lead in leads_by_address.values():
+            if getattr(lead, "infinite_trading_last_block", None) is not None:
+                report.detections[lead.address] = ERC4262VaultDetection(
+                    chain=chain,
+                    address=lead.address,
+                    features={ERC4626Feature.infinite_trading_like},
+                    first_seen_at_block=lead.first_seen_at_block,
+                    first_seen_at=lead.first_seen_at,
+                    updated_at=native_datetime_utc_now(),
+                    deposit_count=lead.deposit_count,
+                    redeem_count=lead.withdrawal_count,
+                )
+                good_vaults += 1
             if getattr(lead, "buoy_factory", None) is not None:
                 report.detections[lead.address] = ERC4262VaultDetection(chain=chain, address=lead.address, features={ERC4626Feature.buoy_like}, first_seen_at_block=lead.first_seen_at_block, first_seen_at=lead.first_seen_at, updated_at=native_datetime_utc_now(), deposit_count=0, redeem_count=0)
                 good_vaults += 1

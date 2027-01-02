@@ -20,9 +20,9 @@ from web3.types import BlockIdentifier
 
 from eth_defi.abi import ZERO_ADDRESS_STR, get_contract, get_deployed_contract
 from eth_defi.erc_4626.core import FLUID_WRAPPER_FEATURES, RYSK_PREMIUM_CHAIN_IDS, ERC4626Feature
+from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.antarctic.constants import ANTARCTIC_BY_ADDRESS, ANTARCTIC_CHAIN_ID
 from eth_defi.erc_4626.vault_protocol.arcus.constants import ARCUS_BRIDGE_VAULT, ARCUS_CHAIN_ID
-from eth_defi.erc_4626.vault_protocol.alphaprimer.constants import ALPHAPRIMER_CHAIN_ID, ALPHAPRIMER_VAULT_ADDRESS
 from eth_defi.erc_4626.vault_protocol.axis.constants import AXIS_ETHEREUM_CHAIN_ID, AXIS_ETHEREUM_STAKED_USDX_VAULT, AXIS_PLASMA_CHAIN_ID, AXIS_PLASMA_STAKED_USDX_VAULT
 from eth_defi.erc_4626.vault_protocol.flying_tulip.constants import FLYING_TULIP_SFTUSD_BY_CHAIN, FLYING_TULIP_SSFTUSD_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.frankencoin.constants import FRANKENCOIN_SHARES_ADDRESS, FRANKENCOIN_SHARES_CHAIN_ID
@@ -30,6 +30,9 @@ from eth_defi.erc_4626.vault_protocol.frankencoin.shares import FrankencoinShare
 from eth_defi.erc_4626.vault_protocol.frankencoin.vault import FRANKENCOIN_SAVINGS_VAULTS
 from eth_defi.erc_4626.vault_protocol.frax.constants import FRAX_STAKING_VAULT_ADDRESSES, FRAX_STAKING_VAULTS_BY_CHAIN, FRAXLEND_DEPLOYERS_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.infinit.constants import INFINIT_CHAIN_ID, INFINIT_PRODUCTS
+from eth_defi.erc_4626.vault_protocol.infinite_trading.constants import FACTORIES as CHAMBER_FACTORIES
+from eth_defi.erc_4626.vault_protocol.infinite_trading.constants import POOL_ABI as CHAMBER_POOL_ABI
+from eth_defi.erc_4626.vault_protocol.infinite_trading.discovery import fetch_managed_pools
 from eth_defi.erc_4626.vault_protocol.k3.constants import K3_VAULTS
 from eth_defi.erc_4626.vault_protocol.kiloex.constants import KILOEX_VAULT_ADDRESSES, KILOEX_VAULTS_BY_CHAIN
 from eth_defi.erc_4626.vault_protocol.nara.constants import NARAUSD_PLUS_VAULT
@@ -2360,6 +2363,12 @@ def detect_vault_features(
     address = Web3.to_checksum_address(address)
     logger.info("Detecting vault features for %s", address)
     probe_calls = list(create_probe_calls([address], chain_id=chain_id))
+    chamber_factory = CHAMBER_FACTORIES.get(chain_id)
+    if chamber_factory:
+        # Discovery already has registry evidence. Only a standalone address
+        # probe needs to check whether the contract names the Chamber factory.
+        pool = get_deployed_contract(web3, CHAMBER_POOL_ABI, address)
+        probe_calls.append(EncodedCall.from_contract_call(pool.functions.factory()))
     block_number = web3.eth.block_number
 
     # Batch the probes through Multicall3 instead of issuing one eth_call each.
@@ -2381,6 +2390,11 @@ def detect_vault_features(
         if verbose:
             logger.info("Result for %s: %s, error: %s", call_result.call.func_name, call_result.success, str(call_result.revert_exception))
         results[call_result.call.func_name] = call_result
+
+    factory_result = results.get("factory")
+    if chamber_factory and factory_result is not None and factory_result.success and factory_result.result == eth_abi.encode(["address"], [chamber_factory]):
+        if address.lower() in fetch_managed_pools(web3, chain_id, block_number):
+            return {ERC4626Feature.infinite_trading_like}
 
     # Wrap with _ProbeResultsDict to handle missing probes from chain filtering
     wrapped_results = _ProbeResultsDict(results)
@@ -2466,6 +2480,11 @@ def get_vault_class(features: set[ERC4626Feature]) -> type[VaultBase] | None:
     :param features: Detected catalogue flags. Mixed flags follow factory precedence.
     :return: Adapter class, or None for an unsupported detection.
     """
+    if ERC4626Feature.infinite_trading_like in features:
+        from eth_defi.erc_4626.vault_protocol.infinite_trading.vault import InfiniteTradingVault  # noqa: PLC0415 - Match the lazy protocol factory imports.
+
+        return InfiniteTradingVault
+
     if ERC4626Feature.buoy_like in features:
         from eth_defi.erc_4626.vault_protocol.buoy.vault import BuoyVault
 

@@ -1044,6 +1044,9 @@ class ERC4626Feature(enum.Enum):
     #: Buoy published-accounting vault; bespoke Router requests, read-only.
     buoy_like = "buoy_like"
 
+    #: Infinite Trading DAO-managed Chamber pools.
+    infinite_trading_like = "infinite_trading_like"
+
     #: Enzyme Onyx Shares vault.
     #:
     #: Routing marker for the non-ERC-4626 Enzyme Onyx vaults discovered from
@@ -1181,6 +1184,7 @@ def is_activity_filter_exempt(detection: "ERC4262VaultDetection") -> bool:
         feature in detection.features
         for feature in (
             ERC4626Feature.buoy_like,
+            ERC4626Feature.infinite_trading_like,
             ERC4626Feature.mellow_like,
             ERC4626Feature.enzyme_onyx_like,
             ERC4626Feature.enzyme_blue_like,
@@ -1280,6 +1284,8 @@ def get_vault_protocol_name(features: set[ERC4626Feature]) -> str:
         return GENERIC_ERC4626_PROTOCOL_NAME
     elif ERC4626Feature.broken in features:
         return "<not ERC-4626>"
+    elif ERC4626Feature.infinite_trading_like in features:
+        return "Infinite Trading"
     elif ERC4626Feature.buoy_like in features:
         return "Buoy"
     elif ERC4626Feature.mellow_like in features:
