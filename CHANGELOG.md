@@ -1,5 +1,7 @@
 # 1.2
 
+- feat: Chart 2026 Lighter vault returns after operator fees, and add the KIMCHI Capital curator with strategy tags and correct Candle Effect's website, X account and descriptions (2027-01-02).
+
 - feat: Add Working USDC vault descriptions covering Goldstein LP rewards on Robinhood Chain (2027-01-01).
 
 - feat: Refresh the 2026 Lagoon vault rankings and social draft with year-end prices and reviewed vault metadata (2027-01-01).

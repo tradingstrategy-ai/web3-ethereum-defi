@@ -2,7 +2,7 @@
 
 Use the format below for annual chain rankings. Attach the chain's performance chart, with cumulative returns on the axis and annualised returns in the legend. Keep the snapshot date, canonical vault URLs and evidence for the ranking in the PR and CSV.
 
-For HyperEVM, Base, BNB Chain, Morpho, IPOR, Euler and Lagoon 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `bnb`, `morpho`, `ipor`, `euler` or `lagoon`. For other editions, fill in the chain, year and ranked vaults below.
+For HyperEVM, Base, BNB Chain, Morpho, IPOR, Euler, Lagoon and Lighter 2026, use the X draft generated alongside the chart and CSV by [the chain renderer](../../../scripts/erc-4626/plot-chain-vault-returns-2026.py). Set `EDITION` to `hyperevm`, `base`, `bnb`, `morpho`, `ipor`, `euler`, `lagoon` or `lighter`. For other editions, fill in the chain, year and ranked vaults below.
 
 Use up to eight eligible vaults in CSV order, even when rounded returns tie. Display signed annualised percentages to one decimal place. Verify each X handle, use the same handle once per row when curator and protocol are the same, and use the organisation name if the handle cannot be verified. For duplicate vault names, add the deposit token in brackets, or a short contract identifier if the token is also the same, as shown in the chart.
 
@@ -12,7 +12,7 @@ Count listings of the same portfolio once, for example a wrapper and the vault i
 
 For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo, or the chain logo for a chain ranking. If the snapshot lists a vault under the wrong protocol, set `protocol_corrections` for the edition. If its name differs from the protocol's own listing, set `name_corrections`.
 
-New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. The review below can keep a warned vault. Editions published before these defaults keep their own rules.
+New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Lighter ranks pools with at least $10k and counts returns from $5k, because few of its pools are large. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. The review below can keep a warned vault. Editions published before these defaults keep their own rules.
 
 ## Collateral and exit review
 
@@ -28,6 +28,12 @@ A withdrawal warning means that less than 15% of the vault was withdrawable at o
 Vaults with queued redemptions, such as Lagoon, have no instant capacity to measure. Check onchain that the manager settles redemption requests, how long they wait, and whether ranked vaults share one portfolio.
 
 Leave out a vault with no loans outstanding, because it has stopped earning. Say in the short description when the collateral comes from the vault's own curator. Record borrower concentration and unverified backing in the PR.
+
+## Fees and losses
+
+Rank by what depositors keep. Most protocols take fees out before they reach the share price. Where the operator charges on withdrawal instead, as on Lighter, set `deduct_performance_fee=True`. The post then says that returns are after operator fees.
+
+Leave out vaults that lost money or stopped trading, even if fewer than eight remain. For leveraged trading vaults, give the largest fall in share price during the year in the short description.
 
 ## Price history and copy
 
