@@ -12,7 +12,7 @@ Count listings of the same portfolio once, for example a wrapper and the vault i
 
 For a protocol ranking such as Morpho, rank the protocol's vaults across all chains and write `on {chain}` instead of `on @{protocol}`. Check candidates with [check-top-list-vaults](../check-top-list-vaults/SKILL.md) and record each vault left out, with the reason, in the renderer. The chart heading shows the protocol logo, or the chain logo for a chain ranking. If the snapshot lists a vault under the wrong protocol, set `protocol_corrections` for the edition. If its name differs from the protocol's own listing, set `name_corrections`.
 
-New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Lighter uses $10k for both, because few of its pools are large. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. The review below can keep a warned vault. Editions published before these defaults keep their own rules.
+New editions rank public vaults with at least $50k, count returns from the point a vault first holds $50k, and do not screen for exit liquidity. Lighter ranks pools with at least $10k and counts returns from $5k, because few of its pools are large. Set `screen_exit_liquidity=True` to drop vaults with a withdrawal warning and say so in the post. The review below can keep a warned vault. Editions published before these defaults keep their own rules.
 
 ## Collateral and exit review
 

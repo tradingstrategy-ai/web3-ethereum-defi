@@ -294,9 +294,11 @@ EDITIONS = {
         },
         # https://app.lighter.xyz/public-pools/281474976710654
         name_corrections={"9998-lighter-pool-281474976710654": "Lighter Liquidity Provider (LLP)"},
-        # Few Lighter pools are large, so this edition accepts smaller ones
+        # Few Lighter pools are large, so this edition accepts smaller ones. Returns
+        # count from $5k, the usual export minimum, because Steady Wealth Builder
+        # traded for months before it reached $10k.
         min_tvl=10_000,
-        min_opening_tvl=10_000,
+        min_opening_tvl=5_000,
         deduct_performance_fee=True,
     ),
     "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS, **PUBLISHED_RULES),
@@ -424,6 +426,7 @@ X_DESCRIPTIONS = {
     "rho-x-liquidity-provider": "Market making on Rho, with income from trading fees and spreads.",
     "sandbox": "USDC in LLP, the liquidity vault behind the Lighter perpetuals exchange.",
     "savings-usdd-4": "Savings vault that pays interest on USDD, a dollar stablecoin.",
+    "steady-wealth-builder": "Long-only grid trading that buys more as prices fall, at up to 1.24x leverage. Down 12% on 20 November.",
     "syntropia-boosted": "Leveraged, highest-risk share of Syntropia's market-neutral portfolio.",
     "syntropia-usdc": "Lower-yield share of the same Syntropia portfolio, partly lent to its leveraged vault.",
     "syntropia-usdc-core": "Unleveraged share of the same Syntropia portfolio.",

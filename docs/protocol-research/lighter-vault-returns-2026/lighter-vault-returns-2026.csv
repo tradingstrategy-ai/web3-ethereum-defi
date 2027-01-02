@@ -1,5 +1,6 @@
 rank,name,protocol,tvl_usd,performance_fee,first_observation_utc,last_observation_utc,annualised_return_pct,cumulative_return_pct,vault_url,deposit_closed_reason,redemption_closed_reason
-1,FLEXIBLE POOL,Lighter,68997.2511,0.1000,2026-01-01,2026-12-31,44.8097,44.6263,https://tradingstrategy.ai/vaults/flexible-pool,,
-2,NK pool,Lighter,33888.7377,0.2500,2026-04-17,2026-12-31,27.2050,18.5272,https://tradingstrategy.ai/vaults/nk-pool,,
-3,Edge & Hedge (L/S Factors),Lighter,548006.0790,0.2000,2026-01-01,2026-12-31,16.9886,16.9258,https://tradingstrategy.ai/vaults/edge-hedge-l-s-factors,,
-4,Lighter Liquidity Provider (LLP),Lighter,120787939.5042,0.0000,2026-01-01,2026-12-31,13.3188,13.2703,https://tradingstrategy.ai/vaults/lighter-ethereum-liquidity-provider-llp,,
+1,Steady Wealth Builder,Lighter,72010.7393,0.2000,2026-06-26,2026-12-31,90.8446,39.4667,https://tradingstrategy.ai/vaults/steady-wealth-builder,,
+2,FLEXIBLE POOL,Lighter,68997.2511,0.1000,2026-01-01,2026-12-31,44.8097,44.6263,https://tradingstrategy.ai/vaults/flexible-pool,,
+3,NK pool,Lighter,33888.7377,0.2500,2026-04-17,2026-12-31,27.2050,18.5272,https://tradingstrategy.ai/vaults/nk-pool,,
+4,Edge & Hedge (L/S Factors),Lighter,548006.0790,0.2000,2026-01-01,2026-12-31,16.9886,16.9258,https://tradingstrategy.ai/vaults/edge-hedge-l-s-factors,,
+5,Lighter Liquidity Provider (LLP),Lighter,120787939.5042,0.0000,2026-01-01,2026-12-31,13.3188,13.2703,https://tradingstrategy.ai/vaults/lighter-ethereum-liquidity-provider-llp,,
