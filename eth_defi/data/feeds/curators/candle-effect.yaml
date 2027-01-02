@@ -1,29 +1,27 @@
 feeder-id: candle-effect
 name: Candle Effect
 role: curator
-# 2026-06-10 maintain-curators: candleffect.com is NXDOMAIN from public
-# resolvers (8.8.8.8, 1.1.1.1) — website domain is dead. Entity may still run
-# its Lighter public pools (see other-links), so not tombstoned; no successor
-# domain found. Left for the record; repoint if a new site surfaces.
-website: https://www.candleffect.com
-twitter: candleffect
-short_description: Candle Effect is a crypto trading signals and copy-trading community operating public pools on Lighter.
+# 2027-01-02: Replaced the dead candleffect.com website and the @candleffect X
+# handle, which belongs to an unrelated design shop. The Lighter pool v2
+# description links to candleeffect.io, and that site links to @CandleEffect
+# and to the same Discord server as the pool.
+website: https://candleeffect.io
+twitter: CandleEffect
+short_description: Candle Effect publishes automated crypto trading strategies and has run two public pools on Lighter.
 long_description: |
-  Candle Effect provides cryptocurrency trading signals and automated copy-trading strategies,
-  primarily using the Cryptohopper platform on exchanges such as Binance and KuCoin.
-  The community operates public pools on the Lighter exchange (versions v1 and v2) and
-  coordinates through a Discord server as its primary community channel.
+  [Candle Effect](https://candleeffect.io) publishes automated cryptocurrency trading strategies that customers run on their own exchange accounts through AstraBit, a trading bot service. It also sells [tools for building and testing strategies](https://candleeffect.io/strategy-lab) on TradingView charts.
+
+  Its [AstraBit strategies](https://candleeffect.io/astrabit-strategies) build a position in stages, buying more as the price moves against it, and set no stop loss by default. Losses can therefore grow during a long decline.
+
+  Candle Effect has also run two public pools on [Lighter](https://lighter.xyz), a perpetual futures exchange. In January 2027, both were closed to new deposits.
 
 # Evidence and background references.
 other-links:
-  - title: Lighter public pool - Candle Effect v2
+  - title: Lighter public pool - Candle Effect v2, whose description links to candleeffect.io and the Discord server
     url: https://app.lighter.xyz/public-pools/281474976543116
   - title: Lighter public pool - Candle Effect v1
     url: https://app.lighter.xyz/public-pools/281474976620676
   - title: Candle Effect trading community on Discord
     url: https://discord.gg/PCxhXEj7hR
-  - title: Candle Effect official website - The Most Profitable Crypto Trading Bot
-    url: https://www.candleffect.com
-  - title: Candle Effect on X (@candleffect)
-    url: https://x.com/candleffect
-twitter-dead-at: 2026-06-18
+  - title: Candle Effect on Bluesky - promotes the Lighter pool and links to candleeffect.io
+    url: https://bsky.app/profile/candleeffect.bsky.social
