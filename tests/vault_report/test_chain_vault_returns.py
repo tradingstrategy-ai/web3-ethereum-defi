@@ -102,6 +102,19 @@ def test_opening_tvl_ignores_launch_prices(tmp_path: Path) -> None:
     assert kept["share_price"].tolist() == pytest.approx([1.1, 1.15, 1.2])
 
 
+def test_performance_fees_reduce_gains_only() -> None:
+    """Charge the fee on the gain since the first price, and leave losses unchanged."""
+    deduct_performance_fees = runpy.run_path(str(SCRIPT_PATH))["deduct_performance_fees"]
+    prices = pd.DataFrame(
+        [("fee", 0.001), ("fee", 0.0008), ("fee", 0.0015), ("free", 2.0), ("free", 3.0)],
+        columns=["id", "share_price"],
+    )
+    net = deduct_performance_fees(prices, pd.Series({"fee": 0.2, "free": 0.0}))
+    assert net["share_price"].tolist() == pytest.approx([1.0, 0.8, 1.4, 1.0, 1.5])
+    with pytest.raises(ValueError, match="Unknown performance fee"):
+        deduct_performance_fees(prices, pd.Series({"free": 0.0}))
+
+
 def test_repeated_names_show_token_or_address() -> None:
     """Tell same-name vaults apart by deposit token, or by address when the token is also the same."""
     make_display_names = runpy.run_path(str(SCRIPT_PATH))["make_display_names"]

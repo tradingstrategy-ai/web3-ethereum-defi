@@ -9,7 +9,7 @@ Run from the repository root with the matched production snapshot files::
     poetry run python scripts/erc-4626/plot-chain-vault-returns-2026.py
 
 `EDITION` selects one of :py:data:`EDITIONS`: `base`, `bnb`, `euler`,
-`hyperevm`, `ipor`, `lagoon` or `morpho`.
+`hyperevm`, `ipor`, `lagoon`, `lighter` or `morpho`.
 The renderer writes a PNG, CSV and X draft for editorial review. It uses TVL
 and status from the supplied snapshot and caps the return window at the end
 of 2026. Set `CACHE_DIR` to override the shared report cache for Treasury yields
@@ -42,6 +42,9 @@ from eth_defi.vault_report.theme import DARK_THEME
 logger = logging.getLogger(__name__)
 
 HYPEREVM_CHAIN_ID = 999
+
+#: Synthetic chain ID of Lighter pools in the export
+LIGHTER_CHAIN_ID = 9998
 
 #: Chain names for the X post where the export uses another name
 X_CHAIN_NAMES = {56: "BNB Chain", HYPEREVM_CHAIN_ID: "HyperEVM"}
@@ -102,6 +105,9 @@ class RankingEdition:
 
     #: Leave out vaults that only accept deposits from approved addresses
     hide_private: bool = True
+
+    #: Subtract the performance fee from gains. Set for protocols that charge it on withdrawal, so share prices do not include it.
+    deduct_performance_fee: bool = False
 
 
 # Investability review of the Morpho vaults ranked above the last published
@@ -273,6 +279,26 @@ EDITIONS = {
         # https://app.lagoon.finance/vault/42161/0x018282d5b510f00dcacb8f4a81c3901d2fc9da51
         name_corrections={"42161-0x018282d5b510f00dcacb8f4a81c3901d2fc9da51": "DACM LIT Strategy"},
     ),
+    # Lighter is one exchange, so there is no chain to name in the post. Operators
+    # take their fee when a depositor withdraws, which share prices do not show.
+    # https://docs.lighter.xyz/trading/public-pools
+    # The Robinhood Chain LLP is left out as private: its public deposits are closed.
+    "lighter": RankingEdition(
+        "Lighter",
+        "lighter-vault-returns-2026",
+        chain_id=LIGHTER_CHAIN_ID,
+        protocol_slug="lighter",
+        excluded_vaults={
+            # BTC vs ALTS and NEWS/DIPS. https://app.lighter.xyz/public-pools/281474976656586
+            "9998-lighter-pool-281474976656586": "Stopped trading: share price unchanged since 14 April, no open positions on 2 January 2027, and the operator holds 99.6% of the pool",
+        },
+        # https://app.lighter.xyz/public-pools/281474976710654
+        name_corrections={"9998-lighter-pool-281474976710654": "Lighter Liquidity Provider (LLP)"},
+        # Few Lighter pools are large, so this edition accepts smaller ones
+        min_tvl=10_000,
+        min_opening_tvl=10_000,
+        deduct_performance_fee=True,
+    ),
     "morpho": RankingEdition("Morpho", "morpho-vault-returns-2026", protocol_slug="morpho", excluded_vaults=MORPHO_EXCLUDED_VAULTS, **PUBLISHED_RULES),
 }
 
@@ -287,6 +313,8 @@ X_HANDLES = {
     "dacm": "@digiassetfund",
     "decentralized-usd": "@usddio",
     "detrade": "@DeTradeFund",
+    # The pool description at https://app.lighter.xyz/public-pools/281474976688087 links to this account
+    "edge-and-hedge": "@blothecap",
     "enzyme": "@enzymefinance",
     "euler": "@eulerfinance",
     "everything": "@every_thing",
@@ -308,6 +336,7 @@ X_HANDLES = {
     "keyrock": "@keyrock",
     "kiln": "@Kiln_finance",
     "lagoon-finance": "@lagoon_finance",
+    "lighter": "@Lighter_xyz",
     "lista-dao": "@lista_dao",
     "morpho": "@Morpho",
     "reservoir": "@reservoir_xyz",
@@ -341,6 +370,10 @@ CURATOR_FALLBACKS = {"opalaccess-liquidstone-2": "Opal Capital"}
 # IPOR, Euler and BNB Chain entries summarise onchain allocations on 30 December.
 # The Lagoon entries shorten the strategies listed at https://app.lagoon.finance, and
 # the Syntropia ones follow its risk tranches at https://docs.syntropia.ai/risk.
+# The Lighter entries shorten the operators' pool descriptions and add the largest
+# fall in share price in 2026. NK pool has no operator description, so its entry follows
+# the positions in docs/protocol-research/lighter-public-pool-census.md. https://docs.lighter.xyz/about-lighter/lit-utility
+# sets the staking rule for LLP.
 X_DESCRIPTIONS = {
     # Steakhouse High Yield Instant on Base has its address as the slug
     "0xbeeff7ae5e00aae3db302e4b0d8c883810a58100": "USDC lending against a wide range of collateral, including cbBTC and tokenised credit.",
@@ -353,11 +386,13 @@ X_DESCRIPTIONS = {
     "clearstar-reactor": "USDC lending against FXRP, a token backed by XRP.",
     "clearstar-yield-6": "Lending in isolated markets for HYPE-related assets.",
     "deltausd-hyperliquid-usdn-funding-arb": "Funding-rate arbitrage between perpetuals on SMARDEX and Hyperliquid.",
+    "edge-hedge-l-s-factors": "Delta-neutral long-short portfolio at around 3x leverage. Down 26% between June and September.",
     "felix-usdc": "USDC lending against kHYPE, a liquid staking token for HYPE.",
     "felix-usdc-frontier": "USDC lending in Frontier markets on Morpho.",
     "felix-usde": "USDe lending against established crypto collateral.",
     "felix-usdt0": "USDT0 lending in established markets with liquid collateral.",
     "felix-usdt0-frontier": "USDT0 lending against newer or more volatile collateral, with tighter risk limits.",
+    "flexible-pool": "Leveraged trading of major coins against altcoins, plus news trades and dip buying. Down 69% between October and November.",
     "fluid-tether-usd-3": "USDT lending on Fluid, with interest paid by borrowers.",
     "fluid-usd-coin-6": "USDC lending on Fluid, with interest paid by borrowers.",
     "gami-d1": "Stake DAO stablecoin liquidity and Gami USDC exposure for the NVST community.",
@@ -380,7 +415,9 @@ X_DESCRIPTIONS = {
     "k3-capital-rlusd-2": "USDC lending against syrupUSDC, sUSDe and RLUSD.",
     "k3-capital-usdai-market-2": "USDai lending, mainly against USDT0.",
     "keyrock-usdc-2": "USDC lending against cbBTC and tokenised credit funds.",
+    "lighter-ethereum-liquidity-provider-llp": "Market making and liquidations for the exchange. Deposits require staked LIT.",
     "lista-usdt-vault": "USDT lending, mainly against staked BNB and bitcoin.",
+    "nk-pool": "Directional trading in a few perpetual futures, mostly long. Down 43% between September and November.",
     "opalaccess-liquidstone-2": "Private credit in Brazilian credit card receivables, combined with market-neutral basis trading.",
     "pangolins-usdt-vault": "USDT lending against bitcoin.",
     "reservoir-srusd-looping-ethereum": "Leveraged position in wsrUSD, a yield-bearing dollar token from Reservoir, with USDC borrowed on Morpho.",
@@ -419,11 +456,11 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
     :return: X draft with one description below each entry where available.
     """
     scope = "Stablecoin vaults"
-    if edition.protocol_slug:
+    if edition.protocol_slug and edition.chain_id is None:
         scope += " across all chains, screened for exit liquidity and" if edition.screen_exit_liquidity else " across all chains,"
     paragraphs = [
         f"BEST VAULTS ON {edition.name.upper()} 2026",
-        f"{scope} ranked by annualised return, with at least ${edition.min_tvl / 1000:.0f}k TVL and 180 days of observed price history.",
+        f"{scope} ranked by annualised return{' after operator fees' if edition.deduct_performance_fee else ''}, with at least ${edition.min_tvl / 1000:.0f}k TVL and 180 days of observed price history.",
     ]
     rank_emojis = ("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣")
     names = make_display_names(leaders)
@@ -435,10 +472,13 @@ def build_x_post(leaders: pd.DataFrame, edition: RankingEdition) -> str:
             curator = CURATOR_FALLBACKS.get(row.get("vault_slug"))
         protocol = X_HANDLES.get(row.get("protocol_slug"), row["protocol"])
         attribution = f"by {curator} on {protocol}" if isinstance(curator, str) and curator and curator != protocol else f"by {protocol}"
-        if edition.protocol_slug:
+        if edition.protocol_slug and edition.chain_id is not None:
+            # The heading names both the protocol and its only chain. Do not credit the protocol with a pool run by an unknown operator.
+            attribution = f"by {curator}" if isinstance(curator, str) else ""
+        elif edition.protocol_slug:
             # The heading names the protocol, so tell the reader which chain the vault is on.
             attribution = f"by {curator if isinstance(curator, str) else protocol} on {X_CHAIN_NAMES.get(row['chain_id'], row['chain'])}"
-        entry = f"{prefix} {name} {attribution} {row['annualised_return_pct']:+.1f}%"
+        entry = " ".join(filter(None, (prefix, name, attribution, f"{row['annualised_return_pct']:+.1f}%")))
         description = X_DESCRIPTIONS.get(row.get("vault_slug"), row.get("short_description"))
         if isinstance(description, str) and description.strip():
             entry += "\n" + " ".join(description.split())
@@ -464,6 +504,24 @@ def drop_launch_prices(prices: pd.DataFrame, prices_path: Path, min_tvl: float) 
     funded = assets.loc[assets["total_assets"].ge(min_tvl)].groupby("id")["timestamp"].min()
     # Comparison with a missing start is false, which drops vaults that never reach the minimum.
     return prices.loc[prices["timestamp"].ge(prices["id"].map(funded))]
+
+
+def deduct_performance_fees(prices: pd.DataFrame, fees: pd.Series) -> pd.DataFrame:
+    """Turn share prices into the value of a deposit made at each vault's first price, after the performance fee.
+
+    The fee applies to the gain since the deposit, as if the depositor withdrew at that observation.
+
+    :param prices: Share prices with ``id`` (str) and ``share_price`` columns, in time order.
+    :param fees: Performance fee as a fraction of profit, by vault ID.
+    :return: The same rows, with ``share_price`` starting at 1 for each vault.
+    :raise ValueError: If a vault's fee is unknown.
+    """
+    fee = prices["id"].map(fees)
+    if fee.isna().any():
+        message = f"Unknown performance fee: {sorted(prices.loc[fee.isna(), 'id'].unique())}"
+        raise ValueError(message)
+    gain = prices["share_price"] / prices.groupby("id")["share_price"].transform("first") - 1
+    return prices.assign(share_price=1 + gain.where(gain.le(0), gain * (1 - fee)))
 
 
 def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, edition: RankingEdition) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -504,6 +562,8 @@ def rank_vaults(vaults: pd.DataFrame, prices_path: Path, end_at: pd.Timestamp, e
     prices = prices.loc[valid].sort_values("timestamp", kind="stable")
     if edition.min_opening_tvl is not None:
         prices = drop_launch_prices(prices, prices_path, edition.min_opening_tvl)
+    if edition.deduct_performance_fee:
+        prices = deduct_performance_fees(prices, eligible["perf_fee"])
     observations = prices.groupby("id").agg(
         first_observation_utc=("timestamp", "first"),
         last_observation_utc=("timestamp", "last"),
@@ -595,7 +655,7 @@ def render_chart(leaders: pd.DataFrame, prices: pd.DataFrame, end_at: pd.Timesta
         path,
         DARK_THEME,
         f"{edition.name} vaults with the highest returns (2026)",
-        f"Stablecoin vaults by CAGR · ${edition.min_tvl / 1000:.0f}k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults and edition.screen_exit_liquidity else ""),
+        f"Stablecoin vaults by CAGR · ${edition.min_tvl / 1000:.0f}k+ TVL · At least 180 days of history" + (" · Screened for exit liquidity" if edition.excluded_vaults and edition.screen_exit_liquidity else "") + (" · After operator fees" if edition.deduct_performance_fee else ""),
         "",
         "tradingstrategy.ai/vaults",
         path,
@@ -631,7 +691,8 @@ def main() -> None:
     end_at = min(latest_observation, STOP_AT - pd.Timedelta(nanoseconds=1))
 
     ranked, prices = rank_vaults(vaults, data.prices_path, end_at, edition)
-    leaders = ranked.head(CRITERIA.performance_chart_vaults)
+    # A short list must not fill its last places with vaults that lost money.
+    leaders = ranked.loc[ranked["annualised_return_pct"].gt(0)].head(CRITERIA.performance_chart_vaults)
     if leaders.empty:
         message = f"No eligible {edition.name} vaults have enough 2026 share-price history"
         raise ValueError(message)
@@ -644,6 +705,7 @@ def main() -> None:
         "protocol": "protocol",
         **({"chain": "chain"} if edition.chain_id is None else {}),
         "current_nav": "tvl_usd",
+        **({"perf_fee": "performance_fee"} if edition.deduct_performance_fee else {}),
         "first_observation_utc": "first_observation_utc",
         "last_observation_utc": "last_observation_utc",
         "annualised_return_pct": "annualised_return_pct",

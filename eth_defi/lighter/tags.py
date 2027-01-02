@@ -2490,6 +2490,18 @@ STRATEGY_TAGS: dict[str, set[StrategyTag]] = {
         StrategyTag.discretionary_trading,
         StrategyTag.unlevered_portfolio,
     },
+    #: Vault: KIMCHI Capital.
+    #: Added: 2027-01-02.
+    #: Decision material: The operator, NOJOB, describes personally trading BTC, ETH, US equities and selected
+    #: altcoins. The only open position on 2 January 2027 was a BTC long. One snapshot is too little evidence
+    #: for a leverage or portfolio tag.
+    #: Sources:
+    #: - https://app.lighter.xyz/public-pools/281474976366725
+    #: - https://mainnet.zklighter.elliot.ai/api/v1/account?by=index&value=281474976366725
+    "lighter-pool-281474976366725": {
+        StrategyTag.directional_trading,
+        StrategyTag.discretionary_trading,
+    },
     #: Vault: systematic breakout ltf long only.
     #: Added: 2026-11-19.
     #: Decision material: The operator describes a systematic long-only breakout strategy. The archived positions

@@ -1,0 +1,27 @@
+feeder-id: kimchi-capital
+name: KIMCHI Capital
+role: curator
+short_description: KIMCHI Capital is a public trading pool on Lighter run by NOJOB, an independent trader.
+long_description: |
+  [KIMCHI Capital](https://app.lighter.xyz/public-pools/281474976366725) is a public pool on [Lighter](https://lighter.xyz), a perpetual futures exchange. It trades bitcoin, ether, US equities and selected smaller cryptocurrencies.
+
+  The pool is managed by NOJOB, an independent trader who posts on X as [@NOJOBNOPLANER](https://x.com/NOJOBNOPLANER) and trades their own money in the pool. No separate company or website is disclosed.
+twitter: NOJOBNOPLANER
+
+# Evidence and background references.
+#
+# Checked 2027-01-02:
+# - The pool description reads "Managed by NOJOB" and gives X: @NOJOBNOPLANER.
+# - The operator address 0xb97f38E9Ca6581F8eb6a54ae2D062e23c368626D has a Lighter
+#   public profile with the same username and a connected X account.
+# - The operator held all of the pool's shares, so there were no outside depositors.
+#
+# Not related, despite the name:
+# - D2 Finance's Kimchi Premium and Kimchi Corridor vaults. Keep the full
+#   "KIMCHI Capital" name for detection and do not add a bare "Kimchi" pattern.
+# - The memecoin trader known as Kimchi, @kimchi1x on X.
+other-links:
+  - title: Lighter public pool - KIMCHI Capital, managed by NOJOB, account index 281474976366725
+    url: https://app.lighter.xyz/public-pools/281474976366725
+  - title: Lighter public profile - NOJOBNOPLANER username and connected X account
+    url: https://app.lighter.xyz/profile/0xb97f38E9Ca6581F8eb6a54ae2D062e23c368626D

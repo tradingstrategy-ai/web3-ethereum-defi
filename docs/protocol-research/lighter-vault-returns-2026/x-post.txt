@@ -1,0 +1,17 @@
+BEST VAULTS ON LIGHTER 2026
+
+Stablecoin vaults ranked by annualised return after operator fees, with at least $10k TVL and 180 days of observed price history.
+
+🥇 FLEXIBLE POOL +44.8%
+Leveraged trading of major coins against altcoins, plus news trades and dip buying. Down 69% between October and November.
+
+🥈 NK pool +27.2%
+Directional trading in a few perpetual futures, mostly long. Down 43% between September and November.
+
+🥉 Edge & Hedge (L/S Factors) by @blothecap +17.0%
+Delta-neutral long-short portfolio at around 3x leverage. Down 26% between June and September.
+
+4️⃣ Lighter Liquidity Provider (LLP) by @Lighter_xyz +13.3%
+Market making and liquidations for the exchange. Deposits require staked LIT.
+
+👇 More 2026 top vaults in the thread below.
